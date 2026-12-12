@@ -159,6 +159,8 @@ runtime CopyOfSharedRegExpLiteral : JSCell* (JSCell* shared) ; reads(all) writes
 runtime NewRegExp : JSCell* (JSCell* pattern, uint32_t flags) ; RuntimeCreatesString
 runtime MarkRegExpAsShared, MarkRegExpAsConfined : JSCell* (JSCell* object) ; reads(all) writes(RuntimeState)
 runtime LastIndexOfSharedRegExp : EncodedJSValue (JSCell* regExp) ; reads(all)
+runtime TryMakeLastIndexRecent : size_t (JSCell* regExp, void* instance) ; reads(all) writes(RuntimeState) ; leaf
+runtime TryStoreSharedLastIndex : size_t (JSCell* regExp, EncodedJSValue number, void* instance) ; reads(all) writes(RegExpState, RuntimeState) ; leaf
 runtime ForgetOwnLastIndices : size_t () ; reads(all) writes(RuntimeState)
 runtime RegExpFlags, RegExpSource : JSCell* (JSCell* regExp) ; reads(all) writes(AllocatorState, RuntimeState) throws collects
 runtime SymbolDescription, SymbolToString : EncodedJSValue (JSCell* symbol) ; reads(all) writes(AllocatorState, RuntimeState) throws collects

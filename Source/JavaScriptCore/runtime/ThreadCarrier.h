@@ -10,6 +10,7 @@
 #include "ThreadParker.h"
 #include "ThreadPlatform.h"
 #include "ThreadScheduler.h"
+#include "UGPRPair.h"
 #include <wtf/FixedVector.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -334,7 +335,16 @@ private:
     }
     unsigned numberOfFibers() const { return m_numberOfFibers + m_released.size; }
     bool hasReadyFiber() const { return m_firstReady || m_released.numberOfOffers; }
-    bool takesThreads() const { return m_isOpen && !m_numberOfLoopUsers && !m_numberOfReservations; }
+    bool runsJoinedThreads() const { return m_isOpen && !m_numberOfLoopUsers && !m_numberOfReservations; }
+    bool takesThreads() const { return runsJoinedThreads() && !m_isPrivate; }
+
+    // "Keeping Threads apart" in docs/Threads.md.
+    inline void willLeaveFiberThatStays();
+    void updatePrivacy();
+    void separateIfThreadsAreFew();
+    bool mayLeaveFromWait(ThreadFiber&, ThreadWait&);
+    bool passesOffersOn() const;
+    void passOffersOn();
 
     void run(VM&);
     [[noreturn]] static void runFibers(void* carrier);
@@ -396,12 +406,16 @@ private:
     Switch beginWait(ThreadFiber&, ThreadWait&);
     uintptr_t endWait(ThreadFiber&, ThreadWait&);
     static void didCheckException(VM& vm) { std::ignore = vm.exception(); }
-    static Switch willWait(ThreadWait&);
-    static uintptr_t didWait(ThreadWait&);
+    static UGPRPair SYSV_ABI willWait(ThreadWait&);
+    static uintptr_t SYSV_ABI didWait(ThreadWait&);
+#if OS(WINDOWS) || ASAN_ENABLED
+    static void* SYSV_ABI takeDetourOfWait(void*);
+    void* (*m_detourOfWait)(void*) { nullptr };
+#endif
 
     static constexpr unsigned wakesBetweenOffers = 8;
     class ParkedFrames;
-    bool tryPassStackOn(ThreadFiber& current, ThreadFiber& next);
+    bool tryPassStackOn(ThreadFiber& current, ThreadFiber& next, bool willBeReleased);
     void* attachFrames(ThreadFiber&);
     void detachFrames(ThreadFiber&, size_t);
     bool tryLendStack(ThreadFiber&);
@@ -418,7 +432,7 @@ private:
     ThreadFiber* claimOffer(ThreadCarrier& giver);
     void claimAllReleased();
     static void returnFromMovedFunction();
-    [[noreturn]] static void didReturnFromMovedFunction(EncodedJSValue);
+    [[noreturn]] static void SYSV_ABI didReturnFromMovedFunction(EncodedJSValue);
     void renewCredit();
     void offerReadyFibers(unsigned limit);
     ThreadFiber* takeReadyWhileSharing();
@@ -463,7 +477,7 @@ private:
     bool tryPrepareStack(ThreadFiber&);
     void didFindNoStack(ThreadFiber&);
     void finishTurnOfNested(JSThread*);
-    ThreadStack* tryChooseStack(ThreadFiber::Job, bool mayShare = true);
+    ThreadStack* tryChooseStack(const ThreadFiber&, bool mayShare = true);
     ThreadStack* tryTakeOwnStack(bool isForNewThread);
     void makeResident(ThreadStack&);
     bool tryCommit(ThreadStack&, bool isForNewThread);
@@ -512,6 +526,8 @@ private:
     // Whether it has taken the Threads of a joiner, and whether it has asked another carrier to take its own.
     bool m_isHelping { false };
     bool m_hasInvited { false };
+    // Within beginWait(), until anything has been done that the client could notice.
+    bool m_hasJustLookedAtHost { false };
     bool m_wasLastBatchShort { false };
     MonotonicTime m_startOfBatch;
     uint8_t m_spinsToSkip { 0 };
@@ -587,6 +603,10 @@ private:
     Published<unsigned> m_numberOfReservations;
     Published<bool> m_isOpen;
     Published<bool> m_isStuck;
+    // It has a Thread that cannot move, and runs no other.
+    Published<bool> m_isPrivate;
+    // It has left a fiber while Threads were not kept apart.
+    bool m_hasSharedFibers { false };
     std::atomic<bool> m_didRingEventLoop { false };
     std::atomic<ThreadCarrier*> m_inviter { nullptr };
     std::atomic<unsigned> m_requestsToResume { 0 };
@@ -625,6 +645,7 @@ private:
     alignas(64) Sighting m_sightingOfOldest;
     Sighting m_sightingOfWaiting;
     Sighting m_sightingOfBlocked;
+    Sighting m_sightingOfSameThread;
     Sighting m_sightingOfIdle;
 
     // Under the pool's lock.
@@ -730,6 +751,28 @@ private:
     Published<unsigned> m_numberOfCarriers { 1 };
     bool m_hasLimitOnMemory { false };
     bool m_movesThreads { false };
+    Published<bool> m_keepsThreadsApart;
+    Published<unsigned> m_mostThreadsKeptApart;
+    // Threads only move between carriers that began in the same one.
+    const void* m_firstRealm { nullptr };
+    Published<bool> m_hasSeveralRealms;
+    bool updateWhetherToKeepThreadsApart();
+    void stopKeepingThreadsApart();
+    size_t m_numberOfAffordableCarriers { 0 };
+    unsigned m_numberOfExtraCarriers { 0 };
+    bool isSurveySlow() const { return m_numberOfCarriersInUse > 4 * m_targetSize + 1; }
+    // The others have had no Thread for a while. Only the monitor looks at them, and takes back one that turns out to have work.
+    std::span<ThreadCarrier* const> carriersInUse(const ThreadCarrier& own) const
+    {
+        size_t count = std::max<size_t>(m_numberOfCarriersInUse, own.m_index + 1);
+        return carriers().first(count);
+    }
+    void updateCarriersInUse(MonotonicTime now);
+    bool tryTakeCarrierIntoUse(uint32_t requests);
+    bool isExtra(const ThreadCarrier& carrier) const { return carrier.m_index > 2 * m_targetSize; }
+    Published<unsigned> m_numberOfCarriersInUse { 1 };
+    MonotonicTime m_timeToUseFewerCarriers;
+    bool trySleepUntilNews(ThreadCarrier&);
     unsigned m_targetSize { 0 };
     unsigned m_numberOfCores { 0 };
     std::atomic<bool> m_hasMonitor { false };
@@ -782,6 +825,11 @@ ALWAYS_INLINE uint64_t ThreadCarrier::takeThreadID()
         m_endOfThreadIDs = m_nextThreadID + count;
     }
     return m_nextThreadID++;
+}
+
+inline bool ThreadCarrier::passesOffersOn() const
+{
+    return m_isPrivate && !m_pool.m_hasSeveralRealms;
 }
 
 } // namespace JSC

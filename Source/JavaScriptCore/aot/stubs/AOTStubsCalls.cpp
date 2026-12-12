@@ -390,6 +390,8 @@ static void emitCallNotPlainClosure(StubAssembler& jit, const CallRegisters& reg
 
     if (jit.options().hasOneInstance) {
         Jump isOther = jit.branchIfNotType(calleeGPR, SlimClosureWithPropertiesType);
+        if (jit.options().usesThreads)
+            Ordering::makeDependent32(jit, calleeGPR, Address(calleeGPR, JSCell::indexingTypeAndMiscOffset()));
         jit.loadPtr(Address(calleeGPR, JSObject::butterflyOffset()), registers.word);
         jit.load32(Address(registers.word, ReifiedSlimClosure::offsetOfFunctionIndexInButterfly()), registers.word);
         jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(functionTables.closureWords)), registers.scratch);

@@ -60,6 +60,16 @@ struct SharingTables {
     // From unknown objects.
     BitVector keysDeletedByProgram;
     BitVector keysDeletedByLibrary;
+    // By layout and key, of which one may be none and then stands for any.
+    struct Redefinition {
+        OptionSet<FieldForm> given;
+        OptionSet<FieldForm> taken;
+    };
+    HashMap<uint64_t, Redefinition> redefinitions;
+    // Access by name would cost too much for the records of arithmetic loops, and for those of Atomics, which would take the lock too.
+    BitVector keysOfAtomics;
+    HashSet<uint64_t> fieldsUsedInProducts;
+    bool isHot(LayoutID, PropertyKeyID) const;
 };
 
 namespace SharingAnalysis {
@@ -1839,7 +1849,12 @@ static bool someBodyNamesRestrict(const Facts& facts)
 
 static uint64_t keyOfLayoutForSharing(LayoutID layout, PropertyKeyID key)
 {
-    return (static_cast<uint64_t>(layout.index()) + 1) << 32 | key.bits();
+    return (layout ? static_cast<uint64_t>(layout.index()) + 2 : 1) << 32 | key.bits();
+}
+
+bool SharingTables::isHot(LayoutID layout, PropertyKeyID key) const
+{
+    return key && (keysOfAtomics.get(key.index()) || fieldsUsedInProducts.contains(keyOfLayoutForSharing(layout, key)));
 }
 
 bool SharingFacts::expectsFreezing(LayoutID layout) const
@@ -1853,6 +1868,18 @@ bool SharingFacts::expectsDeletion(LayoutID layout, PropertyKeyID key) const
         return false;
     return m_tables->layoutsLosingAnyKey.get(layout.index()) || m_tables->deletedKeysOfLayouts.contains(keyOfLayoutForSharing(layout, key))
         || m_tables->keysDeletedByProgram.get(key.index()) || (m_tables->layoutsOfLibrary.get(layout.index()) && m_tables->keysDeletedByLibrary.get(key.index()));
+}
+
+bool SharingFacts::expectsRedefinition(LayoutID layout, PropertyKeyID key, OptionSet<FieldForm> form) const
+{
+    auto changesForm = [&](LayoutID ofLayout, PropertyKeyID ofKey) {
+        auto [given, taken] = m_tables->redefinitions.get(keyOfLayoutForSharing(ofLayout, ofKey));
+        return !form.containsAll(given) || form.containsAny(taken);
+    };
+    if (!key || ofLayout(layout) != Sharing::Shared)
+        return false;
+    const bool isGuessed = changesForm(layout, { }) || (changesForm({ }, key) && !m_tables->layoutsOfLibrary.get(layout.index()));
+    return changesForm(layout, key) || (isGuessed && !m_tables->isHot(layout, key));
 }
 
 static BitVector keysStoredByAtomicsForSharing(const Facts& facts)
@@ -1880,7 +1907,7 @@ static bool freezesUnderOtherNameForSharing(const Facts& facts)
     PropertyKeyID name = program.keyOf(program.builtins().at(Builtins::ObjectFreeze).name);
     BitVector listed;
     for (const LinkedReshaping& reshaping : facts.linked().reshapings) {
-        if (!reshaping.deletes)
+        if (facts.summaries().at(reshaping.function).changes[reshaping.change].kind == SummaryChange::Kind::Freezes)
             listed.set(reshaping.function.index());
     }
     for (uint32_t index = 0; index < facts.linked().functions.size(); ++index) {
@@ -1895,6 +1922,95 @@ static bool freezesUnderOtherNameForSharing(const Facts& facts)
     return false;
 }
 
+static bool isThisForSharing(const Facts& facts, FunctionID function, const SummaryNode& node)
+{
+    if (const BodyIndex* body = facts.bodies().find(function); body && node.kind == SummaryNode::Kind::ResultOfCall) {
+        ValueID site = facts.summaries().at(function).calls[node.first].site;
+        return site && (body->opcodeOf(site) == Opcode::SuperConstruct || body->opcodeOf(site) == Opcode::SuperConstructList);
+    }
+    return node.kind == SummaryNode::Kind::Parameter && node.first == facts.program().at(function).thisParameterIndex();
+}
+
+// Link does not know the `this` of a class that has escaped, or whose base is unknown. It is most likely of that class or one below.
+static Vector<LayoutID> guessLayoutsOfThisForSharing(const Facts& facts, const LinkedReshaping& reshaping)
+{
+    const Program& program = facts.program();
+    const LinkTables& linked = facts.linked();
+    LayoutID own = reshaping.constructedClass;
+    for (size_t index = 0; !own && index < linked.members.size(); ++index) {
+        if (linked.members[index].written == reshaping.function && linked.members[index].side == ClassSide::Prototype)
+            own = linked.members[index].classLayout;
+    }
+    Vector<LayoutID> layouts;
+    for (uint32_t index = 0; own && index < linked.layouts.size(); ++index) {
+        constexpr unsigned mostBasesAsked = 8;
+        LayoutID above(index);
+        for (unsigned depth = 0; above && above != own && depth < mostBasesAsked; ++depth)
+            above = program.at(above).base ?: linked.layout(above).heritage;
+        if (above == own)
+            layouts.append(LayoutID(index));
+    }
+    return layouts;
+}
+
+// What a definition may change about a property that exists.
+struct DescriptorForSharing : SharingTables::Redefinition {
+    bool setsFlagsAlone { true };
+};
+
+// None if it is not written at the call.
+static std::optional<DescriptorForSharing> readDescriptorForSharing(const Program& program, const BodyIndex* body, const SummaryChange& change)
+{
+    std::span arguments = body && change.site && body->opcodeOf(change.site) == Opcode::Call ? body->value(change.site).as<Opcode::Call>().argumentsOperands() : std::span<const ValueID>();
+    const ValueID finished = arguments.size() == 3 ? body->stripCasts(arguments[2]) : ValueID();
+    const ValueID literal = finished && body->opcodeOf(finished) == Opcode::FinishObject ? body->stripCasts(body->value(finished).operand(0)) : ValueID();
+    if (!literal || body->opcodeOf(literal) != Opcode::NewObject || !body->value(literal).as<Opcode::NewObject>().layout())
+        return std::nullopt;
+    DescriptorForSharing result;
+    auto readPart = [&](PropertyKeyID key, ValueID value) {
+        auto is = [&](BuiltinName name) { return key && key == program.keyOf(name); };
+        result.setsFlagsAlone &= !is(BuiltinNames::get) && !is(BuiltinNames::set) && !is(BuiltinNames::value);
+        if (is(BuiltinNames::get) || is(BuiltinNames::set))
+            result.given.add(FieldForm::IsAccessor);
+        if (is(BuiltinNames::value) || is(BuiltinNames::writable))
+            result.taken.add(FieldForm::IsAccessor);
+        if (!value || (!is(BuiltinNames::writable) && !is(BuiltinNames::enumerable) && !is(BuiltinNames::configurable)))
+            return;
+        const BodyValue flag = body->value(body->stripCasts(value));
+        auto isWritten = [&](bool truth) { return flag.opcode() == Opcode::Boolean && flag.boolean() == truth; };
+        FieldForm form = is(BuiltinNames::writable) ? FieldForm::IsReadOnly : is(BuiltinNames::enumerable) ? FieldForm::IsNotEnumerable : FieldForm::IsNotConfigurable;
+        result.given.set(form, !isWritten(true));
+        result.taken.set(form, !isWritten(false));
+    };
+    // The layout may have the fields of other literals too.
+    const BodyValue made = body->value(literal);
+    const std::span fields = made.as<Opcode::NewObject>().fields();
+    for (size_t place = 0; place < fields.size() && place < made.variadicOperands().size(); ++place)
+        readPart(program.at(made.as<Opcode::NewObject>().layout()).fields[fields[place]].key, made.variadicOperands()[place]);
+    for (uint32_t number = literal.index() + 1; number < finished.index(); ++number) {
+        const BodyValue part = body->value(ValueID(number));
+        bool touchesLiteral = false;
+        part.forEachOperand([&](ValueID operand, uint32_t) { touchesLiteral |= operand && body->stripCasts(operand) == literal; });
+        if (!touchesLiteral)
+            continue;
+        if (part.opcode() != Opcode::PropDefine)
+            return std::nullopt;
+        readPart(part.as<Opcode::PropDefine>().key(), part.as<Opcode::PropDefine>().valueOperand());
+    }
+    return result;
+}
+
+// Most definitions on unknown objects set up functions, errors, prototypes and exports, under names that many fields have too.
+static bool definitionLooksLikeSetupForSharing(const Program& program, const ThinSummary& summary, const SummaryChange& change)
+{
+    for (BuiltinName name : { BuiltinNames::name, BuiltinNames::length, BuiltinNames::prototype, BuiltinNames::constructor, BuiltinNames::message, BuiltinNames::stack }) {
+        if (change.key == program.keyOf(name))
+            return true;
+    }
+    const SummaryNode& subject = summary.nodes[change.subject];
+    return subject.kind == SummaryNode::Kind::ResultOfAccess && summary.accesses[subject.first].key == program.keyOf(BuiltinNames::prototype);
+}
+
 static void expectReshapingsForSharing(const Facts& facts, SharingTables& tables)
 {
     constexpr size_t mostLayoutsMeant = 16;
@@ -1907,39 +2023,85 @@ static void expectReshapingsForSharing(const Facts& facts, SharingTables& tables
     };
     Guessed frozen;
     Guessed losingAnyKey;
+    tables.keysOfAtomics = keysStoredByAtomicsForSharing(facts);
+    for (uint32_t index = 0; index < linked.layouts.size(); ++index) {
+        for (const Field& field : program.layouts[index].fields) {
+            if (field.key && linked.fieldsUsedInProducts.names(program, LayoutID(index), field.key))
+                tables.fieldsUsedInProducts.add(keyOfLayoutForSharing(LayoutID(index), field.key));
+        }
+    }
+    FunctionID functionOfThis;
+    Vector<LayoutID> layoutsOfThis;
+    BitVector definesExports;
+    for (const LinkedReshaping& reshaping : linked.reshapings) {
+        if (PropertyKeyID key = facts.summaries().at(reshaping.function).changes[reshaping.change].key; key && key == program.keyOf(BuiltinNames::__esModule))
+            definesExports.set(reshaping.function.index());
+    }
     frozen.takesUnknownObjects = freezesUnderOtherNameForSharing(facts);
     for (const LinkedReshaping& reshaping : linked.reshapings) {
+        const ThinSummary& summary = facts.summaries().at(reshaping.function);
+        const SummaryChange& change = summary.changes[reshaping.change];
         const BodyIndex* body = facts.bodies().find(reshaping.function);
-        if (body && reshaping.site && facts.runsAtMostOnce(reshaping.function) && !body->loopOf(body->blockOf(reshaping.site)))
+        if (body && change.site && facts.runsAtMostOnce(reshaping.function) && !body->loopOf(body->blockOf(change.site)))
             continue;
         const bool isOfLibrary = isLibraryCode(program, program.at(reshaping.function));
-        if (reshaping.deletes && reshaping.deletedKey) {
+        const bool deletes = change.kind == SummaryChange::Kind::Deletes;
+        if (deletes && change.key) {
             for (LayoutID layout : reshaping.layouts)
-                tables.deletedKeysOfLayouts.add(keyOfLayoutForSharing(layout, reshaping.deletedKey));
+                tables.deletedKeysOfLayouts.add(keyOfLayoutForSharing(layout, change.key));
             if (reshaping.takesUnknownObjects)
-                (isOfLibrary ? tables.keysDeletedByLibrary : tables.keysDeletedByProgram).set(reshaping.deletedKey.index());
+                (isOfLibrary ? tables.keysDeletedByLibrary : tables.keysDeletedByProgram).set(change.key.index());
             continue;
         }
-        if (reshaping.layouts.size() <= mostLayoutsMeant) {
-            for (LayoutID layout : reshaping.layouts)
-                (reshaping.deletes ? tables.layoutsLosingAnyKey : tables.layoutsFrozen).set(layout.index());
+        Vector<LayoutID> meant = reshaping.layouts.size() <= mostLayoutsMeant ? reshaping.layouts : Vector<LayoutID>();
+        auto* row = tables.find(reshaping.function);
+        const bool guesses = !isOfLibrary && (!row || row->mayRunOffMainThread || row->operations == Sharing::Shared);
+        // Link also calls an object unknown that is made right there, once it has escaped.
+        using Node = SummaryNode::Kind;
+        const SummaryNode& subject = summary.nodes[change.subject];
+        const bool takesAnyObject = guesses && reshaping.takesUnknownObjects && subject.kind != Node::Allocation && subject.kind != Node::ClassInstance && subject.kind != Node::Closure && subject.kind != Node::Builtin;
+        const bool takesThis = takesAnyObject && isThisForSharing(facts, reshaping.function, subject);
+        if (takesThis) {
+            if (std::exchange(functionOfThis, reshaping.function) != reshaping.function)
+                layoutsOfThis = guessLayoutsOfThisForSharing(facts, reshaping);
+            meant.appendVector(layoutsOfThis);
         }
-        if (auto* row = tables.find(reshaping.function); isOfLibrary || (row && !row->mayRunOffMainThread && row->operations != Sharing::Shared))
+        if (change.kind == SummaryChange::Kind::DefinesByDescriptor) {
+            const auto written = readDescriptorForSharing(program, body, change);
+            // Under a computed key, one that brings a value or an accessor most likely adds a property.
+            if (change.isUnderNameThatNobodyElseNames || (!change.key && !(written && written->setsFlagsAlone)))
+                continue;
+            auto expect = [&](LayoutID layout) {
+                constexpr OptionSet<FieldForm> anyForm { FieldForm::IsReadOnly, FieldForm::IsNotEnumerable, FieldForm::IsNotConfigurable, FieldForm::IsAccessor };
+                auto& [given, taken] = tables.redefinitions.add(keyOfLayoutForSharing(layout, change.key), SharingTables::Redefinition { }).iterator->value;
+                given.add(written ? written->given : anyForm);
+                taken.add(written ? written->taken : anyForm);
+            };
+            std::ranges::for_each(meant, expect);
+            if (!guesses || !change.key || !written || (takesThis && !layoutsOfThis.isEmpty()) || definesExports.get(reshaping.function.index()) || definitionLooksLikeSetupForSharing(program, summary, change))
+                continue;
+            for (LayoutID layout : reshaping.layouts) {
+                if (!tables.isHot(layout, change.key))
+                    expect(layout);
+            }
+            if (takesAnyObject)
+                expect({ });
             continue;
-        Guessed& guessed = reshaping.deletes ? losingAnyKey : frozen;
+        }
+        for (LayoutID layout : meant)
+            (deletes ? tables.layoutsLosingAnyKey : tables.layoutsFrozen).set(layout.index());
+        if (!guesses)
+            continue;
+        Guessed& guessed = deletes ? losingAnyKey : frozen;
         guessed.takesUnknownObjects |= reshaping.takesUnknownObjects;
         for (LayoutID layout : reshaping.layouts)
             guessed.layouts.set(layout.index());
     }
 
-    // Code that takes any object is guessed to be given plain data. Access by name would cost too much for instances, for the
-    // records of arithmetic loops, and for those of Atomics, which would take the lock too.
-    const BitVector keysOfAtomics = keysStoredByAtomicsForSharing(facts);
+    // Code that takes any object is guessed to be given plain data. Access by name would cost too much for instances.
     for (uint32_t index = 0; index < linked.layouts.size(); ++index) {
         const Layout& layout = program.layouts[index];
-        auto isHot = [&](const Field& field) {
-            return field.key && (keysOfAtomics.get(field.key.index()) || linked.fieldsUsedInProducts.names(program, LayoutID(index), field.key));
-        };
+        auto isHot = [&](const Field& field) { return tables.isHot(LayoutID(index), field.key); };
         if (isLibraryLayout(program, LayoutID(index)))
             tables.layoutsOfLibrary.set(index);
         else if (layout.kind == LayoutKind::Record && std::ranges::none_of(layout.fields, isHot)) {

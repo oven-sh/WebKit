@@ -2170,6 +2170,9 @@ void RowLoopEmitter::emitColumns(ArrayStorage kind, LBasicBlock entry, LValue co
         }
         LValue endOfColumns = m_out.add(counter, m_out.constantOfType(type, width));
         LValue lengthNeeded = m_out.castToInt32(endOfColumns);
+        // Another thread may be appending to the lists whose lengths have been tested.
+        if (guard.slotHeld) [[unlikely]]
+            m_generator.emitter<BarrierEmitter>().fenceLoads();
         m_out.upsilon(m_out.constInt64(0), index);
         m_out.jump(normalEdge(terms));
 

@@ -1211,8 +1211,7 @@ static Reference buildMatchOfStep(Walker& walker, Reference regExpObject, Refere
     match.setStringOperand(string);
     match.setPattern(pattern);
     match.setRegExpFlags(flags);
-    const Operation& made = walker.code().at(underlyingCellOf(walker.code(), regExpObject.id()));
-    match.setIsPrivate(!walker.facts().sharing().sharesRegExpMadeAt(walker.code().inlineFrames()[made.inlineFrame].callee, made.position));
+    match.setIsPrivate(true);
     match.setCount(numberOfParts);
     Reference isFound = walker.build(WTF::move(match));
     if (isFound && !walker.isUnreachable())

@@ -20,6 +20,7 @@
 #include "JSPromise.h"
 #include "JSPromiseCombinatorsGlobalContext.h"
 #include "MicrotaskQueue.h"
+#include "OrderingAssembler.h"
 #include <wtf/ScopedLambda.h>
 
 namespace JSC { namespace AOT {
@@ -735,7 +736,7 @@ static void emitReturnAsyncResult(StubAssembler& jit, std::optional<RegistersSav
     jit.loadPtr(Address(scratch, static_cast<int>(CallFrameSlot::callee) * static_cast<int>(sizeof(Register))), scratch);
     slowCases.append(jit.branch8(CCallHelpers::NotEqual, Address(scratch, SavedFrame::offsetOfContinuation()), TrustedImm32(static_cast<int32_t>(SavedFrame::Continuation::Waiter))));
     if (jit.options().sharesPromises)
-        jit.loadFence();
+        Ordering::fenceLoads(jit);
     jit.loadPtr(Address(scratch, SavedFrame::offsetOfPromiseOrWaiter()), waiter);
     emitHandOverToWaiter(jit, waiter, value, job, slowCases, [&](GPRReg asyncContext) {
         jit.load64(Address(waiter, SavedFrame::offsetOfAsyncContext()), asyncContext);

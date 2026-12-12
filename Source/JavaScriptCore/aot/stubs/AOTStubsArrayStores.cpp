@@ -16,6 +16,7 @@
 #include "JSCell.h"
 #include "JSObject.h"
 #include "MarkedSpace.h"
+#include "OrderingAssembler.h"
 #include <limits>
 
 namespace JSC { namespace AOT {
@@ -233,6 +234,9 @@ void generateSetArrayLength(StubAssembler& jit)
     jit.store64(hole, BaseIndex(butterfly, length, CCallHelpers::TimesEight));
     jit.branch32(CCallHelpers::Above, length, jit.operand(1)).linkTo(emptyNext, &jit);
     jit.store32(jit.operand(1), publicLength);
+    // It is also called in a section.
+    if (jit.options().sharesArrays)
+        Ordering::fenceStores(jit);
     jit.returnToCaller();
 
     callsOperation.link(&jit);

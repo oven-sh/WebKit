@@ -1124,7 +1124,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArrayPush, EncodedJSValue, (Instance* insta
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTArrayPush);
     JSArray* array = cellArgument<JSArray>(cell, Entry::operationAOTArrayPush);
-    if (Ownership::isOn() && threadsEnabled()) [[unlikely]] {
+    if (threadsEnabled()) [[unlikely]] {
         if (uint32_t length = Ownership::tryAppendWithoutLock(*instance, array, JSValue::decode(value)))
             OPERATION_RETURN(scope, JSValue::encode(jsNumber(length)));
     }

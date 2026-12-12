@@ -654,6 +654,10 @@ static void defineAccessor(JSGlobalObject* globalObject, JSObject* object, JSVal
     auto property = key.toPropertyKey(globalObject);
     RETURN_IF_EXCEPTION(scope, void());
     scope.release();
+    if (threadsEnabled()) [[unlikely]] {
+        SetForScope literalBeingDefined(vm.aotState().literalBeingDefined, object);
+        return defineAccessor(globalObject, object, property, function, accessorFlags & accessorIsEnumerable, accessorFlags & accessorIsGetter);
+    }
     defineAccessor(globalObject, object, property, function, accessorFlags & accessorIsEnumerable, accessorFlags & accessorIsGetter);
 }
 

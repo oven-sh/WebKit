@@ -82,6 +82,14 @@ static Jump branchUnlessConsumerIsLoop(StubAssembler& jit, GPRReg consumer)
     return jit.branchTest32(CCallHelpers::NonZero, consumer, TrustedImm32(consumerOfStepAwaitsCall));
 }
 
+// The request of such a step has a driver only while the body is on the stack. The jobs that end a driver's step take no lock.
+static JumpList branchIfStepIsShared(StubAssembler& jit, GPRReg consumer)
+{
+    if (!jit.options().sharesAsyncGenerators)
+        return { };
+    return jit.branchTest32(CCallHelpers::NonZero, consumer, TrustedImm32(stepsSharedAsyncGeneratorBit));
+}
+
 void generateStepAsyncGenerator(StubAssembler& jit)
 {
     using ResumeModeOfRequest = JSAsyncGenerator::AsyncGeneratorResumeMode;
@@ -136,39 +144,51 @@ void generateStepAsyncGenerator(StubAssembler& jit)
     }
 
     // Another thread could finish the step and resume the driver before it has saved its frame. The engine answers with a promise.
-    if (jit.options().sharesAsyncGenerators)
-        stepsInEngine.append(jit.branchTest32(CCallHelpers::NonZero, consumer, TrustedImm32(stepsSharedAsyncGeneratorBit)));
     stepsInEngine.append(jit.branchIfNotType(iterator, JSAsyncGeneratorType));
     Jump isSent = jit.branchIfNotEmpty(value);
     jit.move(TrustedImm64(JSValue::ValueUndefined), value);
     isSent.link(&jit);
-    jit.load32(fieldOf(iterator, AsyncGeneratorField::State), word);
-    Jump isSuspendedAtStart = jit.branchTest32(CCallHelpers::Zero, word);
-    stepsInEngine.append(jit.branch32(CCallHelpers::NotEqual, word, TrustedImm32(suspendedAtYield)));
-    Label entersBody = jit.label();
-    jit.addOutOfLinePart([isSuspendedAtStart, entersBody, consumer, word](StubAssembler& jit) {
-        isSuspendedAtStart.link(&jit);
-        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), word);
-        jit.loadPtr(Address(word, VM::topEntryFrameOffset()), word);
-        jit.subPtr(fp, word);
-        jit.branch64(CCallHelpers::BelowOrEqual, word, TrustedImm32(maxBytesOfAwaitingFrames)).linkTo(entersBody, &jit);
-        jit.and32(TrustedImm32(~bodyMayContinue), consumer);
-        jit.jump().linkTo(entersBody, &jit);
-    });
-    stepsInEngine.append(jit.branch32(CCallHelpers::NotEqual, fieldOf(iterator, AsyncGeneratorField::ResumeMode), TrustedImm32(static_cast<int32_t>(ResumeModeOfRequest::Empty))));
-    jit.load64(fieldOf(iterator, AsyncGeneratorField::Frame), saved);
-    stepsInEngine.append(jit.branchIfNotCell(saved));
-    jit.load32(Address(saved, JSCell::structureIDOffset()), word);
-    stepsInEngine.append(jit.branch32(CCallHelpers::NotEqual, word, Address(instanceGPR, AOT_INSTANCE_OFFSET(coroutines.savedFrameHeader))));
-    stepsInEngine.append(branchIfBarrierIsNeeded(jit, iterator, word));
-    stepsInEngine.append(branchIfRealmWatchpointSetIsNotWatched(jit, OBJECT_OFFSETOF(JSGlobalObject, m_promiseSpeciesWatchpointSet), other));
+    auto makeRequestAndRun = [&](bool isShared) {
+        LockedStretch locked(jit, isShared, iterator, word, other, stepsInEngine);
+        jit.load32(fieldOf(iterator, AsyncGeneratorField::State), word);
+        Jump isSuspendedAtStart = jit.branchTest32(CCallHelpers::Zero, word);
+        locked.failures().append(jit.branch32(CCallHelpers::NotEqual, word, TrustedImm32(suspendedAtYield)));
+        Label entersBody = jit.label();
+        jit.addOutOfLinePart([isSuspendedAtStart, entersBody, consumer, word](StubAssembler& jit) {
+            isSuspendedAtStart.link(&jit);
+            jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), word);
+            jit.loadPtr(Address(word, VM::topEntryFrameOffset()), word);
+            jit.subPtr(fp, word);
+            jit.branch64(CCallHelpers::BelowOrEqual, word, TrustedImm32(maxBytesOfAwaitingFrames)).linkTo(entersBody, &jit);
+            jit.and32(TrustedImm32(~bodyMayContinue), consumer);
+            jit.jump().linkTo(entersBody, &jit);
+        });
+        locked.failures().append(jit.branch32(CCallHelpers::NotEqual, fieldOf(iterator, AsyncGeneratorField::ResumeMode), TrustedImm32(static_cast<int32_t>(ResumeModeOfRequest::Empty))));
+        jit.load64(fieldOf(iterator, AsyncGeneratorField::Frame), saved);
+        locked.failures().append(jit.branchIfNotCell(saved));
+        jit.load32(Address(saved, JSCell::structureIDOffset()), word);
+        locked.failures().append(jit.branch32(CCallHelpers::NotEqual, word, Address(instanceGPR, AOT_INSTANCE_OFFSET(coroutines.savedFrameHeader))));
+        locked.failures().append(branchIfBarrierIsNeeded(jit, iterator, word));
+        locked.failures().append(branchIfRealmWatchpointSetIsNotWatched(jit, OBJECT_OFFSETOF(JSGlobalObject, m_promiseSpeciesWatchpointSet), other));
 
-    jit.store64(value, fieldOf(iterator, AsyncGeneratorField::ResumeValue));
-    jit.store64(boxedInt32(static_cast<int32_t>(ResumeModeOfRequest::Normal)), fieldOf(iterator, AsyncGeneratorField::ResumeMode));
-    jit.store64(driver, fieldOf(iterator, AsyncGeneratorField::ResumePromise));
-    jit.store64(boxedInt32(static_cast<int32_t>(JSAsyncGenerator::AsyncGeneratorState::Executing)), fieldOf(iterator, AsyncGeneratorField::State));
-    checkStubOperands(runAsyncGeneratorStep(), { iterator, driver, value, saved, consumer, siteWord });
-    jit.jumpToStub(runAsyncGeneratorStep());
+        jit.store64(value, fieldOf(iterator, AsyncGeneratorField::ResumeValue));
+        jit.store64(boxedInt32(static_cast<int32_t>(ResumeModeOfRequest::Normal)), fieldOf(iterator, AsyncGeneratorField::ResumeMode));
+        jit.store64(driver, fieldOf(iterator, AsyncGeneratorField::ResumePromise));
+        jit.store64(boxedInt32(static_cast<int32_t>(JSAsyncGenerator::AsyncGeneratorState::Executing)), fieldOf(iterator, AsyncGeneratorField::State));
+        locked.unlock();
+        checkStubOperands(runAsyncGeneratorStep(), { iterator, driver, value, saved, consumer, siteWord });
+        jit.jumpToStub(runAsyncGeneratorStep());
+        locked.emitFailures();
+    };
+    JumpList isShared = branchIfStepIsShared(jit, consumer);
+    makeRequestAndRun(false);
+    if (!isShared.empty()) {
+        isShared.link(&jit);
+        // JSAsyncGenerator::stateForRequest() drops them.
+        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), word);
+        stepsInEngine.append(jit.branchTest8(CCallHelpers::NonZero, Address(word, VM::offsetOfAOTState() + OBJECT_OFFSETOF(VMState, hasOwnLastIndices))));
+        makeRequestAndRun(true);
+    }
 
     stepsInEngine.link(&jit);
     Label entersEngine = jit.label();
@@ -279,10 +299,24 @@ void generateRunAsyncGeneratorStep(StubAssembler& jit)
     JumpList suspendsConsumer;
     JumpList finishesInEngine;
     JumpList needsOperation;
+    auto finishOnlyRequest = [&](int32_t state) {
+        JumpList isShared = branchIfStepIsShared(jit, consumer);
+        emitFinishOnlyRequest(jit, generator, state, word);
+        if (isShared.empty())
+            return;
+        Jump isFinished = jit.jump();
+        isShared.link(&jit);
+        LockedStretch locked(jit, true, generator, word, other, needsOperation);
+        locked.failures().append(jit.branch64(CCallHelpers::NotEqual, fieldOf(generator, AsyncGeneratorField::Queue), TrustedImm64(JSValue::ValueNull)));
+        emitFinishOnlyRequest(jit, generator, state, word);
+        locked.end();
+        isFinished.link(&jit);
+    };
     jit.loadPair64(fp, TrustedImm32(StepFrame::offsetOfConsumer), consumer, generator);
     emitGiveBackRightToContinue(jit, consumer, word);
     Jump isNotCell = jit.branchIfNotCell(result);
     Jump isNotSentinel = jit.branchIfNotType(result, SentinelType);
+    needsOperation.append(branchIfStepIsShared(jit, consumer));
     suspendsConsumer.append(jit.branchTest32(CCallHelpers::Zero, consumer, TrustedImm32(consumerOfStepAwaitsCall)));
     Label notesContextOfAwait = jit.label();
     jit.load64(Address(fp, StepFrame::offsetOfDriver), word);
@@ -308,7 +342,7 @@ void generateRunAsyncGeneratorStep(StubAssembler& jit)
     finishesInEngine.append(jit.branchTestPtr(CCallHelpers::Zero, word));
     Jump hasReturned = branchIfBodyHasReturned(jit, generator);
     emitBranchUnlessYieldEndsStep(jit, generator, result, word, other, finishesInEngine);
-    emitFinishOnlyRequestAtYield(jit, generator, word);
+    finishOnlyRequest(suspendedAtYield);
     emitNoteAwaitPassedOnStack(jit, consumer, word);
     jit.move(TrustedImm32(static_cast<int32_t>(AsyncGeneratorStepStatus::Yielded)), status);
     jit.emitFunctionEpilogue();
@@ -318,7 +352,7 @@ void generateRunAsyncGeneratorStep(StubAssembler& jit)
     hasReturned.link(&jit);
     finishesInEngine.append(branchUnlessConsumerIsLoop(jit, consumer));
     emitBranchUnlessOnlyRequestSettles(jit, generator, word, other, finishesInEngine);
-    emitFinishOnlyRequest(jit, generator, static_cast<int32_t>(JSAsyncGenerator::AsyncGeneratorState::Completed), word);
+    finishOnlyRequest(static_cast<int32_t>(JSAsyncGenerator::AsyncGeneratorState::Completed));
     emitNoteAwaitPassedOnStack(jit, consumer, word);
     jit.move(TrustedImm32(static_cast<int32_t>(AsyncGeneratorStepStatus::Completed)), status);
     jit.emitFunctionEpilogue();
@@ -327,6 +361,7 @@ void generateRunAsyncGeneratorStep(StubAssembler& jit)
 
     finishesInEngine.link(&jit);
     needsOperation.append(branchUnlessConsumerIsLoop(jit, consumer));
+    needsOperation.append(branchIfStepIsShared(jit, consumer));
     emitAwaitYieldedValue(jit, { generator, result, word, other }, { sent, saved, word, other }, needsOperation);
     if (jit.options().usesThreads)
         jit.jump().linkTo(notesContextOfAwait, &jit);

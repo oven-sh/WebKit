@@ -480,6 +480,8 @@ struct StructureTable::VariantMaps {
     WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(VariantMaps);
 
     struct FiledVariant {
+        void setStructure(StructureID id) { WTF::atomicStore<MemoryOrder::Relaxed>(std::bit_cast<uint32_t*>(&structure), id.bits()); }
+
         uint32_t hash { 0 };
         StructureID structure;
     };
@@ -589,9 +591,53 @@ struct StructureTable::VariantMaps {
         return found;
     }
 
-    void file(const Variant& variant, uint32_t hash, StructureID structure)
+    // With threads. It can miss what is being filed. A place is only emptied while all threads are stopped, and the structure says what it is.
+    CompiledStructure* findWithoutLock(const Variant& variant, uint32_t hash, bool prefersPristine) const
     {
-        if (4 * (numberOfUsedSlots + 1) > 3 * filed.size())
+        const Places* places = published.load(std::memory_order_acquire);
+        if (!places)
+            return nullptr;
+        CompiledStructure* found = nullptr;
+        for (size_t place = hash;; ++place) {
+            FiledVariant& each = places->span[place & (places->span.size() - 1)];
+            uint32_t hashOfEach = WTF::atomicLoad<MemoryOrder::Relaxed>(&each.hash);
+            if (!hashOfEach)
+                return found;
+            uint32_t id = hashOfEach == hash ? WTF::atomicLoad<MemoryOrder::Acquire>(std::bit_cast<uint32_t*>(&each.structure)) : 0;
+            if (!id)
+                continue;
+            CompiledStructure* structure = decode(std::bit_cast<StructureID>(id));
+            if (!describesWithOtherPrototype(variant, *structure))
+                continue;
+            if (structure->hasOtherPrototype() == (!prefersPristine && variant.hasOtherPrototype))
+                return structure;
+            if (prefersPristine)
+                found = structure;
+        }
+    }
+
+    void fileWithThreads(VM& vm, const Variant& variant, uint32_t hash, StructureID structure)
+    {
+        if (isFull()) {
+            // With two, one has begun after the table was replaced.
+            unsigned collections = vm.group()->numberOfCollections();
+            auto places = makeUniqueWithoutFastMallocCheck<Places>();
+            Vector<FiledVariant> previous = makeRoom();
+            places->span = filed.mutableSpan();
+            published.store(places.get(), std::memory_order_release);
+            outgrown.removeAllMatching([&](auto& each) { return collections - each.collections >= 2; });
+            outgrown.append({ WTF::move(previous), std::exchange(latestPlaces, WTF::move(places)), collections });
+            RELEASE_ASSERT(!isFull());
+        }
+        std::atomic_thread_fence(std::memory_order_release);
+        file(variant, hash, structure);
+    }
+
+    bool isFull() const { return 4 * (numberOfUsedSlots + 1) > 3 * filed.size(); }
+
+    ALWAYS_INLINE void file(const Variant& variant, uint32_t hash, StructureID structure)
+    {
+        if (isFull())
             makeRoom();
         filedSinceCollection.append({ hash, structure });
         FiledVariant* free = nullptr;
@@ -604,7 +650,7 @@ struct StructureTable::VariantMaps {
                 continue;
             }
             if (taken.hash == hash && describes(variant, *decode(taken.structure))) {
-                taken.structure = structure;
+                taken.setStructure(structure);
                 return;
             }
         }
@@ -612,10 +658,11 @@ struct StructureTable::VariantMaps {
             free = &filed[place];
             ++numberOfUsedSlots;
         }
-        *free = { hash, structure };
+        WTF::atomicStore<MemoryOrder::Relaxed>(&free->hash, hash);
+        free->setStructure(structure);
     }
 
-    void makeRoom()
+    ALWAYS_INLINE Vector<FiledVariant> makeRoom()
     {
         constexpr size_t fewestPlaces = 64;
         size_t numberAlive = std::ranges::count_if(filed, [](const FiledVariant& variant) {
@@ -632,6 +679,7 @@ struct StructureTable::VariantMaps {
                 place = placeBehind(place);
             filed[place] = variant;
         }
+        return previous;
     }
 
     void forgetDead(VM& vm, CollectionScope scope)
@@ -682,12 +730,26 @@ struct StructureTable::VariantMaps {
             visit(id);
     }
 
+    struct Places {
+        std::span<FiledVariant> span;
+    };
+
+    // Other threads may be reading it until a collection has stopped them.
+    struct Outgrown {
+        Vector<FiledVariant> filed;
+        std::unique_ptr<Places> places;
+        unsigned collections;
+    };
+
     Vector<FiledVariant> filed;
     size_t numberOfUsedSlots { 0 };
     Vector<StructureID> usualOfLivingPrototypes;
     Vector<FiledVariant> filedSinceCollection;
     std::array<StructureID, 1u << recentIndexBits> recentByExtraProperties { };
     WTF::BitSet<1u << requestedIndexBits> requestedExtraPropertiesStructures;
+    Vector<Outgrown> outgrown;
+    std::unique_ptr<Places> latestPlaces;
+    std::atomic<const Places*> published { nullptr };
 };
 
 static std::span<const uint8_t> allocateAllocationSiteRecords(State& state)
@@ -989,13 +1051,18 @@ ALWAYS_INLINE_INTO_OTHER_FILES CompiledStructure* StructureTable::createUsual(VM
 ALWAYS_INLINE_INTO_OTHER_FILES CompiledStructure* StructureTable::usualStructure(VM& vm, uint32_t shape)
 {
     holdUsualStructure(shape);
-    if (CompiledStructure* known = usualStructureIfExists(shape))
+    if (CompiledStructure* known = usualStructureIfExists(shape)) {
+        subscriptionFence();
         return known;
+    }
     RELEASE_ASSERT(m_tables.hasLayoutForShape(shape));
     const LayoutData& layout = m_tables.layoutForShape(shape);
     SharedStateLocker locker { home().m_lock };
     Variant usual = usualVariantOf(vm, layout);
     if (threadsEnabled()) [[unlikely]] {
+        // Other threads take the structure without the lock, so the class has to know first.
+        if (usual.hasOtherPrototype && !usualStructureIfExists(shape))
+            m_state.objects->classes.didChangeInstancePrototype(vm, layout, usual.prototype);
         if (CompiledStructure* known = usualStructureIfExists(shape))
             return known;
     }
@@ -1067,10 +1134,13 @@ CompiledStructure* StructureTable::find(const Variant& variant) const
 {
     if (!isListed(variant))
         return nullptr;
-    if (CompiledStructure* usual = usualStructureIfExists(variant.layout->shape); usual && VariantMaps::describes(variant, *usual))
+    if (CompiledStructure* usual = usualStructureIfExists(variant.layout->shape); usual && VariantMaps::describes(variant, *usual)) {
+        subscriptionFence();
         return usual;
-    SharedStateReadLocker locker { home().m_lock };
-    CompiledStructure* found = home().m_variants->find(variant, VariantMaps::hashOf(variant));
+    }
+    if (threadsEnabled()) [[unlikely]]
+        return findWithThreads(variant, false);
+    CompiledStructure* found = m_variants->find(variant, VariantMaps::hashOf(variant));
     if (!found)
         return nullptr;
     if (variant.outOfLineKeyOrder)
@@ -1089,24 +1159,63 @@ CompiledStructure* StructureTable::findWithoutChanges(const Variant& variant) co
         wanted.hasOtherPrototype |= usual->hasOtherPrototype();
         return find(wanted);
     }
-    SharedStateReadLocker locker { home().m_lock };
-    CompiledStructure* found = home().m_variants->findPreferringPristine(variant, VariantMaps::hashOf(variant));
-    if (found && variant.outOfLineKeyOrder)
+    return findWithThreads(variant, true);
+}
+
+NEVER_INLINE CompiledStructure* StructureTable::findWithThreads(const Variant& variant, bool prefersPristine) const
+{
+    CompiledStructure* found = home().m_variants->findWithoutLock(variant, VariantMaps::hashOf(variant), prefersPristine);
+    if (!found)
+        return nullptr;
+    // Its maker tells the class after it has filed it.
+    if (found->hasOtherPrototype() && variant.layout->isClass())
+        SharedStateReadLocker waitsForMaker { home().m_lock };
+    if (variant.outOfLineKeyOrder && !found->keyOrderWasFoundAgain())
         found->didFindKeyOrderAgain();
     return found;
 }
 
 ALWAYS_INLINE CompiledStructure* StructureTable::findOrCreate(VM& vm, Variant& variant)
 {
-    if (threadsEnabled()) [[unlikely]] {
-        if (CompiledStructure* found = findWithoutChanges(variant))
-            return found;
-        SharedStateLocker locker { home().m_lock };
-        return home().findOrCreateInHome(vm, variant);
-    }
-    return findOrCreateInHome(vm, variant);
+    if (threadsEnabled()) [[unlikely]]
+        return findOrCreateWithThreads(vm, variant);
+    return findOrCreateInHome<false>(vm, variant);
 }
 
+NEVER_INLINE CompiledStructure* StructureTable::findOrCreateWithThreads(VM& vm, Variant& variant)
+{
+    if (CompiledStructure* found = findWithoutChanges(variant)) {
+        // For what its class was told.
+        subscriptionFence();
+        return found;
+    }
+    StructureTable& shared = home();
+    StructureTable& own = m_state.ofCurrentThread().objects->structures;
+    CompiledStructure* usual = usualStructureIfExists(variant.layout->shape);
+    bool concernsNoClass = usual && !usual->hasOtherPrototype() && !variant.hasOtherPrototype && usual->storedPrototype() == variant.prototype;
+    if (&own == &shared || !concernsNoClass || !variant.hasExtraProperties) {
+        SharedStateLocker locker { shared.m_lock };
+        return shared.findOrCreateInHome<true>(vm, variant);
+    }
+
+    // Objects that are used as tables make many of these, and to allocate one can mean to sweep a block. So that is done without the lock.
+    DeferGCForAWhile deferGC(vm);
+    // The usual structure was made from it. The caller may have found room for only one cell.
+    std::atomic_thread_fence(std::memory_order_acquire);
+    own.m_templateStructures[false] = shared.m_templateStructures[false];
+    ASSERT(own.m_templateStructures[false]);
+    CompiledStructure* created = own.create(vm, *variant.layout, variant);
+    if (!isListed(variant))
+        return created;
+    SharedStateLocker locker { shared.m_lock };
+    if (CompiledStructure* found = findWithThreads(variant, false))
+        return found;
+    Locker lockerOfCaches { shared.m_state.caches->lock() };
+    shared.m_variants->fileWithThreads(vm, variant, VariantMaps::hashOf(variant), created->id());
+    return created;
+}
+
+template<bool usesThreads>
 CompiledStructure* StructureTable::findOrCreateInHome(VM& vm, Variant& variant)
 {
     // outOfLineKeyOrder may point into a Structure that nothing else keeps alive.
@@ -1149,12 +1258,21 @@ CompiledStructure* StructureTable::findOrCreateInHome(VM& vm, Variant& variant)
     }
     if (!variant.mayBePrototype && !variant.hasExtraProperties && !variant.hasSpareWord && !variant.outOfLineKeyOrder && variant.prototype == usualPrototype && variant.hasOtherPrototype == usualHasOtherPrototype) {
         Variant usual = usualStructure ? variantOf(*usualStructure) : usualVariantOf(vm, layout);
+        if (usesThreads && usual.hasOtherPrototype) {
+            m_state.objects->classes.didChangeInstancePrototype(vm, layout, usual.prototype);
+            // That can lend the lock.
+            if (usualStructureIfExists(layout.shape) != usualStructure)
+                return findOrCreateInHome<true>(vm, variant);
+        }
         return createUsual(vm, layout, usual);
     }
     CompiledStructure* created = create(vm, layout, variant);
     if (isListedVariant) {
         Locker locker { m_state.caches->lock() };
-        m_variants->file(variant, hash, created->id());
+        if constexpr (usesThreads)
+            m_variants->fileWithThreads(vm, variant, hash, created->id());
+        else
+            m_variants->file(variant, hash, created->id());
     }
     if (variant.hasOtherPrototype && layout.isClass())
         m_state.objects->classes.didChangeInstancePrototype(vm, layout, variant.prototype);

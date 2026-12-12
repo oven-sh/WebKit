@@ -4474,6 +4474,9 @@ bool goOverListInPlaceOfCallOfBuiltin(Walker& walker, const BodyValue& call, Dra
     Type type = walker.types().at(proven);
     BuiltinID called = type.isObject() ? singleBuiltinOf(walker.types(), type) : BuiltinID();
     FunctionID function = called ? findFunctionThatGoesOverListPassedTo(walker, walker.program().builtins().canonicalID(called)) : FunctionID();
+    // A shared one cannot ask for the kind of storage, and so finds nothing.
+    if (function && walker.facts().sharing().ofFunction(function) == Sharing::Shared)
+        return false;
     if (!function || !canCallCompilerHelper(walker, function))
         return false;
     Origin origin = written.origin();

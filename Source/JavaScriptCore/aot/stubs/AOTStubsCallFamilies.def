@@ -28,7 +28,7 @@ v(CallEngineFunction, InternalEntry, (), NoAxis, 0, 0, AllISAs, NoISA, NoChoice,
 
 v(CallWithArray, CalledByCode, (Ordinary, InTailPosition, Shared, SharedInTailPosition), FormAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersLikeCall, AsOperation, CallWithArray)
 v(CallWithList, CalledByCode, (), NoAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersLikeCall, AsOperation, CallWithList)
-v(CallWithWordsAndArray, CalledByCode, (Ordinary, InTailPosition), FormAxis | CountAxis, 1, N - 1, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersLikeCall, AsOperation, CallWithWordsAndArray)
+v(CallWithWordsAndArray, CalledByCode, (Ordinary, InTailPosition, Shared, SharedInTailPosition), FormAxis | CountAxis, 1, N - 1, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersLikeCall, AsOperation, CallWithWordsAndArray)
 v(TailCallWithList, CalledByCode, (), NoAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersLikeCall, AsOperation, TailCallWithList)
 v(ConstructWithArray, CalledByCode, (NewExpression, SuperCall, SharedInNewExpression, SharedInSuperCall), FormAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersLikeCall, AsOperation, ConstructWithArray)
 v(CallFromArgumentListFrame, CalledByCode, (), NoAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersLikeCall, AsOperation, CallFromArgumentListFrame)

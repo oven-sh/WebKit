@@ -13,11 +13,13 @@
 #include "AOTCellFormat.h"
 #include "AOTIRProgram.h"
 #include "AOTInstance.h"
+#include "AOTSlotAccessEmitter.h"
 #include "AOTStringTable.h"
 #include "AOTStubsBarriers.h"
 #include "AOTSweep.h"
 #include "AOTThrowEmitter.h"
 #include "AOTTypeArena.h"
+#include "AllowMacroScratchRegisterUsage.h"
 #include "CellLockAssembler.h"
 #include "CellState.h"
 #include "JSCell.h"
@@ -259,7 +261,7 @@ void BarrierEmitter::fenceBeforePublication(const ValueContext& shared)
         OperandUses uses = shared->operandUses(operandIndex);
         mayRetainCell |= (uses.contains(OperandUse::Retains) || uses.contains(OperandUse::RetainsContents)) && typeOf(operand).hasCells();
     });
-    if (mayRetainCell)
+    if (mayRetainCell && !emitter<SlotAccessEmitter>().isInRunOfSharedStores(shared))
         m_out.fence();
 }
 
@@ -313,6 +315,69 @@ void BarrierEmitter::fenceAfterSubscription()
         CellLockAssembler::acquireFence(jit);
     });
     m_out.resumeDeclaredAccesses();
+}
+
+bool BarrierEmitter::ordersAccesses() const
+{
+    return hasWeakMemoryOrder && m_generator.program().usesThreads;
+}
+
+void BarrierEmitter::fenceLoads()
+{
+    if (ordersAccesses())
+        fenceAfterSubscription();
+}
+
+void BarrierEmitter::fenceStores()
+{
+    if (ordersAccesses())
+        m_out.fence();
+}
+
+LValue BarrierEmitter::dependentOn(LValue loaded, LValue pointer)
+{
+    if (!ordersAccesses())
+        return pointer;
+    Machine::PatchOperation* sum = m_out.patchpoint(Machine::Int64);
+    sum->effects = Machine::Effects::none();
+    sum->setRunsWithoutFrame(true);
+    sum->appendSomeRegister(pointer);
+    sum->appendSomeRegister(loaded);
+    sum->resultConstraints = { Machine::ValueRep::SomeEarlyRegister };
+    sum->setGenerator([](CCallHelpers& jit, const Machine::PatchParameters& params) {
+        Ordering::zeroThatDepends(jit, params[2].gpr(), params[0].gpr());
+        jit.add64(params[1].gpr(), params[0].gpr());
+    });
+    return sum;
+}
+
+CellPointer BarrierEmitter::dependentOn(NOESCAPE const ScopedLambda<Word32()>& loadAgain, CellPointer cell)
+{
+    return ordersAccesses() ? CellPointer(dependentOn(loadAgain().value(), cell.value())) : cell;
+}
+
+void BarrierEmitter::storeRelease(LValue value, TypedPointer place)
+{
+    const bool isWide = value->type() == Machine::Int64;
+    if (!ordersAccesses()) {
+        isWide ? m_out.store64(value, place) : m_out.store32(value, place);
+        return;
+    }
+    Machine::DeclaredAccessesSuspension suspension(m_out);
+    Machine::PatchOperation* store = m_out.patchpoint(Machine::Void);
+    store->effects = Machine::Effects::none();
+    store->effects.reads = Machine::HeapSet::top();
+    store->effects.writes = Machine::HeapSet::top();
+    store->setRunsWithoutFrame(true);
+    store->appendSomeRegister(value);
+    store->appendSomeRegister(place.base());
+    store->clobber(RegisterSet::macroClobberedGPRs());
+    store->setGenerator([isWide, offset = place.offset()](CCallHelpers& jit, const Machine::PatchParameters& params) {
+        AllowMacroScratchRegisterUsage allowScratch(jit);
+        const CCallHelpers::Address address(params[1].gpr(), offset);
+        isWide ? Ordering::storeRelease64(jit, params[0].gpr(), address) : Ordering::storeRelease32(jit, params[0].gpr(), address);
+    });
+    m_out.forgetLoadsFrom(*place.heap());
 }
 
 static bool machineOperationWritesMemory(const Machine::Operation* operation)

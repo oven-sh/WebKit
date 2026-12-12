@@ -8,12 +8,14 @@
 
 #if ENABLE(AOT)
 
+#include "AOTBarrierEmitter.h"
 #include "AOTClassToken.h"
 #include "AOTIRProgram.h"
 #include "AOTLayout.h"
 #include "AOTSlotAccessEmitter.h"
 #include "AOTSlotEmitter.h"
 #include "AOTStubsPropertyKeys.h"
+#include "AOTStubsSharedProperties.h"
 #include "JSCJSValueInlines.h"
 #include "JSCellButterfly.h"
 
@@ -91,8 +93,7 @@ TypedPointer PrivateAccessEmitter::slotOfNameIfEvaluationMadeObject(const SlotsO
 
 bool PrivateAccessEmitter::findsLocationInLine(const ValueContext& value)
 {
-    // On ARM64 the location can be loaded ahead of the structure that another thread has just stored beside it.
-    if (value->isShared() || (m_program.usesThreads && !isX86_64()))
+    if (value->isShared())
         return false;
     return m_plan.layout(value->layout()).isRecordAlone;
 }
@@ -109,7 +110,10 @@ TypedPointer PrivateAccessEmitter::locationInKnownStructure(const ValueContext& 
     Pointer records = loadField<Pointer>(token, m_heaps.AOTClassToken_knownStructures);
     branchUnless(Condition(m_out.notNull(records.value())), isUnknown);
     Word32 structureID = loadStructureID(object);
-    branchUnless(equal(structureID, wordOfRecord(records, ClassToken::StructureNumber)), isUnknown);
+    Word32 structureOfRecord = wordOfRecord(records, ClassToken::StructureNumber);
+    branchUnless(equal(structureID, structureOfRecord), isUnknown);
+    // Another thread may have just filled the record.
+    records = Pointer(emitter<BarrierEmitter>().dependentOn(structureOfRecord.value(), records.value()));
     if (!isEvaluatedOnce(value))
         branchUnless(isZero(wordOfRecord(records, ClassToken::LocationOfBrand)), isUnknown);
     Integer location = signExtended(wordOfRecord(records, ClassToken::LocationOfValue));
@@ -205,7 +209,7 @@ void PrivateAccessEmitter::generatePrivateSet(const ValueContext& value)
 void PrivateAccessEmitter::generatePrivateDefine(const ValueContext& value)
 {
     std::optional<SlotsOfProvenReceiver> slots = findSlotsOfProvenReceiver(value, true);
-    if (!slots || value->isShared()) {
+    if (!slots || (value->isShared() && slotKeyFor(slots->name.slot.offset, false) == noSlotKey)) {
         storePrivateField(value, RuntimeOperation::PrivateDefine);
         return;
     }
@@ -219,14 +223,19 @@ void PrivateAccessEmitter::generatePrivateDefine(const ValueContext& value)
     ScopeFork fork = m_out.forkScope();
     bool isBrand = slots->name.key == slots->brand.key;
     TypedPointer slot = isBrand ? addressOfSlot(object, slots->name) : slotOfNameIfEvaluationMadeObject(*slots, object, token, asksRunTime);
-    branchUnless(Condition(m_out.isNull(m_out.load64(slot))), asksRunTime);
-    SlotAccessEmitter& slotAccesses = emitter<SlotAccessEmitter>();
-    if (slotAccesses.mayCreateListedField(slots->name)) {
-        slotAccesses.listCreatedFields(object, typeOf(value->objectOperand()).layouts, singleElementSpan(slots->name.key), true, [&] {
-            slotAccesses.didCreateField(value, object, slots->name);
-        });
+    if (value->isShared()) {
+        LValue slotKey = m_out.constInt64(slotKeyFor(slots->name.slot.offset, false));
+        branchUnless(Condition(m_out.notZero64(callStub(value, tryCreateSharedSlot(), { object.value(), stored.value(), slotKey }).first)), asksRunTime);
+    } else {
+        branchUnless(Condition(m_out.isNull(m_out.load64(slot))), asksRunTime);
+        SlotAccessEmitter& slotAccesses = emitter<SlotAccessEmitter>();
+        if (slotAccesses.mayCreateListedField(slots->name)) {
+            slotAccesses.listCreatedFields(object, typeOf(value->objectOperand()).layouts, singleElementSpan(slots->name.key), true, [&] {
+                slotAccesses.didCreateField(value, object, slots->name);
+            });
+        }
+        m_out.store64(stored.value(), slot);
     }
-    m_out.store64(stored.value(), slot);
     barrierAfterStore(value, object, typeOf(value->valueOperand()));
     m_out.jump(continuation);
 

@@ -11,7 +11,12 @@
 #include <wtf/Seconds.h>
 #include <wtf/StdLibExtras.h>
 
-#if OS(LINUX) && !OS(ANDROID) && CPU(X86_64) && !ASAN_ENABLED && !TSAN_ENABLED && ENABLE(AOT)
+namespace WTF {
+class Thread;
+}
+
+// A return address that is signed is only good at its place on one stack.
+#if !ENABLE(RETURN_ADDRESS_SIGNING) && !CPU(ARM64E) && !TSAN_ENABLED && ENABLE(AOT)
 #define HAVE_JS_THREAD_MIGRATION 1
 #endif
 
@@ -54,6 +59,8 @@ private:
 // Their frames are lost. Each begins with the room for its guard, and they may be put in another order.
 void releaseStacks(std::span<std::span<uint8_t>>);
 bool hasLimitOnData();
+// So many leave the program most of its memory, descriptors and native threads. The result includes the existing ones.
+size_t numberOfAffordableCarriers(size_t existing);
 
 #if OS(WINDOWS)
 // Generated code does not probe its frames, so a stack that is entered is committed in full. That counts as memory in use.
@@ -140,16 +147,19 @@ private:
 #endif
 };
 
-// Android ends a process that makes a system call which its filter does not know.
-#if (OS(LINUX) && !OS(ANDROID)) || OS(WINDOWS)
-constexpr bool mayFenceAllThreads = true;
-#else
-constexpr bool mayFenceAllThreads = false;
-#endif
-
-// As if every thread had made a full fence. It interrupts their cores, and to prepare for it takes milliseconds.
+// As if every thread had made a full fence between two of its instructions. It interrupts their cores, and to prepare for it takes milliseconds.
 bool tryPrepareToFenceAllThreads();
 bool tryFenceAllThreads();
+// Whether the system has such a call. This does not prepare for it.
+bool mayFenceAllThreads();
+
+#if OS(DARWIN)
+constexpr bool fencesThreadsOneByOne = true;
+#else
+constexpr bool fencesThreadsOneByOne = false;
+#endif
+// For a thread that cannot end meanwhile. It fences all, unless that is done one by one.
+bool tryFenceThread(WTF::Thread&);
 
 // Cores.
 
@@ -164,6 +174,22 @@ void moveToCoreOtherThan(std::span<const int>);
 constexpr bool mayMoveThreads = true;
 #else
 constexpr bool mayMoveThreads = false;
+#endif
+
+#if OS(WINDOWS) || ASAN_ENABLED
+// For a caller of jscSwitchStacks(). Nothing that probes the stack or raises an exception may run between this and the switch.
+void willRunOn(const Stack&, void** fakeStack);
+void didArriveOnStack(void* fakeStack);
+#endif
+
+#if OS(WINDOWS)
+#define JSC_ASM_ON_WINDOWS(text) text "\n"
+// Moved frames have left the first frame of their stack behind. This handler stands in for its own, and unwinding ends at zeros.
+int handleExceptionOfMovedFrames(void* record, void* frame, void* context, void* dispatcher);
+constexpr size_t zerosAboveMovedFrames = 32;
+#else
+#define JSC_ASM_ON_WINDOWS(text)
+constexpr size_t zerosAboveMovedFrames = 0;
 #endif
 
 } // namespace JSC::ThreadPlatform

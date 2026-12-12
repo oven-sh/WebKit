@@ -16,6 +16,7 @@
 #include "AOTStubRegisters.h"
 #include "AOTStubsBarriers.h"
 #include "AOTStubsHashTables.h"
+#include "AOTStubsSharedArrays.h"
 #include "Butterfly.h"
 #include "IndexingType.h"
 #include "JSCell.h"
@@ -24,6 +25,7 @@
 #include "JSObject.h"
 #include "JSMap.h"
 #include "OperationResult.h"
+#include "OrderingAssembler.h"
 #include <type_traits>
 
 namespace JSC { namespace AOT {
@@ -153,6 +155,12 @@ StubSignature signatureOfAppendElements(StubKey)
     return signature;
 }
 
+static LockOfOperand lockOfAppend(const StubAssembler& jit, GPRReg target, GPRReg source)
+{
+    const auto locked = static_cast<LockedOperand>(jit.key().form());
+    return locked == LockedOperand::Target ? LockOfOperand { LockOfOperand::Mode::Write, target } : LockOfOperand::toReadIf(locked == LockedOperand::Source, source);
+}
+
 void generateAppendElements(StubAssembler& jit)
 {
     const GPRReg array = jit.operand(0);
@@ -172,6 +180,8 @@ void generateAppendElements(StubAssembler& jit)
     const Address lengthOfTarget(target, Butterfly::offsetOfPublicLength());
     JumpList slowPath;
     JumpList hasHole;
+    const LockOfOperand lock = lockOfAppend(jit, array, source);
+    JumpList isInUse = lock.take(jit, element, kind);
 
     auto loadKindOfSource = [&] {
         jit.load8(Address(source, JSCell::indexingTypeAndMiscOffset()), kind);
@@ -202,9 +212,16 @@ void generateAppendElements(StubAssembler& jit)
         jit.add32(TrustedImm32(1), newLength);
         return jit.branch32(CCallHelpers::AboveOrEqual, position, newLength);
     };
+    auto setLength = [&] {
+        // The form without a lock is also called in a section.
+        if (jit.options().sharesArrays && lock.mode != LockOfOperand::Mode::Read)
+            Ordering::storeRelease32(jit, newLength, lengthOfTarget);
+        else
+            jit.store32(newLength, lengthOfTarget);
+    };
     auto setLengthAndReturn = [&] {
-        jit.store32(newLength, lengthOfTarget);
-        jit.returnToCaller();
+        setLength();
+        lock.releaseAndReturn(jit, element);
     };
 
     jit.loadPtr(Address(source, JSObject::butterflyOffset()), elements);
@@ -238,7 +255,8 @@ void generateAppendElements(StubAssembler& jit)
         jit.store64(element, written);
     });
     valuesAreCopied.link(&jit);
-    jit.store32(newLength, lengthOfTarget);
+    setLength();
+    lock.release(jit, element);
     Jump holdsNoCells = jit.branch32(CCallHelpers::Equal, kind, TrustedImm32(Int32Shape));
     Jump needsBarrier = branchIfBarrierIsNeeded(jit, array, kind);
     holdsNoCells.link(&jit);
@@ -249,7 +267,7 @@ void generateAppendElements(StubAssembler& jit)
     jit.load8(Address(array, JSCell::indexingTypeAndMiscOffset()), kind);
     jit.and32(TrustedImm32(IndexingShapeAndWritabilityMask), kind);
     Jump mayRefuse = jit.branch32(CCallHelpers::Above, kind, TrustedImm32(ContiguousShape));
-    jit.returnToCaller();
+    lock.releaseAndReturn(jit, element);
 
     mayRefuse.link(&jit);
     slowPath.append(jit.branchTest32(CCallHelpers::Zero, kind, TrustedImm32(CopyOnWrite)));
@@ -258,7 +276,7 @@ void generateAppendElements(StubAssembler& jit)
     jit.urshift32(TrustedImm32(Structure::s_transitionKindShift), kind);
     jit.and32(TrustedImm32(Structure::s_transitionKindMask), kind);
     slowPath.append(jit.branch32(CCallHelpers::Equal, kind, TrustedImm32(static_cast<int32_t>(TransitionKind::FreezeElementsInPlace))));
-    jit.returnToCaller();
+    lock.releaseAndReturn(jit, element);
 
     needsBarrier.link(&jit);
     checkStubOperands(writeBarrier(), { element });
@@ -364,6 +382,8 @@ void generateAppendElements(StubAssembler& jit)
     jit.jump().linkTo(hasRoom, &jit);
 
     slowPath.link(&jit);
+    lock.release(jit, element);
+    isInUse.link(&jit);
     jit.callOperationAndReturn(Entry::operationAOTAppendElements, { .returns = OperationCall::Returns::Void, .saves = OperationCall::Saves::CallerSavedRegisters });
 }
 
@@ -404,18 +424,19 @@ void generateAppendIterable(StubAssembler& jit)
 {
     const GPRReg array = jit.operand(0);
     const GPRReg iterable = jit.operand(1);
+    const auto locked = static_cast<LockedOperand>(jit.key().form());
     JumpList callsOperation;
 
     callsOperation.append(jit.branchIfNotCell(iterable));
     Jump isNoArray = jit.branch8(CCallHelpers::NotEqual, Address(iterable, JSCell::typeInfoTypeOffset()), TrustedImm32(ArrayType));
     callsOperation.append(branchIfNotPristine(jit, iterable));
-    checkStubOperands(appendElements(), { array, iterable });
-    jit.jumpToStub(appendElements());
+    checkStubOperands(appendElements(locked), { array, iterable });
+    jit.jumpToStub(appendElements(locked));
 
     isNoArray.link(&jit);
     emitBranchUnlessPlainSet(jit, iterable, jit.allocateScratch(StubRegister::T9), jit.allocateScratch(StubRegister::T10), callsOperation);
-    checkStubOperands(appendMembers(), { array, iterable });
-    jit.jumpToStub(appendMembers());
+    checkStubOperands(appendMembers(locked), { array, iterable });
+    jit.jumpToStub(appendMembers(locked));
 
     callsOperation.link(&jit);
     jit.callOperationAndReturn(Entry::operationAOTAppendIterable, { .returns = OperationCall::Returns::Void, .saves = OperationCall::Saves::CallerSavedRegisters });
@@ -442,6 +463,7 @@ void generateDestructureIterable(StubAssembler& jit)
     const FPRReg number = jit.allocateScratch(FPRInfo::fpRegT0);
     RELEASE_ASSERT(noOverlap(iterable, count, results, elements, length, position, element));
     const BaseIndex read(elements, position, CCallHelpers::TimesEight);
+    const LockOfOperand lock = LockOfOperand::toReadIf(jit.key() == destructureIterable(LockedOperand::Source), iterable);
     JumpList callsOperation;
 
     auto takeElements = [&](const auto& loadElement) {
@@ -458,10 +480,16 @@ void generateDestructureIterable(StubAssembler& jit)
         jit.add32(TrustedImm32(1), position);
         jit.jump().linkTo(loop, &jit);
         hasTakenAll.link(&jit);
-        jit.returnToCaller();
+        lock.releaseAndReturn(jit, element);
     };
 
-    callsOperation.append(jit.branchIfNotCell(iterable));
+    JumpList isNotLocked { jit.branchIfNotCell(iterable) };
+    if (lock.mode != LockOfOperand::Mode::None) {
+        Jump isArray = jit.branchIfType(iterable, ArrayType);
+        isNotLocked.append(jit.branchIfNotType(iterable, JSSetType));
+        isArray.link(&jit);
+        isNotLocked.append(lock.take(jit, element, length));
+    }
     Jump isNoArray = jit.branch8(CCallHelpers::NotEqual, Address(iterable, JSCell::typeInfoTypeOffset()), TrustedImm32(ArrayType));
     loadPristineArrayKind(jit, iterable, element, IndexingShapeMask);
     jit.loadPtr(Address(iterable, JSObject::butterflyOffset()), elements);
@@ -517,7 +545,7 @@ void generateDestructureIterable(StubAssembler& jit)
         decodeKey();
         jit.store64(key, Address(results));
         Jump takesMore = jit.branch32(CCallHelpers::Above, count, TrustedImm32(1));
-        jit.returnToCaller();
+        lock.releaseAndReturn(jit, element);
 
         isDeleted.link(&jit);
         jit.add32(TrustedImm32(1), entry);
@@ -534,7 +562,7 @@ void generateDestructureIterable(StubAssembler& jit)
         jit.store64(key, BaseIndex(results, taken, CCallHelpers::TimesEight));
         jit.add32(TrustedImm32(1), taken);
         jit.branch32(CCallHelpers::Below, taken, count).linkTo(scan, &jit);
-        jit.returnToCaller();
+        lock.releaseAndReturn(jit, element);
     };
     Jump keysAreWide = jit.branchTest32(CCallHelpers::NonZero, flags, TrustedImm32(CompactTable::keysAreWide));
     takeKeys([&] {
@@ -559,9 +587,11 @@ void generateDestructureIterable(StubAssembler& jit)
     jit.add32(TrustedImm32(1), taken);
     jit.jump().linkTo(fill, &jit);
     isFilled.link(&jit);
-    jit.returnToCaller();
+    lock.releaseAndReturn(jit, element);
 
     callsOperation.link(&jit);
+    lock.release(jit, element);
+    isNotLocked.link(&jit);
     jit.callOperationAndReturn(Entry::operationAOTDestructureIterable, { .returns = OperationCall::Returns::Void, .saves = OperationCall::Saves::CallerSavedRegisters });
 }
 
@@ -604,6 +634,8 @@ static void generateAppendColumn(StubAssembler& jit, ColumnAppended appended)
     const Address lengthOfTarget(target, Butterfly::offsetOfPublicLength());
     JumpList slowPath;
     JumpList findsOtherKind;
+    const LockOfOperand lock = lockOfAppend(jit, array, set);
+    JumpList isInUse = lock.take(jit, member, table);
 
     Label start = jit.label();
     jit.loadPtr(Address(set, offsetOfHashTableStorage()), table);
@@ -680,12 +712,12 @@ static void generateAppendColumn(StubAssembler& jit, ColumnAppended appended)
     };
     auto setLengthAndReturn = [&] {
         jit.store32(newLength, lengthOfTarget);
-        jit.returnToCaller();
+        lock.releaseAndReturn(jit, member);
     };
     JumpList needsBarrier;
     auto rememberAndReturn = [&] {
         needsBarrier.append(branchIfBarrierIsNeeded(jit, array, member));
-        jit.returnToCaller();
+        lock.releaseAndReturn(jit, member);
     };
 
     jit.load8(Address(array, JSCell::indexingTypeAndMiscOffset()), kind);
@@ -707,6 +739,7 @@ static void generateAppendColumn(StubAssembler& jit, ColumnAppended appended)
     }, rememberAndReturn);
 
     needsBarrier.link(&jit);
+    lock.release(jit, member);
     checkStubOperands(writeBarrier(), { member });
     jit.move(array, member);
     jit.jumpToStub(writeBarrier());
@@ -734,7 +767,7 @@ static void generateAppendColumn(StubAssembler& jit, ColumnAppended appended)
 
     hasNoTable.link(&jit);
     isEmpty.link(&jit);
-    jit.returnToCaller();
+    lock.releaseAndReturn(jit, member);
 
     findsOtherKind.link(&jit);
     jit.load8(Address(array, JSCell::indexingTypeAndMiscOffset()), kind);
@@ -754,6 +787,8 @@ static void generateAppendColumn(StubAssembler& jit, ColumnAppended appended)
     jit.jump().linkTo(start, &jit);
 
     slowPath.link(&jit);
+    lock.release(jit, member);
+    isInUse.link(&jit);
     jit.callOperationAndReturn(takesValues ? Entry::operationAOTAppendValuesOfMap : Entry::operationAOTAppendMembers, { .returns = OperationCall::Returns::Void, .saves = OperationCall::Saves::CallerSavedRegisters });
 }
 

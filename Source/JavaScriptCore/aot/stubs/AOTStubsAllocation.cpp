@@ -699,60 +699,58 @@ static void growExtension(StubAssembler& jit, ExtensionGrowth growth, GPRReg own
         }
         loadUnitsOfExtensionWith(jit, remaining, allocator, scratch);
         // Granules that go behind all others move nothing under a thread that is reading.
-        if (growth == ExtensionGrowth::MayBeInPlace || Ownership::isOn()) {
-            loadUnitsOfExtensionWith(jit, held, replacement, scratch);
-            Jump hasNoRoom = jit.branch32(CCallHelpers::NotEqual, allocator, replacement);
+        loadUnitsOfExtensionWith(jit, held, replacement, scratch);
+        Jump hasNoRoom = jit.branch32(CCallHelpers::NotEqual, allocator, replacement);
 
+        jit.move(from, replacement);
+        jit.xor64(held, remaining, scratch);
+        jit.move(scratch, allocator);
+        jit.neg64(allocator);
+        jit.and64(scratch, allocator);
+        Jump isAmongHeld = jit.branch64(CCallHelpers::Below, allocator, held);
+        jit.store64(remaining, Address(from, offsetOfExtensionGranuleBits));
+        isDone.append(jit.jump());
+
+        isAmongHeld.link(&jit);
+        Jump collectorMayVisit = growth == ExtensionGrowth::Copies ? jit.jump() : jit.branchTest8(CCallHelpers::NonZero, Address(instanceGPR, AOT_INSTANCE_OFFSET(mutatorShouldBeFenced)));
+        {
+            const GPRReg missing = remaining;
+            const GPRReg word = allocator;
+            const GPRReg place = replacement;
+            const GPRReg last = scratch;
+            jit.xor64(held, missing);
+            Label inserts = jit.label();
+            jit.move(missing, word);
+            jit.neg64(word);
+            jit.and64(missing, word);
+            jit.move(word, place);
+            jit.sub64(TrustedImm32(1), place);
+            jit.and64(held, place);
+            jit.countPopulation64(place, place, CCallHelpers::fpTempRegister);
+            jit.countPopulation64(held, last, CCallHelpers::fpTempRegister);
+            jit.or64(word, held);
+            jit.getEffectiveAddress(BaseIndex(from, place, CCallHelpers::TimesEight, offsetOfFirstExtensionSlot), place);
+            jit.getEffectiveAddress(BaseIndex(from, last, CCallHelpers::TimesEight, offsetOfFirstExtensionSlot), last);
+            Jump isBehindAll = jit.branchPtr(CCallHelpers::Equal, place, last);
+            Label moves = jit.label();
+            jit.load64(Address(last, -static_cast<int32_t>(sizeof(uint64_t))), word);
+            jit.store64(word, Address(last));
+            jit.subPtr(TrustedImm32(sizeof(uint64_t)), last);
+            jit.branchPtr(CCallHelpers::NotEqual, place, last).linkTo(moves, &jit);
+            jit.store64(TrustedImm32(0), Address(place));
+            isBehindAll.link(&jit);
+            jit.move(missing, word);
+            jit.sub64(TrustedImm32(1), word);
+            jit.and64(word, missing);
+            jit.branchTest64(CCallHelpers::NonZero, missing).linkTo(inserts, &jit);
+            jit.store64(held, Address(from, offsetOfExtensionGranuleBits));
             jit.move(from, replacement);
-            jit.xor64(held, remaining, scratch);
-            jit.move(scratch, allocator);
-            jit.neg64(allocator);
-            jit.and64(scratch, allocator);
-            Jump isAmongHeld = jit.branch64(CCallHelpers::Below, allocator, held);
-            jit.store64(remaining, Address(from, offsetOfExtensionGranuleBits));
             isDone.append(jit.jump());
-
-            isAmongHeld.link(&jit);
-            Jump collectorMayVisit = growth == ExtensionGrowth::Copies ? jit.jump() : jit.branchTest8(CCallHelpers::NonZero, Address(instanceGPR, AOT_INSTANCE_OFFSET(mutatorShouldBeFenced)));
-            {
-                const GPRReg missing = remaining;
-                const GPRReg word = allocator;
-                const GPRReg place = replacement;
-                const GPRReg last = scratch;
-                jit.xor64(held, missing);
-                Label inserts = jit.label();
-                jit.move(missing, word);
-                jit.neg64(word);
-                jit.and64(missing, word);
-                jit.move(word, place);
-                jit.sub64(TrustedImm32(1), place);
-                jit.and64(held, place);
-                jit.countPopulation64(place, place, CCallHelpers::fpTempRegister);
-                jit.countPopulation64(held, last, CCallHelpers::fpTempRegister);
-                jit.or64(word, held);
-                jit.getEffectiveAddress(BaseIndex(from, place, CCallHelpers::TimesEight, offsetOfFirstExtensionSlot), place);
-                jit.getEffectiveAddress(BaseIndex(from, last, CCallHelpers::TimesEight, offsetOfFirstExtensionSlot), last);
-                Jump isBehindAll = jit.branchPtr(CCallHelpers::Equal, place, last);
-                Label moves = jit.label();
-                jit.load64(Address(last, -static_cast<int32_t>(sizeof(uint64_t))), word);
-                jit.store64(word, Address(last));
-                jit.subPtr(TrustedImm32(sizeof(uint64_t)), last);
-                jit.branchPtr(CCallHelpers::NotEqual, place, last).linkTo(moves, &jit);
-                jit.store64(TrustedImm32(0), Address(place));
-                isBehindAll.link(&jit);
-                jit.move(missing, word);
-                jit.sub64(TrustedImm32(1), word);
-                jit.and64(word, missing);
-                jit.branchTest64(CCallHelpers::NonZero, missing).linkTo(inserts, &jit);
-                jit.store64(held, Address(from, offsetOfExtensionGranuleBits));
-                jit.move(from, replacement);
-                isDone.append(jit.jump());
-            }
-
-            collectorMayVisit.link(&jit);
-            loadUnitsOfExtensionWith(jit, remaining, allocator, scratch);
-            hasNoRoom.link(&jit);
         }
+
+        collectorMayVisit.link(&jit);
+        loadUnitsOfExtensionWith(jit, remaining, allocator, scratch);
+        hasNoRoom.link(&jit);
         jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.cagedAuxiliarySpace)), scratch);
         jit.loadPtr(BaseIndex(scratch, allocator, CCallHelpers::TimesEight, CompleteSubspace::offsetOfAllocatorForSizeStep()), allocator);
         cannot.append(jit.branchTestPtr(CCallHelpers::Zero, allocator));

@@ -144,7 +144,12 @@ public:
     static bool setPrototype(JSObject*, JSGlobalObject*, JSValue, bool shouldThrowIfCantSet);
     static bool hasOrdinaryDefineOwnProperty(VM&, PropertyName);
 
-    uint32_t closureNumber() const { return *reinterpret_cast<const uint32_t*>(reinterpret_cast<const uint8_t*>(butterfly()) + offsetOfFunctionIndexInButterfly()); }
+    uint32_t closureNumber() const
+    {
+        // The type has told that the word is a butterfly.
+        subscriptionFence();
+        return *reinterpret_cast<const uint32_t*>(reinterpret_cast<const uint8_t*>(butterfly()) + offsetOfFunctionIndexInButterfly());
+    }
     FunctionID function() const { return closureFunctionWithNumber(closureNumber()); }
     FunctionKindData kind() const { return kindOfClosureNumber(closureNumber()); }
     bool canConstruct() const { return FunctionTables::canConstruct(kind()); }

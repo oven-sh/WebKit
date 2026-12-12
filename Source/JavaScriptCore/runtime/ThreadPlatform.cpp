@@ -9,12 +9,16 @@
 #include <algorithm>
 #include <wtf/InlineASM.h>
 #include <wtf/PageBlock.h>
+#include <wtf/RAMSize.h>
 #include <wtf/Threading.h>
 #include <wtf/Vector.h>
+#include <wtf/text/MakeString.h>
+#include <wtf/text/StringToIntegerConversion.h>
 
 #if OS(WINDOWS)
 #include <windows.h>
 #else
+#include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <unistd.h>
@@ -24,12 +28,19 @@
 #include <sched.h>
 #include <sys/prctl.h>
 #include <sys/syscall.h>
+#include <sys/sysinfo.h>
 #include <sys/uio.h>
 #elif OS(DARWIN)
+#include <mach/mach.h>
+#include <mach/thread_state.h>
 extern "C" int __ulock_wait(uint32_t operation, void* address, uint64_t value, uint32_t microseconds);
 extern "C" int __ulock_wake(uint32_t operation, void* address, uint64_t value);
 #elif OS(FREEBSD)
 #include <sys/umtx.h>
+#endif
+
+#if OS(ANDROID)
+#include <android/api-level.h>
 #endif
 
 #if ASAN_ENABLED
@@ -141,13 +152,14 @@ __asm__(
     "mov x9, sp\n"
     "str x9, [x0]\n"
     "mov sp, x1\n"
+    UNWIND(".cfi_remember_state\n.cfi_undefined x30", "")
     "cbz x2, 1f\n"
-    "add x29, sp, #144\n"
+    "mov x29, #0\n"
     "mov x0, x3\n"
     "blr x2\n"
     "mov sp, x0\n"
     "1:\n"
-    UNWIND("", ".seh_startepilogue")
+    UNWIND(".cfi_restore_state", ".seh_startepilogue")
     FOR_EACH_PAIR(RESTORE)
     "add sp, sp, #160\n"
     UNWIND(".cfi_def_cfa_offset 0\n.cfi_restore x30", ".seh_stackalloc 160\n.seh_endepilogue")
@@ -384,6 +396,59 @@ bool hasLimitOnData()
 
 #endif // OS(WINDOWS)
 
+#if OS(LINUX)
+static String readSmallFile(const String& path)
+{
+    FILE* file = fopen(makeUTF8CString(path).legacyCStringPointer(), "re");
+    if (!file)
+        return emptyString();
+    std::array<char8_t, 4096> buffer;
+    size_t size = fread(buffer.data(), 1, buffer.size(), file);
+    fclose(file);
+    return String::fromUTF8ReplacingInvalidSequences(std::span { buffer }.first(size));
+}
+#endif
+
+size_t numberOfAffordableCarriers([[maybe_unused]] size_t existing)
+{
+    uint64_t count = WTF::ramSize() / 8 / (commitsStacks ? 8 * MB : MB / 2);
+#if !OS(WINDOWS)
+    auto respect = [&](uint64_t limit, uint64_t used) {
+        uint64_t usedByOthers = used - std::min<uint64_t>(used, existing);
+        count = std::min({ count, limit / 4, (limit - std::min(limit, usedByOthers)) / 2 });
+    };
+    // Two descriptors each. All below a new one are in use.
+    if (rlimit limit; !getrlimit(RLIMIT_NOFILE, &limit)) {
+        int descriptor = open("/dev/null", O_RDONLY | O_CLOEXEC);
+        respect(limit.rlim_cur / 2, std::max(descriptor, 0) / 2);
+        if (descriptor >= 0)
+            close(descriptor);
+    }
+#endif
+#if OS(LINUX)
+    // The user has at most as many threads as the system.
+    struct sysinfo system;
+    if (rlimit limit; !getrlimit(RLIMIT_NPROC, &limit))
+        respect(limit.rlim_cur, sysinfo(&system) ? 0 : system.procs);
+    // Those of a container or a service. A line is "number:controllers:path", and version 2 names no controller.
+    for (const String& line : readSmallFile("/proc/self/cgroup"_s).split('\n')) {
+        bool isVersion2 = line.startsWith("0::"_s);
+        if (!isVersion2 && !line.contains(":pids:"_s))
+            continue;
+        for (String path = line.substring(line.find('/')); ; path = path.left(path.reverseFind('/'))) {
+            auto read = [&](ASCIILiteral name) {
+                return parseIntegerAllowingTrailingJunk<uint64_t>(readSmallFile(makeString(isVersion2 ? "/sys/fs/cgroup"_s : "/sys/fs/cgroup/pids"_s, path, name)));
+            };
+            if (auto limit = read("/pids.max"_s))
+                respect(*limit, read("/pids.current"_s).value_or(0));
+            if (path.isEmpty())
+                break;
+        }
+    }
+#endif
+    return count;
+}
+
 // Switching.
 
 #if OS(WINDOWS) || ASAN_ENABLED
@@ -460,7 +525,28 @@ SUPPRESS_ASAN static void SYSV_ABI beginStack(void* argument, void (*function)(v
     callFirstFunction(function, argument);
 }
 
+SUPPRESS_ASAN void willRunOn(const Stack& stack, void** fakeStack)
+{
+    willSwitchTo(stack, fakeStack);
+}
+
+SUPPRESS_ASAN void didArriveOnStack(void* fakeStack)
+{
+    didSwitch(fakeStack);
+}
+
 #endif // OS(WINDOWS) || ASAN_ENABLED
+
+#if OS(WINDOWS) && HAVE(JS_THREAD_MIGRATION)
+int handleExceptionOfMovedFrames(void* record, void*, void* context, void*)
+{
+    EXCEPTION_POINTERS pointers { static_cast<EXCEPTION_RECORD*>(record), static_cast<CONTEXT*>(context) };
+    LONG result = UnhandledExceptionFilter(&pointers);
+    if (result == EXCEPTION_EXECUTE_HANDLER)
+        TerminateProcess(GetCurrentProcess(), pointers.ExceptionRecord->ExceptionCode);
+    return result == EXCEPTION_CONTINUE_EXECUTION ? ExceptionContinueExecution : ExceptionContinueSearch;
+}
+#endif
 
 #if ASAN_ENABLED
 // Frames that have been copied go on without their red zones.
@@ -584,29 +670,132 @@ Futex::~Futex()
 
 #endif
 
+#if OS(DARWIN)
+
+// The kernel takes a thread off its core to read its registers. This is how .NET does FlushProcessWriteBuffers().
+static bool tryInterrupt(thread_t thread)
+{
+    std::array<uintptr_t, 128> registers;
+    kern_return_t result;
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    do {
+        uintptr_t stackPointer;
+        size_t count = registers.size();
+        result = thread_get_register_pointer_values(thread, &stackPointer, &count, registers.data());
+    } while (result == KERN_ABORTED);
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    return result == KERN_SUCCESS;
+}
+
+// Two threads must not wait for each other to stop.
+static constinit Lock s_lockOfInterrupts;
+
+bool mayFenceAllThreads()
+{
+    return true;
+}
+
 bool tryPrepareToFenceAllThreads()
 {
-#if OS(LINUX) && !OS(ANDROID)
-    constexpr int registerPrivateExpedited = 1 << 4;
-    return !syscall(SYS_membarrier, registerPrivateExpedited, 0, 0);
-#else
-    return mayFenceAllThreads;
-#endif
+    return true;
+}
+
+bool tryFenceThread(Thread& thread)
+{
+    if (&thread == &Thread::currentSingleton()) {
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        return true;
+    }
+    Locker locker { s_lockOfInterrupts };
+    return tryInterrupt(thread.machThread());
 }
 
 bool tryFenceAllThreads()
 {
-#if OS(LINUX) && !OS(ANDROID)
-    constexpr int privateExpedited = 1 << 3;
-    auto tryFence = [] { return !syscall(SYS_membarrier, privateExpedited, 0, 0); };
-    return tryFence() || (tryPrepareToFenceAllThreads() && tryFence());
-#elif OS(WINDOWS)
-    FlushProcessWriteBuffers();
-    return true;
-#else
-    return false;
-#endif
+    thread_act_array_t threads;
+    mach_msg_type_number_t count;
+    if (task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS)
+        return false;
+    Locker locker { s_lockOfInterrupts };
+    // One that has just ended fails too.
+    bool hasFenced = true;
+    for (thread_t thread : std::span { threads, count }) {
+        if (thread != Thread::currentSingleton().machThread())
+            hasFenced &= tryInterrupt(thread);
+        mach_port_deallocate(mach_task_self(), thread);
+    }
+    vm_deallocate(mach_task_self(), std::bit_cast<vm_address_t>(threads), count * sizeof(thread_t));
+    return hasFenced;
 }
+
+#else // OS(DARWIN)
+
+#if OS(WINDOWS)
+
+bool mayFenceAllThreads()
+{
+    return true;
+}
+
+bool tryPrepareToFenceAllThreads()
+{
+    return true;
+}
+
+bool tryFenceAllThreads()
+{
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    FlushProcessWriteBuffers();
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    return true;
+}
+
+#else
+
+// An older Android or FreeBSD ends a process that makes this call.
+static long callMembarrier(int command)
+{
+#if OS(FREEBSD)
+    constexpr int number = 584;
+    static const bool isKnown = getosreldate() >= 1401000;
+#elif OS(ANDROID)
+    constexpr int number = SYS_membarrier;
+    static const bool isKnown = android_get_device_api_level() >= 29;
+#else
+    constexpr int number = SYS_membarrier;
+    constexpr bool isKnown = true;
+#endif
+    return isKnown ? syscall(number, command, 0, 0) : -1;
+}
+
+static constexpr int privateExpeditedMembarrier = 1 << 3;
+
+bool mayFenceAllThreads()
+{
+    constexpr int query = 0;
+    static const long commands = callMembarrier(query);
+    return commands > 0 && (commands & privateExpeditedMembarrier);
+}
+
+bool tryPrepareToFenceAllThreads()
+{
+    constexpr int registerPrivateExpedited = 1 << 4;
+    return !callMembarrier(registerPrivateExpedited);
+}
+
+bool tryFenceAllThreads()
+{
+    return !callMembarrier(privateExpeditedMembarrier) || (tryPrepareToFenceAllThreads() && !callMembarrier(privateExpeditedMembarrier));
+}
+
+#endif
+
+bool tryFenceThread(Thread&)
+{
+    return tryFenceAllThreads();
+}
+
+#endif // OS(DARWIN)
 
 #if OS(LINUX) && !OS(ANDROID)
 

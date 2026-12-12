@@ -198,7 +198,7 @@ static void loadRememberedPrototypeProperty(StubAssembler& jit, GPRReg function,
     isFirstOfSet.link(&jit);
     jit.load32(Address(place, OBJECT_OFFSETOF(PlaceOfPrototypeProperty, offset)), offset);
     if (jit.options().usesThreads)
-        jit.loadFence();
+        Ordering::fenceLoads(jit);
     jit.loadProperty(function, offset, prototype);
     isNotRemembered.append(jit.branchIfNotCell(prototype));
     isNotRemembered.append(jit.branchIfNotObject(prototype));

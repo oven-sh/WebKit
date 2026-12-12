@@ -25,10 +25,15 @@ const ClassInfo JSThreadLocal::s_info = { "ThreadLocal"_s, &Base::s_info, nullpt
 
 static constexpr Seconds timeUntilThreadLockIsFair = 1_ms;
 
+static bool releaseIsPlainStore(VM& vm)
+{
+    return isX86_64() && vm.hasCompiledCode();
+}
+
 // Where the system cannot make other threads fence, every lock is born with needsFence.
 static bool releaseCanMissWaiter(VM& vm)
 {
-    return isX86_64() && ThreadPlatform::mayFenceAllThreads && vm.hasCompiledCode();
+    return releaseIsPlainStore(vm) && ThreadPlatform::mayFenceAllThreads();
 }
 
 // To move a cache line to another core takes as long as a hundred uses of it. So a thread that collides again and again stays away
@@ -194,7 +199,7 @@ DEFINE_VISIT_CHILDREN(JSThreadLock::Waiters);
 JSThreadLock* JSThreadLock::create(VM& vm, Structure* structure)
 {
     auto* object = new (NotNull, allocateCell<JSThreadLock>(vm)) JSThreadLock(vm, structure);
-    if (isX86_64() && !ThreadPlatform::mayFenceAllThreads)
+    if (releaseIsPlainStore(vm) && !ThreadPlatform::mayFenceAllThreads()) [[unlikely]]
         object->m_waitersAndFlags.store(needsFence, std::memory_order_relaxed);
     object->finishCreation(vm);
     return object;

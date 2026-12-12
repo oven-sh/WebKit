@@ -120,6 +120,7 @@
 #include "NarrowingNumberPredictionFuzzerAgent.h"
 #include "NativeExecutable.h"
 #include "NumberObject.h"
+#include "OwnLastIndices.h"
 #include "PinballCompletion.h"
 #include "PredictionFileCreatingFuzzerAgent.h"
 #include "ProfilerDatabase.h"
@@ -2178,7 +2179,7 @@ void VM::setHasOwnLastIndices(bool value)
         requestEntryScopeService(EntryScopeService::ForgetOwnLastIndices);
     else {
         clearEntryScopeService(EntryScopeService::ForgetOwnLastIndices);
-        m_groupMember->ownLastIndices = { };
+        m_groupMember->ownLastIndices->clear();
     }
 #if ENABLE(AOT)
     m_aotState.hasOwnLastIndices = value;
@@ -2713,12 +2714,8 @@ void VM::reconcileWeakReferencesAtGCEnd()
     if (m_retainedStrings)
         m_retainedStrings->removeDeadOwners(heap);
     if (m_hasOwnLastIndices) {
-        for (auto& place : m_groupMember->ownLastIndices.recent) {
-            if (place.regExp != place.noRegExp && !heap.isMarked(std::bit_cast<const JSCell*>(place.regExp)))
-                place = { };
-        }
-        m_groupMember->ownLastIndices.values.removeIf([&](auto& entry) {
-            return !heap.isMarked(entry.key);
+        m_groupMember->ownLastIndices->removeIf([&](const JSCell* regExp) {
+            return !heap.isMarked(regExp);
         });
     }
 }
@@ -2735,10 +2732,7 @@ void VM::visitAggregateImpl(Visitor& visitor)
         visitor.appendUnbarriered(m_groupMember->thread);
         for (JSCell* target : m_groupMember->keptWeakRefTargets.ofJob(m_currentWeakRefVersion))
             visitor.appendUnbarriered(target);
-        if (auto& own = m_groupMember->ownLastIndices; own.mayHoldCells) {
-            for (EncodedJSValue value : own.values.values())
-                visitor.appendUnbarriered(JSValue::decode(value));
-        }
+        m_groupMember->ownLastIndices->visitValues(visitor);
         if (auto* state = m_groupMember->realmState.get())
             state->visitAggregate(visitor);
         if (!isThreadVM()) {

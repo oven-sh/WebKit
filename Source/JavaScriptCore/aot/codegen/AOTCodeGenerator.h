@@ -1126,7 +1126,7 @@ private:
     friend class WideLoopFinder;
     static unsigned lanesOfVector(WideLanes);
     bool isBurst(const CountedLoop& loop) const { return loop.poll && opcodeOf(loop.poll) == Opcode::BurstGoesOn; }
-    bool mayUseVectors(const CountedLoop& loop) const { return !loop.rowCountsAsked && (isBurst(loop) ? isX86_64() && !loop.holdsRows : !loopHoldsSharedOperation(m_order[loop.positionOfHead])); }
+    bool mayUseVectors(const CountedLoop& loop) const { return !loop.rowCountsAsked && (isBurst(loop) ? !loop.holdsRows : !loopHoldsSharedOperation(m_order[loop.positionOfHead])); }
     std::optional<WideLoop> findWideLoop(const CountedLoop&) const;
     void layOutWide(const CountedLoop&, WideLoop&);
     void emitWideOperation(WideLoop&, size_t place, unsigned group);
@@ -1504,6 +1504,12 @@ private:
     BitVector m_headsOfLoopsWithSharedOperations;
     Vector<std::pair<ValueID, LValue>> m_loadsInFrontOfBursts; // Null for one that cannot be made again.
     Vector<std::pair<ValueID, Operand>> m_slotsLoadedByTests;
+    struct VectorLoadedForLength {
+        ValueID read;
+        LValue header;
+        LValue butterfly;
+    };
+    Vector<VectorLoadedForLength> m_vectorsLoadedForLengths;
     std::unique_ptr<CheckedRows> m_rows;
     RowGuard* m_guardChecked { nullptr };
     Machine::StackSlot* m_slotOfTiles { nullptr };
