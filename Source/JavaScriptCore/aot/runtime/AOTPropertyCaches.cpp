@@ -38,6 +38,7 @@
 #include "AOTStubsPropertyKeys.h"
 #include "AOTVMState.h"
 #include "AbstractSlotVisitorInlines.h"
+#include "AddressSpaceBudget.h"
 #include "DeferGCInlines.h"
 #include "ErrorInstance.h"
 #include "FunctionPrototype.h"
@@ -151,15 +152,20 @@ StructureRows::StructureRows()
     size_t size = g_jscConfig.sizeOfStructureHeap;
     RELEASE_ASSERT(start && size);
     RELEASE_ASSERT((start & StructureID::structureIDMask) + (size - 1) <= StructureID::structureIDMask);
+    constexpr unsigned shift = StructureRowWords::granuleShift - StructureRowWords::wordShift;
+    size_t sizeOfWords = size >> shift;
+    ASSERT(sizeOfWords == sizeOfRowsOfStructureHeap(size));
+    bool commitsOnDemand = StructureAlignedMemoryAllocator::commitsOnDemand();
 #if OS(WINDOWS)
-    void* words = StructureAlignedMemoryAllocator::reserveSideTable(StructureRowWords::granuleShift - StructureRowWords::wordShift);
+    void* words = OSAllocator::reserveUncommitted(sizeOfWords, OSAllocator::FastMallocPages);
 #else
-    size_t sizeOfWords = (size >> StructureRowWords::granuleShift) << StructureRowWords::wordShift;
-    void* words = reserveGuardedPages(sizeOfWords);
+    void* words = reserveGuardedPages(sizeOfWords, OSAllocator::FastMallocPages, !commitsOnDemand);
 #endif
 #if OS(LINUX)
     while (madvise(words, sizeOfWords, MADV_NOHUGEPAGE) == -1 && errno == EAGAIN) { }
 #endif
+    if (commitsOnDemand)
+        StructureAlignedMemoryAllocator::commitSideTableOnDemand(words, shift);
     m_rowsForStructureIDZero = static_cast<uint32_t*>(words) - (static_cast<uint32_t>(start) >> StructureRowWords::granuleShift);
 }
 

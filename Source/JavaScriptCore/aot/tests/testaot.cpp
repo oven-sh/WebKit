@@ -44,6 +44,7 @@
 #include "AOTWire.h"
 #include "InitializeThreading.h"
 #include "JSCConfig.h"
+#include "MarkedBlockCage.h"
 #include "Options.h"
 #include <algorithm>
 #include <stdlib.h>
@@ -473,6 +474,7 @@ int main(int argc, char** argv)
         }
         JSC::Options::notifyOptionsChanged();
     }
+    JSC::MarkedBlockCage::setCommitsOnDemand(getenv(commitsOnDemandVariable));
     JSC::initialize();
     BuiltinBindings::bindNativeHelpersOfEngine();
     installTrapReporter();

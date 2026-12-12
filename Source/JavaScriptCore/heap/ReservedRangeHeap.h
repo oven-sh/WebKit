@@ -26,7 +26,8 @@ class ReservedRangeHeap {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(ReservedRangeHeap);
 public:
     enum class Placement : uint8_t { Anywhere, RandomWindow, AtStart };
-    enum class InitialAccess : uint8_t { ReadWrite, None };
+    // Read is for tryReserveRandomWindow() alone.
+    enum class InitialAccess : uint8_t { ReadWrite, Read, None };
 
     struct Request {
         ASCIILiteral name;
@@ -47,11 +48,13 @@ public:
         InitialAccess initialAccess { InitialAccess::ReadWrite };
         // Of a range that is reserved whole without access. malloc finds a segment full by failing, and then it returns the free memory of the whole process to the system.
         size_t firstSegmentSize { 0 };
+        // The first segment gets no access from the start if a limit on data then leaves less than this.
+        size_t writableMemoryToLeave { 0 };
     };
 
     static ReservedRangeHeap* tryCreate(const Request&);
-    // Null where none of the multiples of the alignment that were drawn is free.
-    static void* tryReserveRandomWindow(size_t, size_t alignment, OSAllocator::Usage, bool isWritable);
+    // Null where none of the multiples of the alignment that were drawn is free. None is Read on the BSDs.
+    static void* tryReserveRandomWindow(size_t, size_t alignment, OSAllocator::Usage, InitialAccess);
     // Every window that is drawn lies between these two. What code knows by a constant address lies outside.
 #if BUSE(HARDENED_MALLOC)
     // Below lie the arenas of mimalloc (see mi_domain_windows).
@@ -68,6 +71,7 @@ public:
     size_t size() const { return m_size; }
     // For a system that charges writable memory when access is given, used or not. malloc then gets a range whole and commits what it uses.
     JS_EXPORT_PRIVATE static void setCommitsOnDemand(bool);
+    static bool commitsOnDemand();
 
     size_t initialSegmentSize() const { return m_initialSegmentSize; }
     size_t reservedSize() const { return m_reservedSize.load(std::memory_order_relaxed); }

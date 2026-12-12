@@ -1180,7 +1180,7 @@ static constexpr unsigned guardPagesOnEachEnd = 0;
 #endif
 
 #if ENABLE(AOT_GUARDED_PAGES) && OS(LINUX) && CPU(ADDRESS64)
-static void* tryReserveGuardedPagesAtRandomAddress(size_t bytes, OSAllocator::Usage usage)
+static void* tryReserveGuardedPagesAtRandomAddress(size_t bytes, OSAllocator::Usage usage, bool isWritable)
 {
 #if BUSE(HARDENED_MALLOC)
     static constexpr uintptr_t lowestRandomAddress = ReservedRangeHeap::lowestRandomAddress;
@@ -1196,7 +1196,7 @@ static void* tryReserveGuardedPagesAtRandomAddress(size_t bytes, OSAllocator::Us
     uintptr_t numberOfSlots = (highestRandomAddress - lowestRandomAddress - bytes) / pageSize();
     for (unsigned draw = 0; draw < maxDraws; ++draw) {
         void* requestedAddress = std::bit_cast<void*>(lowestRandomAddress + cryptographicallyRandomNumber<uint64_t>() % numberOfSlots * pageSize());
-        void* pages = OSAllocator::tryReserveAndCommit(bytes, usage, requestedAddress, true, false, false, guardPagesOnEachEnd);
+        void* pages = OSAllocator::tryReserveAndCommit(bytes, usage, requestedAddress, isWritable, false, false, guardPagesOnEachEnd);
         if (!pages)
             return nullptr;
         if (pages == requestedAddress)
@@ -1460,18 +1460,18 @@ static std::pair<uint8_t*, size_t> takePagesOfThread() { return { }; }
 #endif
 #endif
 
-void* tryReserveGuardedPages(size_t bytes, OSAllocator::Usage usage)
+void* tryReserveGuardedPages(size_t bytes, OSAllocator::Usage usage, bool isWritable)
 {
 #if ENABLE(AOT_GUARDED_PAGES) && OS(LINUX) && CPU(ADDRESS64)
-    if (void* pages = tryReserveGuardedPagesAtRandomAddress(bytes, usage))
+    if (void* pages = tryReserveGuardedPagesAtRandomAddress(bytes, usage, isWritable))
         return pages;
 #endif
-    return OSAllocator::tryReserveAndCommit(bytes, usage, nullptr, true, false, false, guardPagesOnEachEnd);
+    return OSAllocator::tryReserveAndCommit(bytes, usage, nullptr, isWritable, false, false, guardPagesOnEachEnd);
 }
 
-void* reserveGuardedPages(size_t bytes, OSAllocator::Usage usage)
+void* reserveGuardedPages(size_t bytes, OSAllocator::Usage usage, bool isWritable)
 {
-    void* pages = tryReserveGuardedPages(bytes, usage);
+    void* pages = tryReserveGuardedPages(bytes, usage, isWritable);
     RELEASE_ASSERT(pages, bytes);
     return pages;
 }

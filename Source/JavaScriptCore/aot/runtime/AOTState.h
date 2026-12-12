@@ -46,8 +46,8 @@ class StringKeyCache;
 struct BuiltinFamilyState;
 struct ObjectModel;
 
-void* reserveGuardedPages(size_t bytes, OSAllocator::Usage = OSAllocator::FastMallocPages);
-void* tryReserveGuardedPages(size_t bytes, OSAllocator::Usage = OSAllocator::FastMallocPages);
+void* reserveGuardedPages(size_t bytes, OSAllocator::Usage = OSAllocator::FastMallocPages, bool isWritable = true);
+void* tryReserveGuardedPages(size_t bytes, OSAllocator::Usage = OSAllocator::FastMallocPages, bool isWritable = true);
 void releaseGuardedPages(void* pages, size_t bytes);
 
 class PagesOfVM {
