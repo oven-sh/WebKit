@@ -7859,6 +7859,8 @@ static bool tryHoistAliasChecks(Walker& walker, const BodyValue& read, Reference
 
 bool compareWithStoredArrays(Walker& walker, const BodyValue& read, Reference list)
 {
+    if (burstLoadsElementsInPlace(walker) && isSharedOperation(walker, read.id())) [[unlikely]]
+        return false;
     if (walker.isUntouchedInIterations(list))
         return true;
     if (!walker.has(Mechanism::Folding) || walker.listsAreStruckInRow() || !list.isValue() || !walker.iterationsRunNoOtherCode() || !walker.isInvariantInSpecializedVersion(list) || !tryHoistAliasChecks(walker, read, list, Walker::IterationPurity::EffectFree))

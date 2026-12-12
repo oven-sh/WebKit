@@ -505,8 +505,10 @@ Operand SlotAccessEmitter::readSlot(const ValueContext& value, CellPointer cell,
     if (access.slot.representation == SlotRepresentation::DeferredClosure || access.slot.holdsAccessor)
         return failRead(value, InternalErrorKind::SlotAccessNotPlaced);
 
-    if (std::optional<Operand> loaded = SharedElementEmitter(m_generator).slotLoadedByTestOf(value))
-        return inResultRepresentation(value, *loaded);
+    if (m_generator.procedure().loadsMayRace()) [[unlikely]] {
+        if (std::optional<Operand> loaded = SharedElementEmitter(m_generator).slotLoadedByTestOf(value))
+            return inResultRepresentation(value, *loaded);
+    }
     bool mayBeAbsent = absentIsUndefined && typeOf(value.id()).primitives & Primitive::Undefined;
     auto load = [&] {
         return loadSlotOrUndefined(value, baseOfSlot(cell, access), access);

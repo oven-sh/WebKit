@@ -1700,6 +1700,8 @@ static constexpr uint8_t someStoredSlotWasRefused = 1 << 3;
 
 bool Walker::canTestStoredSlotBeforeLoop(Reference object, PropertyKeyID key, IterationPurity purity)
 {
+    if (accessesSharedState() && !isInBurst(*this))
+        return false;
     std::optional<uint32_t> place = key && object.isValue() ? specializedOpenLoop(purity) : std::nullopt;
     if (!place || !isInvariantInLoop(*place, object) || typeOf(object) != ownTypeOf(object) || m_openLoops[*place].firstReloadBlock)
         return false;

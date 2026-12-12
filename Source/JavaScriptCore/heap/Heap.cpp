@@ -1667,6 +1667,17 @@ void Heap::clearConcurrentRetainedDataIfPossible()
     }
 }
 
+void Heap::freeEmptyBlocks()
+{
+    m_objectSpace.shrink();
+    // collectNow() can get here after the mutator, conducting, has already begun the next collection.
+    // trimPooledWeakBlocksAfterMarking() trims the pool once those markers stop.
+    if (!m_objectSpace.isMarking()) {
+        Locker locker { m_weakBlockLock };
+        destroyAllPooledWeakBlocks();
+    }
+}
+
 void Heap::sweepSynchronously()
 {
     if (!Options::useGC()) [[unlikely]]
@@ -1678,13 +1689,7 @@ void Heap::sweepSynchronously()
         before = MonotonicTime::now();
     }
     m_objectSpace.sweepBlocks();
-    m_objectSpace.shrink();
-    // collectNow() can get here after the mutator, conducting, has already begun the next collection.
-    // trimPooledWeakBlocksAfterMarking() trims the pool once those markers stop.
-    if (!m_objectSpace.isMarking()) {
-        Locker locker { m_weakBlockLock };
-        destroyAllPooledWeakBlocks();
-    }
+    freeEmptyBlocks();
 #if ENABLE(WEBASSEMBLY)
     Wasm::TypeInformation::cleanupIfRequested();
 #endif
@@ -2743,7 +2748,7 @@ void Heap::runCollectionEpilogueWithThreadsStopped(bool mayHaveGarbage)
         observer->clearCachesInEpilogue();
 }
 
-void Heap::runCollectionEpilogueOfOwnThread(bool shouldShrink)
+void Heap::runCollectionEpilogueOfOwnThread()
 {
     assertIsAccessHolder();
     {
@@ -2753,8 +2758,6 @@ void Heap::runCollectionEpilogueOfOwnThread(bool shouldShrink)
     }
     CollectingScope collectingScope(*this);
     runCollectionEpilogue();
-    if (shouldShrink)
-        sweepSynchronously();
 }
 
 void Heap::releaseMemoryOfIdleThread()
