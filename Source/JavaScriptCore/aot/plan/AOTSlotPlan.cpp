@@ -941,6 +941,21 @@ static bool mayBeNoFieldInSlotPlan(const LinkTables& link, FieldReference refere
     return cell.everyWriterIsKnown && !cell.isWrittenAfterConstruction;
 }
 
+static BitVector findLayoutsThatGetLateFieldsInSlotPlan(const LinkTables& link, size_t numberOfLayouts, const Families* families, const PlacesOfFieldsInSlotPlan& places)
+{
+    BitVector found(numberOfLayouts);
+    for (size_t layout : link.layoutsThatGetLateFields)
+        found.quickSet(layout);
+    for (uint32_t family = 0; families && family < families->size(); ++family) {
+        std::span<const LayoutID> members = places.membersThatAgreeOnSlots(family);
+        if (std::ranges::none_of(members, [&](LayoutID member) { return found.quickGet(member.index()); }))
+            continue;
+        for (LayoutID member : members)
+            found.quickSet(member.index());
+    }
+    return found;
+}
+
 static void placeAppendedFieldsForSlotPlan(const Program& program, const LinkTables& link, const Families* families, std::span<const StorageOfLayoutInSlotPlan> storage, PlacesOfFieldsInSlotPlan& result)
 {
     constexpr uint8_t noGranule = PlacesOfFieldsInSlotPlan::inCell - 1;
@@ -951,6 +966,8 @@ static void placeAppendedFieldsForSlotPlan(const Program& program, const LinkTab
     result.appendedFieldsThatShareGranule.grow(numberOfLayouts);
     Vector<uint8_t> numbersOfGranulesTaken;
     numbersOfGranulesTaken.fill(0, numberOfLayouts);
+    static constexpr size_t mostLateFieldsInCell = 8;
+    BitVector layoutsThatGetLateFields = findLayoutsThatGetLateFieldsInSlotPlan(link, numberOfLayouts, families, result);
     BitVector hasListedAppendedFields(numberOfLayouts);
     auto listAppendedFieldsOf = [&](auto& self, uint32_t index) -> void {
         if (hasListedAppendedFields.quickSet(index) || storage[index].storage != LayoutStorage::CompiledObject || !storage[index].hasCells())
@@ -967,8 +984,9 @@ static void placeAppendedFieldsForSlotPlan(const Program& program, const LinkTab
             bool isRequired = link.isAppendedFieldRequiredByTypeOfThis({ LayoutID(index), numberListed + place });
             bool isOfComputedLiteral = link.computedLiterals.get(index) && numberListed + keys.size() <= maxComputedLiteralNames;
             bool isOfSingleton = link.singletonRecords.get(index);
+            bool isOfEveryObject = layoutsThatGetLateFields.quickGet(index) && keys.size() <= mostLateFieldsInCell;
             result.cellFieldNumbersFromBase[index] += isInBaseCell && !isRequired;
-            result.granulesOfAppendedFields[index].append(isInBaseCell || isRequired || isOfComputedLiteral || isOfSingleton ? PlacesOfFieldsInSlotPlan::inCell : noGranule);
+            result.granulesOfAppendedFields[index].append(isInBaseCell || isRequired || isOfComputedLiteral || isOfSingleton || isOfEveryObject ? PlacesOfFieldsInSlotPlan::inCell : noGranule);
         }
     };
     for (uint32_t index = 0; index < numberOfLayouts; ++index)
