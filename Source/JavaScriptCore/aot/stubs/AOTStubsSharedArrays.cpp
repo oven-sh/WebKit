@@ -984,9 +984,7 @@ void generateGetSharedArrayLength(StubAssembler& jit) { SharedArrayStubs::genera
 void generateAskForTag(StubAssembler& jit)
 {
     const GPRReg cell = jit.operand(0);
-    CCallHelpers::Jump isArray = jit.branchIfType(cell, ArrayType);
-    CCallHelpers::Jump isOther = jit.branchIfNotType(cell, JSTypeRange { JSMapType, JSSetType });
-    isArray.link(&jit);
+    CCallHelpers::Jump isOther = jit.branchIfNotType(cell, ArrayType);
     Ownership::askForTag(jit, cell, jit.allocateScratch(StubRegister::R0), jit.allocateScratch(StubRegister::T9), jit.key() == askForTag(true) ? Ownership::Use::Write : Ownership::Use::Read);
     isOther.link(&jit);
     jit.returnToCaller();
