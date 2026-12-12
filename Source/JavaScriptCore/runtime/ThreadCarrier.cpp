@@ -2182,6 +2182,8 @@ void ThreadCarrier::waitForUnpark()
 {
     ThreadFiber& fiber = *m_current;
     while (!std::exchange(fiber.isWoken, false)) {
+        // A terminated Thread requests one whenever it goes on, so two of them would take turns here without end.
+        m_requests.fetch_and(~Interrupt);
         fiber.isParked = true;
         suspend(fiber);
     }
