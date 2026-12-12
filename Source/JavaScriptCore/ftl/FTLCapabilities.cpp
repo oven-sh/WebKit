@@ -384,6 +384,7 @@ inline CapabilityLevel canCompile(DFG::Node* node)
     case PhantomNewAsyncFunction:
     case PhantomNewInternalFieldObject:
     case PhantomNewDecimal:
+    case ForgetReusedDecimal:
     case PhantomNewPromise:
     case PhantomCreateActivation:
     case PhantomNewRegExp:

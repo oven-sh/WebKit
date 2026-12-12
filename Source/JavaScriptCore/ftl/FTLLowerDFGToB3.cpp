@@ -333,6 +333,14 @@ public:
         m_numberTag = m_out.constInt64(JSValue::NumberTag);
         m_notCellMask = m_out.constInt64(JSValue::NotCellMask);
 
+        if (m_graph.m_numberOfReusedDecimals) {
+            m_reusedDecimals = m_out.lockedStackSlot(m_graph.m_numberOfReusedDecimals * 3 * sizeof(uint64_t));
+            for (unsigned slot = 1; slot <= m_graph.m_numberOfReusedDecimals; ++slot)
+                m_out.storePtr(m_out.intPtrZero, reusedDecimalObject(slot));
+            // The callers have let go of what is in the heap.
+            m_out.storePtr(m_out.constIntPtr(-1), m_out.absolute(vm->traps().addressOfMaskOfReusedDecimals()));
+        }
+
         if (m_graph.m_codeBlock->couldBeTainted())
             m_out.store32As8(m_out.int32One, m_out.absolute(vm->addressOfMightBeExecutingTaintedCode()));
         if (Options::validateDFGClobberize())
@@ -1280,6 +1288,9 @@ private:
             break;
         case GetDecimalWord:
             compileGetDecimalWord();
+            break;
+        case ForgetReusedDecimal:
+            m_out.storePtr(m_out.intPtrZero, reusedDecimalObject(m_node->slotOfReusedDecimal()));
             break;
         case ToDecimal:
             compileToDecimal();
@@ -10255,20 +10266,24 @@ IGNORE_CLANG_WARNINGS_END
     DecimalWords lowDecimal(Node* node, unsigned index)
     {
         Edge low = m_graph.child(node, 2 * index);
-        DecimalWords words { lowStorage(low), lowStorage(m_graph.child(node, 2 * index + 1)) };
+        Edge upper = m_graph.child(node, 2 * index + 1);
+        DFG_ASSERT(m_graph, node, low->op() != GetDecimalWord || upper->op() != GetDecimalWord || sourceOfDecimalWord(low.node()) == sourceOfDecimalWord(upper.node()));
+        DecimalWords words { lowStorage(low), lowStorage(upper) };
         if (takesTrailingZeros(node) || trailingZerosOfWord(low.node()) == TrailingZeros::None)
             return words;
         return m_decimals.withoutTrailingZeros(words);
     }
     DecimalWords lowDecimal(unsigned index) { return lowDecimal(m_node, index); }
 
-    // The tuple or the Phi.
+    // The tuple, the Phi, or the low one of two words that may come from the frame.
     static Node* sourceOfDecimalWord(Node* word)
     {
         if (!word->hasStorageResult())
             return nullptr;
         if (word->op() == ExtractFromTuple)
             return word->child1().node();
+        if (word->op() == GetDecimalWord && word->slotOfReusedDecimal())
+            return word->decimalWordIndex() ? word->child2().node() : word;
         return word->op() == DFG::Phi ? word : nullptr;
     }
 
@@ -10288,11 +10303,18 @@ IGNORE_CLANG_WARNINGS_END
     {
         auto& sources = m_readsOfDecimals.emplace();
         Vector<Node*> upsilons;
+        Vector<Vector<Node*, 1>> readsOfSlots(m_graph.m_numberOfReusedDecimals + 1);
+        for (DFG::BasicBlock* block : m_graph.blocksInNaturalOrder()) {
+            for (Node* node : *block) {
+                if (node->op() == GetDecimalWord && sourceOfDecimalWord(node) == node)
+                    readsOfSlots[node->slotOfReusedDecimal()].append(node);
+            }
+        }
         m_graph.initializeNodeOwners();
         for (DFG::BasicBlock* block : m_graph.blocksInNaturalOrder()) {
             for (Node* node : *block) {
                 // For what an exit reads see operationMaterializeObjectInOSR.
-                if (node->op() == PutHint || node->op() == DFG::Check || node->op() == CheckVarargs || node->op() == Phantom)
+                if (node->op() == PutHint || node->op() == DFG::Check || node->op() == CheckVarargs || node->op() == Phantom || node->op() == GetDecimalWord)
                     continue;
                 m_graph.doToChildren(node, [&](Edge edge) {
                     Node* source = sourceOfDecimalWord(edge.node());
@@ -10303,6 +10325,10 @@ IGNORE_CLANG_WARNINGS_END
                     if (node->op() == DFG::Upsilon) {
                         reads.phis.append(node->phi());
                         upsilons.append(node);
+                        return;
+                    }
+                    if (node->op() == NewDecimal && !readsOfSlots[node->slotOfReusedDecimal()].isEmpty()) {
+                        reads.phis.appendVector(readsOfSlots[node->slotOfReusedDecimal()]);
                         return;
                     }
                     // Otherwise the node does it, on its path only.
@@ -10384,6 +10410,9 @@ IGNORE_CLANG_WARNINGS_END
         setStorage(m_out.constInt64(m_node->decimalWord()));
     }
 
+    TypedPointer reusedDecimalWord(unsigned slot, unsigned index) { return m_out.address(m_heaps.DecimalObject_low, m_reusedDecimals, ((slot - 1) * 3 + index) * sizeof(uint64_t)); }
+    TypedPointer reusedDecimalObject(unsigned slot) { return reusedDecimalWord(slot, 2); }
+
     void compileGetDecimalWord()
     {
         if (auto* object = m_node->child1()->dynamicCastConstant<DecimalObject*>()) {
@@ -10392,7 +10421,26 @@ IGNORE_CLANG_WARNINGS_END
                 return;
             }
         }
-        setStorage(m_out.load64(lowCell(m_node->child1()), m_node->decimalWordIndex() ? m_heaps.DecimalObject_upper : m_heaps.DecimalObject_low));
+        LValue object = lowCell(m_node->child1());
+        auto load = [&] { return m_out.load64(object, m_node->decimalWordIndex() ? m_heaps.DecimalObject_upper : m_heaps.DecimalObject_low); };
+        if (trailingZerosOfWord(m_node) == TrailingZeros::None) {
+            setStorage(load());
+            return;
+        }
+
+        LBasicBlock isReused = m_out.newBlock();
+        LBasicBlock isOther = m_out.newBlock();
+        LBasicBlock continuation = m_out.newBlock();
+        unsigned slot = m_node->slotOfReusedDecimal();
+        m_out.branch(m_out.equal(object, m_out.loadPtr(reusedDecimalObject(slot))), unsure(isReused), unsure(isOther));
+        LBasicBlock lastNext = m_out.appendTo(isReused, isOther);
+        ValueFromBlock kept = m_out.anchor(m_out.load64(reusedDecimalWord(slot, m_node->decimalWordIndex())));
+        m_out.jump(continuation);
+        m_out.appendTo(isOther, continuation);
+        ValueFromBlock loaded = m_out.anchor(load());
+        m_out.jump(continuation);
+        m_out.appendTo(continuation, lastNext);
+        setStorage(m_out.phi(Int64, kept, loaded));
     }
 
     void compileToDecimal()
@@ -10622,8 +10670,34 @@ IGNORE_CLANG_WARNINGS_END
         LBasicBlock slowCase = m_out.newBlock();
         LBasicBlock continuation = m_out.newBlock();
 
+        unsigned slot = m_node->slotOfReusedDecimal();
+        auto storeWords = [&](DecimalWords words, LValue object) {
+            m_out.store64(words.low, object, m_heaps.DecimalObject_low);
+            m_out.store64(words.upper, object, m_heaps.DecimalObject_upper);
+        };
+        auto anchorNew = [&](LValue object) {
+            if (slot)
+                m_out.storePtr(object, reusedDecimalObject(slot));
+            return m_out.anchor(object);
+        };
+        if (slot) {
+            m_out.store64(lowStorage(m_node->child1()), reusedDecimalWord(slot, 0));
+            m_out.store64(lowStorage(m_node->child2()), reusedDecimalWord(slot, 1));
+        }
+
         Vector<ValueFromBlock, 3> results;
-        if (m_node->child3()) {
+        std::optional<DecimalWords> words;
+        if (m_node->overwritesReusedDecimal()) {
+            LBasicBlock isOld = m_out.newBlock();
+            words = lowDecimal(0);
+            LValue object = m_out.loadPtr(reusedDecimalObject(slot));
+            LValue mask = m_out.loadPtr(m_out.absolute(vm().traps().addressOfMaskOfReusedDecimals()));
+            m_out.branch(m_out.isZero64(m_out.bitAnd(object, mask)), unsure(isNew), unsure(isOld));
+            m_out.appendTo(isOld);
+            storeWords(*words, object);
+            results.append(m_out.anchor(object));
+            m_out.jump(continuation);
+        } else if (m_node->child3()) {
             LValue object = lowJSValue(m_node->child3());
             results.append(m_out.anchor(object));
             m_out.branch(m_out.isNull(object), unsure(isNew), unsure(continuation));
@@ -10631,16 +10705,16 @@ IGNORE_CLANG_WARNINGS_END
             m_out.jump(isNew);
 
         LBasicBlock lastNext = m_out.appendTo(isNew, slowCase);
-        auto [low, upper] = lowDecimal(0);
+        if (!words)
+            words = lowDecimal(0);
         LValue object = allocateObject<DecimalObject>(m_node->structure(), m_out.intPtrZero, slowCase);
-        m_out.store64(low, object, m_heaps.DecimalObject_low);
-        m_out.store64(upper, object, m_heaps.DecimalObject_upper);
+        storeWords(*words, object);
         mutatorFence();
-        results.append(m_out.anchor(object));
+        results.append(anchorNew(object));
         m_out.jump(continuation);
 
         m_out.appendTo(slowCase, continuation);
-        results.append(m_out.anchor(vmCall(pointerType(), operationNewDecimal, m_vmValue, frozenPointer(m_graph.freezeStrong(m_node->structure().get())), low, upper)));
+        results.append(anchorNew(vmCall(pointerType(), operationNewDecimal, m_vmValue, frozenPointer(m_graph.freezeStrong(m_node->structure().get())), words->low, words->upper)));
         m_out.jump(continuation);
 
         m_out.appendTo(continuation, lastNext);
@@ -29951,6 +30025,7 @@ IGNORE_CLANG_WARNINGS_END
     DecimalFastPaths<DecimalGenerator> m_decimals { m_decimalGenerator };
     std::optional<HashMap<Node*, ReadsOfDecimal>> m_readsOfDecimals;
     LValue m_captured;
+    LValue m_reusedDecimals { nullptr };
     LValue m_numberTag;
     LValue m_notCellMask;
 

@@ -1798,6 +1798,7 @@ private:
         case PhantomNewArrayBuffer:
         case PhantomNewInternalFieldObject:
         case PhantomNewDecimal:
+        case ForgetReusedDecimal:
         case PhantomNewPromise:
         case PhantomClonedArguments:
         case PhantomNewRegExp:

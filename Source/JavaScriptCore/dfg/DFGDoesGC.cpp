@@ -231,6 +231,7 @@ bool doesGC(Graph& graph, Node* node)
     case PhantomNewAsyncGeneratorFunction:
     case PhantomNewInternalFieldObject:
     case PhantomNewDecimal:
+    case ForgetReusedDecimal:
     case PhantomNewPromise:
     case PhantomCreateActivation:
     case PhantomDirectArguments:

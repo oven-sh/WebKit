@@ -466,6 +466,7 @@ namespace JSC { namespace DFG {
     macro(DecimalToFixed, NodeResultJS | NodeMustGenerate | NodeHasVarArgs) \
     /* The third child, if any, is the object if it has been made, or else empty. */\
     macro(NewDecimal, NodeResultJS) \
+    macro(ForgetReusedDecimal, NodeMustGenerate) \
     macro(NewRegExpUntyped, NodeResultJS | NodeMustGenerate) \
     macro(NewSymbol, NodeResultJS | NodeMustGenerate) \
     macro(NewStringObject, NodeResultJS) \

@@ -2842,6 +2842,7 @@ private:
         case PhantomNewAsyncFunction:
         case PhantomNewInternalFieldObject:
         case PhantomNewDecimal:
+        case ForgetReusedDecimal:
         case PhantomNewPromise:
         case PhantomCreateActivation:
         case PhantomDirectArguments:

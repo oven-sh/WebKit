@@ -625,6 +625,7 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
     case ProfileControlFlow:
     case PutHint:
     case InitializeEntrypointArguments:
+    case ForgetReusedDecimal:
     case FilterCallLinkStatus:
     case FilterGetByStatus:
     case FilterPutByStatus:

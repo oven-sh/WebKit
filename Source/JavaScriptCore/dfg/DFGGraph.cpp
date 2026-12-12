@@ -396,6 +396,8 @@ void Graph::dump(PrintStream& out, const char* prefixStr, Node* node, DumpContex
     }
     if (node->hasDecimalOperation())
         out.print(comma, node->decimalOperation());
+    if (node->hasSlotOfReusedDecimal() && node->slotOfReusedDecimal())
+        out.print(comma, node->overwritesReusedDecimal() ? "overwrites slot "_s : "slot "_s, node->slotOfReusedDecimal());
     if (node->hasInternalFieldIndex())
         out.print(comma, "internalFieldIndex = "_s, node->internalFieldIndex());
     if (node->hasCallDOMGetterData()) {

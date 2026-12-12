@@ -939,6 +939,25 @@ public:
         children = AdjacencyList(AdjacencyList::Fixed, Edge(low, KnownStorageUse), Edge(upper, KnownStorageUse), Edge(object));
     }
 
+    // From 1: a place in the frame for an object and its words. See DecimalReusePhase.
+    bool hasSlotOfReusedDecimal() { return m_op == NewDecimal || m_op == GetDecimalWord || m_op == ForgetReusedDecimal; }
+    unsigned slotOfReusedDecimal()
+    {
+        ASSERT(hasSlotOfReusedDecimal());
+        return m_opInfo2.as<unsigned>();
+    }
+    void setSlotOfReusedDecimal(unsigned slot)
+    {
+        ASSERT(hasSlotOfReusedDecimal());
+        m_opInfo2 = slot;
+    }
+    bool overwritesReusedDecimal() { return m_op == NewDecimal && (flags() & NodeMiscFlag1); }
+    void setOverwritesReusedDecimal()
+    {
+        ASSERT(m_op == NewDecimal);
+        mergeFlags(NodeMiscFlag1);
+    }
+
     void convertToPhantomNewDecimal()
     {
         ASSERT(m_op == NewDecimal);

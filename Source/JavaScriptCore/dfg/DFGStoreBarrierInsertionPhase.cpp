@@ -474,7 +474,7 @@ private:
                 break;
                 
             case NewDecimal:
-                m_node->setEpoch(m_node->child3() ? Epoch() : m_currentEpoch);
+                m_node->setEpoch(m_node->child3() || m_node->overwritesReusedDecimal() ? Epoch() : m_currentEpoch);
                 break;
 
             case Upsilon:
