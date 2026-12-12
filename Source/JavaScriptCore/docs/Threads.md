@@ -379,7 +379,7 @@ buffer can change at any time, and code that makes two passes over them works on
 - Detaching and resizing stop the other threads at polls. A vector and a length are good until the next poll, call to
   JavaScript or `BlockingScope`. A pinned buffer is not detached, and its pages are not taken away when it shrinks.
 - Making a view does not write to the buffer. Each heap lists its new views, and they are added to their buffers when
-  marking ends or something is detached.
+  marking ends or something is detached. Until then a marking constraint keeps the data of a listed view that is in the collected heap.
 
 A WebAssembly instance runs only on the thread that made it, and tables and unshared memories belong to a thread too
 (`wasm/WasmThreads.h`). Threads that run one module each instantiate it. All tiers poll in loops and around calls.
