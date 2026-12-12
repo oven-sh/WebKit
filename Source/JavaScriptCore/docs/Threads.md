@@ -926,6 +926,18 @@ Every 2048 turns it *pauses* (16384 if it is vectorized), and goes on in the loo
 - **Reads.** A shared field, variable or element that the loop does not write may be read in front of it. A pause makes those loads again, and ends the burst
   if one differs or cannot be made. So a loop sees a lasting write within 2048 turns, or 16384 if it is vectorized. It can miss a value that comes and goes in between.
   If the loop stores to other lists than the one whose element it has read in front, holding them tests that they are other lists.
+- **Aliases.** No read gives an older value than an earlier read of its place, under whatever name (`keepReadsInOrder()`). That is at stake for a load in front and any other load
+  that may be of its place, and for a read in a turn that takes an older load than a read before it did. Names, layouts, types, kinds of storage and positions a constant apart tell places apart.
+  Otherwise the loop is walked again, and loads that place wherever the program reads it, so what it computes from it is no longer invariant.
+  What is dear to load again shares one value instead: the later load takes the value of the earlier if holder and position are the same. That holds for rows, if the loop replaces none,
+  for lengths, and for two like loads in front.
+  Only if all that makes no burst are two lists tested to differ when they are held, so that the generic copy runs if they are one.
+
+  The back end reuses no load of a turn, except that of a test for the read behind it. Vectors of one list are loaded from the top down, which is the program's order for each element.
+  Where two reads of one element would not keep their order, as in `c[j] += a[i] * a[j]`, the burst runs without vectors. The sums of several columns are used
+  only where no place that they load once is loaded a second time, or where both loads are found to agree (`OwnRow`). Another thread may append to a list
+  unless an older length of it could show behind a later one (`mayShowOlderLengthOf()`).
+  All this rests on two loads of one address staying in order, which needs no fence on any processor. The elements of views are left out, as in a `SharedArrayBuffer`.
 - **Lookups.** A property of an object with no known layout is read by a stub that may lock. So that is done before the first list is held, and a pause *lends* the
   lists while it looks again: it marks the slots, a writer empties a marked slot instead of waiting, and the loop takes each back by a compare-and-swap or ends.
   So nobody waits for a thread that waits in a lookup, and that wait is no safepoint. A lent list has `sharedBit`, since the lookup may lock and unlock that very list.

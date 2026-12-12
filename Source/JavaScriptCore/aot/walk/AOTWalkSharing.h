@@ -85,6 +85,7 @@ private:
 bool isInBurst(const Walker&);
 // Then no access may call the runtime or append.
 bool isInBurstOverLists(const Walker&);
+bool burstLoadsElementsInPlace(const Walker&);
 // But for such a list, which no other thread has yet.
 bool staysUnpublishedInBurst(Walker&, Reference list);
 
