@@ -27,6 +27,7 @@
 #include "JSPromise.h"
 
 #include "AOTAsyncResumption.h"
+#include "AOTOwnership.h"
 #include "AOTPropertyWalk.h"
 
 #include "BuiltinNames.h"
@@ -202,15 +203,84 @@ JSPromise* JSPromise::rejectedPromiseWithCaughtException(JSGlobalObject* globalO
     return rejectedPromise(globalObject, exception->value());
 }
 
+// What the owner of a promise does without its lock (docs/Threads.md, "Owners"). False if nothing has been done.
+class PromiseWithThreads {
+public:
+    // The function allocates no cell, takes no lock and queues no job.
+    static ALWAYS_INLINE bool tryAsOwner([[maybe_unused]] JSPromise* promise, [[maybe_unused]] const Invocable<bool()> auto& function)
+    {
+#if ENABLE(AOT)
+        if (auto* words = AOT::Ownership::tryBeginSectionAsOwner(promise)) [[likely]] {
+            bool isDone = function();
+            AOT::Ownership::endSection(*words);
+            return isDone;
+        }
+#endif
+        return false;
+    }
+
+    static NEVER_INLINE void then(JSPromise*, VM&, JSGlobalObject*, JSValue onFulfilled, JSValue onRejected, JSValue promiseOrCapability);
+
+#if USE(BUN_JSC_ADDITIONS)
+    static NEVER_INLINE void addReaction(JSPromise*, VM&, InternalMicrotask, JSCell*, JSValue context, JSValue asyncContext);
+
+    static ALWAYS_INLINE bool tryFulfill(JSPromise* promise, VM& vm, JSValue value)
+    {
+        using Kind = JSPromise::InlineReactionKind;
+        constexpr auto fulfilled = static_cast<uint8_t>(JSPromise::Status::Fulfilled);
+        uint16_t flags = 0;
+        JSCell* cell = nullptr;
+        JSValue slot;
+        bool isFulfilled = !vm.synchronousModuleQueue() && tryAsOwner(promise, [&] ALWAYS_INLINE_LAMBDA {
+            if (promise->status() != JSPromise::Status::Pending)
+                return false;
+            flags = promise->flags();
+            cell = promise->payloadCell();
+            slot = promise->m_slot.get();
+            promise->m_slot.setWithoutWriteBarrier(value);
+            promise->setPackedCell(vm, (flags & ~(JSPromise::inlineReactionKindMask | JSPromise::inlineReactionMicrotaskMask | JSPromise::inlineReactionAsyncContextFlag)) | fulfilled, nullptr);
+            return true;
+        });
+        if (!isFulfilled)
+            return false;
+
+        switch (static_cast<Kind>((flags & JSPromise::inlineReactionKindMask) >> JSPromise::inlineReactionKindShift)) {
+        case Kind::None:
+            if (cell)
+                JSPromise::triggerPromiseReactions(vm, promise->realm(), JSPromise::Status::Fulfilled, uncheckedDowncast<JSPromiseReaction>(cell), value);
+            break;
+        case Kind::InternalMicrotask: {
+            auto task = static_cast<InternalMicrotask>((flags & JSPromise::inlineReactionMicrotaskMask) >> JSPromise::inlineReactionMicrotaskShift);
+            bool cellIsAsyncContext = flags & JSPromise::inlineReactionAsyncContextFlag;
+            promise->realm()->queueMicrotask(vm, task, fulfilled, cell && !cellIsAsyncContext ? JSValue(cell) : jsUndefined(), value, slot, cellIsAsyncContext ? JSValue(cell) : JSValue());
+            break;
+        }
+        case Kind::FulfillHandler:
+            promise->realm()->queueMicrotask(vm, InternalMicrotask::PromiseReactionJob, fulfilled, cell, slot, value);
+            break;
+        case Kind::RejectHandler:
+            promise->realm()->queueMicrotask(vm, InternalMicrotask::PromiseResolveWithoutHandlerJob, fulfilled, cell, value, jsUndefined());
+            break;
+        }
+        return true;
+    }
+#endif
+};
+
 bool JSPromise::trySetFlagUnderLock(uint16_t flag)
 {
     if (flags() & flag)
         return false;
+    auto trySet = [&] ALWAYS_INLINE_LAMBDA {
+        if (flags() & flag)
+            return false;
+        setFlags(flags() | flag);
+        return true;
+    };
+    if (PromiseWithThreads::tryAsOwner(this, trySet)) [[likely]]
+        return true;
     CellLocker threadLocker { this };
-    if (flags() & flag)
-        return false;
-    setFlags(flags() | flag);
-    return true;
+    return trySet();
 }
 
 ALWAYS_INLINE bool JSPromise::trySetFirstResolvingFunctionCalled()
@@ -456,10 +526,34 @@ void JSPromise::forEachPendingReaction(const ScopedLambda<bool(InternalMicrotask
 }
 #endif
 
+void PromiseWithThreads::then(JSPromise* promise, VM& vm, JSGlobalObject* globalObject, JSValue onFulfilled, JSValue onRejected, JSValue promiseOrCapability)
+{
+#if USE(BUN_JSC_ADDITIONS)
+    auto hasNoReaction = [&] ALWAYS_INLINE_LAMBDA {
+        return promise->status() == JSPromise::Status::Pending && promise->inlineReactionKind() == JSPromise::InlineReactionKind::None && !promise->payloadCell();
+    };
+    // Compiled code adds a single handler by itself.
+    if (tryAsOwner(promise, hasNoReaction) && onRejected.isCallable() && onFulfilled.isCallable()) {
+        JSValue asyncContext = AsyncContextSwapScope::current(vm, globalObject);
+        auto* reaction = asyncContext.isUndefined() ? JSFullPromiseReaction::create(vm, promiseOrCapability, onFulfilled, onRejected, jsUndefined(), nullptr)
+            : JSFullPromiseReaction::createWithAsyncContext(vm, promiseOrCapability, onFulfilled, onRejected, asyncContext, nullptr);
+        bool isAdded = tryAsOwner(promise, [&] ALWAYS_INLINE_LAMBDA {
+            if (!hasNoReaction())
+                return false;
+            promise->setPackedCell(vm, promise->flags() | JSPromise::isHandledFlag, reaction);
+            return true;
+        });
+        if (isAdded) [[likely]]
+            return;
+    }
+#endif
+    addReactionUnderLock<&JSPromise::performPromiseThenImpl>(promise, vm, globalObject, onFulfilled, onRejected, promiseOrCapability);
+}
+
 void JSPromise::performPromiseThen(VM& vm, JSGlobalObject* globalObject, JSValue onFulfilled, JSValue onRejected, JSValue promiseOrCapability)
 {
     if (threadsEnabled()) [[unlikely]]
-        return addReactionUnderLock<&JSPromise::performPromiseThenImpl>(this, vm, globalObject, onFulfilled, onRejected, promiseOrCapability);
+        return PromiseWithThreads::then(this, vm, globalObject, onFulfilled, onRejected, promiseOrCapability);
     performPromiseThenImpl(vm, globalObject, onFulfilled, onRejected, promiseOrCapability);
 }
 
@@ -596,10 +690,23 @@ void JSPromise::performPromiseThenWithContext(VM& vm, JSGlobalObject* globalObje
 #endif
 
 #if USE(BUN_JSC_ADDITIONS)
+void PromiseWithThreads::addReaction(JSPromise* promise, VM& vm, InternalMicrotask task, JSCell* cell, JSValue context, JSValue asyncContext)
+{
+    bool hasAsyncContext = asyncContext && !asyncContext.isUndefined();
+    bool isAdded = (!hasAsyncContext || (!cell && asyncContext.isCell())) && tryAsOwner(promise, [&] ALWAYS_INLINE_LAMBDA {
+        if (promise->status() != JSPromise::Status::Pending || promise->inlineReactionKind() != JSPromise::InlineReactionKind::None || promise->payloadCell())
+            return false;
+        promise->setInlineMicrotaskReaction(vm, task, hasAsyncContext ? asyncContext.asCell() : cell, context, hasAsyncContext ? JSPromise::inlineReactionAsyncContextFlag : 0);
+        return true;
+    });
+    if (!isAdded)
+        addReactionUnderLock<&JSPromise::performPromiseThenWithInternalMicrotaskImpl>(promise, vm, task, cell, context, asyncContext);
+}
+
 void JSPromise::performPromiseThenWithInternalMicrotask(VM& vm, InternalMicrotask task, JSCell* cell, JSValue context, JSValue asyncContext)
 {
     if (threadsEnabled()) [[unlikely]]
-        return addReactionUnderLock<&JSPromise::performPromiseThenWithInternalMicrotaskImpl>(this, vm, task, cell, context, asyncContext);
+        return PromiseWithThreads::addReaction(this, vm, task, cell, context, asyncContext);
     performPromiseThenWithInternalMicrotaskImpl(vm, task, cell, context, asyncContext);
 }
 
@@ -927,6 +1034,10 @@ NEVER_INLINE void JSPromise::fulfillPromiseUnderLock(VM& vm, JSValue argument)
 {
     // What this thread has done happens before the reactions of those that find the promise fulfilled, which take no lock.
     WTF::loadStoreFence();
+#if USE(BUN_JSC_ADDITIONS)
+    if (PromiseWithThreads::tryFulfill(this, vm, argument)) [[likely]]
+        return;
+#endif
     CellLocker threadLocker { this };
     if (!hasBeenSettledByAnotherThread(this)) [[likely]]
         fulfillPromiseImpl(vm, argument);

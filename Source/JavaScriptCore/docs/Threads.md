@@ -348,6 +348,11 @@ and no other request has come, the stub takes the request out under the lock. Ot
 that another thread could settle. A step over a sync iterator also makes a promise only if it has to wait. The other steps are what they are without threads.
 
 
+Promises, frames and generators have owners (below), so their own thread does all of that in a section. C++ does so to fulfill a promise, to set a flag and to add
+an inline reaction. Only the status and the result are read without the lock, and a section stores them in the order of the locked code: the result, a
+store fence, the status. It queues the jobs after it has ended, since only its own thread has the reactions by then. A VM whose watchpoint fires while a promise or a
+frame is taken from it tags no more of those, so that a pool which settles its promises elsewhere keeps the tags of its other cells.
+
 ## Modules
 
 There is one registry, and a module is evaluated by the first thread that needs it (`ModuleThreads.h`). `ModuleLocker` guards the
@@ -462,7 +467,7 @@ prototype or a restriction while the other threads are stopped. A restricted arr
 ## Owners
 
 A prototype for compiled code on Linux x86-64 (`aot/runtime/AOTOwnership.h`), after Filip Pizlo's "Concurrent JavaScript: It can work!".
-An object, an array, a collection or an iterator over one has a *tag* in its cell state, which lets threads use it without its lock.
+An object, an array, a collection, an iterator over one, a promise or a coroutine has a *tag* in its cell state, which lets threads use it without its lock.
 
 | Tag | Without the lock |
 | --- | --- |
@@ -484,6 +489,8 @@ An object, an array, a collection or an iterator over one has a *tag* in its cel
 - **The collector** drops the tag when it visits a cell, and no cell matches while it marks. A sample of the locks that stubs take gives a tag again:
   the VM's own to a cell of its heap that no other thread has been seen to lock, and otherwise a shared one. That remembers the cell. A young cell that never had a tag gets that of its heap's VM
   when a stub of that VM first locks it, by a compare-and-swap that fails if a lock bit is set. So the cells that C++ makes have owners too.
+  A `CellLocker` does the same for a promise, an array or a plain object, in the compare-and-swap that sets the held bit. `putDirectIndex()` within the vector of such an array
+  is a section, which releases the element and then stores the length behind a store fence.
 - **Bursts** go on while other threads append to a `SharedWrite` array, if they rest on one load of its length. Such a loop sees the new length within
   about a million turns, after which it runs its generic copy. That holds if a reader or the collector has dropped the tag meanwhile. To grow the vector is to lock the array.
 
