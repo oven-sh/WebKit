@@ -516,7 +516,9 @@ COLD bool ThreadCarrierPool::tryAddCarrier(uint32_t requests)
         m_didChangeState.notifyAll();
         wakeMonitor();
     };
-    carrier->m_nativeThread = Thread::tryCreate("JS Thread"_s, WTF::move(entry), ThreadType::JavaScript, Thread::defaultQOS, Thread::defaultSchedulingPolicy, StackAllocationSpecification::RequestCommittedSize(2 * MB));
+    // Too small for a huge page, even with the thread-local storage that musl adds. It writes there before the thread can refuse one.
+    constexpr size_t sizeOfNativeStack = 2 * MB - 256 * KB;
+    carrier->m_nativeThread = Thread::tryCreate("JS Thread"_s, WTF::move(entry), ThreadType::JavaScript, Thread::defaultQOS, Thread::defaultSchedulingPolicy, StackAllocationSpecification::RequestCommittedSize(sizeOfNativeStack));
     if (!carrier->m_nativeThread) {
         room.release();
         return false;
