@@ -1879,6 +1879,7 @@ void LinkFlow::changeObserved(const FlowObserver& observer, const LinkType& now)
     case FlowObserver::Kind::PassedToBeLinked:
     case FlowObserver::Kind::OperandOnlyLookedAt:
     case FlowObserver::Kind::KeysAreListed:
+    case FlowObserver::Kind::TestedParameter:
     case FlowObserver::Kind::FieldIsOnlyAsked:
         RELEASE_ASSERT_NOT_REACHED();
     }

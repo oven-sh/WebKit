@@ -3128,6 +3128,7 @@ static constexpr ObserverBuiltinUse observerBuiltinUse(FlowObserver::Kind kind)
     case FlowObserver::Kind::OperandOfOperator:
     case FlowObserver::Kind::OperandOnlyLookedAt:
     case FlowObserver::Kind::FieldIsOnlyAsked:
+    case FlowObserver::Kind::TestedParameter:
         return ObserverBuiltinUse::Inspects;
     case FlowObserver::Kind::MemberOfAccess:
     case FlowObserver::Kind::MemberOfSharedAccess:
@@ -3206,7 +3207,7 @@ void LinkFlow::tell(const FlowObserver& observer, const LinkType& now, const Lin
     };
     Lane* lane = s_laneAtWork;
     ++(lane ? lane->numberOfObserversTold : m_numberOfObserversTold);
-    if (now.functions == LinkType::Functions::Set && observer.kind != FlowObserver::Kind::SubjectOfCall && observer.kind != FlowObserver::Kind::CalleeOfCall && observer.kind != FlowObserver::Kind::PassedToBeLinked && observer.kind != FlowObserver::Kind::FieldIsOnlyAsked && observer.kind != FlowObserver::Kind::KeysAreListed && !needsPrimitive(observer) && !asksEachFunction(observer)) {
+    if (now.functions == LinkType::Functions::Set && observer.kind != FlowObserver::Kind::SubjectOfCall && observer.kind != FlowObserver::Kind::CalleeOfCall && observer.kind != FlowObserver::Kind::PassedToBeLinked && observer.kind != FlowObserver::Kind::FieldIsOnlyAsked && observer.kind != FlowObserver::Kind::KeysAreListed && observer.kind != FlowObserver::Kind::TestedParameter && !needsPrimitive(observer) && !asksEachFunction(observer)) {
         CodeAtWork codeAtWork(*this, observer.function);
         loseFunctionsOfSet(now);
     }
@@ -3242,6 +3243,9 @@ void LinkFlow::tell(const FlowObserver& observer, const LinkType& now, const Lin
         changeObserved(observer, now);
         break;
     case FlowObserver::Kind::FieldIsOnlyAsked:
+        break;
+    case FlowObserver::Kind::TestedParameter:
+        observeRecordsBehindTests(observer.function);
         break;
     case FlowObserver::Kind::KeysAreListed:
         static_assert(observerBuiltinUse(FlowObserver::Kind::KeysAreListed) == ObserverBuiltinUse::Uses);
@@ -3963,6 +3967,7 @@ bool LinkFlow::isToldByOneThread(FlowObserver::Kind kind)
     case FlowObserver::Kind::SymbolOfPreparation:
     case FlowObserver::Kind::Inspected:
     case FlowObserver::Kind::PassedToBeLinked:
+    case FlowObserver::Kind::TestedParameter:
         return true;
     }
     RELEASE_ASSERT_NOT_REACHED();
@@ -4024,7 +4029,7 @@ void LinkFlow::findFunctionsListingReturns()
     Vector<uint32_t> listing = findIndicesInParallel(build.parallelLoops(), static_cast<unsigned>(program.functions.size()), [&](unsigned index) {
         FunctionID id(index);
         const ThinSummary& summary = summaries.at(id);
-        return !summary.returnStatements.isEmpty() && !program.at(id).isModuleBody() && !summary.has(SummaryTrait::UsesArguments) && !summary.has(SummaryTrait::HasDirectEval);
+        return summary.numberOfReturnStatements() && !program.at(id).isModuleBody() && !summary.has(SummaryTrait::UsesArguments) && !summary.has(SummaryTrait::HasDirectEval);
     });
     for (uint32_t index : listing)
         m_functionsListingReturns.quickSet(index);
@@ -4048,6 +4053,13 @@ void LinkFlow::layResult(FunctionID id)
 
 LinkType LinkFlow::passedByTest(const LinkType& type, const SummaryParameterTest& test) const
 {
+    if (test.tested == SummaryParameterTest::truthiness) {
+        if (!test.holds)
+            return passedBy(type, typeOfPrimitives(Primitive::All & ~(Primitive::True | Primitive::Symbol)));
+        LinkType others = type;
+        others.primitives &= static_cast<uint16_t>(~(Primitive::UndefinedOrNull | Primitive::False));
+        return others;
+    }
     if (test.holds)
         return passedBy(type, test.tested);
     if (TypeID others = TypeTable::anythingBut(test.tested))
@@ -4074,7 +4086,7 @@ bool LinkFlow::addListedReturnResults()
         Vector<LinkType, 8> returned;
         LinkType otherFunctions;
         bool someAreNotNamed = false;
-        for (const SummaryReturn& statement : summary.returnStatements) {
+        for (const SummaryRecordBehindTests& statement : summary.returnStatements()) {
             auto passesTestsOf = [&](uint32_t tested) {
                 LinkType passed = typeAt(parameter(id, tested));
                 for (const SummaryParameterTest& test : summary.testsOf(statement)) {
@@ -4085,7 +4097,7 @@ bool LinkFlow::addListedReturnResults()
             };
             if (!std::ranges::all_of(summary.testsOf(statement), passesTestsOf, &SummaryParameterTest::parameter))
                 continue;
-            const LinkType& type = typeAt(nodeOf(id, statement.node));
+            const LinkType& type = typeAt(nodeOf(id, statement.index));
             returned.append(type);
             if (type.functions == LinkType::Functions::Closure)
                 members.append(type.function);
@@ -4099,7 +4111,7 @@ bool LinkFlow::addListedReturnResults()
         std::ranges::sort(members, { }, &FunctionID::index);
         members.shrink(members.size() - std::ranges::unique(members).size());
         bool losesNothing = otherFunctions.functions == LinkType::Functions::None ? members.size() < 2 || (members.size() <= SetsOfFunctionsInLinkFlow::mostMembers && mayStandInOneSet(members.span())) : members.isEmpty() && !someAreNotNamed;
-        bool namesEveryStatement = returned.size() == summary.returnStatements.size();
+        bool namesEveryStatement = returned.size() == summary.numberOfReturnStatements();
         if (losesNothing && namesEveryStatement) {
             functionsToLay.append(id);
             continue;
@@ -5643,7 +5655,7 @@ void LinkType::dump(PrintStream& out) const
 
 void FlowObserver::dump(PrintStream& out) const
 {
-    static constexpr ASCIILiteral names[] { "subject of call"_s, "callee of call"_s, "receiver of call"_s, "subject of access"_s, "key of access"_s, "subject of change"_s, "other of change"_s, "operand of operator"_s, "step of inspection"_s, "member of shared call"_s, "member of shared access"_s, "member of access"_s, "symbol of preparation"_s, "passed to be named"_s, "operand only looked at"_s, "keys are listed"_s, "field of an accessor that was laid"_s, "field that is only asked"_s };
+    static constexpr ASCIILiteral names[] { "subject of call"_s, "callee of call"_s, "receiver of call"_s, "subject of access"_s, "key of access"_s, "subject of change"_s, "other of change"_s, "operand of operator"_s, "step of inspection"_s, "member of shared call"_s, "member of shared access"_s, "member of access"_s, "symbol of preparation"_s, "passed to be named"_s, "passed to be linked"_s, "operand only looked at"_s, "keys are listed"_s, "tested parameter"_s, "field of an accessor that was laid"_s, "field that is only asked"_s };
     out.print(names[static_cast<size_t>(kind)], " ", record, " of f", function.index());
 }
 
