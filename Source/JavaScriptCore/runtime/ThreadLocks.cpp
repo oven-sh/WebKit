@@ -604,6 +604,8 @@ private:
     enum class WayOut : uint8_t {
         ReadFromHolderOfCells,
         Read,
+        // Not on a par with a cell: its holder may be about to note down what it has read of the cell that the reader has changed.
+        ReadState,
         BackOffFromCells,
         BorrowGroupLockAtChangeOfCell,
         BorrowStateAtGroupLock,
@@ -629,7 +631,7 @@ private:
     {
         // What is locked inside a lock of the engine is not up to whoever locked the cell around it.
         if (waiter.kind == Kind::SharedCell || waiter.isCollector)
-            return areAllOfCells(blocker.entries) ? WayOut::ReadFromHolderOfCells : WayOut::Read;
+            return areAllOfCells(blocker.entries) ? WayOut::ReadFromHolderOfCells : waiter.entry.isOfCell || waiter.isCollector ? WayOut::Read : WayOut::ReadState;
         if (waiter.kind == Kind::Group) {
             if (blocker.wantsToChangeCell())
                 return WayOut::BorrowGroupLockAtChangeOfCell;

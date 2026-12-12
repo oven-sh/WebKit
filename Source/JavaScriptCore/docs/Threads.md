@@ -199,7 +199,8 @@ that holds the lock of a cell X this means:
 3. The same goes for a `CellLocker` of X inside a `SharedCellLocker` of X.
 4. While the holder of a lock of the engine takes any further lock, another thread may use what the first one guards, as a
    watchpoint could. That happens only if no thread of the cycle can read or back off from cells alone. An `EngineLock` whose holder
-   waits to change a cell is lent first, then a `SharedStateLock`, then the earlier of two `EngineLock`s.
+   waits to change a cell is lent first, then a `SharedStateLock`, then the earlier of two `EngineLock`s. A reader of a cell goes
+   before a reader of the engine's state. So the tables stay as they are while their holder only reads cells, which a walk in front of `ChainDependents::add()` rests on.
 5. A call to JavaScript, a `BlockingScope` and stopping the other threads let go of everything. So what may stop them, as the first
    indexed accessor of a prototype does, comes before X is read or is followed by the same checks again. `WhileBlocked::Collect` keeps
    the locks, and a synchronous collection under one is only requested.

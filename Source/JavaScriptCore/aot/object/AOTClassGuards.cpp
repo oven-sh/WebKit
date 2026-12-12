@@ -40,7 +40,6 @@
 #include "JSCInlines.h"
 #include "ObjectPrototype.h"
 #include "TopExceptionScope.h"
-#include "VMGroup.h"
 #include <algorithm>
 #include <cstdlib>
 #include <optional>
@@ -2433,20 +2432,7 @@ static bool tryFlattenObjectBelowPrototype(VM& vm, JSObject* object)
     return isFlat;
 }
 
-// Nor does this, while ChainDependents::add() would.
-static bool tryStartReportingReplacements(VM& vm, JSObject* object)
-{
-    Object* compiled = compiledObjectOrNull(object);
-    if (!compiled || compiled->compiledStructure().reportsReplacements() || !extraPropertiesIfCreated(*compiled))
-        return true;
-    if (!ThreadLocks::tryLock(ThreadLocks::wordOf(object), ThreadLocks::Kind::Cell))
-        return false;
-    startReportingReplacements(vm, object);
-    ThreadLocks::unlock(ThreadLocks::wordOf(object));
-    return true;
-}
-
-bool ClassTable::takesObjectsLaidBelowPrototype(VM& vm, const LayoutData& instanceLayout, JSObject* firstAbove, const Vector<JSObject*>* dependedOn)
+bool ClassTable::takesObjectsLaidBelowPrototype(VM& vm, const LayoutData& instanceLayout, JSObject* firstAbove)
 {
     if (!instanceLayout.isClass() || !m_state.chainDependents)
         return false;
@@ -2530,8 +2516,6 @@ bool ClassTable::takesObjectsLaidBelowPrototype(VM& vm, const LayoutData& instan
     }
     if (hidesMember)
         return false;
-    if (threadsEnabled() && !std::ranges::all_of(between, [&](JSObject* object) { return tryStartReportingReplacements(vm, object); })) [[unlikely]]
-        return false;
     for (uint32_t key : namesOfFieldsBetween) {
         for (const LayoutData* current = &layout; current; current = assumedBaseOf(*current))
             endClassGuardsOfName(m_state, *current, ClassSide::Prototype, key, GuardsOfNameToEnd::StoresStillPass);
@@ -2546,11 +2530,6 @@ bool ClassTable::takesObjectsLaidBelowPrototype(VM& vm, const LayoutData& instan
     }
     ChainDependents::ofAllThreads(m_state).add(between.span(), ChainDependent { nullptr, layout.index, ownerOfGuardsThatHangOnChains() });
     forgetWhatCreatedFieldsHide();
-    if (threadsEnabled() && vm.group() && vm.group()->hasThreads()) [[unlikely]] {
-        // A thread may have changed one of them and found no dependent, if only because it was lent the lock. A second look sees that change.
-        Vector<JSObject*> objects(between.span());
-        return dependedOn ? *dependedOn == objects : takesObjectsLaidBelowPrototype(vm, instanceLayout, firstAbove, &objects);
-    }
     return true;
 }
 
