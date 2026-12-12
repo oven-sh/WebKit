@@ -16,7 +16,6 @@
 #include "Options.h"
 #include <algorithm>
 #include <cstring>
-#include <functional>
 #include <iterator>
 #include <limits>
 #include <wtf/Lock.h>
@@ -384,10 +383,7 @@ std::span<const StubAddressInImage> Image::stubAddressesSortedWith(StubFamily fa
 {
     std::span addresses = section<StubAddressInImage>(ImageSection::StubAddresses);
     size_t sizeOfFirstPart = header().numberOfStubsFoundByKey;
-    if (isFoundByKey(family))
-        return addresses.first(sizeOfFirstPart);
-    addresses = addresses.subspan(sizeOfFirstPart);
-    return { addresses.begin(), std::ranges::partition_point(addresses, std::logical_not { }, &StubAddressInImage::mayJumpToFunction) };
+    return isFoundByKey(family) ? addresses.first(sizeOfFirstPart) : addresses.subspan(sizeOfFirstPart);
 }
 
 const void* Image::stubAddress(StubKey key) const
@@ -411,12 +407,7 @@ std::span<const StubAddressInImage> Image::stubAddressesOf(StubFamily family) co
 
 bool Image::isStubThatMayJumpToFunction(uint32_t offsetInSharedCode) const
 {
-    // These come last, in the order of their code.
-    std::span addresses = section<StubAddressInImage>(ImageSection::StubAddresses);
-    auto address = std::ranges::partition_point(addresses, [&](const StubAddressInImage& address) {
-        return !address.mayJumpToFunction || address.offset < offsetInSharedCode;
-    });
-    return address != addresses.end() && address->offset == offsetInSharedCode;
+    return std::ranges::binary_search(section<uint32_t>(ImageSection::StubsThatMayJumpToFunction), offsetInSharedCode);
 }
 
 SideTableReader Image::sideTable(uint32_t function) const

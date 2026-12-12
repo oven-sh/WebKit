@@ -40,7 +40,6 @@
 #include <expected>
 #include <limits>
 #include <optional>
-#include <tuple>
 #include <type_traits>
 #include <wtf/Atomics.h>
 #include <wtf/CheckedArithmetic.h>
@@ -143,24 +142,32 @@ static bool hasAddressInImage(StubLinkage linkage)
     return false;
 }
 
-static bool isFoundByKey(const StubAddressInImage& address)
-{
-    return !address.mayJumpToFunction && isFoundByKey(StubKey::fromBits(address.key).family());
-}
-
 static Vector<uint8_t> encodeStubAddresses(const StubBlob& blob)
 {
     Vector<StubAddressInImage> addresses;
     for (auto& placement : blob.placements) {
         if (hasAddressInImage(descriptorOf(placement.key.family()).linkage))
-            addresses.append({ placement.key.bits(), placement.offset, false });
-        if (isX86_64() && mayJumpToFunction(placement.key))
-            addresses.append({ placement.key.bits(), placement.offset, true });
+            addresses.append({ placement.key.bits(), placement.offset });
     }
-    AOT::sortInLine(addresses, { }, [](const StubAddressInImage& address) {
-        return std::tuple { !isFoundByKey(address), address.mayJumpToFunction, address.mayJumpToFunction ? address.offset : 0, address.key };
+    AOT::sortInLine(addresses, [](const StubAddressInImage& a, const StubAddressInImage& b) {
+        bool isFirstPart = isFoundByKey(StubKey::fromBits(a.key).family());
+        if (isFirstPart != isFoundByKey(StubKey::fromBits(b.key).family()))
+            return isFirstPart;
+        return a.key < b.key;
     });
     return bytesOf(addresses);
+}
+
+static Vector<uint8_t> encodeStubsThatMayJumpToFunction(const StubBlob& blob)
+{
+    Vector<uint32_t> offsets;
+    for (auto& placement : blob.placements) {
+        if (isX86_64() && mayJumpToFunction(placement.key))
+            offsets.append(placement.offset);
+    }
+    AOT::sortInLine(offsets);
+    removeRepeatedElements(offsets);
+    return bytesOf(offsets);
 }
 
 static Vector<uint8_t> encodeSlotHandlers(const StubBlob& blob)
@@ -663,7 +670,7 @@ static void writeHeader(ImageHeader& header, const ImageWriterInputs& parts, con
         offset = site.offset;
     }
     header.numberOfStubsFoundByKey = static_cast<uint32_t>(std::ranges::count_if(spanReinterpretCast<const StubAddressInImage>(parts.sections[ImageSection::StubAddresses].span()), [](const StubAddressInImage& address) {
-        return isFoundByKey(address);
+        return isFoundByKey(StubKey::fromBits(address.key).family());
     }));
 }
 
@@ -1166,6 +1173,7 @@ BuiltImage buildImage(ImageInputs&& inputs, BuildContext& context)
     sections[ImageSection::RegExpDetails] = WTF::move(regExps.details);
     sections[ImageSection::WebAssemblyDirectory] = WTF::move(webAssembly.directory);
     sections[ImageSection::StubAddresses] = encodeStubAddresses(stubs);
+    sections[ImageSection::StubsThatMayJumpToFunction] = encodeStubsThatMayJumpToFunction(stubs);
     sections[ImageSection::StubReturnSites] = bytesOf(stubs.returnSites);
     sections[ImageSection::SlotHandlers] = encodeSlotHandlers(stubs);
     result.entriesUsed = inputs.entriesUsedByFunctions;

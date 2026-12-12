@@ -23,6 +23,7 @@
 #include "AOTRuntimeDescription.h"
 #include "AOTStringTable.h"
 #include "AOTStubsBarriers.h"
+#include "AOTStubsBoxedCalls.h"
 #include "AOTStubsCallAdapters.h"
 #include "AOTStubsPropertyKeys.h"
 #include "AOTTextEncoder.h"
@@ -296,7 +297,7 @@ static void testSectionSizeNotWholeRecords()
     using enum ImageSection;
     static constexpr std::array sections {
         Functions, FunctionStarts, CodeGranules, InnerEntries, Frames, FrameMaps, ClosureWords, SharedCodeCopies,
-        Strings, LongStrings, Identifiers, StringConstants, NamesOfSites, RegExps, RegExpHashes, StubAddresses, StubReturnSites,
+        Strings, LongStrings, Identifiers, StringConstants, NamesOfSites, RegExps, RegExpHashes, StubAddresses, StubsThatMayJumpToFunction, StubReturnSites,
     };
     for (ImageSection section : sections) {
         checkHeaderChange(Verdict::MalformedTables, [&](ImageHeader& header) {
@@ -407,21 +408,39 @@ static void testStubReturnSites()
 
 static void testStubsThatMayJumpToFunction()
 {
-    const Image& loaded = *smallImage().image;
+    constexpr StubKey sharesItsAddress = callMethodOfBuiltinClassByValue(BoxedCallForm::ArrayIsArray, 1);
+    TestBuild build(2);
+    CodeSketch sketch = framedSketch(1);
+    sketch.callStub(writeBarrier(), sketch.addSite());
+    sketch.callStub(sharesItsAddress, sketch.addSite());
+    sketch.end();
+    TestImage image = builtImage(build, bodies(sketch.take()));
+    const Image& loaded = *image.image;
+    const StubBlob& blob = image.built.sharedCode.blob;
+
     BitVector offsets;
-    for (const StubAddressInImage& address : loaded.section<StubAddressInImage>(ImageSection::StubAddresses)) {
-        StubKey key = StubKey::fromBits(address.key);
-        if (address.mayJumpToFunction)
-            offsets.set(address.offset);
-        else if (isX86_64() && mayJumpToFunction(key))
-            AOT_TEST_CHECK(loaded.isStubThatMayJumpToFunction(address.offset));
-        bool isOnlyCalled = descriptorOf(key.family()).linkage == StubLinkage::CalledByCode || descriptorOf(key.family()).linkage == StubLinkage::InternalEntry;
-        AOT_TEST_CHECK(loaded.stubAddress(key) == (isOnlyCalled ? nullptr : loaded.sharedCodeCopy(0) + address.offset));
+    size_t numberOfAddresses = 0;
+    for (const StubPlacement& placement : blob.placements) {
+        if (isX86_64() && mayJumpToFunction(placement.key))
+            offsets.set(placement.offset);
+        StubLinkage linkage = descriptorOf(placement.key.family()).linkage;
+        bool isOnlyCalled = linkage == StubLinkage::CalledByCode || linkage == StubLinkage::InternalEntry;
+        numberOfAddresses += !isOnlyCalled;
+        AOT_TEST_CHECK(loaded.stubAddress(placement.key) == (isOnlyCalled ? nullptr : loaded.sharedCodeCopy(0) + placement.offset));
     }
     AOT_TEST_CHECK(!loaded.stubAddressesOf(StubFamily::CallBoxedBuiltin).empty());
-    AOT_TEST_CHECK(offsets.isEmpty() == !isX86_64());
+    AOT_TEST_CHECK(loaded.section<StubAddressInImage>(ImageSection::StubAddresses).size() == numberOfAddresses);
+    AOT_TEST_CHECK(loaded.section<uint32_t>(ImageSection::StubsThatMayJumpToFunction).size() == offsets.bitCount());
     for (uint32_t offset = 0; offset <= loaded.header().code.sharedCodeSize; ++offset)
         AOT_TEST_CHECK(loaded.isStubThatMayJumpToFunction(offset) == offsets.get(offset));
+
+    auto isListed = [&](StubKey key) {
+        return loaded.isStubThatMayJumpToFunction(blob.offsetOf(key).value());
+    };
+    AOT_TEST_CHECK(blob.offsetOf(sharesItsAddress) == blob.offsetOf(callMethodOfProvenBuiltinClassByValue(BoxedCallForm::ArrayIsArray, 1)));
+    AOT_TEST_CHECK(isListed(sharesItsAddress) == isX86_64());
+    AOT_TEST_CHECK(isListed(callBoxedBuiltin(BoxedCallForm::ArrayPush, 1)) == isX86_64());
+    AOT_TEST_CHECK(!isListed(writeBarrier()));
 }
 
 #if defined(BUN_HARDENED)
