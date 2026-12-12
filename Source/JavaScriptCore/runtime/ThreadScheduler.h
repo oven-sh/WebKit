@@ -218,6 +218,7 @@ public:
     JS_EXPORT_PRIVATE static bool actsForOwner(VM&, uint64_t owner);
     // Parks until the descriptor, unless it is -1, can be read, or until ring(), resumeThread() or a termination, which is not thrown.
     // False if the caller keeps no Thread waiting, and had better block on the descriptor itself.
+    // Between turns it runs tasks of the engine. One that is terminated leaves the exception for the caller to take.
     JS_EXPORT_PRIVATE static bool waitForEvents(VM&, intptr_t descriptor, Seconds timeout);
     // From any thread. Ends the current or the next waitForEvents().
     JS_EXPORT_PRIVATE static void ring(ThreadMailbox&);
@@ -242,6 +243,8 @@ public:
 
     // From any thread. The running threads end as soon as they can, and no other starts until they have.
     JS_EXPORT_PRIVATE void terminateThreads();
+    // From before the first of them is interrupted until the last has ended.
+    JS_EXPORT_PRIVATE bool isTerminatingThreads() const;
     // On the root VM's thread, which checks failed threads meanwhile. False if that VM has been asked to terminate.
     JS_EXPORT_PRIVATE bool waitUntilNoThreadRuns();
 
