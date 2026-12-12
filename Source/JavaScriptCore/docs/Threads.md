@@ -54,6 +54,7 @@ Outside of this section and the one above, "thread" means a carrier.
   address. A fiber is *pinned*, and never copied, if native code has entered the VM on it without a `MovableCallScope`. A stack has a guard while it has its pages (before Linux 6.13,
   only 8192 beyond the first 64 of each carrier). A collection scans a fiber if it is full or the fiber has run since it was last scanned.
   Under a limit on the address space or on data, `new Thread` maps the stack in advance, or throws `RangeError`.
+  With `BUSE(HARDENED_MALLOC)` stacks and carriers have to fit in `MimallocDomains::room()`, which is a sixteenth of the limit or more below what the system allows.
   If there turns out to be no memory for a stack, a Thread that has not started fails with `RangeError`. One that has started shares a stack, or else waits and tries again every 10 ms.
   **That wait has no end**, not even by termination, which needs the stack too. If the Threads that have the stacks are waiting for this one, they deadlock.
   `jsThreadStacksUnderLimit` and `jsThreadStacksBeforeFailure` bring about the two cases on any system.

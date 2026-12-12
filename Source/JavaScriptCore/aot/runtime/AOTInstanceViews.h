@@ -35,6 +35,12 @@ struct MappingsForNewThread {
 // For a group with that many VMs. They are never unmapped.
 bool tryReserveStructureRows(unsigned numberOfVMs);
 
+#if BUSE(HARDENED_MALLOC)
+// The most that the above will map.
+size_t sizeOfMappingsForNewThread(VM&);
+size_t sizeOfStructureRowsToReserve(unsigned numberOfVMs);
+#endif
+
 // Meanwhile the view is the current thread's instance of its realm. Afterwards other threads find it too.
 class ViewCreationScope {
     WTF_MAKE_NONCOPYABLE(ViewCreationScope);
