@@ -11,6 +11,13 @@
 # RUN(RUNS): run-in-shell mechanisms=all
 # RUNS: 3
 # RUNS-NEXT: exited with 0
+# RUN(HELD): walk f3 mechanisms=all testing=CheckProofsAtRunTime
+# HELD: = GetModuleVariable {{*}}variable=g0
+# HELD: = PropGet {{*}}key="add"
+# HELD: = StrictEq
+# RUN(CHECKED): run-in-shell mechanisms=all testing=CheckProofsAtRunTime
+# CHECKED: 3
+# CHECKED-NEXT: exited with 0
 # RUN(CLOSED): run-in-shell mechanisms=none
 # CLOSED: 3
 # CLOSED-NEXT: exited with 0
