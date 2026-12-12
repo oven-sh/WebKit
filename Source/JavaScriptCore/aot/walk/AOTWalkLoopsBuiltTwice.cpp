@@ -7628,6 +7628,15 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
         uint32_t elementsAskedInFront = m_hoistedElementCheckCount;
         uint32_t numbersReadInFront = m_hoistedNumberReadCount;
         uint32_t numbersReadNearStores = m_numberReadNearStoresCount;
+        // The arrays that a loop stores into are read off its text, which does not show the accessor behind `holder[key]`.
+        auto turnsEnterFunction = [&, firstRecord = m_code.numberOfValues(), inlineFramesInFront = m_code.inlineFrames().size()] {
+            for (uint32_t record = firstRecord; record < m_code.numberOfValues(); ++record) {
+                const Operation& built = m_code.at(ValueID(record));
+                if (effectRuleOf(built.opcode) == EffectRule::Call && built.traits().mayWriteObservableState())
+                    return true;
+            }
+            return m_code.inlineFrames().size() != inlineFramesInFront;
+        };
         m_walkOfLoopWasKept = false;
         m_buildsTestsBesidePlainWalk = false;
         {
@@ -7709,7 +7718,7 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
         if (!m_hasFailed && m_walkOfLoopWasKept && m_hoistedNumberReadCount != numbersReadInFront && turnsStoreElements)
             m_typedBuildEndedListsTestedInFront = true;
         m_hoistedNumberReadCount = numbersReadInFront;
-        if (!m_hasFailed && m_walkOfLoopWasKept && m_numberReadNearStoresCount != numbersReadNearStores && m_effectsOfLoopKeptLast.mayRunOtherCode())
+        if (!m_hasFailed && m_walkOfLoopWasKept && m_numberReadNearStoresCount != numbersReadNearStores && (m_effectsOfLoopKeptLast.mayRunOtherCode() || turnsEnterFunction()))
             m_typedBuildEndedListsTestedInFront = true;
         m_numberReadNearStoresCount = numbersReadNearStores;
         m_hoistedElementCheckCount = elementsAskedInFront;

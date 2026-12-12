@@ -5139,7 +5139,7 @@ CharacterClassBitTable::CharacterClassBitTable(const CharacterClass& characterCl
             wordIndex = std::ranges::lower_bound(uniqueWords, bits[i]) - uniqueWords.begin();
         return wordIndex;
     });
-    m_words = FixedVector<uint64_t>(WTF::move(uniqueWords));
+    m_words = decltype(m_words)(WTF::move(uniqueWords));
 }
 
 class FirstCharacterBitmapBuilder {

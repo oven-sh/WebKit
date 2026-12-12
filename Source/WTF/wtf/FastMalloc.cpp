@@ -711,6 +711,127 @@ void forceEnablePGM(uint16_t guardMallocRate)
     bmalloc::api::forceEnablePGM(guardMallocRate);
 }
 
+#if BUSE(HARDENED_MALLOC)
+
+#define ASSERT_SAME_HEAP(name) static_assert(static_cast<unsigned>(MallocDomain::name) == static_cast<unsigned>(bmalloc::MimallocHeap::name))
+ASSERT_SAME_HEAP(PrimitiveBytes);
+ASSERT_SAME_HEAP(PrimitiveBlocks);
+ASSERT_SAME_HEAP(PrimitivePrecise);
+ASSERT_SAME_HEAP(Buffers);
+ASSERT_SAME_HEAP(Storage);
+ASSERT_SAME_HEAP(Strings);
+ASSERT_SAME_HEAP(StringHeaders);
+ASSERT_SAME_HEAP(AuxiliaryBlocks);
+ASSERT_SAME_HEAP(AuxiliaryPrecise);
+ASSERT_SAME_HEAP(Values);
+ASSERT_SAME_HEAP(CellBlocks);
+ASSERT_SAME_HEAP(CellPrecise);
+ASSERT_SAME_HEAP(Microtasks);
+ASSERT_SAME_HEAP(SizedValues);
+ASSERT_SAME_HEAP(WasmPayloads);
+ASSERT_SAME_HEAP(WeakKeys);
+ASSERT_SAME_HEAP(SparseArrays);
+ASSERT_SAME_HEAP(FixedValues);
+ASSERT_SAME_HEAP(Unclassified);
+#undef ASSERT_SAME_HEAP
+static_assert(static_cast<unsigned>(MallocDomain::Unclassified) + 1 == static_cast<unsigned>(bmalloc::MimallocHeap::FirstOfObjects));
+
+void* tryDomainMalloc(MallocDomain domain, size_t size)
+{
+    return bmalloc::MimallocDomains::tryMalloc(static_cast<bmalloc::MimallocHeap>(domain), size);
+}
+
+void* tryDomainZeroedMalloc(MallocDomain domain, size_t size)
+{
+    return bmalloc::MimallocDomains::tryZeroedMalloc(static_cast<bmalloc::MimallocHeap>(domain), size);
+}
+
+void* tryDomainAlignedMalloc(MallocDomain domain, size_t alignment, size_t size)
+{
+    return bmalloc::MimallocDomains::tryMemalign(static_cast<bmalloc::MimallocHeap>(domain), alignment, size);
+}
+
+void* tryDomainRealloc(MallocDomain domain, void* block, size_t size)
+{
+    return bmalloc::MimallocDomains::tryRealloc(static_cast<bmalloc::MimallocHeap>(domain), block, size);
+}
+
+void* domainMalloc(MallocDomain domain, size_t size)
+{
+    return bmalloc::MimallocDomains::malloc(static_cast<bmalloc::MimallocHeap>(domain), size);
+}
+
+void* domainZeroedMalloc(MallocDomain domain, size_t size)
+{
+    return bmalloc::MimallocDomains::zeroedMalloc(static_cast<bmalloc::MimallocHeap>(domain), size);
+}
+
+void* domainAlignedMalloc(MallocDomain domain, size_t alignment, size_t size)
+{
+    return bmalloc::MimallocDomains::memalign(static_cast<bmalloc::MimallocHeap>(domain), alignment, size);
+}
+
+void* domainRealloc(MallocDomain domain, void* block, size_t size)
+{
+    return bmalloc::MimallocDomains::realloc(static_cast<bmalloc::MimallocHeap>(domain), block, size);
+}
+
+void* fastMallocForClass(size_t size, uint32_t hashOfClassName)
+{
+    return bmalloc::MimallocDomains::malloc(bmalloc::MimallocDomains::heapOfObjects(hashOfClassName), size);
+}
+
+void* tryFastMallocForClass(size_t size, uint32_t hashOfClassName)
+{
+    return bmalloc::MimallocDomains::tryMalloc(bmalloc::MimallocDomains::heapOfObjects(hashOfClassName), size);
+}
+
+void* fastAlignedMallocForClass(size_t alignment, size_t size, uint32_t hashOfClassName)
+{
+    return bmalloc::MimallocDomains::memalign(bmalloc::MimallocDomains::heapOfObjects(hashOfClassName), alignment, size);
+}
+
+void* tryFastAlignedMallocForClass(size_t alignment, size_t size, uint32_t hashOfClassName)
+{
+    return bmalloc::MimallocDomains::tryMemalign(bmalloc::MimallocDomains::heapOfObjects(hashOfClassName), alignment, size);
+}
+
+int mallocDomainOf(const void* block)
+{
+    return bmalloc::MimallocDomains::domainOf(block);
+}
+
+bool isInDomainOfBytesOrForeign(const void* block)
+{
+    int domain = bmalloc::MimallocDomains::domainOf(block);
+    return domain < 0 || domain == bmalloc::MimallocDomains::domainOfPrimitiveBytes || domain == bmalloc::MimallocDomains::domainOfPrimitiveCells;
+}
+
+size_t sizeFromHereToEndOfMallocedBlock(const void* pointer)
+{
+    return mi_usable_size_from(pointer);
+}
+
+#else
+
+size_t sizeFromHereToEndOfMallocedBlock(const void*) { return 0; }
+void* tryDomainMalloc(MallocDomain, size_t size) { return FastCompactMalloc::tryMalloc(size); }
+void* tryDomainZeroedMalloc(MallocDomain, size_t size) { return FastCompactMalloc::tryZeroedMalloc(size); }
+void* tryDomainAlignedMalloc(MallocDomain, size_t alignment, size_t size) { return tryFastCompactAlignedMalloc(alignment, size); }
+void* tryDomainRealloc(MallocDomain, void* block, size_t size) { return FastCompactMalloc::tryRealloc(block, size); }
+void* domainMalloc(MallocDomain, size_t size) { return fastCompactMalloc(size); }
+void* domainZeroedMalloc(MallocDomain, size_t size) { return fastCompactZeroedMalloc(size); }
+void* domainAlignedMalloc(MallocDomain, size_t alignment, size_t size) { return fastCompactAlignedMalloc(alignment, size); }
+void* domainRealloc(MallocDomain, void* block, size_t size) { return fastCompactRealloc(block, size); }
+void* fastMallocForClass(size_t size, uint32_t) { return fastMalloc(size); }
+void* tryFastMallocForClass(size_t size, uint32_t) { return FastMalloc::tryMalloc(size); }
+void* fastAlignedMallocForClass(size_t alignment, size_t size, uint32_t) { return fastAlignedMalloc(alignment, size); }
+void* tryFastAlignedMallocForClass(size_t alignment, size_t size, uint32_t) { return tryFastAlignedMalloc(alignment, size); }
+int mallocDomainOf(const void*) { return -1; }
+bool isInDomainOfBytesOrForeign(const void*) { return true; }
+
+#endif
+
 } // namespace WTF
 
 namespace Gigacage {

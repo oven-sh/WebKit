@@ -1891,7 +1891,7 @@ Structure* Structure::flattenDictionaryStructure(VM& vm, JSObject* object)
         size_t propertyCount = table->size();
 
         // Holds our values compacted by insertion order. This is OK since GC is deferred.
-        Vector<JSValue> values(propertyCount);
+        Vector<JSValue, 0, CrashOnOverflow, 16, ValuesMalloc> values(propertyCount);
 
         // Copies out our values from their hashed locations, compacting property table offsets as we go.
         PropertyOffset offset = table->renumberPropertyOffsets(object, m_inlineCapacity, values);
