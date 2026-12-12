@@ -1959,7 +1959,7 @@ void JumpThreader::askRangesByTable(Block* link)
     static constexpr unsigned minRanges = 2;
 
     // It takes more instructions, and only code for threads was measured to gain.
-    if (!m_proc.loadsMayRace())
+    if (!m_proc.traits().sharesTablesWithOtherThreads)
         return;
     std::optional<TestOfRange> head = describeTestOfSmallRange(link);
     if (!head)
