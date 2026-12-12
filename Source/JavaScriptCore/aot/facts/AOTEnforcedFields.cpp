@@ -510,7 +510,7 @@ EnforcedField enforcedTypeOfField(const Program& program, const LinkTables& link
             TypeID ofOthers = writtenInFamilies.find(declaration.layout, record.key);
             TypeID inWords = ofOthers ? typeInWordsOfTestsInEnforcedFields(families, types, ofOthers) : TypeID();
             TypeID expected = inWords && isOnlyExpected && record.declared.written() ? typeInWordsOfTestsInEnforcedFields(families, types, record.declared.written()) : TypeID();
-            if (inWords && (!isOnlyExpected || (expected && types.isSubset(expected, inWords))) && (isOnlyExpected || !onlyUnknownValuesArriveInEnforcedField(held, types, declaration)) && holdsSeenStores(held, types, declaration, inWords, isOnlyExpected)) {
+            if (inWords && (!isOnlyExpected || (expected && types.isSubset(expected, inWords))) && (isOnlyExpected || record.declared.has(PositionFlags::IsNever) || !onlyUnknownValuesArriveInEnforcedField(held, types, declaration)) && holdsSeenStores(held, types, declaration, inWords, isOnlyExpected)) {
                 written = isOnlyExpected ? record.declared.written() : ofOthers;
                 source = SourceOfSlotType::WrittenInFamily;
             }
