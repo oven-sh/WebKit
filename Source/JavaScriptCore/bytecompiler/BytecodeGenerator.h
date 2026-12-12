@@ -348,7 +348,7 @@ namespace JSC {
     // the expression, and two basic blocks with the same range share a counter.
     inline int startOffsetOfBasicBlock(ExpressionNode* node)
     {
-        return node->startOffset() - 1;
+        return node->withoutCounters()->startOffset() - 1;
     }
 
     class BytecodeGenerator {
@@ -730,6 +730,8 @@ namespace JSC {
         void emitProfileType(RegisterID* registerToProfile, ProfileTypeBytecodeFlag, const JSTextPosition& startDivot, const JSTextPosition& endDivot);
         // These are not associated with variables and don't have a global id.
         void emitProfileType(RegisterID* registerToProfile, const JSTextPosition& startDivot, const JSTextPosition& endDivot);
+
+        NEVER_INLINE void emitCountCoverage(CoverageCounters::Places);
 
         void emitProfileControlFlow(int);
         // For what does not always run: a part of an expression, or a statement that is a part of another. The basic block

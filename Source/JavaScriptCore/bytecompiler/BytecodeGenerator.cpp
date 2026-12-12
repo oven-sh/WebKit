@@ -2134,6 +2134,12 @@ void BytecodeGenerator::emitProfileType(RegisterID* registerToProfile, const Var
     emitTypeProfilerExpressionInfo(startDivot, endDivot);
 }
 
+void BytecodeGenerator::emitCountCoverage(CoverageCounters::Places places)
+{
+    for (auto& place : places)
+        OpCountCoverage::emit(this, place.counter());
+}
+
 void BytecodeGenerator::emitProfileControlFlow(int textOffset)
 {
     if (shouldEmitControlFlowProfilerHooks()) {
@@ -2160,7 +2166,7 @@ bool BytecodeGenerator::emitProfileControlFlowAfterSlow(StatementNode* statement
 
     // A function declaration does not run where it is.
     StatementNode* next = statement->next();
-    while (next && next->isFuncDeclNode())
+    while (next && (next->isFuncDeclNode() || !next->hasText()))
         next = next->next();
     if (!next)
         return false;
@@ -3902,6 +3908,7 @@ RegisterID* BytecodeGenerator::emitNewFunction(RegisterID* dst, FunctionMetadata
 
 bool BytecodeGenerator::shouldSetFunctionName(ExpressionNode* node)
 {
+    node = node->withoutCounters();
     if (node->isBaseFuncExprNode()) {
         FunctionMetadataNode* metadata = static_cast<BaseFuncExprNode*>(node)->metadata();
         if (metadata->ecmaName())

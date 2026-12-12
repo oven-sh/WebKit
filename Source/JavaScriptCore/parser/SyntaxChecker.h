@@ -270,6 +270,11 @@ public:
     int createForInLoop(const JSTokenLocation&, int, int, int, const JSTokenLocation&, int, int, int, VariableEnvironment&&) { return StatementResult; }
     int createForOfLoop(bool, const JSTokenLocation&, int, int, int, const JSTokenLocation&, int, int, int, VariableEnvironment&&) { return StatementResult; }
     int createEmptyStatement(const JSTokenLocation&) { return StatementResult; }
+    constexpr bool countsCoverage() const { return false; }
+    int countReached(int node, unsigned) { return node; }
+    int keepReference(int node) { return node; }
+    int createElseForCoverage(unsigned) { return 0; }
+    void appendCoverageCounters(int, unsigned) { }
     int createDeclarationStatement(const JSTokenLocation&, int) { return StatementResult; }
     int createReturnStatement(const JSTokenLocation&, int, int, int) { return StatementResult; }
     int createBreakStatement(const JSTokenLocation&, int, int) { return StatementResult; }

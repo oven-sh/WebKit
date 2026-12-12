@@ -56,6 +56,12 @@
 #define consumeOrFail(tokenType, ...) do { if (!consume(tokenType)) [[unlikely]] { handleErrorToken(); internalFailWithMessage(true, __VA_ARGS__); } } while (0)
 #define consumeOrFailWithFlags(tokenType, flags, ...) do { if (!consume(tokenType, flags)) [[unlikely]] { handleErrorToken(); internalFailWithMessage(true, __VA_ARGS__); } } while (0)
 #define matchOrFail(tokenType, ...) do { if (!match(tokenType)) [[unlikely]] { handleErrorToken(); internalFailWithMessage(true, __VA_ARGS__); } } while (0)
+#define findCoveragePlacesOfResult(thisFunction, ...) do { \
+    if constexpr (TreeBuilder::CreatesAST) { \
+        if (context.hasFreeCoveragePlacesAt(tokenStart())) [[unlikely]] \
+            return parseAndFindCoveragePlaces(&Parser::thisFunction<TreeBuilder>, __VA_ARGS__); \
+    } \
+} while (0)
 #define failIfStackOverflow() do { if (!canRecurse()) [[unlikely]] failWithStackOverflow(); } while (0)
 #define semanticFail(...) do { internalFailWithMessage(false, __VA_ARGS__); } while (0)
 #define semanticFailIfTrue(cond, ...) do { if ((cond)) [[unlikely]] internalFailWithMessage(false, __VA_ARGS__); } while (0)
@@ -427,7 +433,13 @@ template <class TreeBuilder> TreeSourceElements Parser<LexerType>::parseSourceEl
     if (shouldCheckForUseStrict)
         savePoint.emplace(createSavePoint(context));
 
-    while (TreeStatement statement = parseStatementListItem(context, directive, &directiveLiteralLength)) {
+    while (true) {
+        // What follows the text of a function is not in it.
+        if (context.countsCoverage() && !(match(EOFTOK) && isFunctionParseMode(sourceParseMode()))) [[unlikely]]
+            context.appendCoverageCounters(sourceElements, tokenStart());
+        TreeStatement statement = parseStatementListItem(context, directive, &directiveLiteralLength);
+        if (!statement)
+            break;
         if (shouldCheckForUseStrict) {
             if (directive) {
                 // "use strict" must be the exact literal without escape sequences or line continuation.
@@ -476,6 +488,8 @@ template <class TreeBuilder> TreeSourceElements Parser<LexerType>::parseModuleSo
     SyntaxChecker syntaxChecker(const_cast<VM&>(m_vm), m_lexer.get());
 
     while (true) {
+        if (context.countsCoverage() && sourceParseMode() != SourceParseMode::ModuleAnalyzeMode) [[unlikely]]
+            context.appendCoverageCounters(sourceElements, tokenStart());
         TreeStatement statement = 0;
         switch (m_token.m_type) {
         case EXPORT_:
@@ -779,6 +793,15 @@ template <class TreeBuilder> TreeSourceElements Parser<LexerType>::parseSingleFu
 }
 
     
+template <typename LexerType>
+template <typename Result, typename... Parameters> Result Parser<LexerType>::parseAndFindCoveragePlaces(Result (Parser::*parse)(ASTBuilder&, Parameters...), ASTBuilder& context, std::type_identity_t<Parameters>... arguments)
+{
+    unsigned offset = tokenStart();
+    SetForScope taken(context.offsetOfTakenCoveragePlaces(), offset);
+    Result result = (this->*parse)(context, arguments...);
+    return result ? context.countReached(result, offset) : result;
+}
+
 template <typename LexerType>
 template <class TreeBuilder> TreeStatement Parser<LexerType>::parseStatementListItem(TreeBuilder& context, UniquedStringImpl*& directive, unsigned* directiveLiteralLength)
 {
@@ -1803,6 +1826,7 @@ enumerationLoop:
         return context.createForInLoop(location, pattern, expr, statement, declLocation, declsStart, inLocation, exprEnd, WTF::move(lexicalVariables));
     }
 
+    decls = context.keepReference(decls);
     semanticFailIfFalse(isSimpleAssignmentTarget(context, decls), "Left side of assignment is not a reference");
 
     VariableEnvironment lexicalVariables = popLexicalScopeIfNecessary();
@@ -2145,7 +2169,7 @@ template <class TreeBuilder> TreeStatement Parser<LexerType>::parseBlockStatemen
     VariableEnvironment lexicalEnvironment;
     DeclarationStacks::FunctionStack functionStack;
     next();
-    if (match(CLOSEBRACE)) {
+    if (match(CLOSEBRACE) && !context.countsCoverage()) {
         int endOffset = m_token.m_endPosition.offset;
         next();
         if (shouldPushLexicalScope)
@@ -2171,6 +2195,8 @@ template <class TreeBuilder> TreeStatement Parser<LexerType>::parseBlockStatemen
 template <typename LexerType>
 template <class TreeBuilder> TreeStatement Parser<LexerType>::parseStatement(TreeBuilder& context, UniquedStringImpl*& directive, unsigned* directiveLiteralLength)
 {
+    findCoveragePlacesOfResult(parseStatement, context, directive, directiveLiteralLength);
+
     DepthManager statementDepth(&m_statementDepth);
     m_statementDepth++;
     int nonTrivialExpressionCount = 0;
@@ -3540,6 +3566,8 @@ template <class TreeBuilder> TreeStatement Parser<LexerType>::parseExpressionOrL
     JSTokenLocation location;
     do {
         if (!nextTokenIsColon()) {
+            if (context.countsCoverage() && labels.size() > 1) [[unlikely]]
+                break;
             // If we hit this path we're making a expression statement, which
             // by definition can't make use of continue/break so we can just
             // ignore any labels we might have accumulated.
@@ -3580,9 +3608,12 @@ template <class TreeBuilder> TreeStatement Parser<LexerType>::parseExpressionOrL
     for (auto& label : labels)
         pushLabel(label.m_ident, isLoop);
     TreeStatement statement = 0;
-    if (allowFunctionDeclarationAsStatement && match(FUNCTION) && !strictMode())
+    if (allowFunctionDeclarationAsStatement && match(FUNCTION) && !strictMode()) {
+        unsigned start = tokenStart();
         statement = parseFunctionDeclaration(context, FunctionDeclarationType::Statement);
-    else
+        if (statement)
+            statement = context.countReached(statement, start);
+    } else
         statement = parseStatement(context, unused);
     for (size_t i = 0; i < labels.size(); i++)
         popLabel(labelScope);
@@ -3590,6 +3621,8 @@ template <class TreeBuilder> TreeStatement Parser<LexerType>::parseExpressionOrL
     for (size_t i = 0; i < labels.size(); i++) {
         const LabelInfo& info = labels[labels.size() - i - 1];
         statement = context.createLabelStatement(location, info.m_ident, statement, info.m_start, info.m_end);
+        if (i + 1 < labels.size())
+            statement = context.countReached(statement, info.m_start.offset);
     }
     return statement;
 }
@@ -3651,7 +3684,7 @@ template <class TreeBuilder> TreeStatement Parser<LexerType>::parseIfStatement(T
     failIfFalse(trueBlock, "Expected a statement as the body of an if block");
 
     if (!match(ELSE))
-        return context.createIfStatement(ifLocation, condition, trueBlock, 0);
+        return context.createIfStatement(ifLocation, condition, trueBlock, context.createElseForCoverage(ifLocation.startOffset));
 
     Vector<std::tuple<TreeExpression, JSTokenLocation>, 8> exprStack;
     Vector<TreeStatement, 8> statementStack;
@@ -3668,6 +3701,8 @@ template <class TreeBuilder> TreeStatement Parser<LexerType>::parseIfStatement(T
             trailingElse = true;
             break;
         }
+        // From the `else` up to the `if`.
+        tempLocation.endOffset = tokenStart();
         next();
         
         handleProductionOrFail2(OPENPAREN, "(", "start", "'if' condition");
@@ -3687,9 +3722,9 @@ template <class TreeBuilder> TreeStatement Parser<LexerType>::parseIfStatement(T
     if (!trailingElse) {
         auto [condition, location] = exprStack.takeLast();
         TreeStatement trueBlock = statementStack.takeLast();
-        TreeStatement ifStatement = context.createIfStatement(location, condition, trueBlock, 0);
+        TreeStatement ifStatement = context.createIfStatement(location, condition, trueBlock, context.createElseForCoverage(location.endOffset));
         context.setEndOffset(ifStatement, context.endOffset(trueBlock));
-        statementStack.append(ifStatement);
+        statementStack.append(context.countReached(ifStatement, location.endOffset));
     }
 
     while (!exprStack.isEmpty()) {
@@ -3698,7 +3733,7 @@ template <class TreeBuilder> TreeStatement Parser<LexerType>::parseIfStatement(T
         TreeStatement trueBlock = statementStack.takeLast();
         TreeStatement ifStatement = context.createIfStatement(location, condition, trueBlock, falseBlock);
         context.setEndOffset(ifStatement, context.endOffset(falseBlock));
-        statementStack.append(ifStatement);
+        statementStack.append(context.countReached(ifStatement, location.endOffset));
     }
 
     return context.createIfStatement(ifLocation, condition, trueBlock, statementStack.last());
@@ -4332,6 +4367,7 @@ template <typename TreeBuilder> TreeExpression Parser<LexerType>::parseAssignmen
 {
     ASSERT(!hasError());
     
+    findCoveragePlacesOfResult(parseAssignmentExpression, context);
     failIfStackOverflow();
 
     if (match(YIELD) && !canUseIdentifierYield())
@@ -4968,7 +5004,7 @@ template <class TreeBuilder> TreeExpression Parser<LexerType>::parseArrayElement
 {
     // Large data tables are mostly literals separated by commas, and a literal directly followed by ',' or ']'
     // is already a complete AssignmentExpression.
-    if (m_lexer->nextCharacterIsCommaOrCloseBracket()) {
+    if (m_lexer->nextCharacterIsCommaOrCloseBracket() && !context.countsCoverage()) {
         JSTokenLocation location(tokenLocation());
         switch (m_token.m_type) {
         case INTEGER: {
@@ -5117,7 +5153,7 @@ template <class TreeBuilder> TreeExpression Parser<LexerType>::parseArrayLiteral
     typename TreeBuilder::ElementList tail = 0;
     bool atElementAfterComma = false;
     if constexpr (std::is_same_v<TreeBuilder, ASTBuilder>) {
-        if (!elisions) {
+        if (!elisions && !context.countsCoverage()) {
             if (auto array = parseConstantArrayPrefix(context, location, elementList, tail))
                 return array;
             atElementAfterComma = !!elementList;
@@ -5142,7 +5178,8 @@ template <class TreeBuilder> TreeExpression Parser<LexerType>::parseArrayLiteral
     }
     while (atElementAfterComma || match(COMMA)) {
         if (!atElementAfterComma) {
-            parseSimpleArrayElementsAfterComma(context, tail);
+            if (!context.countsCoverage())
+                parseSimpleArrayElementsAfterComma(context, tail);
             next(TreeBuilder::DontBuildStrings);
         }
         atElementAfterComma = false;
@@ -5357,8 +5394,10 @@ template <class TreeBuilder> TreeExpression Parser<LexerType>::parsePrimaryExpre
         SetForScope nonLHSCountScope(m_parserState.nonLHSCount);
         TreeExpression result = parseExpression(context);
         handleProductionOrFail(CLOSEPAREN, ")", "end", "compound expression");
-        if (result)
+        if (result) {
+            result = context.keepReference(result);
             context.setIsParenthesized(result);
+        }
         return result;
     }
     case THISTOKEN: {
