@@ -110,6 +110,7 @@ bool foldOperation(Walker&, const BodyValue&);
 bool buildFreshObject(Walker&, const BodyValue&);
 bool callBuiltin(Walker&, const BodyValue&);
 void nameMethodOfReceiverAsMade(Walker&, const BodyValue& call, Draft&);
+void sayWhetherCallMeetsDecimals(const Walker&, const BodyValue& call, Draft&);
 Reference findElidableSpreadSource(Walker&, const BodyValue& call, Reference copy);
 bool goOverListInPlaceOfCallOfBuiltin(Walker&, const BodyValue& call, Draft& written);
 bool isAskedForNameThatNoBuiltinAnswers(Walker&, ValueID);

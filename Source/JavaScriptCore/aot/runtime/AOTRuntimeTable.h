@@ -503,6 +503,26 @@ constexpr std::optional<RemovableFeature> featureOf(Entry entry)
     case Entry::operationAOTStringMatchRegExp:
     case Entry::operationAOTStringSearchRegExp:
         return RemovableFeature::RegExp;
+    case Entry::operationAOTDecimalAdd:
+    case Entry::operationAOTDecimalCompare:
+    case Entry::operationAOTDecimalDivide:
+    case Entry::operationAOTDecimalDivideAndRound:
+    case Entry::operationAOTDecimalExponent:
+    case Entry::operationAOTDecimalMantissa:
+    case Entry::operationAOTDecimalMultiply:
+    case Entry::operationAOTDecimalOfInteger:
+    case Entry::operationAOTDecimalOfPrimitive:
+    case Entry::operationAOTDecimalOfRopeOrBigInt:
+    case Entry::operationAOTDecimalRemainder:
+    case Entry::operationAOTDecimalRound:
+    case Entry::operationAOTDecimalScale10:
+    case Entry::operationAOTDecimalSubtract:
+    case Entry::operationAOTDecimalToExponential:
+    case Entry::operationAOTDecimalToFixed:
+    case Entry::operationAOTDecimalToString:
+    case Entry::operationAOTLetGoOfReusedDecimal:
+    case Entry::operationAOTNewDecimal:
+        return RemovableFeature::Decimal;
     default:
         return std::nullopt;
     }
@@ -524,6 +544,7 @@ static_assert(argumentBufferAccessOf(Entry::operationAOTValueAdd) == ArgumentBuf
 static_assert(argumentBufferAccessOf(Entry::operationAOTNewArray) == ArgumentBufferAccess::Reads);
 static_assert(argumentBufferAccessOf(Entry::operationArrayIndexOfValueInt32OrContiguous) == ArgumentBufferAccess::ReadsAndWrites);
 static_assert(featureOf(Entry::operationAOTRegExpTest) == RemovableFeature::RegExp);
+static_assert(featureOf(Entry::operationAOTNewDecimal) == RemovableFeature::Decimal);
 static_assert(featureOf(Entry::operationAOTValueAdd) == RemovableFeature::ArithmeticOperations && isOperationFamily(RemovableFeature::ArithmeticOperations));
 static_assert(featureOf(Entry::operationAOTApply) == RemovableFeature::CallOperations);
 static_assert(!featureOf(Entry::operationAOTGetById) && !isOperationFamily(RemovableFeature::RegExp));

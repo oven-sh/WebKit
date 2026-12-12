@@ -34,10 +34,16 @@
 #include "ObjectPropertyCondition.h"
 #include "SymbolTable.h"
 #include "Watchpoint.h"
+#include <array>
 #include <wtf/CommaPrinter.h>
+#include <wtf/HashMap.h>
 #include <wtf/HashSet.h>
 
-namespace JSC { namespace DFG {
+namespace JSC {
+
+class DecimalObject;
+
+namespace DFG {
 
 class Graph;
 struct Prefix;
@@ -259,6 +265,7 @@ public:
 
     // The caller keeps the object alive.
     void addLoadedProperty(JSObject*, Structure*, PropertyOffset, JSValue);
+    std::optional<std::array<uint64_t, 2>> tryLoadWordsOfDecimal(DecimalObject*);
     
     void countWatchpoints(CodeBlock*, DesiredIdentifiers&, CommonData*);
     
@@ -315,6 +322,7 @@ private:
     GenericDesiredWatchpoints<ObjectPropertyCondition, AdaptiveStructureWatchpointAdaptor> m_adaptiveStructureSets;
     DesiredGlobalProperties m_globalProperties;
     HashSet<std::tuple<JSObject*, Structure*, PropertyOffset, EncodedJSValue>> m_loadedProperties;
+    HashMap<DecimalObject*, std::array<uint64_t, 2>> m_loadedDecimals;
     HashSet<Structure*> m_registeredNotWatchedStructures;
 };
 

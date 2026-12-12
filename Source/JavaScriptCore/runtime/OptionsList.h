@@ -355,6 +355,7 @@ bool hasCapacityToUseLargeGigacage();
     v(Bool, useMovHintRemoval, true, Normal, nullptr) \
     v(Bool, usePutStackSinking, true, Normal, nullptr) \
     v(Bool, useObjectAllocationSinking, true, Normal, nullptr) \
+    v(Bool, useDecimalReuse, true, Normal, "The FTL writes into a Decimal that nothing can get at any more."_s) \
     v(Bool, verboseObjectAllocationSinking, false, Normal, nullptr) \
     v(Bool, useValueRepElimination, true, Normal, nullptr) \
     v(Bool, useArityFixupInlining, true, Normal, nullptr) \
@@ -776,6 +777,8 @@ bool hasCapacityToUseLargeGigacage();
     FOR_EACH_JSC_WEB_PREFERENCE_OPTION(v) \
     /* Restricted so some app doesn't set this environment variable and start using it. */ \
     v(Bool, disallowMixedWasmExceptions, true, Restricted, "Disallow using both legacy and modern (try_table) wasm exception specs in the same module."_s) \
+    v(Bool, useDecimal, false, Normal, "Expose the Decimal constructor of the TC39 Decimal proposal."_s) \
+    v(Bool, useDecimalLiterals, false, Normal, "With useDecimal: parse Decimal literals (1.5m). The proposal has none."_s) \
     /* Not sourced from UnifiedWebPreferences.yaml: unconditionally expose SharedArrayBuffer to every global object. */ \
     v(Bool, alwaysUseSharedArrayBuffer, false, Normal, nullptr) \
     /* Not sourced from UnifiedWebPreferences.yaml: allows an embedder to conditionally expose SharedArrayBuffer per global, see callers of JSGlobalObject::exposeSharedArrayBuffer(). */ \

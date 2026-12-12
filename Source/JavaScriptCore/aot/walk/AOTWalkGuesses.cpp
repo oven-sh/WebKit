@@ -877,6 +877,7 @@ struct BodySpeculationCache final : KeptWithBodyIndex {
         uint32_t first = row ? endsOfNamesOfRows[row - 1] : 0;
         return namesOfRows.span().subspan(first, endsOfNamesOfRows[row] - first);
     }
+    Vector<uint32_t> rootsWhereDecimalsAloneArrive;
     Vector<uint32_t> rootsFromInFrontThatLoopsReckonWith;
     Vector<uint32_t> rootsMadeInTurnsThatLoopsReckonWith;
     Vector<uint32_t> rootsThatOperatorsOutsideLoopsReckonWith;
@@ -1852,12 +1853,51 @@ static void collectValueUsesOfBody(Walker& walker, const BodyIndex& index, BodyS
     }
 }
 
+#if COMPILER(CLANG)
+#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
+#endif
+
+void sayWhetherCallMeetsDecimals(const Walker& walker, const BodyValue& call, Draft& draft)
+{
+    if (const LinkedCallOnDecimals* seen = walker.facts().held().findCallOnDecimals(walker.currentFunction(), call.id())) {
+        draft.setMeetsDecimalsAlone(!seen->mayMeetOtherObjects);
+        draft.setMayMeetDecimals(seen->mayMeetOtherObjects);
+    }
+}
+
+static NEVER_INLINE void collectRootsWhereDecimalsAloneArrive(const Walker& walker, const BodyIndex& index, BodySpeculationCache& kept)
+{
+    if (kept.rootsOfValuesWithMarks.isEmpty())
+        return;
+    Vector<uint32_t>& roots = kept.rootsWhereDecimalsAloneArrive;
+    for (const LinkedCallOnDecimals& seen : walker.facts().held().callsOnDecimalsIn(walker.currentFunction())) {
+        if (!seen.mayMeetOtherObjects && index.opcodeOf(seen.site) == Opcode::Call)
+            roots.append(kept.rootOf(index.value(seen.site).as<Opcode::Call>().thisValueOperand().index()));
+    }
+    for (uint32_t number = 0; !roots.isEmpty() && index.opcodes().contains(Opcode::InstanceOf) && number < index.numberOfValues(); ++number) {
+        if (index.isParameter(ValueID(number)) || index.opcodeOf(ValueID(number)) != Opcode::InstanceOf)
+            continue;
+        auto test = index.value(ValueID(number)).as<Opcode::InstanceOf>();
+        ValueID constructor = index.stripCasts(test.constructorOperand());
+        bool asksForDecimal = !index.isParameter(constructor) && index.opcodeOf(constructor) == Opcode::PropGet && walker.program().namesDecimalConstructor(index.value(constructor).as<Opcode::PropGet>().key());
+        if (!asksForDecimal)
+            roots.removeAll(kept.rootOf(test.valueOperand().index()));
+    }
+    std::ranges::sort(roots);
+}
+
+#if COMPILER(CLANG)
+#pragma clang attribute pop
+#endif
+
 static void collectValueUses(Walker& walker, const BodyIndex& index, BodySpeculationCache& kept)
 {
     if (index.hasLoops())
         collectValueUsesOfBody<true>(walker, index, kept);
     else
         collectValueUsesOfBody<false>(walker, index, kept);
+    if (walker.program().expectsDecimals) [[unlikely]]
+        collectRootsWhereDecimalsAloneArrive(walker, index, kept);
 }
 
 static BodySpeculationCache& bodySpeculationCache(const BodyIndex& index)
@@ -5850,6 +5890,25 @@ static NEVER_INLINE void weighGuessByNames(Walker& walker, ValueID input, Detail
     }
 }
 
+#if COMPILER(CLANG)
+__attribute__((minsize))
+#endif
+static NEVER_INLINE void dropLayoutsExpectedWhereDecimalsAloneArrive(Walker& walker, ValueID input, DetailedExpectation& expectation)
+{
+    const BodySpeculationCache& kept = usesOfValues(walker, walker.currentBodyIndex());
+    if (kept.rootsWhereDecimalsAloneArrive.isEmpty() || !std::ranges::binary_search(kept.rootsWhereDecimalsAloneArrive, kept.rootOf(input.index())))
+        return;
+    TypeArena& types = walker.types();
+    if (!types.at(expectation.type).hasObjects())
+        return;
+    TypeID objects = types.withOnlyObjects(expectation.type);
+    if (!types.at(objects).hasOnlyLayouts() || types.at(objects).hasOnlyClosures())
+        return;
+    if (!std::ranges::all_of(walker.namesUsedOff(input), [&](PropertyKeyID name) { return walker.program().decimalsAnswerTo(name); }))
+        return;
+    expectation = { };
+}
+
 static NEVER_INLINE DetailedExpectation findAndRememberExpectationForGuesses(Walker& walker, ValueID input)
 {
     Walker::RememberedExpectation& remembered = walker.rememberedExpectationOf(input);
@@ -5867,6 +5926,8 @@ static NEVER_INLINE DetailedExpectation findAndRememberExpectationForGuesses(Wal
     if (expectation.type && walker.types().at(expectation.type).hasObjects() && isProvenDictionaryForGuesses(walker, input))
         expectation = { };
     refineExpectationOfValue(walker, input, expectation.type, expectation.isDeclared, expectation.restsOnNamesUsedAlone);
+    if (walker.program().expectsDecimals && expectation.type) [[unlikely]]
+        dropLayoutsExpectedWhereDecimalsAloneArrive(walker, input, expectation);
     if (walker.ignoresExpectedTypes() || walker.shufflesExpectedTypes()) [[unlikely]] {
         TypeID found = expectation.type;
         expectation = expectationTakenInPlaceOfWhatIsFoundForGuesses(walker, input, expectation);

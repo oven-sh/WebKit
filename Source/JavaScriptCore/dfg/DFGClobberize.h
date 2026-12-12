@@ -624,6 +624,7 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
     case ProfileControlFlow:
     case PutHint:
     case InitializeEntrypointArguments:
+    case ForgetReusedDecimal:
     case FilterCallLinkStatus:
     case FilterGetByStatus:
     case FilterPutByStatus:
@@ -2352,6 +2353,7 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
 
     case NewObject:
     case NewInternalFieldObject:
+    case NewDecimal:
     case NewPromise:
     case NewRegExp:
     case NewStringObject:
@@ -2368,6 +2370,7 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
     case PhantomNewAsyncGeneratorFunction:
     case PhantomNewInternalFieldObject:
     case MaterializeNewInternalFieldObject:
+    case PhantomNewDecimal:
     case PhantomNewPromise:
     case PhantomCreateActivation:
     case MaterializeCreateActivation:
@@ -2466,6 +2469,32 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
         // GetInternalField/PutInternalField pair around it stays visible to
         // ObjectAllocationSinking. Unlike other pure nodes we do not def(PureValue) here: this is
         // a tuple node and CSE's value-replacement would corrupt ExtractFromTuple references.
+        return;
+
+    case DecimalWordConstant:
+        def(PureValue(node, node->decimalWord()));
+        return;
+
+    case GetDecimalWord:
+        def(PureValue(node, node->decimalWordIndex()));
+        return;
+
+    case ToDecimal:
+    case DecimalArith:
+    case DecimalScale:
+        return; // A tuple, see above.
+
+    case DecimalToFixed:
+        def(PureValue(graph, node));
+        return;
+
+    case DecimalTest:
+    case DecimalToNumber:
+        def(PureValue(graph, node, static_cast<uintptr_t>(node->decimalOperation())));
+        return;
+
+    case DecimalToString:
+        def(PureValue(node, static_cast<uintptr_t>(node->decimalOperation())));
         return;
 
     case CompareBelow:

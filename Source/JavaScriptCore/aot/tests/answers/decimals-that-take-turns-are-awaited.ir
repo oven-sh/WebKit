@@ -1,0 +1,69 @@
+# The result of the awaited call is alive across the suspension, and is not there in front of the call.
+# sink(async (list, seen) => { let total = new Decimal(0); for (let round = 0; round < 2; round++) { for (let i = 0; i < list.length; i++) total = total.add(list[i]); total = total.add(list[0]); await total; seen.push(total.toString()); } });
+# JSC-OPTIONS: --useDecimal=1
+# STATISTIC: DecimalsReused >= 1
+# RUN: run-in-shell --useDecimal=1 globalThis.sink = async (f) => { const amounts = []; for (const text of ["0.25", "0.75", "1.5", "2.5", "0.05", "0.95"]) amounts.push(new Decimal(text)); const fresh = [], pause = async () => { await null; fullGC(); for (let i = 0; i < 3000; i++) fresh.push(new Decimal(fresh.length)); }, show = async f => { const seen = [], ids = new Map, texts = []; await f(seen); for (const x of seen) { if (!ids.has(x)) ids.set(x, ids.size); texts.push(ids.get(x) + ":" + x.toString()); } let spoiled = 0; for (let i = 0; i < fresh.length; i++) spoiled += fresh[i].toString() !== String(i); print(texts.join(" ") + " spoiled " + spoiled); }; await show(seen => f(amounts, seen)); };
+# CHECK: 0:6.25 1:12.5 spoiled 0
+# CHECK-NEXT: exited with 0
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="sink" [isFreeName]
+    v2 = NewClosure function=f1
+    v3 = Call v1, -, v2 calleeName="sink"
+    v4 = Undefined
+    Return v4
+}
+function f1 module=m0 kind=Arrow flags=[IsAsync] length=2 syntax=[HasLiveAwait] thisType={type=anything} parameters=[{type=undefined|null|string|Array flags=[IsExpected]}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, IsNeverCalledByHost] {
+  b0(v0: undefined|null|string|Array, v1: anything):
+    v2 = Builtin builtin=GlobalThis
+    v3 = PropGet v2 key="Decimal" [isFreeName]
+    v4 = Integer
+    v5 = Construct v3, -, v4 calleeName="Decimal"
+    v6 = Convert v5 declared={type=anything flags=[IsExpected]}
+    v7 = Integer
+    v8 = Convert v7 declared={type=number flags=[IsExpected]}
+    Jump -> next b1(v6, v8)
+  b1(v9, v10):
+    LoopHint
+    v12 = Integer integer=2
+    v13 = Less v10, v12
+    Branch v13 -> taken b2(), notTaken b6()
+  b2():
+    v14 = Integer
+    v15 = Convert v14 declared={type=i32 flags=[IsExpected]}
+    Jump -> next b3(v9, v15)
+  b3(v16, v17):
+    LoopHint
+    v19 = PropGet v0 key="length"
+    v20 = Less v17, v19
+    Branch v20 -> taken b4(), notTaken b5()
+  b4():
+    v21 = PropGet v16 key="add"
+    v22 = ElemGet v0, v17
+    v23 = Call v21, v16, v22 calleeKey="add" calleeName="total.add"
+    v24 = Convert v23 declared={type=anything flags=[IsExpected]}
+    v25 = Increment v17
+    v26 = Convert v25 declared={type=i32 flags=[IsExpected]}
+    Jump -> next b3(v24, v26)
+  b5():
+    v27 = PropGet v16 key="add"
+    v28 = Integer
+    v29 = ElemGet v0, v28
+    v30 = Call v27, v16, v29 calleeKey="add" calleeName="total.add"
+    v31 = Convert v30 declared={type=anything flags=[IsExpected]}
+    v32 = Await v31, v0, v1
+    v33 = PropGet v1 key="push"
+    v34 = PropGet v31 key="toString"
+    v35 = Call v34, v31 calleeKey="toString" calleeName="total.toString"
+    v36 = Call v33, v1, v35 calleeKey="push" calleeName="seen.push"
+    v37 = Increment v10
+    v38 = Convert v37 declared={type=number flags=[IsExpected]}
+    Jump -> next b1(v31, v38)
+  b6():
+    v39 = Undefined
+    Return v39
+}

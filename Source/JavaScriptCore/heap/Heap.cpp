@@ -37,6 +37,7 @@
 #include "CollectorInlines.h"
 #include "ConservativeRoots.h"
 #include "DeferGCInlines.h"
+#include "DecimalStringCache.h"
 #include "EdenGCActivityCallback.h"
 #include "EvalExecutable.h"
 #include "Exception.h"
@@ -2439,6 +2440,8 @@ void Heap::sweepAndClearCachesInEpilogue()
         // Compiled code reads these tables itself. They have a fixed size, so what they keep is bounded.
         if (!Options::runsCompiledImage())
             vm().numericStrings.clearOnGarbageCollection();
+        if (auto& cache = vm().m_decimalStringCache)
+            cache->clearOnGarbageCollection();
         vm().stringReplaceCache.clear();
     }
     vm().keyAtomStringCache.clear();
@@ -3562,8 +3565,13 @@ Vector<std::unique_ptr<MarkingConstraint>> Heap::createCoreConstraints()
                 [&] (CodeBlock* codeBlock) {
                     // Visit the CodeBlock as a constraint only if it's black.
                     if (visitor.isMarked(codeBlock)
-                        && codeBlock->cellState() == CellState::PossiblyBlack)
+                        && codeBlock->cellState() == CellState::PossiblyBlack) {
                         visitor.visitAsConstraint(codeBlock);
+#if ENABLE(FTL_JIT)
+                        if (CodeBlock* replacement = Options::useDecimal() ? codeBlock->replacement() : nullptr)
+                            visitor.appendUnbarriered(replacement->wayBackIntoLoops());
+#endif
+                    }
                 });
         })),
         ConstraintVolatility::SeldomGreyed,

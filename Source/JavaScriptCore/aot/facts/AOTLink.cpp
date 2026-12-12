@@ -16,6 +16,7 @@
 #include "AOTGroupingOnPool.h"
 #include "AOTIRProgram.h"
 #include "AOTLinkCoroutines.h"
+#include "AOTLinkDecimals.h"
 #include "AOTLinkLayouts.h"
 #include "AOTLinkFreshResults.h"
 #include "AOTLinkListsOfFields.h"
@@ -5846,6 +5847,9 @@ LinkTables link(std::unique_ptr<LinkFlow>&& flowAtStart, TurnsOfReadings* turns)
     Vector<LinkedGetterAtRead> gettersReadOffTables;
     if (turns && mechanisms.contains(Mechanism::DirectCalls))
         gettersReadOffTables = findGettersReadOffTablesWhileWaysOfFlowStand(flow);
+    LinkedDecimals decimals;
+    if (turns && program.expectsDecimals) [[unlikely]]
+        decimals = followDecimalsWhileWaysOfFlowStand(flow);
     steps.didFinish("Link: what is asked of the flow at rest"_s);
     flow.forgetWaysOfFlow();
     steps.didFinish("Link: the ways of the flow are forgotten"_s);
@@ -5871,6 +5875,7 @@ LinkTables link(std::unique_ptr<LinkFlow>&& flowAtStart, TurnsOfReadings* turns)
             turns->held = conservativeLinkTables(program, loopsOfLane);
             turns->held.sizeOfFlow = sizeOfFlow;
             turns->held.unseenCodeCanRun = unseenCodeCanRun;
+            turns->held.decimals = WTF::move(decimals);
             LinkTables& expected = turns->held;
             if (!mechanisms.containsAny({ Mechanism::DirectCalls, Mechanism::TypedOperations })) {
                 for (size_t index = 0; index < expected.functions.size(); ++index)
@@ -6084,6 +6089,11 @@ static void collectClassFieldNames(const Program& program, const LinkFlow& flow,
     }
 }
 
+static bool decimalsMayBeWhatIsAsked(const Program& program, const LinkTables& held, std::span<const PropertyKeyID> names)
+{
+    return !held.decimals.calls.isEmpty() && std::ranges::all_of(names, [&](PropertyKeyID name) { return program.decimalsAnswerTo(name); });
+}
+
 static void speculateFieldsByNames(Program& program, const NamesAskedOfContentsOfFields& asked, const LayoutsByNames& byNames, TypeArena& types, LinkTables& held)
 {
     static constexpr size_t mostClassesOfField = 4;
@@ -6102,7 +6112,7 @@ static void speculateFieldsByNames(Program& program, const NamesAskedOfContentsO
             if (!ofBuiltin || program.builtins().classesWithInstanceMember(ofBuiltin).empty())
                 namesThatChoose.append(name);
         }
-        if (namesThatChoose.size() < 2)
+        if (namesThatChoose.size() < 2 || decimalsMayBeWhatIsAsked(program, held, names.span()))
             continue;
         Vector<LayoutID, mostClassesOfField> classes;
         bool someRecordAnswers = false;
@@ -6329,7 +6339,7 @@ void expectContentsOfFieldsByNamesAsked(Program& program, const LinkFlow& flow, 
             if (!ofBuiltin || program.builtins().classesWithInstanceMember(ofBuiltin).empty())
                 namesThatChoose.append(name);
         }
-        if (namesThatChoose.size() < 2)
+        if (namesThatChoose.size() < 2 || decimalsMayBeWhatIsAsked(program, held, names.span()))
             continue;
         LayoutID only;
         bool severalAnswer = false;

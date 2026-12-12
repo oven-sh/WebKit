@@ -35,6 +35,7 @@
 #include "DFGInsertionSet.h"
 #include "DFGLazyNode.h"
 #include "DFGLivenessAnalysisPhase.h"
+#include "DFGNaturalLoops.h"
 #include "DFGOSRAvailabilityAnalysisPhase.h"
 #include "DFGPhase.h"
 #include "DFGPromotedHeapLocation.h"
@@ -148,7 +149,7 @@ public:
     // once it is escaped if it still has pointers to it in order to
     // replace any use of those pointers by the corresponding
     // materialization
-    enum class Kind { Escaped, Array, ArrayButterfly, Object, Activation, Function, GeneratorFunction, AsyncFunction, AsyncGeneratorFunction, InternalFieldObject, RegExpObject, Promise };
+    enum class Kind { Escaped, Array, ArrayButterfly, Object, Activation, Function, GeneratorFunction, AsyncFunction, AsyncGeneratorFunction, InternalFieldObject, RegExpObject, Promise, Decimal };
 
     using Fields = HashMap<PromotedLocationDescriptor, Node*>;
 
@@ -825,6 +826,7 @@ private:
                 case NewAsyncFunction:
                 case NewInternalFieldObject:
                 case NewRegExp:
+                case NewDecimal:
                 case NewPromise:
                 case CreateActivation:
                     return true;
@@ -1281,6 +1283,16 @@ private:
             break;
         }
 
+        case NewDecimal: {
+            target = &m_heap.newAllocation(node, Allocation::Kind::Decimal);
+            writes.add(StructurePLoc, LazyNode(m_graph.freeze(node->structure().get())));
+            writes.add(PromotedLocationDescriptor(DecimalWordPLoc, 0), LazyNode(node->child1().node()));
+            writes.add(PromotedLocationDescriptor(DecimalWordPLoc, 1), LazyNode(node->child2().node()));
+            if (node->child3())
+                writes.add(DecimalObjectPLoc, LazyNode(node->child3().node()));
+            break;
+        }
+
         case NewPromise: {
             ASSERT(node->structure()->classInfoForCells() == JSPromise::info());
             target = &m_heap.newAllocation(node, Allocation::Kind::Promise);
@@ -1471,6 +1483,14 @@ private:
                 m_heap.escape(node->child1().node());
             break;
 
+        case GetDecimalWord:
+            target = m_heap.onlyLocalAllocation(node->child1().node());
+            if (target && target->kind() == Allocation::Kind::Decimal)
+                exactRead = PromotedLocationDescriptor(DecimalWordPLoc, node->decimalWordIndex());
+            else
+                m_heap.escape(node->child1().node());
+            break;
+
         case GetRegExpObjectLastIndex:
             target = m_heap.onlyLocalAllocation(node->child1().node());
             if (target && target->isRegExpObjectAllocation())
@@ -1574,6 +1594,16 @@ escapeChildren:
         m_heap.assertIsValid();
     }
 
+    Node* decimalThatIsStoredBy(BasicBlock* block, Node* node)
+    {
+        if ((node->op() != PutByOffset && node->op() != PutClosureVar && node->op() != PutGlobalVariable) || !Options::useDecimalReuse())
+            return nullptr;
+        Allocation* allocation = m_heap.onlyLocalAllocation(node->children.child(node->op() == PutByOffset ? 2 : 1).node());
+        if (!allocation || allocation->kind() != Allocation::Kind::Decimal || allocation->identifier()->child3())
+            return nullptr;
+        return m_graph.ensureSSANaturalLoops().innerMostLoopOf(block) ? allocation->identifier() : nullptr;
+    }
+
     bool determineSinkCandidates()
     {
         m_sinkCandidates.clear();
@@ -1633,6 +1663,7 @@ escapeChildren:
             dataLogLnIf(Options::verboseObjectAllocationSinking(), "LocalHeap of ", block, " at head: ", m_heap);
 
             for (Node* node : *block) {
+                Node* decimal = decimalThatIsStoredBy(block, node);
                 handleNode(
                     node,
                     [&] (PromotedHeapLocation location, LazyNode value) {
@@ -1647,6 +1678,10 @@ escapeChildren:
                         hasUnescapedReads = true;
                         return nullptr;
                     });
+
+                // With no exit between it and the store, DecimalReusePhase can do without a new object.
+                if (decimal && m_heap.getAllocation(decimal).isEscapedAllocation())
+                    m_sinkCandidates.addVoid(decimal);
             }
 
             // The sink candidates are initially the unescaped
@@ -2074,6 +2109,13 @@ escapeChildren:
                 OpInfo(allocation.identifier()->structure()), OpInfo(data), 0, 0);
         }
 
+        case Allocation::Kind::Decimal: {
+            return m_graph.addNode(
+                allocation.identifier()->prediction(), NewDecimal,
+                where->origin.withSemantic(allocation.identifier()->origin.semantic),
+                OpInfo(allocation.identifier()->structure()));
+        }
+
         case Allocation::Kind::Promise: {
             return m_graph.addNode(
                 allocation.identifier()->prediction(), NewPromise,
@@ -2299,7 +2341,9 @@ escapeChildren:
                 if (location.kind() == ArrayIndexedPropertyPLoc && hasDouble(allocation.indexingType())) {
                     ASSERT(allocation.kind() == Allocation::Kind::Array);
                     phiNode->mergeFlags(NodeResultDouble);
-                } else
+                } else if (location.kind() == DecimalWordPLoc)
+                    phiNode->mergeFlags(NodeResultStorage);
+                else
                     phiNode->mergeFlags(NodeResultJS);
                 return phiNode;
             });
@@ -2505,6 +2549,10 @@ escapeChildren:
 
                     case NewInternalFieldObject:
                         node->convertToPhantomNewInternalFieldObject();
+                        break;
+
+                    case NewDecimal:
+                        node->convertToPhantomNewDecimal();
                         break;
 
                     case NewPromise:
@@ -2870,6 +2918,20 @@ escapeChildren:
             ASSERT(locations.contains(activation));
 
             node->child1() = Edge(resolve(block, activation), KnownCellUse);
+            break;
+        }
+
+        case NewDecimal: {
+            auto word = [&](unsigned index) {
+                return Edge(resolve(block, PromotedHeapLocation(allocation.identifier(), PromotedLocationDescriptor(DecimalWordPLoc, index))), KnownStorageUse);
+            };
+            node->child1() = word(0);
+            node->child2() = word(1);
+            PromotedHeapLocation object(DecimalObjectPLoc, allocation.identifier());
+            bool mayHaveObject = m_locationsForAllocation.get(escapee).contains(object);
+            ASSERT(m_locationsForAllocation.get(escapee).size() == 3u + mayHaveObject);
+            if (mayHaveObject)
+                node->child3() = Edge(resolve(block, object));
             break;
         }
 

@@ -555,6 +555,36 @@ void Program::internBuiltinNameKeys()
             keys.append(arena.textKey(strings.stringOf(name)));
     }
     m_derivedTables.keyOfWordOnWhatSeesAccesses = arena.textKey(strings.intern(StringView("what sees a read or a store above"_s)));
+
+    // An option defines the class, so the table of built-ins does not list it.
+    if (!expectsDecimals)
+        return;
+    auto find = [&](ASCIILiteral name) {
+        return strings.find(byteCast<uint8_t>(name.span8()));
+    };
+    NamesOfDecimals& names = m_derivedTables.namesOfDecimals;
+    names = { strings.intern(StringView("Decimal"_s)), find("digits"_s), find("roundingMode"_s), { } };
+    std::ranges::transform(namesOfDecimalOperations, names.methods.begin(), find);
+}
+
+std::optional<DecimalOperation> Program::decimalOperationNamed(PropertyKeyID key) const
+{
+    if (!key || liesInThread(key) || at(key).kind != PropertyKeyKind::Text || !at(key).text)
+        return std::nullopt;
+    auto& methods = namesOfDecimals().methods;
+    auto found = std::ranges::find(methods, at(key).text);
+    if (found == methods.end())
+        return std::nullopt;
+    return static_cast<DecimalOperation>(found - methods.begin());
+}
+
+#if COMPILER(CLANG)
+__attribute__((minsize))
+#endif
+bool Program::decimalsAnswerTo(PropertyKeyID key) const
+{
+    BuiltinName name = !key || liesInThread(key) ? BuiltinName() : builtinNameOf(key);
+    return name == BuiltinNames::constructor || name == BuiltinNames::toJSON || name == BuiltinNames::toLocaleString || name == BuiltinNames::toPrecision || decimalOperationNamed(key);
 }
 
 using ModuleOfNamespaceObject = std::pair<BuiltinID, ModuleID>;

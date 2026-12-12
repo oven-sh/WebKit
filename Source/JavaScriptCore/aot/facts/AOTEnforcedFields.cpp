@@ -475,6 +475,21 @@ static bool holdsPositions(const Program& program, const LinkTables& linked, con
     return isPosition || linked.fieldsReadAsIntegers.names(program, declaration.layout, key) || linked.fieldsStoredCounts.names(program, declaration.layout, key);
 }
 
+static NEVER_INLINE bool holdsDecimalsInPlaceOfObjects(const Program& program, const LinkTables& held, TypeArena& types, FieldReference field, PropertyKeyID key, TypeID type)
+{
+    size_t numberDeclared = program.at(field.layout).fields.size();
+    bool isAppended = field.field >= numberDeclared;
+    bool holdsDecimals = isAppended ? std::ranges::binary_search(held.decimals.appendedFields, LinkedDecimals::placeOfAppendedField(field.layout, key)) : std::ranges::binary_search(held.decimals.fields, field);
+    if (!holdsDecimals || !types.at(type).hasObjects())
+        return false;
+    if (isAppended) {
+        std::span<const PropertyKeyID> keys = held.appendedKeysOf(field.layout);
+        field.field = static_cast<uint32_t>(numberDeclared + (std::ranges::find(keys, key) - keys.begin()));
+    }
+    const LinkedCell* seen = held.findCellOfField(field);
+    return !seen || !seen->proven || !types.overlap(seen->proven, types.withOnlyObjects(type));
+}
+
 EnforcedField enforcedTypeOfField(const Program& program, const LinkTables& linked, const LinkTables& held, const Families& families, const FamiliesOfInstances& familiesOfInstances, WrittenTypesOfFamilies& writtenInFamilies, TypeArena& types, FieldReference reference)
 {
     if (!slotsOfLayoutMayBeHeldToTypes(program, familiesOfInstances, reference.layout))
@@ -573,7 +588,7 @@ EnforcedField enforcedTypeOfField(const Program& program, const LinkTables& link
         }
     }
 
-    if (!type)
+    if (!type || (program.expectsDecimals && holdsDecimalsInPlaceOfObjects(program, held, types, declaration, key, type)))
         return { };
 
     if (!isAppended && !fieldAt(program, declaration).form.isEmpty() && types.at(type).hasOnlyPrimitives(rawValuesInEnforcedFields | Primitive::UndefinedOrNull))

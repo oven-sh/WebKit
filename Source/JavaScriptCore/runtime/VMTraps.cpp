@@ -484,6 +484,9 @@ bool VMTraps::handleTraps(VMTraps::BitField mask)
     bool didHandleTrap = false;
     while (needHandling(mask)) {
         auto event = takeTopPriorityTrap(mask);
+        auto stopReuse = makeScopeExit([&] {
+            m_maskOfReusedDecimals = 0;
+        });
         switch (event) {
         case NeedDebuggerBreak:
             invalidateCodeBlocksOnStack(vm.topCallFrame);

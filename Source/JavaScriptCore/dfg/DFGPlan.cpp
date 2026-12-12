@@ -40,6 +40,8 @@
 #include "DFGConstantHoistingPhase.h"
 #include "DFGCriticalEdgeBreakingPhase.h"
 #include "DFGDCEPhase.h"
+#include "DFGDecimalPhiUnboxingPhase.h"
+#include "DFGDecimalReusePhase.h"
 #include "DFGFailedFinalizer.h"
 #include "DFGFixupPhase.h"
 #include "DFGGraphSafepoint.h"
@@ -145,6 +147,10 @@ Plan::Plan(CodeBlock* passedCodeBlock, CodeBlock* profiledDFGCodeBlock,
 {
     RELEASE_ASSERT(m_codeBlock->alternative()->jitCode());
     m_inlineCallFrames->disableThreadingChecks();
+#if ENABLE(FTL_JIT)
+    if (mode == JITCompilationMode::FTLForOSREntry)
+        m_mayEnterLoopBehindCatch = profiledDFGCodeBlock->learnsFromExitSitesAlone() || profiledDFGCodeBlock->jitCode()->dfg()->isKeptForReplacement;
+#endif
 }
 
 Plan::~Plan() = default;
@@ -401,6 +407,8 @@ Plan::CompilationPath Plan::compileInThreadImpl()
         RUN_PHASE(performStrengthReduction);
         if (Options::useObjectAllocationSinking()) {
             RUN_PHASE(performCriticalEdgeBreaking);
+            if (Options::useDecimal())
+                RUN_PHASE(performDecimalPhiUnboxing);
             RUN_PHASE(performObjectAllocationSinking);
         }
         if (Options::useValueRepElimination()) {
@@ -444,6 +452,8 @@ Plan::CompilationPath Plan::compileInThreadImpl()
         // about code motion assumes that it's OK to insert GC points in random places.
         dfg.m_fixpointState = FixpointConverged;
 
+        if (Options::useDecimal() && Options::useDecimalReuse())
+            RUN_PHASE(performDecimalReuse);
         RUN_PHASE(performGraphPackingAndLivenessAnalysis);
         RUN_PHASE(performCFA);
         RUN_PHASE(performGlobalStoreBarrierInsertion);
