@@ -5213,6 +5213,13 @@ static ListsReadInLoop findListsReadInLoopInListReadsInLoops(Walker& walker, Blo
         ValueID input = valueThatEntersLoopInListReadsInLoops(index, access.objectOperand(), firstValueOfLoop);
         return !input ? Reference() : input.index() >= firstValueOfLoop ? nameThatEntersLoopInListReadsInLoops(walker, index, input, firstValueOfLoop) : walker.referenceOf(input);
     };
+    auto movesElementWithinListOfUnknownContents = [&](const BodyValue& store, Reference list) {
+        ValueID moved = index.stripCasts(store.valueOperand());
+        if (!moved || moved.index() < firstValueOfLoop || index.isParameter(moved) || index.opcodeOf(moved) != Opcode::ElemGet || nameOfListOf(index.value(moved)) != list)
+            return false;
+        TypeID seen = walker.facts().linked().resultOfReadByKey(walker.currentFunction(), moved);
+        return !seen || types.isUninformative(seen);
+    };
     auto keepInt32sForMovedNumber = [&](const BodyValue& store) {
         ValueID made = store.opcode() == Opcode::ElemSet && index.loop(loop).numberOfLoopsWithin == 1 && walker.canUseIterationGuards(inputHead) ? index.stripCasts(store.valueOperand()) : ValueID();
         if (!versionTakesInt32s || !made || made.index() < firstValueOfLoop || index.isParameter(made) || index.opcodeOf(made) != Opcode::ElemGet)
@@ -6167,7 +6174,7 @@ static ListsReadInLoop findListsReadInLoopInListReadsInLoops(Walker& walker, Blo
                 else if (movesElement && isWholeNumberBehindListsFound(operation.valueOperand()))
                     stored = TypeTable::int32;
                 bool storesNumber = stored && !isNeverType(stored) && types.at(stored).isNumber();
-                if (storesNumber && (types.at(stored).primitives & Primitive::FractionalNumber) && !walker.walksCopyForAnotherKindOfStorage() && !walker.isInt32VersionRejected() && walker.canUseIterationGuards(inputHead) && holdsIntegersByLink(name)) {
+                if (storesNumber && (types.at(stored).primitives & Primitive::FractionalNumber) && !walker.walksCopyForAnotherKindOfStorage() && !walker.isInt32VersionRejected() && walker.canUseIterationGuards(inputHead) && (holdsIntegersByLink(name) || movesElementWithinListOfUnknownContents(operation, name))) {
                     stored = TypeTable::int32;
                     walker.count(StatisticID::IntegerTablesStayIntegers);
                 }

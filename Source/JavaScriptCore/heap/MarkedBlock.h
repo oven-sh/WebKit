@@ -130,6 +130,7 @@ public:
         void* cellAlign(void*);
             
         bool isEmpty();
+        bool isKnownToNeedDestruction();
         void noteNeedsDestruction();
 
         void lastChanceToFinalize();

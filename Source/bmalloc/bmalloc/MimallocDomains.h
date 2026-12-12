@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 #if BUSE(HARDENED_MALLOC)
 // The consumer's allocator has these if it is built to keep domains apart, and otherwise this does not link. The vendored mimalloc does not have them,
@@ -68,6 +69,14 @@ public:
     static constexpr int domainOfPrimitiveCells = 3; // The cells that hold the bytes of small typed arrays.
 
     // For who cannot go on without the block. All of them end in the same way, here.
+#if BOS(WINDOWS) && !BUSE(HARDENED_MALLOC)
+    // Windows may refuse memory for a while, as when it grows the page file. These wait for it before they crash, so they need no test at their thousands of callers.
+    BINLINE static void* malloc(MimallocHeap, size_t size) { return mi_new(size); }
+    BINLINE static void* memalign(MimallocHeap, size_t alignment, size_t size) { return mi_new_aligned(size, alignment); }
+    BEXPORT BNO_INLINE static void* zeroedMalloc(MimallocHeap, size_t);
+    BEXPORT BNO_INLINE static void* zeroedMemalign(MimallocHeap, size_t alignment, size_t);
+    BEXPORT BNO_INLINE static void* realloc(MimallocHeap, void*, size_t);
+#else
     BINLINE static void* malloc(MimallocHeap which, size_t size) { return crashIfNull(tryMalloc(which, size)); }
     BINLINE static void* zeroedMalloc(MimallocHeap which, size_t size) { return crashIfNull(tryZeroedMalloc(which, size)); }
     BINLINE static void* memalign(MimallocHeap which, size_t alignment, size_t size) { return crashIfNull(tryMemalign(which, alignment, size)); }
@@ -78,6 +87,7 @@ public:
         RELEASE_BASSERT(block);
         return block;
     }
+#endif
 
 #if !BUSE(HARDENED_MALLOC)
 

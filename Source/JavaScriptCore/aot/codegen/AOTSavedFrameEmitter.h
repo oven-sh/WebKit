@@ -68,6 +68,13 @@ public:
     bool hasWordInMachineFrame(ValueID id) const { return m_keepsWordsInMachineFrame && m_wordsOfKeptValues[id.index()]; }
     void clearWordsInMachineFrame();
     bool isReadAsNamedInAnotherStretch(ValueID id) const { return hasWordInMachineFrame(id) && !m_passesHandlerArguments && !isNamedInThisStretch(m_stretchesWhereNamed[id.index()]); }
+    bool isAvailableIn(ValueID id, BlockID block)
+    {
+        if (!standsBehindFirstYield(block))
+            return true;
+        uint32_t stretch = m_stretchesWhereNamed[id.index()];
+        return m_keepsWordsInMachineFrame ? isNamedInThisStretch(stretch) : isNamedAbove(stretch);
+    }
     const Machine::StackSlot* slotOfKeptWords() const { return m_slotOfKeptWords; }
     bool leavesMachineFrameAtSuspensions() const { return m_slotOfHeapFrame; }
     bool clearsWordsOnWayBackAlong(const Edge& edge) { return !findWordsToClearOnWayBackAlong(edge).isEmpty(); }
