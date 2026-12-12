@@ -5796,11 +5796,15 @@ JSValue Modules::answerRequire(ModuleID target, ModuleID referrer, RequiredBy re
         bool isPending = m_modulesWithPendingMock.get(target.index());
         if ((isOverActiveMock || (isPending && wasOriginalEvaluated(target))) && host().shouldBypassMock && host().shouldBypassMock(m_instance.globalObject, m_table.fullPath(target), String(), false)) {
             auto waiting = m_pendingMockCalls.find(target);
-            if (!isOverActiveMock || !isPending || waiting == m_pendingMockCalls.end() || !waiting->value.keepsActiveMock || m_evictedActiveMocks.get(target.index()))
+            bool isStanding = isOverActiveMock && !m_evictedActiveMocks.get(target.index());
+            bool isKept = isStanding && isPending && waiting != m_pendingMockCalls.end() && (waiting->value.keepsActiveMock || waiting->value.activeMockUse == ActiveMockUse::ByStatements);
+            LoadedModule& held = ensureLoaded(target);
+            bool isInRequireMap = isStanding && held.wasRequiredUnderPreloadMock && held.requiredValue && held.activeMock.get() == held.preloadMock.get();
+            if (!isKept && (isPending || !isInRequireMap))
                 RELEASE_AND_RETURN(scope, requireOriginalUnderMock(target));
-            if (isMockedByFactoryThatTakesOriginal(target))
+            if (isPending && isMockedByFactoryThatTakesOriginal(target))
                 m_filesWithRejectedRequire.set(fileOf(target).index());
-            if (LoadedModule& held = ensureLoaded(target); held.wasRequiredUnderPreloadMock && held.requiredValue && held.activeMock.get() == held.preloadMock.get())
+            if (isInRequireMap)
                 return held.requiredValue.get();
             JSObject* stashed = moduleNamespace(target, ModulePhase::Evaluation);
             RETURN_IF_EXCEPTION(scope, { });

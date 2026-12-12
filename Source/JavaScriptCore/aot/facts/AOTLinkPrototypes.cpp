@@ -2342,6 +2342,9 @@ LinkFlow::PrototypeHelper LinkFlow::PrototypeHelperReader::read()
             continue;
         if (!isSurrogate || std::ranges::any_of(m_summary.edges, [&](const SummaryEdge& edge) { return edge.from == index; }) || std::ranges::contains(m_summary.arguments, index))
             return none;
+        bool isConstructed = std::ranges::any_of(m_constructionsLaid, [&](uint32_t place) { return functionNamedBy(m_summary.calls[place].subject) == named; });
+        if (!isConstructed && m_summary.nodes[index].kind != SummaryNode::Kind::Closure && isUsedElsewhere(named))
+            return none;
         for (const SummaryAccess& access : m_summary.accesses) {
             bool storesPrototype = access.subject == index && access.kind == SummaryAccess::Kind::Store && access.key == m_prototypeKey;
             if ((access.subject == index && !storesPrototype) || access.receiver == index || access.value == index || access.keyNode == index)
@@ -2384,8 +2387,10 @@ LinkFlow::PrototypeHelper LinkFlow::PrototypeHelperReader::read()
             take(operandAt(m_summary.arguments[call.firstArgument + argument]));
     }
     m_helper.isOne = !m_helper.steps.isEmpty();
-    if (m_helper.result == PrototypeHelper::Result::IsParameter && !m_helper.parameters.contains(m_helper.returnedParameter))
+    if (m_helper.result == PrototypeHelper::Result::IsParameter && !m_helper.parameters.contains(m_helper.returnedParameter)) {
         m_helper.result = PrototypeHelper::Result::IsOther;
+        m_helper.returnsParameterNoStepTakes = true;
+    }
     return WTF::move(m_helper);
 }
 
@@ -2525,7 +2530,7 @@ LinkFlow::HelperProgress LinkFlow::visitPrototypeHelper(const HelperEntered& hel
         for (FunctionID function : functions) {
             const Function& record = program.at(function);
             const PrototypeHelper* called = knownPrototypeHelper(function);
-            if (!called || (step.resultIsUsed && called->result != PrototypeHelper::Result::IsOther))
+            if (!called || (step.resultIsUsed && (called->result != PrototypeHelper::Result::IsOther || called->returnsParameterNoStepTakes)))
                 return HelperProgress::GivesUp;
             HelperEntered inner;
             inner.helper = called;

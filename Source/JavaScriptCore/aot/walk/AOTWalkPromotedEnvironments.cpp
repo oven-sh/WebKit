@@ -44,7 +44,8 @@ static std::optional<uint32_t> findLoopForPromotedCapture(const Walker& walker, 
     const Type& type = walker.types().at(walker.typeOf(closure));
     if (type.primitives || singleFunctionOf(walker.types(), type) != function || walker.code().at(walker.currentBlock()).frequency == BlockFrequency::Rare)
         return std::nullopt;
-    return walker.outermostLoopToMakeTextInFrontOf(singleElementSpan(closure), Effects::none());
+    std::optional<uint32_t> loop = walker.outermostLoopToMakeTextInFrontOf(singleElementSpan(closure), Effects::none());
+    return loop && walker.isBuiltBeforeOpenLoop(*loop, closure) ? loop : std::nullopt;
 }
 
 Reference valueNoLongerCaptured(Walker& walker, FunctionID function, uint32_t capture, Origin origin, Reference closure)

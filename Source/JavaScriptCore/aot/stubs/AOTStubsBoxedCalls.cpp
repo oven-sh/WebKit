@@ -408,7 +408,7 @@ static void emitDataViewAccess(StubAssembler& jit, GPRReg scratch, JumpList& cal
     const unsigned size = elementSize(access.elements);
     const bool holdsFloat = isFloat(access.elements);
     const GPRReg order = argumentGPR(access.stores ? 2 : 1);
-    const bool namesOrder = jit.key().count() > (access.stores ? 2u : 1u);
+    const bool namesOrder = size > 1 && jit.key().count() > (access.stores ? 2u : 1u);
     const GPRReg vector = scratch;
     const GPRReg offset = jit.allocateScratch(StubRegister::T11);
     const GPRReg bits = jit.allocateScratch(StubRegister::T13);
@@ -1981,18 +1981,18 @@ static constexpr BoxedCallHandler boxedCallHandlers[] = {
     { BoxedCallForm::DataViewGetFloat64, 1, 2, exactly(DataViewType), emitDataViewAccess },
     { BoxedCallForm::DataViewGetInt16, 1, 2, exactly(DataViewType), emitDataViewAccess },
     { BoxedCallForm::DataViewGetInt32, 1, 2, exactly(DataViewType), emitDataViewAccess },
-    { BoxedCallForm::DataViewGetInt8, 1, 1, exactly(DataViewType), emitDataViewAccess },
+    { BoxedCallForm::DataViewGetInt8, 1, 2, exactly(DataViewType), emitDataViewAccess },
     { BoxedCallForm::DataViewGetUint16, 1, 2, exactly(DataViewType), emitDataViewAccess },
     { BoxedCallForm::DataViewGetUint32, 1, 2, exactly(DataViewType), emitDataViewAccess },
-    { BoxedCallForm::DataViewGetUint8, 1, 1, exactly(DataViewType), emitDataViewAccess },
+    { BoxedCallForm::DataViewGetUint8, 1, 2, exactly(DataViewType), emitDataViewAccess },
     { BoxedCallForm::DataViewSetFloat32, 2, 3, exactly(DataViewType), emitDataViewAccess },
     { BoxedCallForm::DataViewSetFloat64, 2, 3, exactly(DataViewType), emitDataViewAccess },
     { BoxedCallForm::DataViewSetInt16, 2, 3, exactly(DataViewType), emitDataViewAccess },
     { BoxedCallForm::DataViewSetInt32, 2, 3, exactly(DataViewType), emitDataViewAccess },
-    { BoxedCallForm::DataViewSetInt8, 2, 2, exactly(DataViewType), emitDataViewAccess },
+    { BoxedCallForm::DataViewSetInt8, 2, 3, exactly(DataViewType), emitDataViewAccess },
     { BoxedCallForm::DataViewSetUint16, 2, 3, exactly(DataViewType), emitDataViewAccess },
     { BoxedCallForm::DataViewSetUint32, 2, 3, exactly(DataViewType), emitDataViewAccess },
-    { BoxedCallForm::DataViewSetUint8, 2, 2, exactly(DataViewType), emitDataViewAccess },
+    { BoxedCallForm::DataViewSetUint8, 2, 3, exactly(DataViewType), emitDataViewAccess },
     { BoxedCallForm::DateGetDate, 0, 0, exactly(JSDateType), emitDateGetField },
     { BoxedCallForm::DateGetDay, 0, 0, exactly(JSDateType), emitDateGetField },
     { BoxedCallForm::DateGetFullYear, 0, 0, exactly(JSDateType), emitDateGetField },

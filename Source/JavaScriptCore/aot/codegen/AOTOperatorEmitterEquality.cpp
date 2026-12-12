@@ -119,6 +119,8 @@ public:
         if (zero.opcode != Opcode::Integer || zero.integer())
             return { };
         ValueID dividend = divided.dividendOperand();
+        if (!generator().mayReadNonOperand(dividend))
+            return { };
         Representation representation = representationOf(dividend);
         Range dividends = typeOf(dividend).integers;
         Range divisors = typeOf(divided.divisorOperand()).integers;

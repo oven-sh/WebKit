@@ -62,7 +62,7 @@ static bool walkBehindTestsOfShapeInUnionMethodCalls(Walker& walker, const BodyV
     uint32_t begin = read.id().index() - first;
     uint32_t end = (call ? call : read.id()).index() - first + 1;
     Reference receiver = walker.referenceOf(lookup.objectOperand());
-    if (end > walker.endOfStretchBeingWalked() || !receiver || !receiver.isValue())
+    if (end > walker.limitOfStretchInFrontOfSteps(block, walker.endOfStretchBeingWalked()) || !receiver || !receiver.isValue())
         return false;
 
     TypeArena& types = walker.types();

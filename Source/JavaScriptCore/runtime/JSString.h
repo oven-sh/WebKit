@@ -747,6 +747,7 @@ public:
 
 #if ENABLE(AOT)
     void resolveBySharing(StringImpl&) const;
+    void resolveTo(VM&, Ref<StringImpl>&&) const;
     bool tryResolveFlatLatin1Parts(VM&) const;
     template<typename CharactersOf> bool tryResolveLatin1Parts(VM&, NOESCAPE const CharactersOf&) const;
 #endif
