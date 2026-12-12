@@ -2215,6 +2215,9 @@ bool ThreadCarrier::waitForEvents(intptr_t descriptor, Seconds timeout)
         while (mailbox.runTask(vm))
             timeout = 0_s;
         m_promises.didEndTurn(m_member->thread);
+        // It is the client's to take, and another Thread must not find it.
+        if (vm.hasPendingTerminationException()) [[unlikely]]
+            return true;
         if (takeRequestsToResume())
             timeout = 0_s;
     }

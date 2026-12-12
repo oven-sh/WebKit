@@ -440,6 +440,11 @@ void ThreadScheduler::willPrintFatalError([[maybe_unused]] VM& vm)
 #endif
 }
 
+bool ThreadScheduler::isTerminatingThreads() const
+{
+    return m_pool->isTerminating();
+}
+
 void ThreadScheduler::terminateThreads()
 {
     m_pool->terminateThreads();
