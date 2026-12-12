@@ -772,7 +772,7 @@ static ALWAYS_INLINE JSValue tryAtomicOnSlotWithoutLock(CallFrame* callFrame, Pr
         return { };
     AOT::State& state = object->state();
     const AOT::FieldData* field = object->fieldNamed(state, static_cast<UniquedStringImpl*>(const_cast<StringImpl*>(name)));
-    if (!field || field->isAccessor() || field->isOutOfLine() || field->holdsRawValueFromBirth || !object->mayBeShared())
+    if (!field || field->isAccessor() || field->isOutOfLine() || field->holdsRawValueFromBirth || !object->mayBeShared() || object->movesUnderLock(*field))
         return { };
     if (operation != PropertyAtomic::Load && (!object->layout().hasSharedStoresInCode || object->attributesOf(*field) & PropertyAttribute::ReadOnly))
         return { };

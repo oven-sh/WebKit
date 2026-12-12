@@ -57,7 +57,7 @@ bool Object::otherThreadsMayRun(VM& vm)
 
 static ALWAYS_INLINE bool emptyingSlotStopsOtherThreads(VM& vm, const Object& object, const FieldData& field)
 {
-    return object.isOpenToRunningThreads(vm) && object.isInSlot(field) && (!(field.flags & fieldIsOnlyReadWhileShared) || object.mayBePrototype());
+    return object.isOpenToRunningThreads(vm) && object.isInSlot(field) && (!(field.flags & fieldLeavesSlotWithoutStop) || object.mayBePrototype()) && &object != vm.aotState().literalBeingDefined;
 }
 
 bool Object::startOverWithOtherThreadsStopped(VM& vm, const FieldData& field, const ScopedLambda<bool()>& operation)
@@ -185,8 +185,10 @@ void Object::moveFieldToExtraProperties(VM& vm, const FieldData& field, LeavingP
     at<uint32_t>(offsetOfOrderWord) |= orderWordHasFieldOutsideSlot;
     setBearsMark(true);
     putProperty(vm, extra, name, leaving);
-    clear(field);
     didChangeExtraProperties(vm);
+    // Whoever finds the slot empty also finds the new order word and structure.
+    publicationFence();
+    clear(field);
     didChangeOwnProperties(vm, *this, VM::StructureChainIntegrityEvent::Change, name);
     countFieldThatLeftSlot(vm, layout().index, indexOf(field), counterFor(reason), leaving.valueOrAccessor);
 

@@ -178,6 +178,7 @@ public:
     bool somePrivateNameLiesBesideFields { false };
     bool someTextKnowsPrivateNames { false };
     JSObject* classPrototypeBeingDefined { nullptr };
+    const JSCell* literalBeingDefined { nullptr }; // No other thread can have it yet.
     JSObject* unobservedClassHolder { nullptr };
 
     // Only with useJSThreads.

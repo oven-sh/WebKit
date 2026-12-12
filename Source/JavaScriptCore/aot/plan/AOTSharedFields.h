@@ -31,11 +31,28 @@ inline bool isSharedAndDeletedInSight(const Program& program, const auto& facts,
     return facts.linked().field(field).isDeletedByName || (!layout.losesNamedFieldsAlone && (isExpected || !layout.reachesUnseenCode || layout.isFilledUnderComputedKeys));
 }
 
+// Likewise one that a definition is expected to give other attributes, which moves it to the extra properties.
+inline bool isSharedAndRedefinedInSight(const Program& program, const auto& facts, FieldReference field, PropertyKeyID key)
+{
+    if (facts.sharing().ofLayout(field.layout) != Sharing::Shared || !key || program.at(key).kind == PropertyKeyKind::PrivateName)
+        return false;
+    const FieldFacts known = facts.field(field);
+    OptionSet<FieldForm> form = known.formOfValue;
+    if (known.facts.contains(FieldFact::IsAccessor))
+        form.add(FieldForm::IsAccessor);
+    if (field.field < program.at(field.layout).fields.size()) {
+        if (fieldAt(program, field).flags.containsAny({ FieldFlags::IsPrivate, FieldFlags::IsHidden }))
+            return false;
+        form.add(fieldAt(program, field).form);
+    }
+    return !known.stability.contains(FieldStability::IsNeverRedefined) && facts.sharing().expectsRedefinition(field.layout, key, form);
+}
+
 // They also have to be stopped to freeze an object that they store to in line. So where that is expected, the stores go by name.
 inline bool sharedAccessGoesByName(const Program& program, const auto& facts, FieldReference field, PropertyKeyID key, bool isStore)
 {
     bool isPrivate = field.field < program.at(field.layout).fields.size() && fieldAt(program, field).flags.contains(FieldFlags::IsPrivate);
-    return (isStore && !isPrivate && facts.sharing().expectsFreezing(field.layout)) || isSharedAndDeletedInSight(program, facts, field, key);
+    return (isStore && !isPrivate && facts.sharing().expectsFreezing(field.layout)) || isSharedAndDeletedInSight(program, facts, field, key) || isSharedAndRedefinedInSight(program, facts, field, key);
 }
 
 inline bool isSharedInSomeReceiver(const Program& program, const auto& facts, const auto& plan, std::span<const LayoutID> receivers, PropertyKeyID key)

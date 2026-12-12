@@ -96,6 +96,7 @@ public:
     // What the program is expected to do to the objects of a Shared layout again and again. A wrong answer only costs time: see AOTSharedFields.h.
     bool expectsFreezing(LayoutID) const;
     bool expectsDeletion(LayoutID, PropertyKeyID) const;
+    bool expectsRedefinition(LayoutID, PropertyKeyID, OptionSet<FieldForm>) const;
 
     // Also if only the part behind an await or a yield may.
     bool mayRunOffMainThread(FunctionID function) const { return m_tables && lookUpMayRunOffMainThread(function); }
