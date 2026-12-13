@@ -476,8 +476,7 @@ static bool listHoldsNoneOfObjectsThatCallbackExpects(Walker& walker, Reference 
         return false;
     TypeArena& types = walker.types();
     TypeID array = types.intersectionOf(walker.typeOf(list), types.builtinClass(BuiltinClassID(BuiltinClasses::Array)));
-    TypeID tested = walker.plan().conventions().typeBehindGuard(callback, walker.program().at(callback).firstParameterIndex() + placeOfElement);
-    return tested && types.at(array).isObject() && typeHoldsNoneOfObjects(walker, typeOfElementRead(walker.typing(), array, TypeTable::int32), tested);
+    return types.at(array).isObject() && parameterIsNoneOfObjects(walker, callback, walker.program().at(callback).firstParameterIndex() + placeOfElement, typeOfElementRead(walker.typing(), array, TypeTable::int32));
 }
 
 bool fuseChainOfCallbacks(Walker& walker, const BodyValue& firstCall, BuiltinID firstMethod, size_t fewestLinks)

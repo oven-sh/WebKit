@@ -2693,10 +2693,14 @@ static bool comesFromUnseenCode(const Type& known)
     return known.hasUnboundedUnknown() && known.seeds.containsOnly(seedsAdmittedBesideThem) && (known.seeds.isEmpty() || known.seeds.containsAny(seedsOfUnseenCode));
 }
 
-bool typeHoldsNoneOfObjects(Walker& walker, TypeID type, TypeID tested)
+bool parameterIsNoneOfObjects(Walker& walker, FunctionID callee, uint32_t entryParameter, TypeID arriving)
 {
     TypeArena& types = walker.types();
-    if (!type || !types.at(tested).hasObjects() || !comesFromUnseenCode(types.at(type)))
+    TypeID tested = walker.plan().conventions().typeBehindGuard(callee, entryParameter);
+    if (!tested || !types.at(tested).hasObjects() || !arriving || !comesFromUnseenCode(types.at(arriving)))
+        return false;
+    std::span<const LinkedParameter> parameters = walker.facts().linked().parametersOf(callee);
+    if (TypeID seen = entryParameter < parameters.size() ? parameters[entryParameter].seenToArrive : TypeID(); seen && types.overlap(types.withOnlyObjects(seen), tested))
         return false;
     TypeID staying = layoutsThatStayWithCompiledCodeForGuesses(walker, tested);
     return staying && types.isSubset(types.withOnlyObjects(tested), staying);
@@ -5513,7 +5517,7 @@ static DetailedExpectation findExpectationAnewForGuesses(Walker& walker, ValueID
             else if (isParameterInferredFromUse(walker, input))
                 expectation.type = withoutLayoutsThatStayWithCompiledCodeForGuesses(walker, input, input, expectation.type, [&] { return typeSeenToArrive(walker, input.index()); });
             else if (walker.depthOfCopies() && walker.isInLoop())
-                expectation.type = withoutLayoutsThatStayWithCompiledCodeForGuesses(walker, input, input, expectation.type, [&] { return typeHeldOfEntryParameterForGuesses(walker, input.index()); });
+                expectation.type = withoutLayoutsThatStayWithCompiledCodeForGuesses(walker, input, input, expectation.type, [&] { return typeSeenToArrive(walker, input.index()); });
             expectation = asWrittenWhereFamilyLacksNamesForGuesses(walker, input, expectation);
             if (!isHanded)
                 expectation = unlessFamilyMissesWhoAnswersFromAboveForGuesses(walker, input, expectation);
@@ -14274,7 +14278,7 @@ static GuessOpened openGuessAtOperationForGuesses(Walker& walker, const BodyValu
         chosen->admitsAllThatIsExpected = !otherObjectsAnswerNameToo && !readsShadowedMethod && testAdmitsAllThatIsExpectedForGuesses(walker, operation, operand, operandIndex, expectation.type, chosen->tested);
         chosen->failingSideKeepsSites = isInLoop ? expectation.restsOnNamesUsedAlone : isReachedByLoops(walker) && (expectation.restsOnNamesUsedAlone || isParameterThatFrontEndGuessedByNamesAloneForGuesses(walker, operand) || isParameterInferredFromUse(walker, operand));
         chosen->failingSideIsAsLikely |= otherObjectsAnswerNameToo || readsShadowedMethod || (isParameterOfJoinForGuesses(index, index.stripCasts(operand)) && testedLayoutsAnswerNoNameUsedForGuesses(walker, operand, chosen->tested) && nothingIsKnownOfSomeWayIntoJoinForGuesses(walker, operand));
-        chosen->failingSideGuessesAnew = isInLoop && operand == object && chosen->layouts && !walker.mayLeaveCopyForCall() && (walker.canRestartIteration() || !walker.isInSpecializedIteration()) && areExpectedOfParsers(walker, chosen->layouts);
+        chosen->failingSideGuessesAnew = isInLoop && opcode == Opcode::PropGet && operand == object && chosen->layouts && !walker.mayLeaveCopyForCall() && (walker.canRestartIteration() || !walker.isInSpecializedIteration()) && areExpectedOfParsers(walker, chosen->layouts);
         chosen->failingSideIsAsLikely |= chosen->failingSideGuessesAnew;
         if (membersLeftToFailingSide)
             chosen->failingSideAsksFor = membersLeftToFailingSide;

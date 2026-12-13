@@ -3583,10 +3583,8 @@ static bool guardsAskForUndefinedAlone(Walker& walker, FunctionID callee, std::s
 
 static bool someGuardAsksForObjectsThatNeverCome(Walker& walker, FunctionID callee, std::span<const Reference> entryArguments)
 {
-    const CallingConventions& conventions = walker.plan().conventions();
     for (uint32_t index = 0; index < entryArguments.size(); ++index) {
-        TypeID tested = conventions.typeBehindGuard(callee, index);
-        if (tested && entryArguments[index].isValue() && typeHoldsNoneOfObjects(walker, walker.typeOf(entryArguments[index]), tested))
+        if (entryArguments[index].isValue() && parameterIsNoneOfObjects(walker, callee, index, walker.typeOf(entryArguments[index])))
             return true;
     }
     return false;
