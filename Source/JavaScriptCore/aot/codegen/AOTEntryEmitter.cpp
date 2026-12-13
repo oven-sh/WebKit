@@ -86,6 +86,11 @@ bool checksThreadAtEntry(const CodeGenerationInputs& inputs, CodeUnit unit)
     return unit.role == CodeRole::Body || unit.role == CodeRole::CoroutineBody;
 }
 
+bool checksAtEntryThatNoThreadHasStarted(const CodeGenerationInputs& inputs, CodeUnit unit)
+{
+    return inputs.facts.sharing().checksThatItStartsAlone(unit.function) && (unit.role == CodeRole::Body || unit.role == CodeRole::CoroutineBody);
+}
+
 // It does not throw, because the handlers of the function are for the main thread too.
 void EntryEmitter::stopUnlessOnMainThread()
 {
@@ -132,6 +137,10 @@ void EntryEmitter::generateEntry(uint16_t entry, const ArgumentLocations& locati
     }
     if (checksThreadAtEntry(inputs(), m_unit)) [[unlikely]]
         stopUnlessOnMainThread();
+    if (checksAtEntryThatNoThreadHasStarted(inputs(), m_unit)) [[unlikely]] {
+        Operand function = word32(static_cast<int32_t>(m_unit.function.index()));
+        callWithoutSite(RuntimeOperation::StopIfThreadHasStarted, singleElementSpan(function), Representation::Void, { });
+    }
     const bool goesOnHere = generator().goesOnInBlockOfEntry(block);
     for (size_t index = 0; index < parameters.size(); ++index) {
         if (goesOnHere)

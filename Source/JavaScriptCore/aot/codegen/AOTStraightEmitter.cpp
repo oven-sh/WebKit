@@ -1425,6 +1425,10 @@ void StraightEmitter::generate(CCallHelpers& jit, const ArgumentLocations& locat
         callOperation(Origin { }, RuntimeOperation::StopOffMainThread, singleElementSpan(function), { });
         isOnMainThread.link(m_jit);
     }
+    if (checksAtEntryThatNoThreadHasStarted(m_inputs, m_unit)) [[unlikely]] {
+        StraightArgument function = StraightArgument::word(m_unit.function.index());
+        callOperation(Origin { }, RuntimeOperation::StopIfThreadHasStarted, singleElementSpan(function), { });
+    }
     if (facts().isTakenToRunOnce(m_unit.function)) {
         StraightArgument function = StraightArgument::word(m_unit.function.index());
         callOperation(Origin { }, RuntimeOperation::EnterBodyThatRunsOnce, singleElementSpan(function), { });

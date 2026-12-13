@@ -134,8 +134,10 @@ Flow::Flow(const Facts& facts, const Limits& limits)
         add(m_climbsFromUnknown, unknownObject);
         didWriteToUnknown(Slot::Prototype);
         add(m_mayFindThreadUnseen, unknownObject);
-        if (std::ranges::any_of(facts.unseenCode(), [](auto& record) { return record.cause == UnseenCodeCause::ImportsUncompiledModule || record.cause == UnseenCodeCause::OptionAdmitsCode || record.cause == UnseenCodeCause::LoadsCodeByName; }))
+        if (std::ranges::any_of(facts.unseenCode(), [](auto& record) { return record.cause == UnseenCodeCause::ImportsUncompiledModule || record.cause == UnseenCodeCause::OptionAdmitsCode || record.cause == UnseenCodeCause::LoadsCodeByName; })) {
             add(m_escaped, objectOf(Builtins::Thread));
+            mayRunUnknownCodeAtStartUp = true;
+        }
     }
     findWritesOfLibrary();
     followModules();

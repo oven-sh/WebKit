@@ -81,8 +81,10 @@ void Flow::evaluateModule(Step step, ModuleID id)
     didRunUnknownCode(step, ofLibrary ? worldOf(step, objectsOf(ofLibrary)[0]) : unknownObject);
     if (program.at(id).kind != ModuleKind::CommonJs)
         mayEvaluateAtAnyTime(id);
-    else if (Activation body = bodyOf(id))
+    else if (Activation body = bodyOf(id)) {
         addEdge(step, body, EdgeKind::Call);
+        flow(at(body).thrown, m_escaped);
+    }
 }
 
 void Flow::mayEvaluateAtAnyTime(ModuleID first)
@@ -91,10 +93,17 @@ void Flow::mayEvaluateAtAnyTime(ModuleID first)
     while (!worklist.isEmpty()) {
         ModuleID id = worklist.takeLast();
         const Module& module = program.at(id);
-        bool hasAlwaysBegun = program.entries.size() == 1 && program.entries[0].module == id && !mayRunAgain(module);
         Activation body = bodyOf(id);
-        if (hasAlwaysBegun || m_modulesEvaluatedAtAnyTime.set(id.index()))
+        if (m_modulesEvaluatedAtAnyTime.set(id.index()))
             continue;
+        // A thread may still go on with it: see Classifier::letThreadsRunStartUp().
+        if (id == m_entryThatBeginsFirst) {
+            for (size_t index : modulesOfStartUp) {
+                if (isFollowed(program.modules[index]) && facts.mayBeReached(program.modules[index].body))
+                    flow(at(bodyOf(ModuleID(index))).thrown, m_escaped);
+            }
+            continue;
+        }
         if (body) {
             addEdge(unknownStep, body, EdgeKind::Call);
             flow(at(body).thrown, m_escaped);
@@ -174,15 +183,27 @@ void Flow::followModules()
                 exposeModule(entry.module);
         }
     }
+    bool mayStartWorker = !facts.workerEntries().empty() || !facts.workerStartsWithoutName().isEmpty() || !facts.tables().program.workerStartsFromURLs.isEmpty();
+    mayRunUnknownCodeAtStartUp |= program.entries.size() > 1 || mayStartWorker;
+    bool importsCommonJS = false;
     while (!worklist.isEmpty()) {
         ModuleID id = worklist.takeLast();
         if (modulesOfStartUp.set(id.index()))
             continue;
-        for (const ModuleRequest& request : program.at(id).requests) {
+        const Module& module = program.at(id);
+        importsCommonJS |= isFollowed(module) && isCommonJSFacade(program, module);
+        for (const ModuleRequest& request : module.requests) {
             if (isEvaluatedBefore(request))
                 worklist.append(request.target);
+            else if (request.phase == ImportPhase::Defer) {
+                mayRunUnknownCodeAtStartUp = true;
+                mayEvaluateAtAnyTime(request.target);
+            }
         }
     }
+    // The loader may run CommonJS files while it is still loading.
+    if (program.entries.size() == 1 && !mayRunUnknownCodeAtStartUp && !importsCommonJS && !mayRunAgain(program.at(program.entries[0].module)))
+        m_entryThatBeginsFirst = program.entries[0].module;
 
     for (uint32_t index = 0; index < program.modules.size(); ++index) {
         ModuleID id(index);

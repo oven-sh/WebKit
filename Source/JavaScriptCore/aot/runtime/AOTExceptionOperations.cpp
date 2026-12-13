@@ -67,6 +67,7 @@
 #include "RegExpObject.h"
 #include "SuppressedError.h"
 #include "TopExceptionScope.h"
+#include "VMGroup.h"
 #include "VMTrapsInlines.h"
 #include <array>
 #include <wtf/CommaPrinter.h>
@@ -675,14 +676,25 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTStopAtStaleLoad, void, (Instance* 
     CRASH();
 }
 
-JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTStopOffMainThread, void, (Instance* instance, uint32_t function))
+[[noreturn]] static NEVER_INLINE void stopAtFailedCheckOfThread(Instance* instance, uint32_t function, ASCIILiteral detail)
 {
     RuntimeCheckFailure failure("main-thread check failed"_s);
     failure.inFunction(FunctionID(function));
-    failure.detail("code that was compiled for the main thread alone was about to run on a Thread");
+    failure.detail(detail);
     failure.report("Build with --aot-testing=ShareEverything"_s);
     failure.crashInHost(instance->globalObject);
     CRASH();
+}
+
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTStopOffMainThread, void, (Instance* instance, uint32_t function))
+{
+    stopAtFailedCheckOfThread(instance, function, "code that was compiled for the main thread alone was about to run on a Thread"_s);
+}
+
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTStopIfThreadHasStarted, void, (Instance* instance, uint32_t function))
+{
+    if (instance->vm->group()->hasThreads()) [[unlikely]]
+        stopAtFailedCheckOfThread(instance, function, "a module that was compiled to start before any Thread was about to start after one"_s);
 }
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTEnterBodyThatRunsOnce, void, (Instance* instance, uint32_t function))
