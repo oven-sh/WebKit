@@ -1314,7 +1314,9 @@ static bool copyPaysAtInlining(const Walker& walker, FunctionID callee, size_t n
     }
     if (place.caller != walker.unit().function && passedOperands && summary.numberOfOperations <= inlineLimitInLoopsWithoutObjects && operationsFitWindowOfCallWrittenInLoop(walker, summary.numberOfOperations) && passedTypesDecideOperations(walker, callee, *passedOperands))
         return true;
-    bool fitsCopyAroundIt = walker.operationsCopiedAtWrittenCall() + operations <= inlineLimitInLoopsWithoutObjects && !isInBlockThatThrows(walker);
+    const BodyIndex* bodyOfCallee = walker.facts().bodies().find(callee);
+    bool storesField = bodyOfCallee && bodyOfCallee->holdsAnyOf(OpcodeSet { Opcode::PropSet, Opcode::PrivateSet });
+    bool fitsCopyAroundIt = storesField && walker.operationsCopiedAtWrittenCall() + operations <= inlineLimitInLoopsWithoutObjects && !isInBlockThatThrows(walker);
     if (place.caller != walker.unit().function && !fitsCopyAroundIt && (place.caller != walker.currentFunction() || (!walker.isInLoopOfBodyAtWork() && !walker.program().at(callee).has(FunctionFlags::HasRestParameter)) || walker.operationsCopiedAtWrittenCall() + summary.numberOfOperations > window))
         return false;
     if (summary.numberOfOperations > inlineLimitInLoopsWithoutObjects && summary.numberOfOperations <= inlineLimitInLoopsWithoutObjects + maxThrowingOperations) {
