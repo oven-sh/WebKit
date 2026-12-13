@@ -1727,16 +1727,15 @@ static bool comparesFieldWithInteger(Walker& walker, const BodyValue& operation)
 
 Walker::NumberAskedBesideNumber Walker::askValueBesideNumberForNumber(const BodyValue& operation)
 {
-    static constexpr OpcodeSet steps { Opcode::Increment, Opcode::Decrement, Opcode::ToNumeric };
-    bool isStep = steps.contains(operation.opcode());
-    if (effectRuleOf(operation.opcode()) != EffectRule::Operator || (numberOfNamedOperandsOf(operation.opcode()) != 2 && !isStep) || !m_opensGuesses || !canBuildIterationGuardAfterStores() || !canRestartIteration())
+    static constexpr OpcodeSet operatorsOnOneValue { Opcode::Increment, Opcode::Decrement, Opcode::ToNumeric, Opcode::Negate, Opcode::BitNot };
+    bool hasOneOperand = operatorsOnOneValue.contains(operation.opcode());
+    if (effectRuleOf(operation.opcode()) != EffectRule::Operator || (numberOfNamedOperandsOf(operation.opcode()) != 2 && !hasOneOperand) || !m_opensGuesses || !canBuildIterationGuardAfterStores() || !canRestartIteration())
         return { };
     const VersionedLoop& versionedLoop = m_versionedLoops.last();
     bool isEnteredAnew = m_frames[versionedLoop.frameIndex].index->loopDepthOf(versionedLoop.inputHead) > 1;
     bool wouldLeaveTurn = !currentGenericVersionSpeculates() && canBuildIterationGuard() && !isEnteredAnew;
-    static constexpr OpcodeSet arithmetic { Opcode::Sub, Opcode::Mul, Opcode::Div, Opcode::Mod };
-    bool isArithmeticOfCopiedCallee = m_frames.size() - 1 > versionedLoop.frameIndex && arithmetic.contains(operation.opcode());
-    if ((wouldLeaveTurn && (isStep || m_skipsFieldBounds || !(isArithmeticOfCopiedCallee || comparesFieldWithInteger(*this, operation)))) || program().at(currentFunction()).has(FunctionFlags::IsChecked) || leavesOutQuestionThatEveryTurnWouldAsk())
+    bool isInCopiedCallee = m_frames.size() - 1 > versionedLoop.frameIndex;
+    if ((wouldLeaveTurn && (m_skipsFieldBounds || !(isInCopiedCallee || (!hasOneOperand && comparesFieldWithInteger(*this, operation))))) || program().at(currentFunction()).has(FunctionFlags::IsChecked) || leavesOutQuestionThatEveryTurnWouldAsk())
         return { };
     auto isUnknown = [&](Reference value) {
         TypeID type = typeOf(value);
@@ -1744,7 +1743,7 @@ Walker::NumberAskedBesideNumber Walker::askValueBesideNumberForNumber(const Body
     };
     static constexpr OpcodeSet operatorsAskedOnBothSides = allRelations | OpcodeSet { Opcode::Add, Opcode::Sub, Opcode::Mul, Opcode::Div, Opcode::Mod };
     Reference left = referenceOf(operation.operand(0));
-    Reference right = isStep ? Reference() : referenceOf(operation.operand(1));
+    Reference right = hasOneOperand ? Reference() : referenceOf(operation.operand(1));
     if (operatorsAskedOnBothSides.contains(operation.opcode()) && left && left.isValue() && right && right.isValue() && left != right && isUnknown(left) && isUnknown(right)) {
         guardExpectedType(*this, operation.operand(0), numberSpeculatedInIteration(*this, operation.operand(0)), draftOf(operation).origin(), GuardedIterations::SomeWithUnguardedVersion);
         if (isUnreachable() || m_hasFailed)
@@ -1754,8 +1753,8 @@ Walker::NumberAskedBesideNumber Walker::askValueBesideNumberForNumber(const Body
         Reference value = referenceOf(operation.operand(asked));
         if (!value || !value.isValue() || !isUnknown(value))
             continue;
-        Reference beside = isStep ? Reference() : referenceOf(operation.operand(1 - asked));
-        if (!isStep && (!beside || !m_types.at(typeOf(beside)).isNumber()))
+        Reference beside = hasOneOperand ? Reference() : referenceOf(operation.operand(1 - asked));
+        if (!hasOneOperand && (!beside || !m_types.at(typeOf(beside)).isNumber()))
             continue;
         guardExpectedType(*this, operation.operand(asked), numberSpeculatedInIteration(*this, operation.operand(asked)), draftOf(operation).origin(), GuardedIterations::SomeWithUnguardedVersion);
         if (isUnreachable() || m_hasFailed)
