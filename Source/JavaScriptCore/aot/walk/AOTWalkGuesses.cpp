@@ -20900,6 +20900,10 @@ Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker& walker, 
         return members;
     };
 
+    auto hasConstantKey = [&](const BodyValue& access) {
+        ValueID key = index.stripCasts(access.propertyOperand());
+        return !index.isParameter(key) && primitiveConstants.contains(index.opcodeOf(key));
+    };
     Vector<HoistedSpeculation, 4> variableSpeculations;
     for (BlockID member : index.membersOf(loop)) {
         for (BodyValue access : index.block(member).values()) {
@@ -20911,7 +20915,8 @@ Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker& walker, 
             if (!value && !field && !readOfVariable)
                 continue;
             bool readsCharacters = readOfVariable && text.comparesElementsWithCharacters(walker, valueBehindCastsAndTestsForGuesses(index, access.objectOperand()));
-            if (readOfVariable && !readsCharacters && !variableSpeculations.isEmpty())
+            bool isLeftWithoutGuess = readOfVariable && access.opcode() == Opcode::ElemGet && !readsCharacters && (hasNonArrayPropertyUse(usesOfValues(walker, index), access.objectOperand()) || hasConstantKey(access));
+            if (readOfVariable && !readsCharacters && (isLeftWithoutGuess || !variableSpeculations.isEmpty()))
                 continue;
             Vector<HoistedSpeculation, 4> members;
             for (TypeID kind : kindsOfIndexedValueForGuesses(walker, access, value ? walker.typeOf(value) : TypeID(TypeTable::anything), text, typesOfLook)) {
