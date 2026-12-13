@@ -5419,7 +5419,7 @@ void ScanOfBody::readIteration(const BodyValue& value, const OperandInfo& info, 
             return;
         }
         if (opcode == Opcode::IteratorClose) {
-            handToCodeThatRuns(listOfNode(resultOfCall(callMember(site, list, BuiltinNames::returnKeyword, { }, block))));
+            settle(site, listOfNode(resultOfCall(callMember(site, list, BuiltinNames::returnKeyword, { }, block))), block);
             return;
         }
         if (opcode == Opcode::IteratorResume && value.as<Opcode::IteratorResume>().resumeMode() == ResumeMode::Throw)
@@ -5539,7 +5539,7 @@ void ScanOfBody::retain(const BodyValue& value, uint32_t operandIndex, const Ope
         }
         else if (m_operandSettled == operandIndex && someResultIsReadOutOf(value, operandIndex))
             return;
-        else if (std::optional<SlotOfContents> slot = slotNamedByRowOf(value); slot && !holderOf(value.opcode()) && m_function->isCoroutine() && !m_function->flags.containsAll({ FunctionFlags::IsGenerator, FunctionFlags::IsAsync }))
+        else if (std::optional<SlotOfContents> slot = slotNamedByRowOf(value); slot && !holderOf(value.opcode()) && m_function->isCoroutine())
             flowInto(list, contentsNode(objectOfCoroutine(), *slot));
         else
             escape(list);
@@ -8348,7 +8348,7 @@ void ScanOfBody::readWhatNobodyAskedFor()
     if (m_returnsOfCoroutine.isEmpty())
         return;
     std::optional<StepsReturnedByGenerator> steps;
-    if (m_function->has(FunctionFlags::IsGenerator) && !m_function->has(FunctionFlags::IsAsync))
+    if (m_function->has(FunctionFlags::IsGenerator))
         steps.emplace(m_function->body);
     for (const ReturnOfCoroutineInScan& returned : m_returnsOfCoroutine)
         returnFromCoroutine(returned.list, returned.block, returned.operand, steps ? &*steps : nullptr);
@@ -8378,20 +8378,16 @@ void ScanOfBody::returnFromCoroutine(ListInScan list, uint32_t block, ValueID op
 {
     bool isGenerator = m_function->has(FunctionFlags::IsGenerator);
     flowInto(list, contentsNode(objectOfCoroutine(), SlotOfContents::returnedAlone()));
-    if (m_function->flags.containsAll({ FunctionFlags::IsGenerator, FunctionFlags::IsAsync })) {
-        escape(list);
-        return;
-    }
     if (isGenerator) {
+        bool settlesSteps = m_function->has(FunctionFlags::IsAsync);
         uint32_t element = contentsNode(objectOfCoroutine(), ContentsSlot::Element);
         if (!operand || !steps) {
             flowInto(list, element);
             return;
         }
         for (ValueID step : steps->find(operand, block))
-            flowInto(listOf(step), element);
-    }
-    else
+            flowInto(settlesSteps ? settle(ValueID(), listOf(step), block) : listOf(step), element);
+    } else
         flowInto(settle(ValueID(), list, block), contentsNode(objectOfCoroutine(), ContentsSlot::Value));
 }
 
