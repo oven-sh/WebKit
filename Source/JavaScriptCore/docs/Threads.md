@@ -178,6 +178,8 @@ is not locked. Replaced storage stays valid until the next collection, which can
 
 Things that are done once (installing a function's code, initializing a lazy property, firing a watchpoint) are done under one of the
 group's `EngineLock`s, which follow the same rules. None is held while JavaScript runs.
+A thread that waits for another's lazy property can be stopped for any change only if that one is, or is switched out. So compiled code may make a built-in behind its
+tests, unless code of the library makes it.
 
 ## Locks
 
