@@ -65,6 +65,20 @@ static uint32_t numberOfFunctionsMentioning(const GatheredMentions::ByID& mentio
     return id < mentions.numberOfFunctions.size() ? mentions.numberOfFunctions[id] : 0;
 }
 
+static bool mayBeKeyOfBuiltin(const Typed::Program& program, PropertyKeyID key)
+{
+    if (!program.builtinNameOf(key))
+        return false;
+    if (program.at(key).kind != PropertyKeyKind::Text)
+        return true;
+    // No member of the table has a dot in its name, and hidden roots are no properties (generator/paths.ts). Native bindings have a dot.
+    auto text = program.string(program.at(key).text);
+    // require() asks every ES module for this export.
+    if (equalSpans(text, byteCast<uint8_t>("module.exports"_span)))
+        return true;
+    return text.empty() || (text[0] != '%' && !std::ranges::contains(text, '.'));
+}
+
 static Vector<NameCandidate> collectNumberedNames(const Typed::Program& program, const GatheredMentions& mentions, const NamesOfTables& tables, const Typed::BitVector& keysWithColumn)
 {
     const GatheredMentions::ByID& mentionedKeys = mentions.byID(NumberSpace::Name);
@@ -76,7 +90,7 @@ static Vector<NameCandidate> collectNumberedNames(const Typed::Program& program,
     for (unsigned index = 0; index < numberOfKeys; ++index) {
         PropertyKeyID key(index);
         bool isNamed = mentionedKeys.isMentioned.get(index) || tables.keys.get(index);
-        if (!isNamed && !program.builtinNameOf(key))
+        if (!isNamed && !mayBeKeyOfBuiltin(program, key))
             continue;
         NumberedIdentifier identifier { key, program.at(key).text };
         uint32_t numberOfFunctions = numberOfFunctionsMentioning(mentionedKeys, index);
