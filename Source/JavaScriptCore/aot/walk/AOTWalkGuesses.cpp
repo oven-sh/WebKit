@@ -2884,6 +2884,8 @@ std::span<const LayoutID> Walker::hierarchyWithNames(std::span<const PropertyKey
     return added.iterator->value;
 }
 
+static DetailedExpectation expectationByNamesOfTextsForGuesses(Walker&, ValueID input, PropertyKeyID firstUsed);
+
 static TypeID hierarchyWithNamesUsedFirst(Walker& walker, ValueID input, LayoutID only)
 {
     constexpr uint32_t fewestUses = 3;
@@ -2899,6 +2901,9 @@ static TypeID hierarchyWithNamesUsedFirst(Walker& walker, ValueID input, LayoutI
         return { };
     std::span<const LayoutID> found = walker.hierarchyWithNames(used.names.span());
     if (found.empty())
+        return { };
+    bool someClassAnswersEveryName = std::ranges::any_of(found, [&](LayoutID layout) { return layouts.hasAll(layout, names); });
+    if (!only && !someClassAnswersEveryName && expectationByNamesOfTextsForGuesses(walker, input, names.front()).type)
         return { };
     walker.count(StatisticID::HierarchiesExpectedByNames);
     return withoutLayoutsThatStayWithCompiledCodeForGuesses(walker, input, input, walker.types().forLayouts(found), [] { return TypeID(); });
