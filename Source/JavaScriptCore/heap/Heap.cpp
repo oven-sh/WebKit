@@ -2197,7 +2197,8 @@ void Heap::collectNow(Synchronousness synchronousness, GCRequest request)
         if (Options::useImmortalObjects()) [[unlikely]]
             sweeper().stopSweeping();
         
-        bool alreadySweptInCollectSync = shouldSweepSynchronously();
+        // The epilogue of a heap in a group is put off while collections are deferred.
+        bool alreadySweptInCollectSync = !vm().group() && shouldSweepSynchronously();
         if (!alreadySweptInCollectSync) {
             dataLogIf(Options::logGC(), "[GC<", RawPointer(this), ">: ");
             sweepSynchronously();
