@@ -725,7 +725,7 @@ public:
     void removeLast()
     {
         if (m_serialOfNewestMark)
-            m_log.append(Logged { static_cast<uint32_t>(m_list.size() - 1), m_serialsLogged.last(), WTF::move(m_list.last()), true });
+            m_log.constructAndAppend(static_cast<uint32_t>(m_list.size() - 1), m_serialsLogged.last(), WTF::move(m_list.last()), true);
         m_list.removeLast();
         m_serialsLogged.removeLast();
     }
@@ -753,8 +753,8 @@ public:
     size_t sizeOfLog() const { return m_log.size(); }
     void putBack(size_t size, size_t sizeOfLog)
     {
-        while (m_log.size() > sizeOfLog) {
-            Logged logged = m_log.takeLast();
+        for (; m_log.size() > sizeOfLog; m_log.removeLast()) {
+            Logged& logged = m_log.last();
             if (logged.place >= size)
                 continue;
             if (logged.wasRemoved) {
@@ -1095,6 +1095,13 @@ public:
         return isInLoopOfBodyAtWork();
     }
     NEVER_INLINE bool isInLoopOfBodyAtWork() const
+    {
+        const Frame& frame = m_frames.last();
+        if (frame.blockOfLoopDepth != frame.block || frame.fullyUnrolledHeader) [[unlikely]]
+            return isInLoopOfBodyAtWorkSlow();
+        return frame.loopDepth > (frame.isInPreheader ? 1u : 0u) && frame.index && frame.block;
+    }
+    NEVER_INLINE bool isInLoopOfBodyAtWorkSlow() const
     {
         const Frame& frame = m_frames.last();
         return frame.index && frame.block && loopDepthInCodeOf(frame.block) > (frame.isInPreheader ? 1u : 0u);
