@@ -20874,6 +20874,56 @@ static Vector<HoistedSpeculation, 4> findReceiversToldApartThatCalleesTake(Walke
     return members;
 }
 
+static bool readsElementsOfParameterForGuesses(const BodyIndex& callee, ValueID parameter)
+{
+    for (uint32_t number = 0; number < callee.numberOfBlocks(); ++number) {
+        for (BodyValue access : callee.block(BlockID(number)).values()) {
+            if (access.opcode() != Opcode::ElemGet || callee.stripCasts(access.objectOperand()) != parameter)
+                continue;
+            ValueID key = callee.stripCasts(access.propertyOperand());
+            if (callee.isParameter(key) || !primitiveConstants.contains(callee.opcodeOf(key)))
+                return true;
+        }
+    }
+    return false;
+}
+
+static Vector<HoistedSpeculation, 4> findViewsToldApartThatCalleesRead(Walker& walker, const BodyIndex& index, LoopID loop, uint32_t firstValueOfLoop)
+{
+    TypeArena& types = walker.types();
+    for (BlockID member : index.membersOf(loop)) {
+        for (BodyValue call : index.block(member).values()) {
+            if (call.opcode() != Opcode::Call || index.loopOf(member) != loop)
+                continue;
+            FunctionID callee = walker.facts().linked().calleeAt(walker.currentFunction(), call.id());
+            const BodyIndex* body = callee ? walker.facts().bodies().find(callee) : nullptr;
+            auto arguments = call.as<Opcode::Call>().argumentsOperands();
+            if (!body || body->hasLoops() || !copyOfCalleeCalledInLoopPays(walker, callee, arguments.size()))
+                continue;
+            uint32_t parameter = walker.program().at(callee).firstParameterIndex();
+            for (ValueID argument : arguments) {
+                ValueID passedTo(parameter++);
+                ValueID inFront = argument ? valueBehindCastsOfLoopForGuesses(index, argument, firstValueOfLoop) : ValueID();
+                Reference value = inFront && inFront.index() < firstValueOfLoop ? walker.referenceOf(inFront) : Reference();
+                if (!value || !value.isValue() || !types.isUninformative(walker.typeOf(value)) || passedTo.index() >= body->block(entryBlock).numberOfParameters() || !readsElementsOfParameterForGuesses(*body, passedTo))
+                    continue;
+                auto kinds = listAndBytesThatMayComeForGuesses(walker, inFront);
+                if (kinds.isEmpty())
+                    continue;
+                TypeID anyArray = types.builtinClass(BuiltinClasses::Array);
+                TypeID views;
+                for (TypeID kind : kinds) {
+                    if (!types.isSubset(kind, anyArray))
+                        views = views ? types.unionOf(views, kind) : kind;
+                }
+                if (std::optional<TestOfGuess> chosen = chooseTestOfGuess(walker, value, views))
+                    return { HoistedSpeculation { value, chosen->tested, chosen->layouts, { }, true } };
+            }
+        }
+    }
+    return { };
+}
+
 static bool isElementOfOtherValueForGuesses(const BodyIndex& index, ValueID operand)
 {
     ValueID element = operand ? index.stripCasts(operand) : ValueID();
@@ -21234,10 +21284,16 @@ Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker& walker, 
     }
 
     Vector<HoistedSpeculation, 4> receivers = findReceiversToldApartThatCalleesTake(walker, index, loop, firstValueOfLoop);
-    if (receivers.isEmpty())
+    if (!receivers.isEmpty()) {
+        walker.count(StatisticID::ReceiversOfCalleesToldApart);
+        return withNames(WTF::move(receivers));
+    }
+    if (!variableSpeculations.isEmpty())
         return variableSpeculations;
-    walker.count(StatisticID::ReceiversOfCalleesToldApart);
-    return withNames(WTF::move(receivers));
+    Vector<HoistedSpeculation, 4> views = findViewsToldApartThatCalleesRead(walker, index, loop, firstValueOfLoop);
+    if (!views.isEmpty())
+        walker.count(StatisticID::ViewsOfCalleesToldApart);
+    return withNames(WTF::move(views));
 }
 
 static bool isArrayKind(Walker& walker, TypeID type)
