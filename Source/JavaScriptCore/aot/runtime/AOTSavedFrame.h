@@ -163,7 +163,7 @@ public:
     std::optional<uint64_t> wordAt(uint32_t location) const;
 
     // With useJSThreads, another thread can resume a function, and end it, before its caller has said what comes next. So the
-    // continuation changes under the cell's lock, which the callers of setWaiter() and setCombinatorElement() hold.
+    // continuation changes under the cell's lock, which the callers of setWaiter() hold.
     enum class Continuation : uint8_t { None, Promise, Waiter, CombinatorElement };
     static constexpr uint32_t maxCombinatorElements = 32;
 
