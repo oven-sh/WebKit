@@ -4921,6 +4921,14 @@ void Modules::evaluateSynchronously(ModuleID module, SynchronousEvaluationReason
             noteFetchOfFailedLoad(module);
     });
 
+    if (threadsEnabled() && m_instance.vm->isThreadVM() && !moduleData.isLoadedByLoader() && canLoadUncompiledCodeDirectly(module)) [[unlikely]] {
+        SetForScope innermostSyncLoadRoot(ofThread().innermostSyncLoadRoot, std::nullopt);
+        bool didFinish = requireModuleDirectly(realm, loader(), moduleKey(module), ensureRecord(module));
+        RETURN_IF_EXCEPTION(scope, void());
+        if (!didFinish)
+            throwAsyncModuleError();
+        return;
+    }
     if (threadsEnabled() && m_instance.vm->isThreadVM() && canLoadWithoutLoader(module)) [[unlikely]] {
         JSPromise* evaluation = evaluate(module, std::nullopt, nullptr);
         RETURN_IF_EXCEPTION(scope, void());
@@ -5053,6 +5061,9 @@ void Modules::evaluateSynchronously(ModuleID module, SynchronousEvaluationReason
             promise = evaluate(module, std::nullopt, nullptr);
             RETURN_IF_EXCEPTION(scope, void());
             promise->markAsHandled();
+        } else if (status(module) <= ModuleStatus::Linked && canLoadUncompiledCodeDirectly(module) && !isCycleOfThisThreadAlone()) {
+            requireModuleDirectly(realm, loader(), moduleKey(module), ensureRecord(module));
+            RETURN_IF_EXCEPTION(scope, void());
         }
     }
     if (promise->status() == JSPromise::Status::Rejected)
