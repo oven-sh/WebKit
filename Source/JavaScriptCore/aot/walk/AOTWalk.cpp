@@ -4170,11 +4170,28 @@ void Walker::convertOperands(DraftType& draft)
         }
         return false;
     };
+    auto isInvariantIntegerBesideDouble = [&](uint32_t operandIndex) {
+        if constexpr (requires { draft.opcode; }) {
+            if (m_openLoops.isEmpty() || numberOfOperands != 2 || !allRelations.contains(draft.opcode) || draft.form() != OperatorForm::Numbers)
+                return false;
+            Reference side = draft.operand(operandIndex);
+            Reference other = draft.operand(1 - operandIndex);
+            if (!side || !side.isValue() || !other || !other.isRecord() || forms[operandIndex] == Representation::OptionalInt64)
+                return false;
+            Representation held = representationOf(side);
+            Representation heldBeside = representationOf(other);
+            if ((held != Representation::Int32 && held != Representation::Int64) || (heldBeside != Representation::Double && heldBeside != Representation::OptionalDouble))
+                return false;
+            return m_types.at(typeOf(side)).isInteger() && isInvariantInLoop(m_openLoops.size() - 1, side);
+        }
+        return false;
+    };
     for (uint32_t operandIndex = 0; operandIndex < numberOfOperands; ++operandIndex) {
         bool isHoisted = !comparesRawDoubles && isInvariantOptionalNumber(operandIndex);
         if (isHoisted)
             count(StatisticID::OptionalOperandsHoisted);
-        Representation wanted = comparesRawDoubles && representationOf(draft.operand(operandIndex)) != Representation::OptionalDouble ? Representation::Double : isHoisted ? Representation::OptionalDouble : forms[operandIndex];
+        bool comparesAsDouble = (comparesRawDoubles && representationOf(draft.operand(operandIndex)) != Representation::OptionalDouble) || isInvariantIntegerBesideDouble(operandIndex);
+        Representation wanted = comparesAsDouble ? Representation::Double : isHoisted ? Representation::OptionalDouble : forms[operandIndex];
         if (!hasRegister(wanted))
             continue;
         Reference operand = draft.operand(operandIndex);
