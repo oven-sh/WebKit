@@ -88,6 +88,7 @@ BitVector namesOfInnerLoopCounters(Walker&, BlockID inputHead, const LoopPreview
 BitVector findParametersCheckedForBits(Walker&, BlockID inputHead, const LoopPreview&, std::span<const Reference> entering);
 Vector<HoistedCounterCheck, 2> findHoistedCounterChecks(Walker&, BlockID inputHead, const LoopPreview&, std::span<const Reference> entering, Vector<HoistedSpeculation, 4>& guesses);
 bool isNumberCarriedBesideTextOrBigInt(const Walker&, Reference enters, TypeID carried);
+bool isOperandOfNumberOperatorInLoop(Walker&, BlockID inputHead, uint32_t position);
 TypeID findCarriedNumberType(Walker&, BlockID inputHead, const LoopPreview&, Reference enters, uint32_t position);
 
 struct HoistedVariableCheck {

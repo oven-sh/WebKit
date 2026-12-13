@@ -214,6 +214,18 @@ bool isNumberCarriedBesideTextOrBigInt(const Walker& walker, Reference enters, T
     return round.hasOnlyPrimitives(Primitive::Number | Primitive::AnyString | Primitive::BigInt) && round.primitives & Primitive::Number && !round.isNumber() && walker.types().at(walker.typeOf(enters)).primitives & Primitive::Number;
 }
 
+bool isOperandOfNumberOperatorInLoop(Walker& walker, BlockID inputHead, uint32_t position)
+{
+    const BodyIndex& index = walker.currentBodyIndex();
+    std::shared_ptr<const UsersOfValuesInCountersOfLoops> users = usersOfValuesOfLoopInCountersOfLoops(walker, index, inputHead);
+    UsersOfNamesInCountersOfLoops usersLeft(*users, { index.block(inputHead).parameter(position) });
+    while (ValueID user = usersLeft.next()) {
+        if (!index.isParameter(user) && numberProducingOperators.contains(index.opcodeOf(user)))
+            return true;
+    }
+    return false;
+}
+
 TypeID findCarriedNumberType(Walker& walker, BlockID inputHead, const LoopPreview& preview, Reference enters, uint32_t position)
 {
     TypeArena& types = walker.types();

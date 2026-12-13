@@ -6231,8 +6231,10 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
     genericVersionSpeculates |= m_ignoresNameGuesses;
     genericVersionSpeculates &= !unswitches;
     auto mayFailWhereOtherVersionIsSlow = [&](const HoistedCounterCheck& counter) {
+        if (!counter.testMayWellFail)
+            return false;
         bool entersAsNumber = counter.isSum && entering[counter.position] && m_types.isSubset(typeOf(entering[counter.position]), counter.tested);
-        return counter.testMayWellFail && !entersAsNumber;
+        return !entersAsNumber || (index.loop(loop).numberOfLoopsWithin == 1 && !isOperandOfNumberOperatorInLoop(*this, inputHead, counter.position));
     };
     if (!genericVersionSpeculates && counters.containsIf(mayFailWhereOtherVersionIsSlow)) {
         counters.removeAllMatching(mayFailWhereOtherVersionIsSlow);
