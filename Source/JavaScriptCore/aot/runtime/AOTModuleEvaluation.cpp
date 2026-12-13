@@ -901,7 +901,7 @@ void Modules::forgetWhatFileRequired(ModuleID file)
     }
     for (uint64_t key : recordedRequireIndex().byReferrer.take(file.index() + 1))
         m_recordedRequires.remove(key);
-    forgetLastRequirers();
+    forgetLastRequires();
 }
 
 bool Modules::hasSynchronousLoadFetched(ModuleID file)
@@ -997,7 +997,7 @@ void Modules::discardFailedEvaluation(ModuleID file)
     forgetFirstRequirerOf(file);
     for (uint64_t key : recordedRequireIndex().byTarget.take(file.index()))
         m_recordedRequires.remove(key);
-    forgetLastRequirers();
+    forgetLastRequires();
     m_pendingFirstRequireTargets.removeAll(file);
     setStatus(file, ModuleStatus::Linked);
 }
@@ -6512,12 +6512,11 @@ bool Modules::tryRecordOrdinaryRequire(ModuleID target, ModuleID referrer)
         return false;
 
     ModuleStatus current = status(target);
-    uint32_t referrerFromOne = referrer.index() + 1;
-    uint64_t pair = static_cast<uint64_t>(referrerFromOne) << 32 | target.index();
+    uint64_t pair = static_cast<uint64_t>(referrer.index() + 1) << 32 | target.index();
     if (current == ModuleStatus::Evaluated || current == ModuleStatus::Evaluating) {
-        if (m_lastRequirers.isEmpty()) [[unlikely]]
-            m_lastRequirers.fill(0, m_storedStatuses.size());
-        if (std::exchange(m_lastRequirers[target.index()], referrerFromOne) == referrerFromOne)
+        if (m_lastRequires.isEmpty()) [[unlikely]]
+            m_lastRequires.fill(0, numberOfLastRequires);
+        if (std::exchange(m_lastRequires[target.index() % numberOfLastRequires], pair) == pair)
             return true;
         constexpr size_t fewestSettledTogether = 1024;
         if (m_ordinaryRequires.size() >= std::max<size_t>(fewestSettledTogether, 2 * m_recordedRequires.size())) [[unlikely]]
@@ -7096,7 +7095,7 @@ void Modules::discardModuleObjectOfMock(ModuleID file)
         case RecordedRequire::ReturnedAndNotListed:
             m_recordedRequires.remove(recorded);
             recordedRequireIndex().removeRequire(key);
-            forgetLastRequirers();
+            forgetLastRequires();
             break;
         }
     }
@@ -7205,7 +7204,7 @@ void Modules::clearRejectedFirstRequire(ModuleID required)
     });
     if (!hadNotReturned)
         return;
-    forgetLastRequirers();
+    forgetLastRequires();
     if (hasUncompiledFirstRequirer) {
         loaded->firstUncompiledRequirer.set(*this, nullptr);
         return;

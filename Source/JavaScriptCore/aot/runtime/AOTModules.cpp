@@ -6022,9 +6022,7 @@ bool Modules::hasUnreadSource(ModuleID module)
 
 void Modules::noteThatTextHasCome(ModuleID module)
 {
-    if (m_turnsInWhichTextsCame.isEmpty())
-        m_turnsInWhichTextsCame.fill(0, m_table.size());
-    m_turnsInWhichTextsCame[fileOf(module).index()] = ++m_sourceArrivalCount;
+    m_turnsInWhichTextsCame.set(fileOf(module), ++m_sourceArrivalCount);
 }
 
 void Modules::enqueueFetch(JSPromise* promise, ModuleID module, ModuleRecord* requested, std::optional<int64_t> referrerAsyncOrder, uint32_t turnOfRequest, bool isImportAwaitingSource)

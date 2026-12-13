@@ -184,6 +184,37 @@ struct MockedModules {
 
 class LoadsWithoutCells;
 
+// A number for each module, zero until one is set. Memory is allocated for the pages that a number was set in.
+class NumbersOfModules {
+public:
+    uint32_t get(ModuleID module) const
+    {
+        size_t page = module.index() / numbersInPage;
+        return page < m_pages.size() && m_pages[page] ? (*m_pages[page])[module.index() % numbersInPage] : 0;
+    }
+    void set(ModuleID module, uint32_t number)
+    {
+        size_t page = module.index() / numbersInPage;
+        if (page >= m_pages.size()) [[unlikely]] {
+            if (!number)
+                return;
+            m_pages.grow(page + 1);
+        }
+        if (!m_pages[page]) [[unlikely]] {
+            if (!number)
+                return;
+            m_pages[page] = makeUniqueWithoutFastMallocCheck<Page>();
+        }
+        (*m_pages[page])[module.index() % numbersInPage] = number;
+    }
+
+private:
+    static constexpr size_t numbersInPage = 64;
+    using Page = std::array<uint32_t, numbersInPage>;
+
+    Vector<std::unique_ptr<Page>> m_pages;
+};
+
 class Modules {
     WTF_MAKE_NONCOPYABLE(Modules);
     WTF_MAKE_TZONE_ALLOCATED(Modules);
@@ -2378,17 +2409,12 @@ private:
     }
     std::optional<ModuleID> firstRequirerOf(ModuleID module) const
     {
-        uint32_t numberedFromOne = module.index() < m_firstRequirers.size() ? m_firstRequirers[module.index()] : 0;
+        uint32_t numberedFromOne = m_firstRequirers.get(module);
         return numberedFromOne ? std::optional(ModuleID(numberedFromOne - 1)) : std::nullopt;
     }
     void setFirstRequirerOf(ModuleID module, std::optional<ModuleID> requirer)
     {
-        if (module.index() >= m_firstRequirers.size()) {
-            if (!requirer)
-                return;
-            m_firstRequirers.fill(0, m_storedStatuses.size());
-        }
-        m_firstRequirers[module.index()] = requirer ? requirer->index() + 1 : 0;
+        m_firstRequirers.set(module, requirer ? requirer->index() + 1 : 0);
     }
     void forgetFirstRequirerOf(ModuleID module) { setFirstRequirerOf(module, std::nullopt); }
     void settleOrdinaryRequires()
@@ -2397,10 +2423,11 @@ private:
             settleOrdinaryRequiresSlowCase();
     }
     void settleOrdinaryRequiresSlowCase();
-    void forgetLastRequirers() { m_lastRequirers.fill(0); }
+    void forgetLastRequires() { m_lastRequires.fill(0); }
     HashMap<ModuleID, std::unique_ptr<WaysToModule>> m_waysToModules;
-    Vector<uint32_t> m_firstRequirers;
-    Vector<uint32_t> m_lastRequirers;
+    NumbersOfModules m_firstRequirers;
+    static constexpr size_t numberOfLastRequires = 1024;
+    Vector<uint64_t> m_lastRequires;
     Vector<uint64_t> m_ordinaryRequires;
 
     struct DynamicExport {
@@ -4040,11 +4067,11 @@ private:
     void walkInPlaceOfCallsHeldForTextOf(ModuleID file);
     uint32_t m_sourceArrivalCount { 0 };
     uint32_t m_numberOfTextsAskedFor { 0 };
-    Vector<uint32_t> m_turnsInWhichTextsCame;
+    NumbersOfModules m_turnsInWhichTextsCame;
     void noteThatTextHasCome(ModuleID);
     uint32_t turnInWhichTextCame(ModuleID module) const
     {
-        uint32_t turn = m_turnsInWhichTextsCame.isEmpty() ? 0 : m_turnsInWhichTextsCame[fileOf(module).index()];
+        uint32_t turn = m_turnsInWhichTextsCame.get(fileOf(module));
         return turn ? turn : m_sourceArrivalCount;
     }
     void enqueueFetch(JSPromise*, ModuleID, ModuleRecord* requested, std::optional<int64_t> referrerAsyncOrder, uint32_t turnOfRequest, bool isImportAwaitingSource = false);
