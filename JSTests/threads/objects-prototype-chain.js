@@ -51,6 +51,15 @@ for (const read of [o => o.x, (o, key) => o[key], o => Reflect.get(o, "x"), o =>
     });
 }
 
+// A trap that changes the structure of its proxy is called once.
+{
+    class Stamp extends function (object) { return object; } { #field; }
+    let calls = 0;
+    const proxy = new Proxy({ }, { has() { return !calls++ && !new Stamp(proxy); } });
+    shouldBe("x" in Object.create(proxy), false);
+    shouldBe(calls, 1);
+}
+
 // A cache that is filled while another thread changes the prototype does not outlive the change.
 function testCache(source, makePrototype, change, expected)
 {

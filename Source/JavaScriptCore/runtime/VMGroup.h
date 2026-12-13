@@ -237,6 +237,9 @@ public:
     // A function keeps its code, so that has the debugger's hooks from the moment a debugger could attach.
     std::atomic<bool> generatesCodeForDebugger { false };
 
+    // Goes up when the object gets another prototype and keeps its structure: after the store, under its lock. Other objects share the count.
+    static std::atomic<unsigned>& polyProtoChanges(const JSCell*);
+
     // For LazyProperty. Under EngineLock::Code.
     struct LazyInitialization {
         uintptr_t* property;

@@ -752,6 +752,8 @@ public:
     bool getOwnNonIndexPropertySlot(VM&, Structure*, PropertyName, PropertySlot&, const PrototypeChainDebugData* = nullptr);
     bool getNonIndexPropertySlot(JSGlobalObject*, PropertyName, PropertySlot&);
     inline JSValue getImpl(JSGlobalObject*, PropertyName) const;
+    bool hasPropertyImpl(JSGlobalObject*, PropertyName) const;
+    JSValue ordinaryToPrimitiveImpl(JSGlobalObject*, PreferredPrimitiveType) const;
 
     JS_EXPORT_PRIVATE NEVER_INLINE bool putInlineSlow(JSGlobalObject*, PropertyName, JSValue, PutPropertySlot&);
     bool putInlineSlowImpl(JSGlobalObject*, PropertyName, JSValue, PutPropertySlot&);
@@ -833,6 +835,9 @@ protected:
 
     JS_EXPORT_PRIVATE JSC_THREADS_CALL JSValue getDirectWithThreads(VM&, PropertyName, unsigned* attributesOrNull) const;
     JS_EXPORT_PRIVATE JSC_THREADS_CALL bool getOwnNonIndexPropertySlotWithThreads(VM&, PropertyName, PropertySlot&);
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL bool getPropertySlotWithThreads(JSGlobalObject*, PropertyName, PropertySlot&);
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL bool getPropertySlotWithThreads(JSGlobalObject*, unsigned, PropertySlot&);
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL bool getNonIndexPropertySlotWithThreads(JSGlobalObject*, PropertyName, PropertySlot&);
     template<bool debugLLIntGetById>
     bool getOwnNonIndexPropertySlotImpl(VM&, Structure*, PropertyName, PropertySlot&, const PrototypeChainDebugData*);
 
@@ -1350,6 +1355,8 @@ ALWAYS_INLINE bool JSObject::getOwnPropertySlot(JSObject* object, JSGlobalObject
 template<bool checkNullStructure, bool debugLLIntGetById>
 ALWAYS_INLINE bool JSObject::getPropertySlot(JSGlobalObject* globalObject, PropertyName propertyName, PropertySlot& slot)
 {
+    if (threadsEnabled()) [[unlikely]]
+        return getPropertySlotWithThreads(globalObject, propertyName, slot);
     VM& vm = getVM(globalObject);
     JSObject* object = this;
     JSObject* previous = nullptr;
@@ -1371,10 +1378,6 @@ ALWAYS_INLINE bool JSObject::getPropertySlot(JSGlobalObject* globalObject, Prope
             if (!structure) [[unlikely]]
                 CRASH_WITH_INFO(object->type(), object->structureID().bits());
         }
-        // The lookup may collect after another thread has replaced the structure. The collector does not see a StructureID.
-        bool mayBeReplaced = threadsEnabled();
-        if (mayBeReplaced) [[unlikely]]
-            structure = WTF::opaque(structure);
         if constexpr (debugLLIntGetById) {
             PrototypeChainDebugData debugData { .bottomOfChain = this, .previousInChain = previous };
             if (object->getOwnNonIndexPropertySlot<debugLLIntGetById>(vm, structure, propertyName, slot, &debugData))
@@ -1385,12 +1388,6 @@ ALWAYS_INLINE bool JSObject::getPropertySlot(JSGlobalObject* globalObject, Prope
         }
         if (TypeInfo::hasStaticPropertyTable(object->inlineTypeFlags()))
             structure = object->structure();
-        else if (mayBeReplaced) [[unlikely]] {
-            // The prototype has to be that of the structure in which the lookup missed.
-            WTF::loadLoadFence();
-            if (object->structure() != structure)
-                continue;
-        }
         // FIXME: This doesn't look like it's following the specification:
         // https://bugs.webkit.org/show_bug.cgi?id=172572
         JSValue prototype = structure->storedPrototype(object);
