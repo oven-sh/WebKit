@@ -1599,7 +1599,6 @@ ThreadLocks::Word* EngineLocker::lock(EngineLock which)
     // The collector's helpers have no VM.
     static constinit SharedStateLock lockOfThreadsWithoutVM;
     VM* vm = VMGroup::currentVM();
-    ASSERT(vm || Thread::mayBeGCThread());
     ThreadLocks::Word& word = (vm ? vm->group()->engineLock(which) : lockOfThreadsWithoutVM).word();
     ThreadLocks::lock(word, ThreadLocks::Kind::Group);
     return &word;

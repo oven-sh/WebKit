@@ -604,7 +604,6 @@ public:
     bool isFrozen(VM& vm) { return hasAnyArrayStorage(indexingType()) ? isFrozenWithArrayStorage(vm) : structure()->isFrozen(vm); }
 
     NODELETE JS_EXPORT_PRIVATE bool anyObjectInChainMayInterceptIndexedAccesses() const;
-    bool heirsAreConvertedIfChainIntercepts(VM&) const; // Only with threads.
     NODELETE bool needsSlowPutIndexing() const;
 
 private:

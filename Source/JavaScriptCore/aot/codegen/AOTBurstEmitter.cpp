@@ -89,6 +89,18 @@ void BurstEmitter::checkCall(const OperationContext& context, std::optional<AOT:
         generator().m_hasFailed = true;
 }
 
+// The same for what is made at its first use, which locks the tables.
+void BurstEmitter::checkPureCall(const Machine::PureFunction& function)
+{
+    using enum PureOperation;
+    static constexpr std::array makeCells { StringConstant, KeyConstant, BigIntConstant, BuiltinCell, ModuleNamespace, ModuleBuiltinCell, SingletonClosure };
+    BlockID block = generator().blockBeingGenerated();
+    if (!block || !m_code.bursts()->mayHoldListsIn(block) || generator().m_cellsMadeInFrontOfBursts.contains(function))
+        return;
+    if (std::ranges::any_of(makeCells, [&](PureOperation maker) { return function.id >> 32 == std::to_underlying(maker); }))
+        generator().m_hasFailed = true;
+}
+
 // No access of memory moves across it.
 Machine::PatchOperation* BurstEmitter::barrier(LType type)
 {
@@ -143,12 +155,15 @@ auto BurstEmitter::lastMade(ValueID lookup) -> MadeLookup
     return { Boxed(loads[index - 1].second), loads[index].second };
 }
 
-void BurstEmitter::makeBuiltinsOf(ValueID id)
+void BurstEmitter::makeCellsOf(ValueID id)
 {
     Machine::DeclaredAccessesSuspension suspension(m_out);
     auto make = [&](BuiltinID builtin) {
-        if (BuiltinCellKey::object(builtin).hasCell(m_program.builtins()))
-            emitter<ConstantEmitter>().builtinCell(builtin);
+        BuiltinCellKey key = BuiltinCellKey::object(builtin);
+        if (!key.hasCell(m_program.builtins()))
+            return;
+        emitter<ConstantEmitter>().builtinCell(builtin);
+        generator().m_cellsMadeInFrontOfBursts.append(pureFunction(PureOperation::BuiltinCell, key.encoded()));
     };
     const Operation& use = m_code.at(id);
     if (use.opcode == Opcode::Builtin)
@@ -158,14 +173,18 @@ void BurstEmitter::makeBuiltinsOf(ValueID id)
     for (const CellTest& test : plan.cellTests) {
         if (test.kind == CellTestKind::IsBuiltinCell)
             make(test.builtin);
+        if (test.kind == CellTestKind::IsSymbol) {
+            emitter<ConstantEmitter>().keyConstant(test.symbol);
+            generator().m_cellsMadeInFrontOfBursts.append(pureFunction(PureOperation::KeyConstant, test.symbol.index()));
+        }
     }
 }
 
 void BurstEmitter::generateBegin(const ValueContext& value)
 {
     if (const Bursts::Part* part = partOf(m_code, value.id())) {
-        for (ValueID use : part->usesOfBuiltins)
-            makeBuiltinsOf(use);
+        for (ValueID use : part->usesOfLazyCells)
+            makeCellsOf(use);
     }
     m_out.forgetLoadsFrom(m_heaps.root);
     setTurnsLeft(turnsBetweenPauses, true);
