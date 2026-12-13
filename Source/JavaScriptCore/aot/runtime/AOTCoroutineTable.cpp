@@ -301,7 +301,6 @@ void SavedFrame::setCombinatorElement(VM& vm, JSCell* globalContext, uint32_t in
     RELEASE_ASSERT(m_continuation == Continuation::None && index < maxCombinatorElements);
     ASSERT(m_promiseOrWaiter == this && globalContext->inherits<JSPromiseCombinatorsGlobalContext>());
     m_promiseOrWaiter = globalContext;
-    publicationFence();
     m_continuation = static_cast<Continuation>(static_cast<uint32_t>(Continuation::CombinatorElement) + index);
     vm.writeBarrier(this);
 }
