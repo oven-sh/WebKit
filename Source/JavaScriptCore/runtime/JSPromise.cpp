@@ -432,7 +432,8 @@ bool JSPromise::hasUnhandledRejectionChain() const
             if (task == InternalMicrotask::PromiseAnyResolveJob && globalContext->remainingElementsCount() != 1)
                 return;
             target = globalContext->promise();
-        } else if (task == InternalMicrotask::PromiseFinallyAwaitJob) {
+        } else if (task == InternalMicrotask::PromiseFinallyReactionJob || task == InternalMicrotask::PromiseFinallyAwaitJob) {
+            // Bun: promiseProtoFuncFinally() registers PromiseFinallyReactionJob without a target. The result promise is in the context.
             auto* reaction = dynamicDowncast<JSSlimPromiseReaction>(context);
             if (!reaction)
                 return;
