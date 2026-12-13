@@ -2993,15 +2993,19 @@ static bool startsAsNumber(Walker& walker, const BodyIndex& index, ValueID sum)
 static bool isAddedToSumOfNumbers(Walker& walker, const BodyIndex& index, const BodyValue& read)
 {
     ValueID name = read.id();
-    ValueID user = index.onlyUsingValue(name);
-    while (user && opcodesThatStateTypes.contains(index.opcodeOf(user))) {
+    while (ValueID user = index.onlyUsingValue(name)) {
+        if (index.opcodeOf(user) == Opcode::Add) {
+            BodyValue sum = index.value(user);
+            ValueID other = index.stripCasts(sum.operand(sum.operand(0) == name ? 1 : 0));
+            if (startsAsNumber(walker, index, other))
+                return true;
+            if (!index.isParameter(other) && index.opcodeOf(other) == Opcode::String)
+                return false;
+        } else if (!opcodesThatStateTypes.contains(index.opcodeOf(user)))
+            return false;
         name = user;
-        user = index.onlyUsingValue(user);
     }
-    if (!user || index.opcodeOf(user) != Opcode::Add)
-        return false;
-    BodyValue sum = index.value(user);
-    return startsAsNumber(walker, index, index.stripCasts(sum.operand(sum.operand(0) == name ? 1 : 0)));
+    return false;
 }
 
 struct ListThatHoldsRow {
