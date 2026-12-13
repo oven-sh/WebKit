@@ -504,15 +504,30 @@ static JSPromise* fulfilledPromise(JSGlobalObject* globalObject)
     return promise;
 }
 
+static JSFunction* createHandler(JSGlobalObject* globalObject, Function<void(JSGlobalObject*)>&& function, auto*... cells)
+{
+    return JSNativeStdFunction::create(globalObject->vm(), globalObject, 0, emptyString(), [function = WTF::move(function)](JSGlobalObject* globalObject, CallFrame*) {
+        function(globalObject);
+        return encodedJSUndefined();
+    }, cells...);
+}
+
 // The function is called with the promise settled. It may point to the cells.
 static void whenSettled(JSGlobalObject* globalObject, JSPromise* promise, Function<void(JSGlobalObject*)>&& function, auto*... cells)
 {
     VM& vm = globalObject->vm();
-    auto* handler = JSNativeStdFunction::create(vm, globalObject, 0, emptyString(), [function = WTF::move(function)](JSGlobalObject* globalObject, CallFrame*) {
-        function(globalObject);
-        return encodedJSUndefined();
-    }, promise, cells...);
+    JSFunction* handler = createHandler(globalObject, WTF::move(function), promise, cells...);
     promise->performPromiseThen(vm, globalObject, handler, handler, JSPromise::create(vm, globalObject->promiseStructure()));
+}
+
+// The same for a function that sees to it that the follower is settled. anyModuleAwaits() finds that in the context.
+static void whenSettledForFollower(JSGlobalObject* globalObject, JSPromise* promise, Function<void(JSGlobalObject*)>&& function, JSPromise* follower)
+{
+    VM& vm = globalObject->vm();
+    JSFunction* handler = createHandler(globalObject, WTF::move(function), promise, follower);
+    JSCellButterfly* box = JSCellButterfly::create(vm, CopyOnWriteArrayWithContiguous, 1);
+    box->setIndex(vm, 0, follower);
+    promise->performPromiseThenWithContext(vm, globalObject, handler, handler, JSPromise::create(vm, globalObject->promiseStructure()), box);
 }
 
 // Fetches a module and all that it imports, depth first. Where the host answers with a pending promise, run() returns, and
@@ -1185,7 +1200,7 @@ JSPromise* settleOnCurrentThread(JSGlobalObject* globalObject, JSPromise* promis
     // A ticket keeps the module alive and tells the host that work is left, so the main thread only gets one when there is some.
     // Only the tickets of a host can be added from another thread.
     if (!vm.isThreadVM() && vm.deferredWorkTimer->onAddPendingWork) {
-        ModuleThreadsInternal::whenSettled(globalObject, promise, [home = &vm, promise, result, settle](JSGlobalObject* globalObject) {
+        ModuleThreadsInternal::whenSettledForFollower(globalObject, promise, [home = &vm, promise, result, settle](JSGlobalObject* globalObject) {
             if (&globalObject->vm() == home)
                 return settle(*home);
             auto ticket = home->deferredWorkTimer->addPendingWork(DeferredWorkTimer::WorkType::AtSomePoint, *home, result, { promise });
@@ -1204,7 +1219,7 @@ JSPromise* settleOnCurrentThread(JSGlobalObject* globalObject, JSPromise* promis
     RefPtr<AwaitedImports> imports;
     if (vm.groupMember()->thread)
         imports = AwaitedImports::add(vm, { result, evaluated, ticket });
-    ModuleThreadsInternal::whenSettled(globalObject, promise, [home = &vm, threadID = JSThread::currentID(vm), ticket = WTF::move(ticket), imports = WTF::move(imports), result, settle](JSGlobalObject* globalObject) {
+    ModuleThreadsInternal::whenSettledForFollower(globalObject, promise, [home = &vm, threadID = JSThread::currentID(vm), ticket = WTF::move(ticket), imports = WTF::move(imports), result, settle](JSGlobalObject* globalObject) {
         if (imports && !imports->remove(result))
             return;
         bool isHome = &globalObject->vm() == home && JSThread::currentID(*home) == threadID;
