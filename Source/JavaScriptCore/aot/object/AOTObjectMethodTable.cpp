@@ -695,7 +695,7 @@ static bool changeOfExtraPropertyStopsOtherThreads(VM& vm, Object& object, Prope
 
 static bool definitionStopsOtherThreads(VM& vm, Object& object, PropertyName name, const PropertyDescriptor& descriptor)
 {
-    if (!object.mayBePrototype() || descriptor.isGenericDescriptor())
+    if (descriptor.isGenericDescriptor())
         return false;
     if (changeOfExtraPropertyStopsOtherThreads(vm, object, name, descriptor.isAccessorDescriptor() ? static_cast<unsigned>(PropertyAttribute::Accessor) : 0))
         return true;
@@ -715,6 +715,34 @@ static bool changeWithOtherThreadsStopped(VM& vm, const Invocable<bool()> auto& 
     return result;
 }
 
+// A thread that sees a prototype intercept indexes takes it that the heirs have been converted, so both happen in one stop.
+static bool interceptingIndexesStopsOtherThreads(VM& vm, const Object& object)
+{
+    return object.mayBePrototype() && !interceptsIndexedAccesses(object) && Object::otherThreadsMayRun(vm);
+}
+
+static NEVER_INLINE std::optional<bool> tryDefineOnPrototypeWithThreads(JSGlobalObject* globalObject, Object& object, PropertyName name, const PropertyDescriptor& descriptor, bool shouldThrow)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    bool beginsToIntercept = descriptor.attributes() & (PropertyAttribute::ReadOnly | PropertyAttribute::Accessor) && parseIndex(name) && interceptingIndexesStopsOtherThreads(vm, object);
+    if (beginsToIntercept) {
+        JSObject* extra = extraPropertiesIfCreated(object);
+        bool exists = extra && extra->hasOwnProperty(globalObject, name);
+        RETURN_IF_EXCEPTION(scope, false);
+        // Stores and Atomics come with a value alone, which counts as read-only, and must keep their lock. All elements are writable so far.
+        if (exists && !descriptor.isAccessorDescriptor() && !descriptor.writablePresent()) {
+            PropertyDescriptor staysWritable = descriptor;
+            staysWritable.setWritable(true);
+            RELEASE_AND_RETURN(scope, Object::defineOwnProperty(&object, globalObject, name, staysWritable, shouldThrow));
+        }
+        beginsToIntercept = exists || !object.isNotExtensible();
+    }
+    if (!beginsToIntercept && !definitionStopsOtherThreads(vm, object, name, descriptor))
+        return std::nullopt;
+    RELEASE_AND_RETURN(scope, changeWithOtherThreadsStopped(vm, [&] { return Object::defineOwnProperty(&object, globalObject, name, descriptor, shouldThrow); }));
+}
+
 bool Object::defineOwnProperty(JSObject* cell, JSGlobalObject* globalObject, PropertyName name, const PropertyDescriptor& descriptor, bool shouldThrow)
 {
     CellLocker locker { uncheckedDowncast<Object>(cell)->cellToLock() };
@@ -731,8 +759,12 @@ bool Object::defineOwnProperty(JSObject* cell, JSGlobalObject* globalObject, Pro
         prepareForLookup(globalObject, object, name.uid());
         RETURN_IF_EXCEPTION(scope, false);
     }
-    if (threadsEnabled() && definitionStopsOtherThreads(vm, *object, name, descriptor)) [[unlikely]]
-        RELEASE_AND_RETURN(scope, changeWithOtherThreadsStopped(vm, [=, &descriptor] { return defineOwnProperty(cell, globalObject, name, descriptor, shouldThrow); }));
+    if (threadsEnabled() && object->mayBePrototype()) [[unlikely]] {
+        std::optional<bool> isDefined = tryDefineOnPrototypeWithThreads(globalObject, *object, name, descriptor, shouldThrow);
+        RETURN_IF_EXCEPTION(scope, false);
+        if (isDefined)
+            return *isDefined;
+    }
     if (descriptor.isAccessorDescriptor() && object->tryRepeatAccessorDefinition(vm, globalObject, field, name, descriptor))
         return true;
     if (field)
@@ -1127,6 +1159,15 @@ static bool indexedPropertiesHaveIntegrity(JSGlobalObject* realm, JSObject* ordi
     return true;
 }
 
+static NEVER_INLINE bool changeOfIntegrityStopsOtherThreads(VM& vm, const Object& object, Object::Integrity integrity)
+{
+    // Compiled code tests the bits of the integrity level and stores in two steps.
+    if (object.isOpenToRunningThreads(vm) && object.layout().hasSharedStoresInCode)
+        return true;
+    JSObject* extra = extraPropertiesIfCreated(object);
+    return integrity == Object::Integrity::Frozen && extra && hasIndexedProperties(extra->indexingType()) && interceptingIndexesStopsOtherThreads(vm, object);
+}
+
 void Object::setIntegrity(JSGlobalObject* globalObject, Integrity integrity)
 {
     CellLocker locker { cellToLock() };
@@ -1140,8 +1181,7 @@ void Object::setIntegrity(JSGlobalObject* globalObject, Integrity integrity)
         bits |= orderWordIsFrozen;
     if (testIntegrity(vm, integrity))
         return;
-    // Compiled code tests these bits and stores in two steps.
-    if (isOpenToRunningThreads(vm) && layout().hasSharedStoresInCode) [[unlikely]] {
+    if (threadsEnabled() && changeOfIntegrityStopsOtherThreads(vm, *this, integrity)) [[unlikely]] {
         vm.group()->runWithOtherThreadsStopped(vm, scopedLambda<void()>([=, this] { setIntegrity(globalObject, integrity); }));
         return;
     }
@@ -1231,7 +1271,7 @@ void Object::setPrototypeKeepingShape(VM& vm, JSValue prototype)
         return;
     if (prototype.isObject())
         asObject(prototype)->didBecomePrototype(vm);
-    bool chainAlreadyMayInterceptIndexedAccesses = mayBePrototype() && anyObjectInChainMayInterceptIndexedAccesses() && (!threadsEnabled() || heirsAreConvertedIfChainIntercepts(vm));
+    bool chainAlreadyMayInterceptIndexedAccesses = mayBePrototype() && anyObjectInChainMayInterceptIndexedAccesses();
     setVariantOfStructure(vm, state().objects->structures.withPrototype(vm, compiledStructure(), prototype));
     didChangeOwnProperties(vm, *this, VM::StructureChainIntegrityEvent::Prototype, nullptr);
     if (mayBePrototype() && !chainAlreadyMayInterceptIndexedAccesses && anyObjectInChainMayInterceptIndexedAccesses())

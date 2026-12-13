@@ -566,6 +566,8 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTFillSiteAnswers, void, (Instance* 
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTClaimReadGroupRow, void, (Instance* instance, EncodedJSValue base, EncodedJSValue* group, uint32_t numberOfReads))
 {
+    // An object that is only read gets another structure when it becomes a prototype.
+    SharedCellLocker locker { cellToLock(JSValue::decode(base)) };
     LeafOperationScope leaf(*instance->vm);
     instance->state->propertyCaches->claimAndFillReadGroupRow(JSValue::decode(base), *std::bit_cast<ReadGroupCache*>(group), numberOfReads & 0xff, numberOfReads >> 8);
 }

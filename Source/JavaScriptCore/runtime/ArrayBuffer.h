@@ -337,6 +337,9 @@ public:
 
     NODELETE void makeWasmMemory();
     inline bool isWasmMemory();
+    // They keep it mapped after this buffer has been detached. A buffer of fixed length has the handle in its destructor.
+    using OwnersOfWasmMemory = std::pair<ArrayBufferDestructorFunction, RefPtr<BufferMemoryHandle>>;
+    OwnersOfWasmMemory ownersOfWasmMemory() const { return { m_contents.m_destructor, m_contents.m_memoryHandle }; }
     // When a resizable buffer is associated with a non-shared Wasm memory, this function is called by the memory's growthSuccessCallback.
     void refreshAfterWasmMemoryGrow();
 

@@ -29,7 +29,9 @@
 #include "ClonedArguments.h"
 #include "CompleteSubspace.h"
 #include "CustomGetterSetter.h"
+#include "ErrorConstructor.h"
 #include "ErrorInstance.h"
+#include "ErrorSettings.h"
 #include "Exception.h"
 #include "GCDeferralContextInlines.h"
 #include "GetterSetter.h"
@@ -513,18 +515,6 @@ bool ordinarySetSlow(JSGlobalObject* globalObject, JSObject* object, PropertyNam
     RELEASE_AND_RETURN(scope, ordinarySetWithOwnDescriptor(globalObject, object, propertyName, value, receiver, WTF::move(ownDescriptor), shouldThrow));
 }
 
-static bool definePropertyOnReceiverSlow(JSGlobalObject*, PropertyName, JSValue, JSObject* originalReceiver, JSObject* receiver, bool shouldThrow);
-
-// JSArray::defineOwnProperty() would stop them between the lookup and the definition, and that lets go of the lock.
-static NEVER_INLINE std::optional<bool> trySetOnArrayWithOtherThreadsStopped(JSGlobalObject* globalObject, JSObject* receiver, PropertyName propertyName, JSValue value, bool shouldThrow)
-{
-    VM& vm = globalObject->vm();
-    std::optional<bool> result;
-    if (propertyName == vm.propertyNames->constructor && otherThreadsMayTakeForPristineArray(vm, receiver) && !isValidOffset(receiver->getDirectOffset(vm, propertyName)))
-        vm.group()->runWithOtherThreadsStopped(vm, [&] { result = definePropertyOnReceiverSlow(globalObject, propertyName, value, receiver, receiver, shouldThrow); });
-    return result;
-}
-
 // https://tc39.es/ecma262/multipage/ordinary-and-exotic-objects-behaviours.html#sec-ordinarysetwithowndescriptor
 bool ordinarySetWithOwnDescriptor(JSGlobalObject* globalObject, JSObject* object, PropertyName propertyName, JSValue value, JSValue receiver, PropertyDescriptor&& ownDescriptor, bool shouldThrow)
 {
@@ -591,8 +581,6 @@ bool ordinarySetWithOwnDescriptor(JSGlobalObject* globalObject, JSObject* object
         // 9.1.9.1-4-c Let existingDescriptor be ? Receiver.[[GetOwnProperty]](P).
         JSObject* receiverObject = skipProxiesForwardingOwnPropertyDefinition(asObject(receiver));
         CellLocker threadLocker { targetToLock(receiverObject) };
-        if (auto result = threadsEnabled() ? trySetOnArrayWithOtherThreadsStopped(globalObject, receiverObject, propertyName, value, shouldThrow) : std::nullopt) [[unlikely]]
-            RELEASE_AND_RETURN(scope, *result);
         PropertyDescriptor existingDescriptor;
         bool existingDescriptorFound = receiverObject->getOwnPropertyDescriptor(globalObject, propertyName, existingDescriptor);
         RETURN_IF_EXCEPTION(scope, false);
@@ -974,8 +962,6 @@ bool JSObject::definePropertyOnReceiver(JSGlobalObject* globalObject, PropertyNa
     if (slot.isTaintedByOpaqueObject() || receiver->methodTable()->defineOwnProperty != JSObject::defineOwnProperty) {
         if (mightBeSpecialProperty(vm, receiver->type(), propertyName.uid()) || isRestrictedToThread(receiver))
             return definePropertyOnReceiverSlow(globalObject, propertyName, value, originalReceiver, receiver, slot.isStrictMode());
-        if (auto result = threadsEnabled() ? trySetOnArrayWithOtherThreadsStopped(globalObject, receiver, propertyName, value, slot.isStrictMode()) : std::nullopt) [[unlikely]]
-            return *result;
     }
 
     if (receiver->structure()->hasAnyKindOfGetterSetterProperties()) {
@@ -2249,14 +2235,6 @@ static ALWAYS_INLINE void willBecomePrototypeOfLockedObject(VM& vm, JSValue prot
         asObject(prototype)->didBecomePrototype(vm);
 }
 
-// A compiled prototype intercepts before its thread has stopped the others to convert its heirs. Any other does both in one stop.
-bool JSObject::heirsAreConvertedIfChainIntercepts(VM& vm) const
-{
-    if (!vm.group()->hasThreads() || realm()->isHavingABadTime() || JSGlobalObject::isTakenToInterceptIndexedAccesses(this))
-        return true;
-    return !structure()->isCompiledStructure() && structure()->mayInterceptIndexedAccesses();
-}
-
 // A thread that sees a chain which intercepts indexed accesses takes it that the objects below it have been converted.
 static bool mustStopOtherThreadsToSetPrototype(VM& vm, JSObject* object, JSValue prototype)
 {
@@ -2282,15 +2260,14 @@ void JSObject::setPrototypeDirect(VM& vm, JSValue prototype)
     else if (!prototype.isNull()) [[unlikely]] // Conservative hardening.
         return;
 
-    // setPrototypeWithCycleCheck() holds that lock and has asked already. The answer may have changed, but a stop here would void its checks.
-    if (threadsEnabled() && mustStopOtherThreadsToSetPrototype(vm, this, prototype) && !EngineLocker::isHeld(EngineLock::Watchpoints)) [[unlikely]] {
+    if (threadsEnabled() && mustStopOtherThreadsToSetPrototype(vm, this, prototype)) [[unlikely]] {
         vm.group()->runWithOtherThreadsStopped(vm, [=, this, &vm] {
             setPrototypeDirect(vm, prototype);
         });
         return;
     }
 
-    bool chainAlreadyMayInterceptIndexedAccesses = mayBePrototype() && anyObjectInChainMayInterceptIndexedAccesses() && (!threadsEnabled() || heirsAreConvertedIfChainIntercepts(vm));
+    bool chainAlreadyMayInterceptIndexedAccesses = mayBePrototype() && anyObjectInChainMayInterceptIndexedAccesses();
 
     if (structure()->hasMonoProto()) {
         DeferredStructureTransitionWatchpointFire deferred(vm, structure());
@@ -2299,8 +2276,11 @@ void JSObject::setPrototypeDirect(VM& vm, JSValue prototype)
         // Prototype-chain gets changed for the already cached structures. Invalidate the cache.
         if (mayBePrototype()) [[unlikely]]
             vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Prototype, this);
-    } else
+    } else {
         putDirectOffset(vm, knownPolyProtoOffset, prototype);
+        if (threadsEnabled()) [[unlikely]]
+            ++VMGroup::polyProtoChanges(this);
+    }
 
     if (!anyObjectInChainMayInterceptIndexedAccesses())
         return;
@@ -2610,10 +2590,15 @@ void JSObject::putDirectNonIndexAccessorWithoutTransition(VM& vm, PropertyName p
 }
 
 // https://tc39.es/ecma262/#sec-hasproperty
-bool JSObject::hasProperty(JSGlobalObject* globalObject, PropertyName propertyName) const
+ALWAYS_INLINE bool JSObject::hasPropertyImpl(JSGlobalObject* globalObject, PropertyName propertyName) const
 {
     PropertySlot slot(this, PropertySlot::InternalMethodType::HasProperty);
     return const_cast<JSObject*>(this)->getPropertySlot(globalObject, propertyName, slot);
+}
+
+bool JSObject::hasProperty(JSGlobalObject* globalObject, PropertyName propertyName) const
+{
+    return JSC_CALL_MEMBER_WITH_COPY_FOR_THREADS(hasPropertyImpl, globalObject, propertyName);
 }
 
 bool JSObject::hasProperty(JSGlobalObject* globalObject, unsigned propertyName) const
@@ -2924,7 +2909,7 @@ static ALWAYS_INLINE JSValue callToPrimitiveFunction(JSGlobalObject* globalObjec
 }
 
 // ECMA 7.1.1
-JSValue JSObject::ordinaryToPrimitive(JSGlobalObject* globalObject, PreferredPrimitiveType hint) const
+ALWAYS_INLINE JSValue JSObject::ordinaryToPrimitiveImpl(JSGlobalObject* globalObject, PreferredPrimitiveType hint) const
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -2958,6 +2943,11 @@ JSValue JSObject::ordinaryToPrimitive(JSGlobalObject* globalObject, PreferredPri
     }
 
     return throwTypeError(globalObject, scope, "No default value"_s);
+}
+
+JSValue JSObject::ordinaryToPrimitive(JSGlobalObject* globalObject, PreferredPrimitiveType hint) const
+{
+    return JSC_CALL_MEMBER_WITH_COPY_FOR_THREADS(ordinaryToPrimitiveImpl, globalObject, hint);
 }
 
 JSValue JSObject::toPrimitive(JSGlobalObject* globalObject, PreferredPrimitiveType preferredType) const
@@ -5031,6 +5021,10 @@ bool JSObject::defineOwnNonIndexProperty(JSGlobalObject* globalObject, PropertyN
         return result;
     }
 #endif
+    if (threadsEnabled() && isCurrentDefined && classInfo() == ErrorConstructor::info()) [[unlikely]] {
+        if (callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, ErrorSettings::tryRedefine>(this, propertyName, current, descriptor))
+            return true;
+    }
     RELEASE_AND_RETURN(throwScope, validateAndApplyPropertyDescriptor(globalObject, this, propertyName, isExtensible, descriptor, isCurrentDefined, current, throwException));
 }
 

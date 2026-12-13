@@ -28,6 +28,7 @@
 
 #include "JSObjectInlines.h"
 #include "JSPropertyNameEnumeratorInlines.h"
+#include "VMGroup.h"
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
@@ -123,6 +124,17 @@ StructureChain* prototypeChainThatDeterminesPropertyNames(VM& vm, JSGlobalObject
             return nullptr;
     }
     return chain;
+}
+
+uintptr_t versionOfPolyProtosAbove(JSObject* base)
+{
+    WTF::loadLoadFence();
+    uintptr_t version = 0;
+    for (JSObject* object = base; (object = object->getPrototypeDirect().getObject());) {
+        if (object->structure()->hasPolyProto())
+            version = (version + std::bit_cast<uintptr_t>(object)) * 0x9e3779b97f4a7c15 + VMGroup::polyProtoChanges(object);
+    }
+    return version;
 }
 
 // FIXME: Assert that properties returned by getOwnPropertyNames() are reported enumerable by getOwnPropertySlot().

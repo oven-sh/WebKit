@@ -358,7 +358,13 @@ private:
 #define WASM_TRY_ADD_TO_CONTEXT(add_expression) WASM_FAIL_IF_HELPER_FAILS(m_context.add_expression)
 
     template <typename ...Args>
-    [[nodiscard]] NEVER_INLINE UnexpectedResult validationFail(const Args&... args) const
+    [[nodiscard]] ALWAYS_INLINE UnexpectedResult validationFail(const Args&... args) const
+    {
+        return validationFailOutOfLine<WTF::PrintParameter<Args>...>(args...);
+    }
+
+    template <typename ...Args>
+    [[nodiscard]] NEVER_INLINE UnexpectedResult validationFailOutOfLine(Args... args) const
     {
         using namespace FailureHelper; // See ADL comment in WasmParser.h.
         if (ASSERT_ENABLED && Options::crashOnFailedWasmValidate())

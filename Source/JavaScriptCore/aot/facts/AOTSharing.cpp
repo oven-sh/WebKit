@@ -49,7 +49,7 @@ struct SharingTables {
     Vector<OfLayout> layouts;
     Vector<Sharing> variables;
     Vector<Sharing> kinds;
-    Vector<FunctionID> onlyEntriesOfThreads;
+    std::optional<Vector<FunctionID>> onlyEntriesOfThreads;
     bool mayChangeStorageOfSharedViews { true };
     Vector<Wire::SharingRemarkRecord> remarks;
     bool namesRestrict { false };
@@ -1930,9 +1930,9 @@ bool SharingFacts::sharesEverything() const
     return m_tables && m_tables->functions.isEmpty();
 }
 
-std::span<const FunctionID> SharingFacts::onlyEntriesOfThreads() const
+const Vector<FunctionID>* SharingFacts::onlyEntriesOfThreads() const
 {
-    return m_tables ? m_tables->onlyEntriesOfThreads.span() : std::span<const FunctionID>();
+    return m_tables && m_tables->onlyEntriesOfThreads ? &*m_tables->onlyEntriesOfThreads : nullptr;
 }
 
 std::span<const Wire::SharingRemarkRecord> SharingFacts::remarks() const
@@ -1945,16 +1945,20 @@ bool SharingFacts::mayRestrictObjects() const
     return m_tables && m_tables->namesRestrict;
 }
 
-// Facts::isUsedByOperation() also holds wherever there is evaluated text or a computed global.
-static bool someBodyNamesRestrict(const Facts& facts)
+enum class BodiesForSharing : bool { All, OutsideLibrary };
+
+// Facts::isUsedByOperation() also holds wherever there is evaluated text or a computed global, and not in a function that is never called.
+static bool someBodyNamesForSharing(const Facts& facts, BuiltinID builtin, BodiesForSharing bodies)
 {
     const Program& program = facts.program();
-    PropertyKeyID name = program.keyOf(program.builtins().at(Builtins::ThreadRestrict).name);
+    PropertyKeyID name = program.keyOf(program.builtins().at(builtin).name);
     for (uint32_t index = 0; index < program.functions.size(); ++index) {
+        if (bodies == BodiesForSharing::OutsideLibrary && isLibraryCode(program, program.functions[index]))
+            continue;
         const BodyIndex* body = facts.bodies().find(FunctionID(index));
         for (uint32_t i = 0; body && i < body->numberOfValues(); ++i) {
             BodyValue value = body->value(ValueID(i));
-            if (value.opcode() == Opcode::Builtin ? value.builtin() == Builtins::ThreadRestrict : value.opcode() == Opcode::PropGet && value.key() == name)
+            if (value.opcode() == Opcode::Builtin ? value.builtin() == builtin : value.opcode() == Opcode::PropGet && value.key() == name)
                 return true;
         }
     }
@@ -2241,10 +2245,11 @@ static void expectReshapingsForSharing(const Facts& facts, SharingTables& tables
 SharingFacts analyzeSharing(const Facts& facts, BuildContext& build)
 {
     auto tables = makeUnique<SharingTables>();
-    tables->namesRestrict = someBodyNamesRestrict(facts);
+    tables->namesRestrict = someBodyNamesForSharing(facts, Builtins::ThreadRestrict, BodiesForSharing::All);
     bool explains = hasFlag(build.options().reports, Wire::ReportSet::Sharing);
     // A program that names nothing of threads has them because the build asks for them, so it finds them in some other way.
-    bool namesThreads = std::ranges::any_of(facts.program().builtins().marked(BuiltinMark::NeedsThreads), [&](const BuiltinMarkedEntry& entry) { return facts.isUsedByOperation(entry.builtin); });
+    bool namesThreads = std::ranges::any_of(facts.program().builtins().marked(BuiltinMark::NeedsThreads), [&](const BuiltinMarkedEntry& entry) { return facts.isUsedByOperation(entry.builtin); })
+        || someBodyNamesForSharing(facts, Builtins::Thread, BodiesForSharing::OutsideLibrary);
     bool isAnalyzed = namesThreads && !hasFlag(build.options().sharingSwitches, Wire::SharingSwitch::ShareEverything) && SharingAnalysis::analyze(facts, build.options().sharingSwitches, explains, *tables);
     expectReshapingsForSharing(facts, *tables);
     if (explains && !isAnalyzed) {

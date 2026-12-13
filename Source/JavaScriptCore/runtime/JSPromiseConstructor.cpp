@@ -790,7 +790,6 @@ static bool tryAddDirectCallWithoutPromise(JSGlobalObject* globalObject, VM& vm,
             return false;
         if (cell->classInfo() == AOT::SavedFrame::info()) {
             auto* savedFrame = uncheckedDowncast<AOT::SavedFrame>(cell);
-            CellLocker threadLocker { savedFrame };
             if (savedFrame->promise())
                 return false;
             globalContext->incrementRemainingElementsCount();
@@ -922,6 +921,7 @@ static JSPromise* promiseAllOfElementsFast(JSGlobalObject* globalObject, VM& vm,
 
 JSPromise* promiseAllOfElements(JSGlobalObject* globalObject, std::span<const EncodedJSValue> elements, uint32_t directCalls)
 {
+    ASSERT(!directCalls || !threadsEnabled());
     VM& vm = globalObject->vm();
 
     if (isFastPromiseConstructor(globalObject, globalObject->promiseConstructor())) [[likely]]

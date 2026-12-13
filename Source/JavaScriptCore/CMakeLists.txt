@@ -1346,6 +1346,7 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     runtime/ErrorInstanceInlines.h
     runtime/ErrorPrototype.h
     runtime/ErrorPrototypeInlines.h
+    runtime/ErrorSettings.h
     runtime/ErrorType.h
     runtime/EvacuatedStack.h
     runtime/EvalExecutable.h

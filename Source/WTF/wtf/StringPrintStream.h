@@ -61,12 +61,18 @@ private:
 
 // Stringify any type T that has a WTF::printInternal(PrintStream&, const T&)
 
-template<typename... Types>
-UTF8CString toUTF8CString(const Types&... values)
+template<typename... Parameters>
+NEVER_INLINE UTF8CString toUTF8CStringOutOfLine(Parameters... values)
 {
     StringPrintStream stream;
     stream.print(values...);
     return stream.toUTF8CString();
+}
+
+template<typename... Types>
+ALWAYS_INLINE UTF8CString toUTF8CString(const Types&... values)
+{
+    return toUTF8CStringOutOfLine<PrintParameter<Types>...>(values...);
 }
 
 template<typename... Types>

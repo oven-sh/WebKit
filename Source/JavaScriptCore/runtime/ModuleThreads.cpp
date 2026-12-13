@@ -312,6 +312,7 @@ Record* Claims::add(VM& vm, const void* key, UniquedStringImpl* name)
     record->group = vm.group();
     record->key = key;
     record->name = name;
+    record->precedesFirstThread = !vm.group()->hasThreads();
     record->owner = ownerFor(vm);
     record->outer = innermostOwnedBy(vm);
     if (!record->outer)
@@ -1038,7 +1039,7 @@ bool ModuleClaim::isUnfinished(VM& vm, const void* key)
     auto& claims = ModuleThreadsInternal::Claims::singleton();
     Locker locker { claims.lock };
     return claims.unfinishedOf(vm, key).containsIf([&](Record* claim) {
-        return !ModuleThreadsInternal::wasStartedIn(vm, claim);
+        return !claim->precedesFirstThread || !ModuleThreadsInternal::wasStartedIn(vm, claim);
     });
 }
 

@@ -55,6 +55,7 @@
 #include "Disassembler.h"
 #include "DoublePredictionFuzzerAgent.h"
 #include "ErrorInstance.h"
+#include "ErrorSettings.h"
 #include "EvalCodeBlockInlines.h"
 #include "EvalExecutableInlines.h"
 #include "Exception.h"
@@ -2180,6 +2181,8 @@ static NEVER_INLINE void performMicrotaskCheckpointWithThreads(VM& vm, Microtask
             if (entryScope && nextGlobalObject)
                 entryScope->setGlobalObject(nextGlobalObject);
         });
+    if (JSThread::errorSettingsOfTurn(vm)) [[unlikely]]
+        callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, ErrorSettings::endTurn>(vm);
 #if USE(BUN_JSC_ADDITIONS)
     // Another thread can turn tracking on in the middle of a job, which then does not put back the context that it found.
     if (trackedAsyncContexts != vm.isAsyncContextTrackingEnabled() && vm.group()->hasThreads() && entryScope) [[unlikely]] {
@@ -2752,6 +2755,7 @@ void VM::visitAggregateImpl(Visitor& visitor)
 {
     if (m_group) {
         visitor.appendUnbarriered(m_groupMember->thread);
+        visitor.appendUnbarriered(m_groupMember->errorSettingsOfTurn);
         for (JSCell* target : m_groupMember->keptWeakRefTargets.ofJob(m_currentWeakRefVersion))
             visitor.appendUnbarriered(target);
         m_groupMember->ownLastIndices->visitValues(visitor);

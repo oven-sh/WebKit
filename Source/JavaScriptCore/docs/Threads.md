@@ -67,13 +67,15 @@ Outside of this section and the one above, "thread" means a carrier.
 - **Owners.** A heap only tells the VM of a cell. An embedder that has to know the Thread has it put behind the cells of its own subspaces (`stampCells()`).
   For a task whose Thread has ended it asks for a new one on the same VM (`requestThread()`).
 - **System calls** that can wait for another Thread are made by a helper if the carrier has other Threads (`tryRunElsewhere()`).
-  On Linux any write to a pipe can, since a blocked `splice()` holds its mutex. For a call that is likely to be brief the carrier waits, and in a burst of them both sides spin.
+  On Linux any read, write, open or close of a pipe can, since a blocked `splice()` holds its mutex. For a call that is likely to be brief the carrier waits, and in a burst of them both sides spin.
   It waits for a second if the Thread `holdsForeignLock()`, or if thousands are parked in the same `Lane` and it has no started Thread to run.
-  Bun still prints uncaught errors and some of its own warnings from the carrier. Its shell reads and closes pipes there, and waits there
-  for a child to open the file of a `Response`.
+  Bun prints uncaught errors and some of its own warnings from the carrier. If a helper did, the other Threads could write into an error, or exit ahead of it, while the reader is slow.
+  Streams, the shell and `Bun.serve()` read pipes on the carrier: a helper makes that take half as long again. Bun also opens a FIFO there if that is done without blocking (streams, `Bun.write()`,
+  a `FileSink`, `Bun.serve()`), and closes one there in the shell and for `closeSync()`.
 - **FFI.** With its first call a Thread reserves its carrier, out of the same number as those that block on their descriptor. One that cannot, or that shares its carrier,
   gets a helper for the rest of its life, which makes its calls and hands the callbacks back (`FFI::CallsOfThread`). A call that takes or returns a `JSValue` needs the VM,
   so the carrier makes it, with its own `errno` and thread-local variables. While a Thread that is alone on its carrier is in a native call, `requestThread()` waits for that to return.
+  A call keeps the carrier if it is given WebAssembly memory that moves when it grows, which is any that is neither shared nor a fast memory.
 - **The monitor** is a thread without a VM. It makes carriers, also in place of those that are in their event loop or in a `BlockingScope`, and ends timed waits.
   It preempts, at a poll of JavaScript or WebAssembly code, a Thread that has kept another of its carrier waiting for `jsThreadTimeSlice`. It starts Threads that have
   waited long although every core is busy, first on spare carriers.
@@ -106,9 +108,12 @@ Threads, started or not, none is left where only one carrier can run it, unless 
 - A carrier whose Thread waits and cannot move is *private* until that ends or can move again. It only runs what the Thread joins, and passes its offers on.
 - A Thread that can move is released before another runs, so any carrier can claim it.
 - Nobody is preempted for an offer or a new Thread. Those get a further carrier when they are overdue. A carrier that has run one Thread for 100 ms counts as stuck.
+- A carrier that has not run out of work for 5 time slices is *engrossed*: it may end Threads all the time, but looks at no other queue. If no core is free and no carrier is about to look, a Thread is
+  *stranded* in the queue of the root, or of a carrier that is idle, stuck, reserved or given to an event loop. One such Thread at a time starts all the same, however new. That stops while as many private carriers as there
+  are cores run without being engrossed. With more engrossed carriers than cores, all must have been so for 50 slices. The queue of a running carrier counts once it has not been empty for that long.
 
 A private carrier is replaced at once, unless its last wait was in `Lock.prototype.hold()` and another carrier of the pool is running. The next Thread would probably join that queue, so then the pool
-only grows for overdue Threads. The time for which that keeps Threads from starting is added up, and forgotten at a tenth of the speed while no carrier is behind a `Lock`. At 200 ms the pool grows freely until all is forgotten.
+only grows for overdue Threads, and for stranded ones until there is a carrier per core behind a `Lock`. The time for which that keeps Threads from starting is added up, and forgotten at a tenth of the speed while no carrier is behind a `Lock`. At 200 ms the pool grows freely until all is forgotten.
 
 A carrier costs about 0.4 MB and 0.6 ms, and never ends. Once the last of the list has had no Thread for 50 ms, the empty extra ones at its end are left out of surveys (`carriersInUse()`).
 Threads that came to share one while there were more go on doing so. An heir shares the VM of the Thread that it stands for.
@@ -124,7 +129,7 @@ To test code against that: `--jsThreadCarriers=1 --jsThreadSpareCarriers=0 --jsT
 - A task for the thread that made a cell goes to any event loop of that cell's VM, unless the embedder has noted the Thread.
 - An unhandled rejection waits for a Thread that may have made the promise in its current turn (`PromisesOfTurns`). That can be one that has not, and
   that is blocked for good. The rejection of an older promise is reported by any Thread of its VM.
-- Native code that neither parks nor polls keeps the others waiting: one search of a regular expression, or an FFI call that is given a `JSValue` or the memory of WebAssembly.
+- Native code that neither parks nor polls keeps the others waiting: one search of a regular expression, or an FFI call that is given a `JSValue` or WebAssembly memory that can move.
   If it waits for one of them, it waits in vain. So a Thread that `holdsForeignLock()` is only preempted after a second. In Bun that is one in a transaction,
   where the busy handler of SQLite cannot park: with the library of macOS, after `ATTACH` or with an extension.
 - With `jsThreadStacksPerCarrier`, or when no other stack can be had for a later turn, fibers take turns on the same addresses. One whose frames have been copied
@@ -178,6 +183,8 @@ is not locked. Replaced storage stays valid until the next collection, which can
 
 Things that are done once (installing a function's code, initializing a lazy property, firing a watchpoint) are done under one of the
 group's `EngineLock`s, which follow the same rules. None is held while JavaScript runs.
+A thread that waits for another's lazy property can be stopped for any change only if that one is, or is switched out. So compiled code may make a built-in behind its
+tests, unless code of the library makes it.
 
 ## Locks
 
@@ -240,6 +247,10 @@ same structure. That is enough because of these rules:
 - A transition is made without a lock and is complete when it goes into the transition table. If another thread has added an
   equal one by then, that one is used.
 
+A walk up the prototype chain must not follow a prototype that the object had lost before the lookup in it missed. `getPropertySlot()` follows
+the one that it had at that moment, unless the lookup runs JavaScript or the object overrides `getPrototype`. Stores, the stubs of compiled code and other
+walks may follow a later one, as the specification allows.
+
 Every prototype has a structure of its own, so the watchpoints about it fire while it is locked, and a thread that has seen the
 change sees the caches cleared. Whoever adds a watchpoint holds `EngineLock::Watchpoints` from the test on, and for a value the
 object's lock too. The test inflates the structure's set, and only a transition from such a structure takes that lock. Changing the
@@ -281,7 +292,7 @@ That look cannot tell whose append has raised the length, so none takes back wha
 
 `Object.keys()`, `values()`, `entries()`, `assign()`, `getOwnPropertyDescriptors()` and spread hold the lock of what they read, so they
 see the keys of one moment unless they run a getter or a trap. `for`-`in` lists the object's own keys that way, and then each prototype's. The
-list is cached only if the prototypes have the same structures before and after. Compiled code finds the cached keys of a compiled object without the lock,
+list is cached only if the prototypes have the same structures before and after, and no poly proto one has changed meanwhile. Compiled code finds the cached keys of a compiled object without the lock,
 and uses them only if the object is then unlocked, has no other owner that can be in a section (`quietOwners`), and still has that structure and order word. A step of `for`-`in` only has to notice
 deletions, which set the held bit, so it does not test the owner. An order word can change and change back, so a list with a compiled prototype in it is
 cached only after each object has been listed again under its own lock.
@@ -468,7 +479,7 @@ such a change (`AOTSharedFields.h`, `expectReshapingsForSharing()`). A wrong gue
 - An object of a `ReadOnly` layout is changed only while one thread has it. So is a literal whose accessor replaces a field that it has spread.
 
 These still stop the others once for each object that may be shared: an unexpected redefinition of a field; an unexpected freeze or computed delete of an instance; a delete from a prototype,
-or a new prototype for it; a new prototype, an accessor or an own `constructor` for an array; moving the static fields of a class to properties; freezing or recompiling a global RegExp;
+or a new prototype for it; a new prototype or an accessor for an array; moving the static fields of a class to properties; freezing or recompiling a global RegExp;
 transferring or resizing a buffer; `Thread.restrict()`. `Atomics` on the `lastIndex` of a RegExp or on an element of `arguments` stops them at every call. `--logGC=1` prints each stop.
 
 A shared layout has no mark of birth and no deferred closures. A closure that threads may share is slim only in a program with one
@@ -532,9 +543,9 @@ Everything else is left to an operation or
 to the native function, which lock. The unit is compiled again closed, in generic forms, if a shared operation loads storage itself, or calls a stub or an operation for which
 `needsUnsharedOperand()` is true. The entry of a built-in function has no caller to ask, so it is the safe one if any array or collection is shared.
 
-Compiled code tests that an array is pristine and then counts on running no JavaScript. So an array gets an indexed accessor, a `constructor`, another
+Compiled code tests that an array is pristine and then counts on running no JavaScript. So an array gets an indexed accessor, another
 prototype or a restriction while the other threads are stopped. A restricted array keeps its cell type there, and any thread can read its `length`.
-Other names are added without a stop, to arrays as to other built-in objects. So the test does not count for a built-in whose native function looks one up again: `aspectsSeenOf()` lists those.
+A name, such as `constructor`, can be added without a stop, to arrays as to other built-in objects, though most ways to give an array a named accessor make one. So the test does not count for a built-in whose native function looks one up again: `mayFindNameAddedByOtherThread()` takes those from the table.
 A typed array of a built-in class gets a `length` of its own in a stop too, which ends the bursts. It gets another prototype without one, since libraries do that for each view.
 A burst does not notice that, and a loop that uses nothing shared but views notices neither.
 
@@ -589,6 +600,8 @@ order, and iterators see a table that has grown. So does whoever gets the lock b
 - Contention is recorded by address, so it is forgotten at a collection that could have freed the table: its first, and each full one.
 - To machine code a striped table passes for a table in the image, which it leaves to the runtime in a program with threads. So code that is wrongly taken to be unshared
   gets the right answer or traps. `--contendedWritesToStripeMap=1` stripes every table that the runtime writes to, which tests that.
+- No operation declares that it settles, since another reader can do so at any moment. All that code can keep of a striped table is the pointer to it. Each user of that tests
+  `keysAreInImage`, or that the table is not `Live`, and settling changes neither. A place is found only in a live table, and its user loads the pointer anew (`storageWithPlaces()`).
 
 ## `Lock` in compiled code
 
@@ -634,7 +647,7 @@ Why the protocols above hold on ARM64. An emulator on x86 cannot show a missing 
 - **A field that moves under the lock.** There is a store fence between the new order word and structure and the emptying of the slot. `GetSharedAtSite` has a load fence between
   an empty slot and its look at those two. A cached read of an extra property ends with a load fence, so a later load of the slot finds it empty.
 - **The copy that `sort()` takes** is made while others may overwrite elements, and is read as the thread's own. So there is a fence that acquires behind it.
-- **A recent `lastIndex`** is a number, stored as one word, so it publishes nothing.
+- **A recent `lastIndex`** is a number, stored as one word, so it publishes nothing. One that has become read-only gets its value first, and has a load fence behind the test of the flag.
 - **The `RegExp` of another thread** has its code of the image before it is published, and keeps it. Its atom is stored once, behind a fence, and reached by an address dependency. Its minimum size is zero or right.
 - **Weak tables.** Every load of a reader acquires. A writer fences between value and key, and behind making the version odd, and it releases the buffer, the capacity and the version in that order.
 - **A copy in line** has a load fence behind its test of the order word. A plan of `Object.assign()` for a shared target has a store fence in front of each field and of the order word.
@@ -676,6 +689,10 @@ declarations are checked and made under the global object's lock, as one step.
 An error's `stack` is made by the first thread that uses it. If that runs JavaScript (`Error.prepareStackTrace`), other threads that
 use `stack`, `line`, `column` or `sourceURL` wait for it as they do for a module that is being evaluated.
 
+`Error.stackTraceLimit` and Bun's `Error.prepareStackTrace` are custom values (`ErrorSettings`). A thread copies one at its first use, and publishes the copy, if it differs,
+when the next microtask checkpoint is over, at `join()`, `Atomics.wait()` and `Condition.prototype.wait()`, or when the Thread ends or starts another. It has copies for eight realms at most. Stores are not kept to a Thread for good,
+because a module installs its hook only once, on whichever thread loads it. The main thread's are held back too, or a Thread could save its temporary value.
+
 ## The interpreter
 
 `LowLevelInterpreterThreads.asm` replaces the handlers that use an object's storage or that write to the shared
@@ -698,6 +715,7 @@ Compiled code reads single words of these tables without the lock. No stub fills
   than the home's make a variant with extra properties and the usual prototype before they take the lock.
 - Classes stay lazy until the first thread starts. Then those that have been evaluated get all their members, and a later one gets
   them before it is entered in the tables.
+- A lazily made built-in is entered as locked before it is immutable. Other threads do not take it from there until that and its initializer are over (`isBeingMadeByOtherThread()`).
 - Static fields stay in variables. They move to properties with the other threads stopped, so each store tests its variable.
 - A global is read at its place without a lock, and stored there under the lock of the global object.
 
@@ -968,6 +986,7 @@ Every 2048 turns it *pauses* (16384 if it is vectorized), and goes on in the loo
   All this rests on two loads of one address staying in order, which needs no fence on any processor. The elements of views are left out, as in a `SharedArrayBuffer`.
 - **Built-ins.** The first use of a built-in object makes it, which takes locks, and can run code of the library or wait for another thread. So those that a burst
   passes or compares with are made in front of it. A loop that needs one which code of the library makes is no burst, since the program can tell when that runs.
+  The symbols that it tests for are made in front of it too. A unit that would still make a cell while a list is held is compiled closed (`checkPureCall()`).
 - **Lookups.** A property of an object with no known layout is read by a stub that may lock. So that is done before the first list is held, and a pause *lends* the
   lists while it looks again: it marks the slots, a writer empties a marked slot instead of waiting, and the loop takes each back by a compare-and-swap or ends.
   So nobody waits for a thread that waits in a lookup, and that wait is no safepoint. A lent list has `sharedBit`, since the lookup may lock and unlock that very list.
@@ -1015,7 +1034,7 @@ Locks play no part: an access under a `Lock` is `Shared`. A write that may add o
 
 A program that takes too much work is followed again more coarsely, and in the end not at all, which makes everything `Shared`. The same goes for test runs, modules that can be reloaded, and builds that admit a debugger.
 
-Nearly every large program has a way to `Function` or to a computed global, and so to `Thread`. The analysis does not take that for a start of a thread, unless the program spells the name in a string or lets the constructor escape. Instead the image lists the functions that the program was seen to start, and `new Thread` refuses any other.
+Nearly every large program has a way to `Function` or to a computed global, and so to `Thread`. The analysis does not take that for a start of a thread, unless the program spells the name in a string or lets the constructor escape. Instead the image lists the functions that the program was seen to start, and `new Thread` refuses any other. The list may be empty, and a bound function counts as its target. The check does not rest on knowing the ways to `Thread`: a listed function that unknown code can reach is taken to be started by it, and where there can be no list, as for a built-in, unknown code is taken to start anything. `Thread.current` has no such check. Where the analysis knows no way to `Thread`, a `Thread` object escapes only if the program climbs from the Unknown object, and either reads `current` of that or stores a property on the `Thread`. A program that computes both names, and joins or writes to what it finds, is not covered.
 
 The prototypes of an escaped object, and their methods, have not escaped themselves. They count as written only by what the program does with a prototype or a method that it takes from the Unknown object. A thread that settles an escaped promise runs unknown code.
 

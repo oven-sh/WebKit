@@ -799,6 +799,15 @@ void VMGroup::resumeOtherThreads() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
     m_stopperLock.unlock();
 }
 
+std::atomic<unsigned>& VMGroup::polyProtoChanges(const JSCell* object)
+{
+    struct alignas(64) Stripe {
+        std::atomic<unsigned> count;
+    };
+    static constinit std::array<Stripe, 256> stripes { };
+    return stripes[PtrHash<const JSCell*>::hash(object) % stripes.size()].count;
+}
+
 StopOtherThreadsScope::StopOtherThreadsScope(VM& vm)
     : m_group(vm.group())
 {
@@ -1498,6 +1507,13 @@ uintptr_t initializeLazyPropertyOnce(VM& vm, const JSCell* owner, uintptr_t& pro
                 return initialization->value;
         }
         SetForScope awaiting { vm.groupMember()->awaitedLazyProperty, &property };
+        // Compiled code makes a built-in between its tests and its store. So to wait for an initializer allows no more than to run it would.
+        const VMGroupMember& other = *initialization->vm->groupMember();
+        if (other.threadID == initialization->threadID && !VMGroup::isStoppedForAnyChange(other)) {
+            SuspendLocksScope suspendLocks;
+            BlockingScope::run(WhileBlocked::Collect, [] { sleep(100_us); });
+            continue;
+        }
         if (vm.groupMember()->thread)
             ThreadCarrier::of(vm).yieldInNativeCode();
         BlockingScope blocking;

@@ -301,7 +301,6 @@ void SavedFrame::setCombinatorElement(VM& vm, JSCell* globalContext, uint32_t in
     RELEASE_ASSERT(m_continuation == Continuation::None && index < maxCombinatorElements);
     ASSERT(m_promiseOrWaiter == this && globalContext->inherits<JSPromiseCombinatorsGlobalContext>());
     m_promiseOrWaiter = globalContext;
-    publicationFence();
     m_continuation = static_cast<Continuation>(static_cast<uint32_t>(Continuation::CombinatorElement) + index);
     vm.writeBarrier(this);
 }
@@ -351,6 +350,9 @@ JSPromise* SavedFrame::ensurePromise(JSGlobalObject* globalObject, VM& vm)
     JSPromise* promise = JSPromise::create(vm, globalObject->promiseStructure());
     switch (continuation()) {
     case Continuation::None:
+        // The caller is about to await it. Another thread that has ended the function first would report its rejection.
+        if (threadsEnabled()) [[unlikely]]
+            promise->markAsHandled();
         break;
     case Continuation::Waiter: {
         auto* waiter = uncheckedDowncast<SavedFrame>(m_promiseOrWaiter);

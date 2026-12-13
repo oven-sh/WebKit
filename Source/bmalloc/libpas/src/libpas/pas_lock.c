@@ -28,6 +28,7 @@
 #if LIBPAS_ENABLED
 
 #include "pas_lock.h"
+#include <errno.h>
 #if PAS_OS(DARWIN)
 #include <mach/mach_traps.h>
 #include <mach/thread_switch.h>
@@ -100,8 +101,12 @@ void pas_lock_lock_slow(pas_lock* lock, unsigned expected)
         }
 
         /* If still not free, wait for wakeup */
-        if (expected != 0)
+        if (expected != 0) {
+            /* An allocation that succeeds leaves errno alone, even if it has waited: the client may be about to read its own. */
+            int saved_errno = errno;
             pas_lock_futex_wait(&lock->futex, 2);
+            errno = saved_errno;
+        }
 
         /* Try to acquire the lock: 0 -> 2 (since we know there's contention) */
         expected = 0;
@@ -112,7 +117,9 @@ void pas_lock_unlock_slow(pas_lock* lock)
 {
     /* We had waiters (state was 2), so we need to wake them up */
     __atomic_store_n(&lock->futex, 0, __ATOMIC_RELEASE);
+    int saved_errno = errno;
     pas_lock_futex_wake(&lock->futex);
+    errno = saved_errno;
 }
 
 #endif /* PAS_OS(LINUX) || PAS_OS(WINDOWS) || PAS_OS(FREEBSD) */

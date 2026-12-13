@@ -320,7 +320,10 @@ public:
         JSCell* resumedModule { nullptr };
         ModuleClaim::Record* claimForNewThread { nullptr };
         Published<JSThread*> joinedByRoot;
+        // Bytes that let the current Thread require() a module which the next one may have to wait for.
+        Vector<uint8_t*> marksOfThread;
     } modules;
+    void clearModuleMarksOfThread();
 
 private:
     friend void enterThreadWait();
@@ -344,6 +347,7 @@ private:
     unsigned numberOfFibers() const { return m_numberOfFibers + m_released.size; }
     bool hasReadyFiber() const { return m_firstReady || m_released.numberOfOffers; }
     bool runsJoinedThreads() const { return m_isOpen && !m_numberOfLoopUsers && !m_numberOfReservations; }
+    bool keepsOldestForJoin() const { return m_unstarted.areJoinedOldestFirst && m_isPrivate && runsJoinedThreads(); }
     bool takesThreads() const { return runsJoinedThreads() && !m_isPrivate; }
 
     // "Keeping Threads apart" in docs/Threads.md.
@@ -401,7 +405,8 @@ private:
     ThreadFiber* handleRequests();
     ThreadFiber* resumeForLateTasks();
     void startRequestedThreads();
-    JSThread* steal(ThreadCarrier&, bool onlyOne);
+    enum class Share : uint8_t { Oldest, One, Many };
+    JSThread* steal(ThreadCarrier& victim, Share);
     JSThread* stealUpTo(ThreadCarrier&, size_t, bool runsOldestLast = false);
     void tidy();
 
@@ -561,6 +566,7 @@ private:
 
     // What it has found while it was idle.
     ThreadCarrier* m_victim { nullptr };
+    bool m_victimIsStranded { false };
 
     // Those that have not run since the collector scanned them are first.
     Vector<ThreadFiber*> m_fibers;
@@ -608,11 +614,15 @@ private:
     ThreadCarrierPool* const m_poolForWakers { &m_pool };
     std::atomic<uint32_t> m_requests { 0 };
     Published<uint32_t> m_numberOfEntries;
+    Published<uint32_t> m_timesOutOfWork;
     Published<unsigned> m_numberOfFibers;
     Published<unsigned> m_numberOfLoopUsers;
     Published<unsigned> m_numberOfReservations;
     Published<bool> m_isOpen;
     Published<bool> m_isStuck;
+    // It has not looked for work for a while. Unlike one that is stuck, it may be running the Threads of its own queue.
+    enum class Engrossed : uint8_t { No, Lately, ForLong };
+    Published<Engrossed> m_engrossed;
     // It has a Thread that cannot move, and runs no other.
     Published<bool> m_isPrivate;
     Published<bool> m_lastWaitWasForLock;
@@ -647,6 +657,7 @@ private:
     };
     alignas(64) Sighting m_sightingOfUnstarted;
     Sighting m_sightingOfReady;
+    Sighting m_sightingOfStranded;
     alignas(64) Sighting m_sightingOfOffers;
     Sighting m_sightingOfRun;
     Published<MonotonicTime> m_timeToLookForReady;
@@ -657,6 +668,7 @@ private:
     Sighting m_sightingOfWaiting;
     Sighting m_sightingOfBlocked;
     Sighting m_sightingOfSameThread;
+    Sighting m_sightingOfOwnWork;
     Sighting m_sightingOfIdle;
 
     // Under the pool's lock.
@@ -703,6 +715,8 @@ private:
     struct Survey {
         // Idle, with news.
         ThreadCarrier* withNews { nullptr };
+        // One of its Threads may start although no core is free.
+        ThreadCarrier* stranded { nullptr };
         unsigned numberWithNews { 0 };
         bool rootHasNews { false };
         ThreadCarrier* victim { nullptr };
@@ -728,6 +742,10 @@ private:
     };
     Survey survey(ThreadCarrier& first, MonotonicTime);
     bool isFull(const Survey& survey) const { return survey.numberOfOpen + survey.numberBehindLocks >= m_targetSize || m_cannotGrow; }
+    using Engrossed = ThreadCarrier::Engrossed;
+    ThreadCarrier* findStranded(const Survey&, std::span<ThreadCarrier* const>, MonotonicTime);
+    bool needsCarrierForStranded(const Survey&) const;
+    unsigned width() const { return std::min(m_targetSize, m_numberOfCores); }
     bool canHost(const Survey&) const;
     bool hasFreeCore(const Survey&, unsigned otherSpinners = 0, unsigned alsoRunning = 0) const;
     size_t numberOfWorkersNeeded(const Survey&) const;
@@ -769,6 +787,7 @@ private:
     bool m_movesThreads { false };
     Published<bool> m_keepsThreadsApart;
     Published<bool> m_growsDespiteLocks;
+    Published<bool> m_isAnyEngrossed;
     Published<unsigned> m_mostThreadsKeptApart;
     // Threads only move between carriers that began in the same one.
     const void* m_firstRealm { nullptr };

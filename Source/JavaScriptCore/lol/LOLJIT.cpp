@@ -67,6 +67,11 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC::LOL {
 
+// Bun: only useLOLJIT runs this, which is off.
+#if COMPILER(CLANG)
+#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
+#endif
+
 namespace LOLJITInternal {
 static constexpr bool verbose = false;
 }
@@ -3933,6 +3938,9 @@ MacroAssemblerCodeRef<JITThunkPtrTag> LOLJIT::slow_op_resolve_scopeGenerator(VM&
     return FINALIZE_THUNK(patchBuffer, JITThunkPtrTag, "slow_op_resolve_scope"_s, "Baseline: slow_op_resolve_scope");
 }
 
+#if COMPILER(CLANG)
+#pragma clang attribute pop
+#endif
 
 } // namespace JSC
 

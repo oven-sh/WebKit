@@ -79,6 +79,9 @@ public:
     bool hasGarbage() const { return m_hasGarbage.load(std::memory_order_relaxed); }
     static constexpr Seconds sleepBeforeSweeping = 50_ms;
 
+    // While it runs no JSThread.
+    JSCell* errorSettingsOfTurn { nullptr };
+
     // What this thread has got out of the WeakRefs of other threads. It stays alive until this thread's job ends.
     class KeptWeakRefTargets {
     public:
@@ -194,6 +197,8 @@ public:
 
     // Whether the VM's thread, which must be the caller, has access to the heap.
     JS_EXPORT_PRIVATE bool isRunning(const VM&) const;
+    // Of another thread, so it may no longer be true.
+    static bool isStoppedForAnyChange(const VMGroupMember& member) { return member.m_state.load() & stoppedForAnyChange; }
     // Whether the caller could stop for a pause of the collector where it is.
     bool mayBeCollectedHere(VM& vm) { return whatMayBeDoneHere(vm, WhileBlocked::Collect); }
 
@@ -234,6 +239,9 @@ public:
 
     // A function keeps its code, so that has the debugger's hooks from the moment a debugger could attach.
     std::atomic<bool> generatesCodeForDebugger { false };
+
+    // Goes up when the object gets another prototype and keeps its structure: after the store, under its lock. Other objects share the count.
+    static std::atomic<unsigned>& polyProtoChanges(const JSCell*);
 
     // For LazyProperty. Under EngineLock::Code.
     struct LazyInitialization {

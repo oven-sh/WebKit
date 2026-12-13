@@ -4264,7 +4264,8 @@ void Walker::noteOperationBuiltWhereCodeIsVerified(ValueID id, const Draft& draf
 Draft Walker::draftOf(const BodyValue& value)
 {
     const Frame& frame = m_frames.last();
-    Draft draft(value.opcode(), originOf(value));
+    Draft draft(value.opcode());
+    draft.setOrigin(originOf(value));
     draft.inputValueGiven = value.id();
     ASSERT(value.flags() <= UINT8_MAX);
     draft.flags = static_cast<uint8_t>(value.flags());

@@ -62,7 +62,7 @@ void emitLoadSharedElementBelowLength(CCallHelpers&, GPRReg cell, GPRReg zeroExt
 void emitLoadLengthIfSharedArray(CCallHelpers&, GPRReg cell, GPRReg header, GPRReg result, CCallHelpers::JumpList& failed);
 void emitLoadSharedLength(CCallHelpers&, GPRReg cell, GPRReg header, GPRReg result, CCallHelpers::JumpList& failed);
 
-// Takes the lock in whichever way it can be had at once. Leaves the indexing byte in `bits`.
+// Takes the lock in whichever way it can be had at once. Clobbers `bits`.
 void emitLockForReading(StubAssembler&, GPRReg cell, GPRReg bits, GPRReg scratch, CCallHelpers::JumpList& isHeld);
 void emitUnlockAfterReading(StubAssembler&, GPRReg cell, GPRReg scratch);
 
