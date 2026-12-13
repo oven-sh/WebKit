@@ -1734,7 +1734,9 @@ Walker::NumberAskedBesideNumber Walker::askValueBesideNumberForNumber(const Body
     const VersionedLoop& versionedLoop = m_versionedLoops.last();
     bool isEnteredAnew = m_frames[versionedLoop.frameIndex].index->loopDepthOf(versionedLoop.inputHead) > 1;
     bool wouldLeaveTurn = !currentGenericVersionSpeculates() && canBuildIterationGuard() && !isEnteredAnew;
-    if ((wouldLeaveTurn && (isStep || m_skipsFieldBounds || !comparesFieldWithInteger(*this, operation))) || program().at(currentFunction()).has(FunctionFlags::IsChecked) || leavesOutQuestionThatEveryTurnWouldAsk())
+    static constexpr OpcodeSet arithmetic { Opcode::Sub, Opcode::Mul, Opcode::Div, Opcode::Mod };
+    bool isArithmeticOfCopiedCallee = m_frames.size() - 1 > versionedLoop.frameIndex && arithmetic.contains(operation.opcode());
+    if ((wouldLeaveTurn && (isStep || m_skipsFieldBounds || !(isArithmeticOfCopiedCallee || comparesFieldWithInteger(*this, operation)))) || program().at(currentFunction()).has(FunctionFlags::IsChecked) || leavesOutQuestionThatEveryTurnWouldAsk())
         return { };
     auto isUnknown = [&](Reference value) {
         TypeID type = typeOf(value);
