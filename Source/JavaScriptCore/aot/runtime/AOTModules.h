@@ -2441,6 +2441,7 @@ private:
     bool tryCaptureFields(ModuleID, JSValue exports);
     JSValue capturedField(const LoadedModule&, UniquedStringImpl* name) const;
     void makeTableOfCapturedFields(LoadedModule&);
+    JSValue getWithoutLocks(JSObject* source, const Identifier&);
     bool fillsVariablesOfExports(ModuleID);
     void fillCapturedExports(ModuleID);
     void fillDeferredExports(ModuleID importer);

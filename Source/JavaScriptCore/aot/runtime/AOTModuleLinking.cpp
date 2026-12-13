@@ -1286,7 +1286,7 @@ void Modules::captureExports(ModuleID module)
             if (index == notFound || values.at(index))
                 continue;
             SetForScope isBypassingMocks(ofThread().isBypassingMocks, false);
-            JSValue exported = deferredExportsSource->get(realm, names[index]);
+            JSValue exported = getWithoutLocks(deferredExportsSource, names[index]);
             RETURN_IF_EXCEPTION(scope, void());
             if (loaded.capturedExports || loaded.capturedFields)
                 return;

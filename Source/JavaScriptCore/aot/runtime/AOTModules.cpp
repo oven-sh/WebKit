@@ -4472,6 +4472,13 @@ bool Modules::isDeferredExportOfBuiltinModule(ModuleID module, const Identifier&
     return loaded && loaded->deferredExportsSource && isDeferredExport(*loaded, name);
 }
 
+// Making a lazy member locks the source, which other threads can reach (lock rule 7).
+JSValue Modules::getWithoutLocks(JSObject* source, const Identifier& name)
+{
+    SuspendLocksScope suspendLocks;
+    return source->get(m_instance.globalObject, name);
+}
+
 JSValue Modules::capturedValue(ModuleID module, const Identifier& name, MockMode mode)
 {
     JSGlobalObject* realm = m_instance.globalObject;
@@ -4490,7 +4497,7 @@ JSValue Modules::capturedValue(ModuleID module, const Identifier& name, MockMode
     RETURN_IF_EXCEPTION(scope, { });
     if (value != JSValue(captured))
         return value;
-    value = loaded.deferredExportsSource->get(realm, name);
+    value = getWithoutLocks(loaded.deferredExportsSource.get(), name);
     RETURN_IF_EXCEPTION(scope, { });
     JSValue filledMeanwhile = storedValue(realm, captured, name);
     if (filledMeanwhile != JSValue(captured))
@@ -4521,7 +4528,7 @@ JSValue Modules::readDeferredExport(ModuleID module, const Identifier& name)
     JSObject* source = loaded ? loaded->deferredExportsSource.get() : nullptr;
     if (!source)
         return { };
-    RELEASE_AND_RETURN(scope, source->get(m_instance.globalObject, name));
+    RELEASE_AND_RETURN(scope, getWithoutLocks(source, name));
 }
 
 bool Modules::hasCapturedExport(ModuleID module, const Identifier& name)
@@ -4545,7 +4552,11 @@ void Modules::fillDeferredExportUnlessOmitted(ModuleID module, const Identifier&
         return;
     JSObject* source = loadedIfExists(module)->deferredExportsSource.get();
     PropertySlot slot(source, PropertySlot::InternalMethodType::GetOwnProperty);
-    bool isOwnMember = source->methodTable()->getOwnPropertySlot(source, realm, name, slot);
+    bool isOwnMember;
+    {
+        SuspendLocksScope suspendLocks;
+        isOwnMember = source->methodTable()->getOwnPropertySlot(source, realm, name, slot);
+    }
     RETURN_IF_EXCEPTION(scope, void());
     if (isOwnMember && (slot.isAccessor() || slot.isValue())) {
         JSValue member = slot.isAccessor() ? JSValue(slot.getterSetter()->getter()) : slot.getValue(realm, name);
