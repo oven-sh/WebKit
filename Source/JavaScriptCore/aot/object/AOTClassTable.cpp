@@ -81,8 +81,18 @@ static JSCell*& prototypeCellOf(State& state, const LayoutData& classLayout)
     return state.instance.classes.classPrototypes[state.tables.rankOfClass(classLayout.index)];
 }
 
+// Pages of these that nothing is written to cost no memory.
+template<typename Span>
+static Span allocateZeroedTable(ZeroedTableArena& arena)
+{
+    return Span { arena.allocate<typename Span::element_type>(Span::extent), Span::extent };
+}
+
 ClassTable::ClassTable(State& state)
-    : m_state(state)
+    : m_thisBesideCallees(allocateZeroedTable<decltype(m_thisBesideCallees)>(state.tableArena))
+    , m_calleesConstructedOnce(allocateZeroedTable<decltype(m_calleesConstructedOnce)>(state.tableArena))
+    , m_locationsOfPrivateNames(allocateZeroedTable<decltype(m_locationsOfPrivateNames)>(state.tableArena))
+    , m_state(state)
     , m_tables(state.tables)
 {
     state.instance.classes.classPrototypes = state.tableArena.allocate<JSCell*>(m_tables.numberOfClasses());

@@ -70,6 +70,12 @@ public:
         std::array<CacheEntryWithJSString<double>, doubleCacheSize> m_doubleCache { };
     };
 
+    struct UnsignedCache {
+        WTF_MAKE_TZONE_ALLOCATED(UnsignedCache);
+    public:
+        std::array<CacheEntry<unsigned>, cacheSize> m_unsignedCache { };
+    };
+
     ALWAYS_INLINE const String& add(double d)
     {
         // Integral doubles format faster as integers, and share the integer caches. ToString(-0) is "0".
@@ -104,6 +110,8 @@ public:
     {
         if (i < cacheSize)
             return lookupSmallString(static_cast<unsigned>(i)).value;
+        if (!m_unsignedCache) [[unlikely]]
+            initializeUnsignedCache();
         auto& entry = lookup(i);
         if (i == entry.key && !entry.value.isNull())
             return entry.value;
@@ -165,7 +173,7 @@ private:
         return m_doubleCache->m_doubleCache[hash & (doubleCacheSize - 1)];
     }
     CacheEntryWithJSString<int>& lookup(int i) { return m_intCache[WTF::IntHash<int>::hash(i) & (cacheSize - 1)]; }
-    CacheEntry<unsigned>& lookup(unsigned i) { return m_unsignedCache[WTF::IntHash<unsigned>::hash(i) & (cacheSize - 1)]; }
+    CacheEntry<unsigned>& lookup(unsigned i) { return m_unsignedCache->m_unsignedCache[WTF::IntHash<unsigned>::hash(i) & (cacheSize - 1)]; }
     ALWAYS_INLINE StringWithJSString& lookupSmallString(unsigned i)
     {
         ASSERT(i < cacheSize);
@@ -175,10 +183,11 @@ private:
     }
 
     JS_EXPORT_PRIVATE void initializeDoubleCache();
+    JS_EXPORT_PRIVATE void initializeUnsignedCache();
 
     std::array<StringWithJSString, cacheSize> m_smallIntCache { };
     std::array<CacheEntryWithJSString<int>, cacheSize> m_intCache { };
-    std::array<CacheEntry<unsigned>, cacheSize> m_unsignedCache { };
+    std::unique_ptr<UnsignedCache> m_unsignedCache;
     std::unique_ptr<DoubleCache> m_doubleCache;
 };
 

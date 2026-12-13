@@ -194,11 +194,7 @@ Collector::Collector()
 {
     auto* parallelMarkingClient = std::get_if<std::unique_ptr<ParallelMarkingClient>>(&m_helperClient);
     unsigned numberOfParallelThreads = parallelMarkingClient ? HelperThreadPool::singleton().maxConcurrency(HelperThreadClass::GC) : std::max(heapHelperPool().numberOfThreads(), Options::numberOfGCMarkers() - 1);
-    for (unsigned i = 0; i < numberOfParallelThreads; ++i) {
-        std::unique_ptr<SlotVisitor> visitor = makeUnique<SlotVisitor>(*this, toASCIICString("P", i + 1));
-        m_availableParallelSlotVisitors.append(visitor.get());
-        m_parallelSlotVisitors.append(WTF::move(visitor));
-    }
+    m_numberOfParallelSlotVisitors = numberOfParallelThreads;
     if (parallelMarkingClient)
         HelperThreadPool::singleton().registerClient(**parallelMarkingClient, HelperThreadClass::GC, numberOfParallelThreads);
 
@@ -605,8 +601,20 @@ void Collector::beginCollectionInEachHeap(GCConductor conn, CollectionScope scop
     });
 }
 
+void Collector::createParallelSlotVisitors()
+{
+    Locker locker { m_parallelSlotVisitorLock };
+    for (unsigned i = 0; i < m_numberOfParallelSlotVisitors; ++i) {
+        std::unique_ptr<SlotVisitor> visitor = makeUnique<SlotVisitor>(*this, toASCIICString("P", i + 1));
+        m_availableParallelSlotVisitors.append(visitor.get());
+        m_parallelSlotVisitors.append(WTF::move(visitor));
+    }
+}
+
 void Collector::setUpVisitors(CollectionScope scope)
 {
+    if (m_parallelSlotVisitors.isEmpty())
+        createParallelSlotVisitors();
     HeapVersion markingVersion = m_heaps.first()->objectSpace().markingVersion();
     bool isAnalyzingHeap = false;
     bool validatesCellVisits = false;

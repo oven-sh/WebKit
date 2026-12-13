@@ -285,7 +285,20 @@ public:
     const JSC::Identifier& stackPrivateName() const { return m_stackPrivateName; }
 
 private:
-    void checkPublicToPrivateMapConsistency(UniquedStringImpl* privateName);
+    void checkPublicToPrivateMapConsistency(UniquedStringImpl* privateName) const;
+    const PrivateNameSet& privateNameSet() const
+    {
+        if (!m_hasFilledSets) [[unlikely]]
+            fillSets();
+        return m_privateNameSet;
+    }
+    const WellKnownSymbolMap& wellKnownSymbolsMap() const
+    {
+        if (!m_hasFilledSets) [[unlikely]]
+            fillSets();
+        return m_wellKnownSymbolsMap;
+    }
+    JS_EXPORT_PRIVATE void fillSets() const;
 
     Identifier m_emptyIdentifier;
     JSC_FOREACH_BUILTIN_FUNCTION_NAME(DECLARE_BUILTIN_NAMES_IN_JSC)
@@ -295,8 +308,11 @@ private:
     const JSC::Identifier m_dollarVMPrivateName;
     const JSC::Identifier m_polyProtoPrivateName;
     const JSC::Identifier m_stackPrivateName;
-    PrivateNameSet m_privateNameSet;
-    WellKnownSymbolMap m_wellKnownSymbolsMap;
+    // Filled at the first lookup: only a parser of built-in code and the like look a name up.
+    mutable PrivateNameSet m_privateNameSet;
+    mutable WellKnownSymbolMap m_wellKnownSymbolsMap;
+    mutable Vector<Ref<UniquedStringImpl>> m_externalPrivateNames;
+    mutable bool m_hasFilledSets { false };
 };
 
 inline PrivateSymbolImpl* BuiltinNames::lookUpPrivateName(const Identifier& ident) const
@@ -309,7 +325,7 @@ inline SymbolImpl* BuiltinNames::lookUpWellKnownSymbol(const Identifier& ident) 
     return lookUpWellKnownSymbol(ident.impl());
 }
 
-inline void BuiltinNames::checkPublicToPrivateMapConsistency(UniquedStringImpl* privateName)
+inline void BuiltinNames::checkPublicToPrivateMapConsistency(UniquedStringImpl* privateName) const
 {
 #if ASSERT_ENABLED
 #ifndef BUN_SKIP_FAILING_ASSERTIONS
@@ -332,8 +348,11 @@ inline void BuiltinNames::appendExternalName(const Identifier& publicName, const
     #else
     UNUSED_PARAM(publicName);
     #endif
+    if (!m_hasFilledSets) {
+        m_externalPrivateNames.append(*privateName.impl());
+        return;
+    }
     checkPublicToPrivateMapConsistency(privateName.impl());
-    
     m_privateNameSet.add(privateName.impl());
 }
 

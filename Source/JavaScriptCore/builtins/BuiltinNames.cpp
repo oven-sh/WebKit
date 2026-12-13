@@ -80,6 +80,11 @@ BuiltinNames::BuiltinNames(VM& vm, CommonIdentifiers* commonIdentifiers)
     , m_polyProtoPrivateName(Identifier::fromUid(vm, &static_cast<SymbolImpl&>(Symbols::polyProtoPrivateName)))
     , m_stackPrivateName(Identifier::fromUid(vm, &static_cast<SymbolImpl&>(Symbols::stackPrivateName)))
 {
+}
+
+void BuiltinNames::fillSets() const
+{
+    ASSERT(!m_hasFilledSets);
     // Pre-size so the set does not rehash repeatedly while it fills. It holds JSC's own private
     // names and well-known symbols, plus whatever the embedder appends through appendExternalName -
     // WebCore adds about 750 of them, which is what dominates the final size.
@@ -89,6 +94,11 @@ BuiltinNames::BuiltinNames(VM& vm, CommonIdentifiers* commonIdentifiers)
     JSC_COMMON_PRIVATE_IDENTIFIERS_EACH_PROPERTY_NAME(INITIALIZE_PUBLIC_TO_PRIVATE_ENTRY)
     JSC_COMMON_PRIVATE_IDENTIFIERS_EACH_WELL_KNOWN_SYMBOL(INITIALIZE_WELL_KNOWN_SYMBOL_PUBLIC_TO_PRIVATE_ENTRY)
     m_privateNameSet.add(static_cast<SymbolImpl*>(m_dollarVMPrivateName.impl()));
+    for (auto& name : std::exchange(m_externalPrivateNames, { })) {
+        checkPublicToPrivateMapConsistency(name.ptr());
+        m_privateNameSet.add(name.ptr());
+    }
+    m_hasFilledSets = true;
 }
 
 #undef INITIALIZE_BUILTIN_NAMES_IN_JSC
@@ -139,45 +149,45 @@ static SymbolImpl* lookUpWellKnownSymbolImpl(const BuiltinNames::WellKnownSymbol
 PrivateSymbolImpl* BuiltinNames::lookUpPrivateName(std::span<const Latin1Character> characters) const
 {
     Latin1Buffer buffer { characters };
-    return lookUpPrivateNameImpl(m_privateNameSet, buffer);
+    return lookUpPrivateNameImpl(privateNameSet(), buffer);
 }
 
 PrivateSymbolImpl* BuiltinNames::lookUpPrivateName(std::span<const char16_t> characters) const
 {
     UTF16Buffer buffer { characters };
-    return lookUpPrivateNameImpl(m_privateNameSet, buffer);
+    return lookUpPrivateNameImpl(privateNameSet(), buffer);
 }
 
 PrivateSymbolImpl* BuiltinNames::lookUpPrivateName(const String& string) const
 {
     if (string.is8Bit()) {
         Latin1Buffer buffer { string.span8(), string.hash() };
-        return lookUpPrivateNameImpl(m_privateNameSet, buffer);
+        return lookUpPrivateNameImpl(privateNameSet(), buffer);
     }
     UTF16Buffer buffer { string.span16(), string.hash() };
-    return lookUpPrivateNameImpl(m_privateNameSet, buffer);
+    return lookUpPrivateNameImpl(privateNameSet(), buffer);
 }
 
 SymbolImpl* BuiltinNames::lookUpWellKnownSymbol(std::span<const Latin1Character> characters) const
 {
     Latin1Buffer buffer { characters };
-    return lookUpWellKnownSymbolImpl(m_wellKnownSymbolsMap, buffer);
+    return lookUpWellKnownSymbolImpl(wellKnownSymbolsMap(), buffer);
 }
 
 SymbolImpl* BuiltinNames::lookUpWellKnownSymbol(std::span<const char16_t> characters) const
 {
     UTF16Buffer buffer { characters };
-    return lookUpWellKnownSymbolImpl(m_wellKnownSymbolsMap, buffer);
+    return lookUpWellKnownSymbolImpl(wellKnownSymbolsMap(), buffer);
 }
 
 SymbolImpl* BuiltinNames::lookUpWellKnownSymbol(const String& string) const
 {
     if (string.is8Bit()) {
         Latin1Buffer buffer { string.span8(), string.hash() };
-        return lookUpWellKnownSymbolImpl(m_wellKnownSymbolsMap, buffer);
+        return lookUpWellKnownSymbolImpl(wellKnownSymbolsMap(), buffer);
     }
     UTF16Buffer buffer { string.span16(), string.hash() };
-    return lookUpWellKnownSymbolImpl(m_wellKnownSymbolsMap, buffer);
+    return lookUpWellKnownSymbolImpl(wellKnownSymbolsMap(), buffer);
 }
 
 } // namespace JSC

@@ -56,6 +56,7 @@ static JSC_DECLARE_HOST_FUNCTION(numberProtoFuncToPrecision);
 namespace JSC {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(NumericStrings::DoubleCache);
+WTF_MAKE_TZONE_ALLOCATED_IMPL(NumericStrings::UnsignedCache);
 
 const ClassInfo NumberPrototype::s_info = { "Number"_s, &NumberObject::s_info, &numberPrototypeTable, nullptr, CREATE_METHOD_TABLE(NumberPrototype) };
 
@@ -675,6 +676,11 @@ void NumericStrings::initializeDoubleCache()
 {
     ASSERT(!m_doubleCache);
     m_doubleCache = makeUnique<DoubleCache>();
+}
+
+void NumericStrings::initializeUnsignedCache()
+{
+    m_unsignedCache = makeUnique<UnsignedCache>();
 }
 
 } // namespace JSC

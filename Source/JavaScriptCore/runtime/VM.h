@@ -1062,8 +1062,9 @@ public:
     ALWAYS_INLINE StringSplitCache* stringSplitCache() { return m_stringSplitCache.getIfExists(); }
     StringSplitCache& ensureStringSplitCache() { return m_stringSplitCache.get(*this); }
 
-    const UniqueRef<JSONCache> m_jsonCache;
-    JSONCache& jsonCache() { return m_jsonCache.get(); }
+    LazyUniqueRef<VM, JSONCache> m_jsonCache;
+    ALWAYS_INLINE JSONCache* jsonCacheIfExists() { return m_jsonCache.getIfExists(); }
+    JSONCache& jsonCache() { return m_jsonCache.get(*this); }
 
     const UniqueRef<MicrotaskCallCache> m_syncResumeCallCache;
     MicrotaskCallCache& syncResumeCallCache() { return m_syncResumeCallCache.get(); }
