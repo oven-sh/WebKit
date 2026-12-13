@@ -1337,17 +1337,29 @@ void Heap::deleteAllUnlinkedCodeBlocks(DeleteAllCodeEffort effort, OptionSet<Unl
                 return;
             suspended.add(function->jsExecutable()->unlinkedExecutable());
         };
-        auto addSuspendedIn = [&]<typename GeneratorType>(IsoSubspace* space) {
-            if (!space)
-                return;
-            space->forEachLiveCell([&] (HeapCell* cell, HeapCell::Kind) {
-                auto* generator = static_cast<GeneratorType*>(cell);
-                addIfSuspended(generator->internalField(GeneratorType::Field::State).get(), generator->internalField(GeneratorType::Field::Next).get());
-            });
+        auto addIfSuspendedGenerator = [&]<typename GeneratorType>(JSCell* cell) {
+            auto* generator = uncheckedDowncast<GeneratorType>(cell);
+            addIfSuspended(generator->internalField(GeneratorType::Field::State).get(), generator->internalField(GeneratorType::Field::Next).get());
         };
-        addSuspendedIn.template operator()<JSGenerator>(m_generatorSpace.get());
-        addSuspendedIn.template operator()<JSAsyncGenerator>(m_asyncGeneratorSpace.get());
-        addSuspendedIn.template operator()<JSAsyncFunctionGenerator>(m_asyncFunctionGeneratorSpace.get());
+        // A generator holds the locals of its suspended body, so it has no size of its own and lies in the cell space, among other cells.
+        cellSpace.forEachLiveCell([&] (HeapCell* heapCell, HeapCell::Kind kind) {
+            if (!isJSCellKind(kind))
+                return;
+            auto* cell = static_cast<JSCell*>(heapCell);
+            switch (cell->type()) {
+            case JSGeneratorType:
+                addIfSuspendedGenerator.template operator()<JSGenerator>(cell);
+                break;
+            case JSAsyncGeneratorType:
+                addIfSuspendedGenerator.template operator()<JSAsyncGenerator>(cell);
+                break;
+            case JSAsyncFunctionGeneratorType:
+                addIfSuspendedGenerator.template operator()<JSAsyncFunctionGenerator>(cell);
+                break;
+            default:
+                break;
+            }
+        });
 
         // Executables decoded from a cache are not in the set below; it only tracks the ones holding generated code.
         unlinkedFunctionExecutableSpaceAndSet.space.forEachLiveCell(
