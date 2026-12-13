@@ -1120,6 +1120,19 @@ JSPromise* settleOnCurrentThread(JSGlobalObject* globalObject, JSPromise* promis
         else
             result->reject(vm, promise->result());
     };
+    // A ticket keeps the module alive and tells the host that work is left, so the main thread only gets one when there is some.
+    // Only the tickets of a host can be added from another thread.
+    if (!vm.isThreadVM() && vm.deferredWorkTimer->onAddPendingWork) {
+        ModuleThreadsInternal::whenSettled(globalObject, promise, [home = &vm, promise, result, settle](JSGlobalObject* globalObject) {
+            if (&globalObject->vm() == home)
+                return settle(*home);
+            auto ticket = home->deferredWorkTimer->addPendingWork(DeferredWorkTimer::WorkType::AtSomePoint, *home, result, { promise });
+            home->deferredWorkTimer->scheduleWorkSoonIfActive(ticket, [home, settle](DeferredWorkTimer::Ticket&) {
+                settle(*home);
+            });
+        }, result);
+        return result;
+    }
     // A top-level await that never ends does not keep the process alive. Running threads do.
     auto type = vm.isThreadVM() ? DeferredWorkTimer::WorkType::ImminentlyScheduled : DeferredWorkTimer::WorkType::AtSomePoint;
     Vector<JSCell*> cells { promise };
