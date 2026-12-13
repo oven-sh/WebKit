@@ -14266,7 +14266,9 @@ void guardExpectedType(Walker& walker, ValueID input, TypeID expected, Origin or
         walker.letGuessFailUnasked(failed, origin);
         walker.branch(test, passed, failed);
         walker.continueIn(failed);
-        if (!walker.isUnreachable())
+        if (!walker.isUnreachable() && !walker.canRestartIteration() && walker.canGuardRecursion())
+            walker.jumpTo(walker.elementGuardFallback());
+        else if (!walker.isUnreachable())
             walker.restartIteration();
         walker.continueIn(passed);
     }

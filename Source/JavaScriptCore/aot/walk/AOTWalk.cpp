@@ -9442,7 +9442,7 @@ template<Opcode known> bool Walker::walkThroughChainOf(const BodyValue& walked)
     }
     if (!isBuilt && m_explainsClosedAccessesTo) [[unlikely]]
         explainClosedAccess(*this, value, *m_explainsClosedAccessesTo);
-    if (effectRuleOf(known) == EffectRule::Operator && !isBuilt && !m_versionedLoops.isEmpty() && askValueBesideNumberForNumber(value))
+    if (effectRuleOf(known) == EffectRule::Operator && !isBuilt && (!m_versionedLoops.isEmpty() || walksSpecializedBody()) && askValueBesideNumberForNumber(value))
         isBuilt = has(Mechanism::TypedOperations) && buildTypedOperation(*this, value);
     if (!isBuilt)
         isBuilt = buildOperatorBesideOneNumber(*this, value) || buildAccessByIndexOffExpectedView(*this, value) || buildReadByIndexOffAnyBase(*this, value) || askPlainVectorBehindRow(*this, value);

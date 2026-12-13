@@ -4486,7 +4486,8 @@ static Reference lengthOfViewInTypedElements(const AccessOfTypedElements& access
     if (std::optional<uint64_t> noted = walker.state().answers().isEmpty() ? std::nullopt : findKnown(walker, KnownNote::RoomOfViewIsAsInFrontOfLoop, access.base))
         return Reference::fromBits(static_cast<uint32_t>(*noted));
     bool isAccessedAgain = walker.opensGuesses() && accessesViewOfVariableAgain(walker, access.value);
-    if ((!walker.isInLoop() && !isAccessedAgain) || !walker.opensGuesses())
+    bool guardsLeaveOwnBody = walker.guardsLeaveOwnBody();
+    if ((!walker.isInLoop() && !isAccessedAgain && !guardsLeaveOwnBody) || !walker.opensGuesses())
         return { };
     hoistViewMemoryTest(walker, access.base, origin);
     if (walker.hasFailed() || walker.isUnreachable())
@@ -4503,7 +4504,7 @@ static Reference lengthOfViewInTypedElements(const AccessOfTypedElements& access
         return built;
     };
     std::optional<uint32_t> loop = walker.innermostOpenLoop();
-    if (loop && walker.standsInFrontOfOpenLoop(*loop, built))
+    if (guardsLeaveOwnBody || (loop && walker.standsInFrontOfOpenLoop(*loop, built)))
         return takeLength();
     const BodyIndex& index = walker.currentBodyIndex();
     ValueID written = access.value.id();
@@ -5489,12 +5490,13 @@ static bool usesCappedLength(const Walker& walker, Reference view)
 static std::optional<PassedTest> tryGuardIndexInBounds(AccessOfTypedElements& access, TypedArrayType typedArrayType, Origin origin)
 {
     Walker& walker = access.walker;
-    if ((!walker.canRestartIteration() && !walker.stretchMayRunAsWrittenInstead()) || !walker.opensGuesses() || !readsElementsInLineInTypedElements(typedArrayType))
+    bool failureLeavesBody = !walker.canRestartIteration() && !walker.stretchMayRunAsWrittenInstead();
+    if ((failureLeavesBody && !walker.canGuardRecursion()) || !walker.opensGuesses() || !readsElementsInLineInTypedElements(typedArrayType))
         return std::nullopt;
     if (!access.typeOfKey.isInteger() || positionIsKnownToLieInsideList(walker, access.base, access.key))
         return std::nullopt;
     bool isReckonedWith = isElementUsedWithConstant(walker, access.value) || iterationComputesWithElement(walker, access.value);
-    bool turnNeedsNumber = isReckonedWith || turnTakesWhatIsReadForKeyOrStoresItIntoViewInTypedElements(walker, access.value);
+    bool turnNeedsNumber = isReckonedWith || turnTakesWhatIsReadForKeyOrStoresItIntoViewInTypedElements(walker, access.value) || (failureLeavesBody && isReadOfBody(access) && isElementUsedNumerically(walker, walker.currentBodyIndex(), access.value.id()));
     std::optional<PassedTest> fromZeroUp = walker.findNonNegativeProof(access.key);
     if (!fromZeroUp)
         fromZeroUp = walker.findNonNegativeDifferenceTest(access.key);
@@ -5521,7 +5523,7 @@ static std::optional<PassedTest> tryGuardIndexInBounds(AccessOfTypedElements& ac
     };
     if (isReckonedWith)
         walker.count(StatisticID::ReadsGuardedForNumbers);
-    if (!fromZeroUp && readsCapturedIntegerView(access)) {
+    if (!fromZeroUp && (failureLeavesBody || readsCapturedIntegerView(access))) {
         bool isCapped = usesCappedLength(walker, access.base);
         std::optional<SumBehindShift> sum = isCapped ? findSumBehindShift(access, typedArrayType) : std::nullopt;
         if (isCapped)
@@ -7388,6 +7390,27 @@ static bool isReadAsByte(const BodyIndex& index, ValueID read)
     return isShift ? *other == 8 || *other == 16 || *other == 24 : *other == 127 || *other == 128;
 }
 
+static bool readsViewExpectedInOwnBody(Walker& walker, const BodyValue& read, TypedArrayType expected)
+{
+    if (read.opcode() != Opcode::ElemGet || !walker.opensGuesses() || !walker.guardsLeaveOwnBody())
+        return false;
+    TypeArena& types = walker.types();
+    Origin origin = walker.originOf(read);
+    if (types.isUninformative(walker.typeOf(walker.referenceOf(read.objectOperand())))) {
+        for (BuiltinClassID view : { BuiltinClasses::Uint8Array, BuiltinClasses::Int32Array, BuiltinClasses::Uint16Array, BuiltinClasses::Float32Array, BuiltinClasses::Float64Array }) {
+            if (walker.program().builtins().typedArrayTypeOf(view) == expected)
+                guardExpectedType(walker, read.objectOperand(), types.builtinClass(view), origin);
+        }
+    }
+    if (!walker.isUnreachable() && !walker.hasFailed() && types.isUninformative(walker.typeOf(walker.referenceOf(read.propertyOperand()))))
+        guardExpectedType(walker, read.propertyOperand(), TypeTable::int32, origin);
+    if (walker.isUnreachable() || walker.hasFailed()) {
+        walker.bind(read.id(), Reference());
+        return true;
+    }
+    return buildTypedElementAccess(walker, read);
+}
+
 bool buildAccessByIndexOffExpectedViewOfItsOpcodes(Walker& walker, const BodyValue& value)
 {
     if (!walker.has(Mechanism::TypedOperations))
@@ -7416,6 +7439,10 @@ bool buildAccessByIndexOffExpectedViewOfItsOpcodes(Walker& walker, const BodyVal
         walker.bind(value.id(), walker.build(WTF::move(draft)));
         return true;
     }
+    if (readsViewExpectedInOwnBody(walker, value, view))
+        return true;
+    object = walker.referenceOf(value.objectOperand());
+    key = walker.referenceOf(value.propertyOperand());
     AccessOfTypedElements access { walker, value, object, key, { }, walker.typeOf(object), walker.types().at(walker.typeOf(key)), { }, false };
     return buildAccessByIndexOfTypedElements(access, view);
 }

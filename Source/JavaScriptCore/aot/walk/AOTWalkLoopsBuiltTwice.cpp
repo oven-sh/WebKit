@@ -1729,14 +1729,20 @@ Walker::NumberAskedBesideNumber Walker::askValueBesideNumberForNumber(const Body
 {
     static constexpr OpcodeSet operatorsOnOneValue { Opcode::Increment, Opcode::Decrement, Opcode::ToNumeric, Opcode::Negate, Opcode::BitNot };
     bool hasOneOperand = operatorsOnOneValue.contains(operation.opcode());
-    if (effectRuleOf(operation.opcode()) != EffectRule::Operator || (numberOfNamedOperandsOf(operation.opcode()) != 2 && !hasOneOperand) || !m_opensGuesses || !canBuildIterationGuardAfterStores() || !canRestartIteration())
+    if (effectRuleOf(operation.opcode()) != EffectRule::Operator || (numberOfNamedOperandsOf(operation.opcode()) != 2 && !hasOneOperand) || !m_opensGuesses || program().at(currentFunction()).has(FunctionFlags::IsChecked))
         return { };
-    const VersionedLoop& versionedLoop = m_versionedLoops.last();
-    bool isEnteredAnew = m_frames[versionedLoop.frameIndex].index->loopDepthOf(versionedLoop.inputHead) > 1;
-    bool wouldLeaveTurn = !currentGenericVersionSpeculates() && canBuildIterationGuard() && !isEnteredAnew;
-    bool isInCopiedCallee = m_frames.size() - 1 > versionedLoop.frameIndex;
-    if ((wouldLeaveTurn && (m_skipsFieldBounds || !(isInCopiedCallee || (!hasOneOperand && comparesFieldWithInteger(*this, operation))))) || program().at(currentFunction()).has(FunctionFlags::IsChecked) || leavesOutQuestionThatEveryTurnWouldAsk())
-        return { };
+    bool wouldLeaveBody = guardsLeaveOwnBody();
+    bool wouldLeaveTurn = false;
+    if (!wouldLeaveBody) {
+        if (!canBuildIterationGuardAfterStores() || !canRestartIteration())
+            return { };
+        const VersionedLoop& versionedLoop = m_versionedLoops.last();
+        bool isEnteredAnew = m_frames[versionedLoop.frameIndex].index->loopDepthOf(versionedLoop.inputHead) > 1;
+        wouldLeaveTurn = !currentGenericVersionSpeculates() && canBuildIterationGuard() && !isEnteredAnew;
+        bool isInCopiedCallee = m_frames.size() - 1 > versionedLoop.frameIndex;
+        if ((wouldLeaveTurn && (m_skipsFieldBounds || !(isInCopiedCallee || (!hasOneOperand && comparesFieldWithInteger(*this, operation))))) || leavesOutQuestionThatEveryTurnWouldAsk())
+            return { };
+    }
     auto isUnknown = [&](Reference value) {
         TypeID type = typeOf(value);
         return m_types.isUninformative(type) || m_types.isUninformative(m_types.withPrimitives(type, Primitive::UndefinedOrNull));

@@ -3664,6 +3664,33 @@ static bool readsParameterElements(Walker& walker, const BodyIndex& index)
     return false;
 }
 
+static bool readsElementsOfParameterFields(Walker& walker, const BodyIndex& index)
+{
+    static constexpr uint32_t fewestReads = 3;
+    static constexpr uint32_t mostValuesPerRead = 16;
+    uint32_t reads = 0;
+    for (uint32_t number = 0; number < index.numberOfBlocks(); ++number) {
+        if (!index.isReachable(BlockID(number)) || index.loopOf(BlockID(number)))
+            continue;
+        for (BodyValue operation : index.block(BlockID(number)).values()) {
+            if (operation.opcode() != Opcode::ElemGet)
+                continue;
+            ValueID list = index.stripCasts(operation.objectOperand());
+            if (index.isParameter(list) || index.opcodeOf(list) != Opcode::PropGet || index.value(list).isFreeName())
+                continue;
+            ValueID holder = index.stripCasts(index.value(list).objectOperand());
+            if (!index.isParameter(holder) && index.opcodeOf(holder) == Opcode::ToThis)
+                holder = index.stripCasts(index.value(holder).operand(0));
+            if (!index.isParameter(holder) || index.blockOf(holder) != entryBlock)
+                continue;
+            Reference arriving = walker.referenceBoundTo(holder);
+            if (arriving && arriving.isValue() && walker.types().isUninformative(walker.typeOf(arriving)))
+                ++reads;
+        }
+    }
+    return reads >= fewestReads && reads * mostValuesPerRead >= index.numberOfValues();
+}
+
 bool stepsParameterRoundCycle(Walker&);
 
 bool Walker::mayCopyOwnBody(AdmitsCleanups admitsCleanups)
@@ -3688,7 +3715,15 @@ bool Walker::mayCopyOwnBody(AdmitsCleanups admitsCleanups)
 bool Walker::shouldSpecializeBody()
 {
     const BodyIndex& index = *m_frames[0].index;
-    if (index.hasLoops() || !mayCopyOwnBody(AdmitsCleanups::No))
+    if (!mayCopyOwnBody(AdmitsCleanups::No))
+        return false;
+    const LinkTables& linked = facts().linked();
+    bool isCalledRepeatedly = isUnitReachedByLoopsOrRecursion() || linked.isCalledInLoops(unit().function) || linked.functionsCalledByValueInLoops.get(unit().function.index());
+    if (index.opcodes().contains(Opcode::ElemGet) && isCalledRepeatedly && readsElementsOfParameterFields(*this, index)) {
+        count(StatisticID::BodiesCopiedForElementsOfFields);
+        return true;
+    }
+    if (index.hasLoops())
         return false;
     return (index.opcodes().contains(Opcode::ElemGet) && callsItself(*this, index, unit().function) && readsParameterElements(*this, index)) || stepsParameterRoundCycle(*this);
 }
@@ -3816,7 +3851,14 @@ bool Walker::canGuardRecursion()
     if (!isInRecursiveCopy() || m_frames.last().inlinedHeadBlocks || !mayLeaveCopyForCall())
         return false;
     const Frame& leaving = frameLeftForCall();
-    return (leaving.isSpecializedBody && !leaving.index->hasLoops()) || leaving.canCallInstead;
+    if (leaving.isSpecializedBody && leaving.index->hasLoops())
+        return !leaving.isVersionOfArrayKind && !isInLoop();
+    return leaving.isSpecializedBody || leaving.canCallInstead;
+}
+
+bool Walker::guardsLeaveOwnBody()
+{
+    return m_versionedLoops.isEmpty() && m_frames.last().isSpecializedBody && canGuardRecursion();
 }
 
 BlockID Walker::elementGuardFallback()

@@ -1125,6 +1125,7 @@ public:
     bool isInRecursiveCopy() const { return m_frames.size() >= 2 && (m_frames.last().isSpecializedBody || m_frames.last().canCallInstead); }
     BlockID elementGuardFallback();
     bool canGuardRecursion();
+    bool guardsLeaveOwnBody();
     enum class AdmitsCleanups : bool { No, Yes };
     bool mayCopyOwnBody(AdmitsCleanups);
     bool shouldSpecializeBody();
