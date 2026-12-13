@@ -4174,9 +4174,13 @@ static bool stubEntersCompiledMethodInWalkBuiltins(Walker& walker, BuiltinID met
     return namesFunction;
 }
 
-TypeID typeThatMapIsExpectedToGive(Walker& walker, const BodyValue& call)
+TypeID typeThatCollectionIsExpectedToGive(Walker& walker, const BodyValue& call)
 {
-    const LinkedContentsAtOperation* contents = call.opcode() == Opcode::Call ? walker.facts().held().contentsAtOperation(walker.currentFunction(), call.id()) : nullptr;
+    if (call.opcode() != Opcode::Call)
+        return { };
+    const LinkedContentsAtOperation* contents = walker.facts().held().contentsAtOperation(walker.currentFunction(), call.id());
+    if (!contents || !contents->value)
+        contents = walker.facts().linked().contentsAtOperation(walker.currentFunction(), call.id());
     if (!contents || !contents->value)
         return { };
     auto operation = call.as<Opcode::Call>();
@@ -4187,7 +4191,7 @@ TypeID typeThatMapIsExpectedToGive(Walker& walker, const BodyValue& call)
     if (index.stripCasts(index.value(read).objectOperand()) != index.stripCasts(operation.thisValueOperand()))
         return { };
     const BuiltinTable& table = walker.program().builtins();
-    for (auto [builtinClass, method] : { std::pair { BuiltinClassID(BuiltinClasses::Map), BuiltinID(Builtins::MapPrototypeGet) }, std::pair { BuiltinClassID(BuiltinClasses::WeakMap), BuiltinID(Builtins::WeakMapPrototypeGet) } }) {
+    for (auto [builtinClass, method] : { std::pair { BuiltinClassID(BuiltinClasses::Map), BuiltinID(Builtins::MapPrototypeGet) }, std::pair { BuiltinClassID(BuiltinClasses::WeakMap), BuiltinID(Builtins::WeakMapPrototypeGet) }, std::pair { BuiltinClassID(BuiltinClasses::Array), BuiltinID(Builtins::ArrayPrototypePop) }, std::pair { BuiltinClassID(BuiltinClasses::Array), BuiltinID(Builtins::ArrayPrototypeShift) } }) {
         BuiltinID member = findMemberReadOffInWalkBuiltins(walker, walker.types().builtinClass(builtinClass), index.value(read).key(), true);
         if (member && table.canonicalID(member) == table.canonicalID(method))
             return walker.types().withPrimitives(contents->value, Primitive::Undefined);

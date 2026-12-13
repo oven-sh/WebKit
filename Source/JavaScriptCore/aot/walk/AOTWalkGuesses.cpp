@@ -5434,7 +5434,7 @@ static DetailedExpectation findExpectationAnewForGuesses(Walker& walker, ValueID
         if (types.isUninformative(expectation.type))
             expectation = { typeHeldOfResultOfCallForGuesses(walker, definition), true, true };
         if (types.isUninformative(expectation.type))
-            expectation = { typeThatMapIsExpectedToGive(walker, definition), true, true };
+            expectation = { typeThatCollectionIsExpectedToGive(walker, definition), true, true };
         if (types.isUninformative(expectation.type))
             expectation = { typeOfPoppedElementForGuesses(walker, definition), false };
         if (types.isUninformative(expectation.type))
@@ -11500,7 +11500,7 @@ TypeID expectedCallees(Walker& walker, const BodyValue& call)
     if (isStepped)
         expected = walker.facts().held().resultOfReadByKey(walker.currentFunction(), index.value(given).operand(0));
     else if (index.opcodeOf(given) == Opcode::Call)
-        expected = typeThatMapIsExpectedToGive(walker, index.value(given));
+        expected = typeThatCollectionIsExpectedToGive(walker, index.value(given));
     else if (isConstruction)
         return classesSeenInCallee(walker, call);
     TypeID closures = expected && !holdsOnlyPrimitives(expected) ? types.withOnlyObjects(expected) : TypeID();
