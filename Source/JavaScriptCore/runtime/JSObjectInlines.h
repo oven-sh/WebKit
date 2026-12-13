@@ -258,6 +258,8 @@ ALWAYS_INLINE typename std::invoke_result<CallbackWhenNoException, bool, Propert
 
 ALWAYS_INLINE bool JSObject::getPropertySlot(JSGlobalObject* globalObject, unsigned propertyName, PropertySlot& slot)
 {
+    if (threadsEnabled()) [[unlikely]]
+        return getPropertySlotWithThreads(globalObject, propertyName, slot);
     VM& vm = getVM(globalObject);
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSObject* object = this;
@@ -298,6 +300,8 @@ ALWAYS_INLINE bool JSObject::getNonIndexPropertySlot(JSGlobalObject* globalObjec
     // This method only supports non-index PropertyNames.
     ASSERT(!parseIndex(propertyName));
 
+    if (threadsEnabled()) [[unlikely]]
+        return getNonIndexPropertySlotWithThreads(globalObject, propertyName, slot);
     VM& vm = getVM(globalObject);
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSObject* object = this;

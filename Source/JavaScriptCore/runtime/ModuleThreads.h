@@ -46,6 +46,8 @@ public:
         VMGroup* group;
         const void* key;
         RefPtr<UniquedStringImpl> name;
+        // Then every thread is started in it, for as long as it lasts.
+        bool precedesFirstThread { false };
         // These two are null once the claim has ended.
         const void* owner;
         CyclicModuleRecord* module { nullptr };
@@ -114,10 +116,10 @@ public:
     // Whether a thread waits for the module or for one that it is loading, or waits for another one while it evaluates this one.
     // Only counts a wait with mayHoldLoaderStep.
     static bool involvesWaitingThread(VM&, const void* key);
-    // Whether the module or the rest of its cycle is being evaluated, other than in a claim that this thread was started in.
+    // Whether the module or the rest of its cycle is being evaluated, other than in a claim that this thread and all others were started in.
     static bool isUnfinished(VM&, const void* key);
     static bool isUnfinishedOnOtherThread(VM&, const void* key);
-    // The same, but also for a claim that this thread was started in.
+    // Unlike isUnfinishedOnOtherThread(), this counts the claims that this thread was started in.
     static bool isOwnedByOtherThread(VM&, const void* key);
     static bool isSeenByOtherThread(VM&, const void* key);
 

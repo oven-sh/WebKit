@@ -228,18 +228,16 @@ bool otherThreadsMayTakeForPristineArray(VM& vm, JSObject* object)
 // https://tc39.es/ecma262/#sec-array-exotic-objects-defineownproperty-p-desc
 bool JSArray::defineOwnProperty(JSObject* object, JSGlobalObject* globalObject, PropertyName propertyName, const PropertyDescriptor& descriptor, bool throwException)
 {
-    CellLocker threadLocker { object };
     if (threadsEnabled()) [[unlikely]] {
         VM& vm = globalObject->vm();
-        // A stop lets go of the lock, which the caller of an overwrite has held since its lookup.
-        bool addsConstructor = propertyName == vm.propertyNames->constructor && !isValidOffset(object->getDirectOffset(vm, propertyName));
-        if ((descriptor.isAccessorDescriptor() || addsConstructor) && otherThreadsMayTakeForPristineArray(vm, object)) {
+        if (descriptor.isAccessorDescriptor() && otherThreadsMayTakeForPristineArray(vm, object)) {
             bool result = false;
             vm.group()->runWithOtherThreadsStopped(vm, [&] { result = object->methodTable()->defineOwnProperty(object, globalObject, propertyName, descriptor, throwException); });
             return result;
         }
     }
 
+    CellLocker threadLocker { object };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -367,9 +365,6 @@ bool JSArray::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName prope
         VM& vm = globalObject->vm();
         if (propertyName != vm.propertyNames->length && tryOverwriteNamedPropertyWithThreads(vm, asObject(cell), propertyName, value, slot))
             return true;
-        // That ends in defineOwnProperty().
-        if (propertyName == vm.propertyNames->constructor && otherThreadsMayTakeForPristineArray(vm, asObject(cell)))
-            return ordinarySetSlow(globalObject, asObject(cell), propertyName, value, cell, slot.isStrictMode());
     }
 
     // Stores to all arrays come by Array.prototype, which they only read.
@@ -2596,6 +2591,7 @@ bool JSArray::isIteratorProtocolFastAndNonObservable()
     if (globalObject->isOriginalArrayStructure(structure))
         return true;
 
+    SharedCellLocker threadLocker { this };
     if (isPristine())
         return true;
 
@@ -2606,7 +2602,6 @@ bool JSArray::isIteratorProtocolFastAndNonObservable()
         return false;
 
     VM& vm = globalObject->vm();
-    SharedCellLocker threadLocker { this };
     if (getDirectOffset(vm, vm.propertyNames->iteratorSymbol) != invalidOffset)
         return false;
 

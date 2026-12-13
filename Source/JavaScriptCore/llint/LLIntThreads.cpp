@@ -105,8 +105,10 @@ static ALWAYS_INLINE JSValue tryLoadPropertyOfStructure(JSCell* object, Structur
 static ALWAYS_INLINE JSCell* loadPrototypeWithoutLock(JSCell* object, StructureID structureID)
 {
     Structure* structure = structureID.decode();
-    JSValue prototype = structure->hasMonoProto() ? structure->storedPrototype() : loadPropertyWithoutLock(object, knownPolyProtoOffset);
-    return prototype.isCell() ? prototype.asCell() : nullptr;
+    if (structure->hasMonoProto())
+        return structure->storedPrototypeObject();
+    JSValue prototype = loadPropertyWithoutLock(object, knownPolyProtoOffset);
+    return prototype.isCell() && loadStructureIDWithoutLock(object) == structureID ? prototype.asCell() : nullptr;
 }
 
 // A string has no named property of its own but its length, and that of its prototype is never cached.
@@ -191,10 +193,12 @@ bool PropertyCacheOfThread::getPropertySlotAndRemember(JSGlobalObject* globalObj
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    // An object never gets a structure back. So if the chain is the same after the lookup, that is what the lookup went through.
+    // An object never gets a structure back. So if the chain is the same after the lookup, that is what the lookup went through,
+    // unless a poly proto object has had another prototype in between.
     struct Link {
         JSCell* object;
         Structure* structure;
+        unsigned polyProtoChanges;
     };
     Vector<Link, GetEntry::maxDepth + 1> chain;
     JSCell* obstacle = firstObjectOfLookup(globalObject, base);
@@ -202,7 +206,7 @@ bool PropertyCacheOfThread::getPropertySlotAndRemember(JSGlobalObject* globalObj
         Structure* structure = loadStructureIDWithoutLock(obstacle).decode();
         if (!structureTellsWherePropertiesAre(structure))
             break;
-        chain.append({ obstacle, structure });
+        chain.append({ obstacle, structure, structure->hasPolyProto() ? VMGroup::polyProtoChanges(obstacle).load() : 0 });
         if (!structureTellsWhatIsAbsent(structure))
             break;
         obstacle = loadPrototypeWithoutLock(obstacle, structure->id());
@@ -229,8 +233,10 @@ bool PropertyCacheOfThread::getPropertySlotAndRemember(JSGlobalObject* globalObj
     decltype(GetEntry::prototypes) prototypes;
     bool storeCallsSetter = isPresent && slot.isAccessor() && !(slot.attributes() & PropertyAttribute::ReadOnly);
     for (size_t i = 0; i <= depth; ++i) {
-        auto [object, structure] = chain[i];
+        auto [object, structure, polyProtoChanges] = chain[i];
         if (loadStructureIDWithoutLock(object) != structure->id() || (i < depth && loadPrototypeWithoutLock(object, structure->id()) != chain[i + 1].object))
+            return isPresent;
+        if (i < depth && structure->hasPolyProto() && VMGroup::polyProtoChanges(object) != polyProtoChanges)
             return isPresent;
         // Objects of one structure can differ in what they have yet to reify.
         if (!isPresent && structure->typeInfo().overridesGetOwnPropertySlot() && !(structure->indexingType() & IsArray))

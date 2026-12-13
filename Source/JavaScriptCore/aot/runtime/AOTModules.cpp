@@ -281,6 +281,8 @@ Modules::OfThread& Modules::ofThreadSlow() const
 
 void Modules::forgetRequiresOfUnfinishedModules()
 {
+    if (m_instance.vm->isThreadVM())
+        ThreadCarrier::of(*m_instance.vm).clearModuleMarksOfThread();
     for (ModuleID required : std::exchange(ofThread().requiredWhileUnfinished, { }))
         unsafeMakeSpan(instance().modules.status, m_table.size())[required.index()] = static_cast<uint8_t>(StoredModuleStatus::Unlinked);
 }
@@ -8024,32 +8026,30 @@ WTF::Vector<ModuleID> Modules::stepsOfDirectLoad(ModuleID root)
     return steps;
 }
 
-// Files that nothing else comes between keep the loader's order, as they do without a cycle. Cycles are entered depth first, as
-// they are from source. What comes earlier in both orders comes earlier here.
+// The steps are depth first, as they are from source. The loader's next file goes ahead, as it does without a cycle, unless it can be
+// imported while it runs or would pass anything but files. So each file is the next one in one of the two orders.
 WTF::Vector<ModuleID> Modules::mergeWithOrderOfLoader(ModuleID root, std::span<const ModuleID> steps)
 {
-    auto levelByLevel = importsLevelByLevel(root);
-    WTF::Vector<ModuleID> merged;
     BitVector isLeft(m_table.size());
-    while (merged.size() < steps.size()) {
-        size_t next = merged.size();
-        for (size_t index = next; index < steps.size() && isCommonJSModuleOrFacade(steps[index]); ++index)
-            isLeft.quickSet(steps[index].index());
-        if (!isLeft.quickGet(steps[next].index())) {
-            merged.append(steps[next]);
-            continue;
+    for (ModuleID step : steps)
+        isLeft.quickSet(step.index());
+    auto ofLoader = importsLevelByLevel(root);
+    BitVector mayGoAhead(m_table.size());
+    WTF::Vector<ModuleID> merged;
+    for (size_t index = 0, endOfFiles = 0, nextOfLoader = 0; index < steps.size(); ++index) {
+        for (endOfFiles = std::max(endOfFiles, index); endOfFiles < steps.size() && isCommonJSModuleOrFacade(steps[endOfFiles]); ++endOfFiles)
+            mayGoAhead.quickSet(steps[endOfFiles].index(), !data(fileOf(steps[endOfFiles])).isImportableDuringEvaluation());
+        for (; nextOfLoader < ofLoader.size(); ++nextOfLoader) {
+            ModuleID file = ofLoader[nextOfLoader];
+            if (!isLeft.quickGet(file.index()) || !isCommonJSModuleOrFacade(file))
+                continue;
+            if (!mayGoAhead.quickGet(file.index()))
+                break;
+            isLeft.quickClear(file.index());
+            merged.append(file);
         }
-        for (ModuleID module : levelByLevel) {
-            while (isLeft.quickGet(module.index())) {
-                ModuleID file = data(fileOf(module)).isImportableDuringEvaluation() ? steps[next++] : module;
-                if (isLeft.quickClear(file.index()))
-                    merged.append(file);
-            }
-        }
-        for (; next < steps.size() && isCommonJSModuleOrFacade(steps[next]); ++next) {
-            if (isLeft.quickClear(steps[next].index()))
-                merged.append(steps[next]);
-        }
+        if (isLeft.quickClear(steps[index].index()))
+            merged.append(steps[index]);
     }
     return merged;
 }

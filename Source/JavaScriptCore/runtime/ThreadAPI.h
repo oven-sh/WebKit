@@ -12,6 +12,7 @@
 namespace JSC {
 
 class CallFrame;
+class ErrorSettings;
 class Exception;
 class InternalFieldTuple;
 class ThrowScope;

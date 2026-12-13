@@ -913,6 +913,28 @@ void emitLockForReading(StubAssembler& jit, GPRReg cell, GPRReg bits, GPRReg scr
     lockSharedArrayForReading(jit, cell, bits, scratch, isHeld, { });
 }
 
+// tryLockShared(), but not for an array that all threads may append to. That has to show in one load with the lock, as in C++: see loadBitsAndTag().
+// It can have become one since tryEnterOrLock() has looked at its tag, and a stub that has the lock does not order its loads of the length and
+// the elements. x86-64 keeps their order.
+static CCallHelpers::JumpList tryLockSharedUnlessWrittenByAll(StubAssembler& jit, GPRReg cell, GPRReg slot, GPRReg bits)
+{
+    CCallHelpers::JumpList failed;
+#if CPU(ARM64)
+    constexpr int32_t shiftOfTag = (JSCell::cellStateOffset() - ThreadLocks::offsetOfWordInCell) * 8;
+    static_assert(!(ThreadLocks::offsetOfWordInCell % sizeof(uint32_t)) && shiftOfTag == 24);
+    jit.addPtr(TrustedImm32(ThreadLocks::offsetOfWordInCell), cell, bits);
+    jit.storeRel64(bits, Address(slot));
+    jit.loadAcq32(Address(bits), bits);
+    jit.xor32(CellLockAssembler::sharedBit, bits);
+    failed.append(jit.branchTest32(CCallHelpers::NonZero, bits, CellLockAssembler::bothBits));
+    jit.urshift32(TrustedImm32(shiftOfTag), bits);
+    failed.append(jit.branch32(CCallHelpers::Equal, bits, TrustedImm32(Ownership::SharedWrite)));
+#else
+    failed.append(CellLockAssembler::tryLockShared(jit, cell, slot, bits));
+#endif
+    return failed;
+}
+
 static void lockSharedArrayForReading(StubAssembler& jit, GPRReg cell, GPRReg bits, GPRReg scratch, CCallHelpers::JumpList& isHeld, CCallHelpers::Label afterChangeOfTag)
 {
     CCallHelpers::JumpList hasLock;
@@ -921,7 +943,11 @@ static void lockSharedArrayForReading(StubAssembler& jit, GPRReg cell, GPRReg bi
 
     isInUse.link(&jit);
     SharedArrayStubs::loadSlotOfThread(jit, scratch);
-    CCallHelpers::Jump isNotShared = CellLockAssembler::tryLockShared(jit, cell, scratch, bits);
+    CCallHelpers::JumpList isNotShared;
+    if (afterChangeOfTag.isSet())
+        isNotShared.append(CellLockAssembler::tryLockShared(jit, cell, scratch, bits));
+    else
+        isNotShared = tryLockSharedUnlessWrittenByAll(jit, cell, scratch, bits);
     hasLock.append(jit.jump());
 
     isNotShared.link(&jit);

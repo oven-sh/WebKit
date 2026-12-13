@@ -105,6 +105,8 @@
 #include "StringConstructor.h"
 #include "SubspaceInlines.h"
 #include "Symbol.h"
+#include "ThreadCarrier.h"
+#include "ThreadPlatform.h"
 #include "VM.h"
 #include "VMManager.h"
 #include "VMTrapsInlines.h"
@@ -711,6 +713,9 @@ void Instance::destroy(Instance* instance)
 
 void Instance::destroyDeadInstances(VM& vm)
 {
+    // The marks may lie in their tables.
+    if (vm.isThreadVM() && vm.groupMember() && vm.groupMember()->thread)
+        ThreadCarrier::of(vm).clearModuleMarksOfThread();
     while (!vm.aotState().instancesToDestroy.isEmpty())
         destroy(vm.aotState().instancesToDestroy.last());
 }
@@ -749,8 +754,10 @@ void* ZeroedPages::allocate(size_t bytes, FirstUse firstUse)
     size_t size = roundUpToMultipleOf(pageSize(), std::max<size_t>(bytes, 1));
     void* pages = m_pagesOfVM.allocate(size);
 #if OS(LINUX)
-    if (firstUse == FirstUse::AllAtOnce)
+    if (firstUse == FirstUse::AllAtOnce) {
+        ThreadPlatform::KeepLastErrorScope keepLastError; // Linux has this since 5.14.
         madvise(pages, size, populateStateForWriting);
+    }
 #else
     UNUSED_PARAM(firstUse);
 #endif

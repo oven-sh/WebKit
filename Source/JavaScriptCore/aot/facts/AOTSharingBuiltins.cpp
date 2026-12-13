@@ -1650,8 +1650,12 @@ bool Flow::callThreadBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& cal
         initialize(step, thread, Slot::Target, born(step, outcome));
         Step job = jobOf(step, EdgeKind::Spawn);
         flow(keepFor(job, thread), m_threads);
-        flow(first, m_entriesOfThreads);
-        Call entry = newCall(job, { }, { }, keepFor(job, call.rest));
+        m_entriesOfThreads.append(newUnboundedNode());
+        flow(first, m_entriesOfThreads.last());
+        // These starts are rare enough to afford that any climb from the Unknown object may find Thread.
+        flow(select(step, first, [](auto& data) { return data.kind == ObjectKind::BoundFunction || data.kind == ObjectKind::Builtin; }), m_leaksWayToThreads);
+        // Unknown code may have bound the function.
+        Call entry = newCall(job, step == unknownStep ? keepFor(job, m_unknown) : Node(), { }, keepFor(job, call.rest));
         for (size_t i = 1; i < call.arguments.size(); ++i)
             entry.arguments.append(keepFor(job, call.arguments[i]));
         // These are not accesses. Nobody sees the outcome before the thread has ended.
@@ -1764,6 +1768,10 @@ bool Flow::callThreadBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& cal
             whenFilled(ofHost, [=, this] { flow(get(step, ofHost, key, Depth::Own), old); });
             if (stores || id == Builtins::AtomicsLoad)
                 flow(old, call.result);
+            if (stores ? id != Builtins::AtomicsStore : id == Builtins::AtomicsLoad) {
+                willReadByName(first, key, call.result);
+                willTakeByName(first, key);
+            }
             if (writes)
                 store(step, first, key, stored);
         });

@@ -32,6 +32,8 @@ static constinit std::atomic<unsigned> s_numberOfExtraCarriers;
 // A native thread allocates its VM some time after room has been found for it. That room is enough for only so many.
 static constexpr unsigned maxStartingCarriers = 12;
 static constexpr Seconds timeUntilCarrierIsUnused = 50_ms;
+static constexpr unsigned slicesUntilOverdue = 5;
+static constexpr unsigned slicesUntilOverdueIfThreadsEnd = 50;
 
 ThreadCarrierPool::ThreadCarrierPool(VMGroup& group, ThreadScheduler& scheduler)
     : m_group(group)
@@ -103,7 +105,50 @@ auto ThreadCarrierPool::survey(ThreadCarrier& first, MonotonicTime now) -> Surve
     result.taker = result.host;
     if (fibersOfHost > result.fewestFibers)
         result.host = nullptr;
+    if (m_isAnyEngrossed && result.numberOfUnstarted && !canHost(result)) [[unlikely]]
+        result.stranded = findStranded(result, all, now);
     return result;
+}
+
+// A Thread is stranded if its own carrier is not going to run it and no other is about to look. One at a time does not wait for a core.
+NEVER_INLINE ThreadCarrier* ThreadCarrierPool::findStranded(const Survey& survey, std::span<ThreadCarrier* const> all, MonotonicTime now)
+{
+    if (!m_keepsThreadsApart || survey.numberOfRunning < width())
+        return nullptr;
+    ThreadCarrier* stranded = nullptr;
+    Seconds longestWait = -Seconds::infinity();
+    unsigned engrossed = 0;
+    unsigned others = 0;
+    bool isAnyRecent = false;
+    for (ThreadCarrier* carrier : all) {
+        uintptr_t inbox = carrier->m_inbox.load();
+        bool isIdle = inbox & ThreadCarrier::isIdleBit;
+        if (isIdle && ThreadCarrier::hasNews(inbox) && carrier->takesThreads())
+            return nullptr;
+        if (!isIdle && !carrier->m_isStuck && carrier->runsJoinedThreads()) {
+            if (Engrossed state = carrier->m_engrossed; state != Engrossed::No) {
+                ++engrossed;
+                isAnyRecent |= state == Engrossed::Lately;
+            } else if (!carrier->m_isPrivate || ++others >= width())
+                return nullptr;
+            // It takes its newest Thread, and may never get to the oldest.
+            if (!carrier->m_unstarted.size() || carrier->m_sightingOfUnstarted.age(carrier->m_unstarted.timesEmptied(), now) < slicesUntilOverdueIfThreadsEnd * Seconds::fromMicroseconds(Options::jsThreadTimeSlice()))
+                continue;
+        }
+        if (carrier->m_unstarted.size()) {
+            if (Seconds wait = carrier->m_sightingOfStranded.age(carrier->m_unstarted.positionOfOldest(), now); wait > longestWait) {
+                longestWait = wait;
+                stranded = carrier;
+            }
+        }
+    }
+    // The last one may have turned out to be more of the same. A queue of those gets carriers no faster than by being overdue.
+    return engrossed > width() && isAnyRecent ? nullptr : stranded;
+}
+
+bool ThreadCarrierPool::needsCarrierForStranded(const Survey& survey) const
+{
+    return survey.stranded && !survey.taker && survey.numberBehindLocks < m_targetSize && !m_numberOfStartingCarriers && !m_cannotGrow;
 }
 
 bool ThreadCarrierPool::canHost(const Survey& survey) const
@@ -121,7 +166,7 @@ bool ThreadCarrierPool::hasFreeCore(const Survey& survey, unsigned otherSpinners
 
 size_t ThreadCarrierPool::numberOfWorkersNeeded(const Survey& survey) const
 {
-    return (survey.victim && canHost(survey) ? survey.numberOfUnstarted : 0) + (survey.taker && hasFreeCore(survey) ? survey.numberOfOffers : 0);
+    return (survey.victim && canHost(survey) ? survey.numberOfUnstarted : survey.stranded && survey.taker) + (survey.taker && hasFreeCore(survey) ? survey.numberOfOffers : 0);
 }
 
 // For a worker that has a core and nothing to do. True if it is worth its while to look again soon.
@@ -214,6 +259,18 @@ bool ThreadCarrierPool::hasWorkFor(ThreadCarrier& carrier, const Survey& survey)
     }
     if (survey.withNews && !survey.numberOfUnstarted)
         wakeWorkerFor(*survey.withNews);
+    carrier.m_victimIsStranded = survey.stranded;
+    if (survey.stranded) [[unlikely]] {
+        if (survey.taker == &carrier) {
+            carrier.m_victim = survey.stranded;
+            return true;
+        }
+        if (survey.taker)
+            wakeWorkerFor(*survey.taker);
+        else if (needsCarrierForStranded(survey))
+            wakeMonitor();
+        return false;
+    }
     if (!survey.victim)
         return false;
     if (!canHost(survey)) {
@@ -776,6 +833,8 @@ bool ThreadCarrierPool::watch(ThreadCarrier& carrier, MonotonicTime now, Monoton
         carrier.m_sightingOfBlocked.forget();
         if (carrier.m_isStuck)
             carrier.m_isStuck = false;
+        if (carrier.m_engrossed != Engrossed::No)
+            carrier.m_engrossed = Engrossed::No;
         MonotonicTime time = now + VMGroupMember::sleepBeforeSweeping - carrier.m_sightingOfIdle.age(carrier.m_numberOfEntries, now);
         if (!carrier.m_member->hasGarbage())
             time = std::max<MonotonicTime>(time, carrier.m_timeToTidy);
@@ -799,6 +858,14 @@ bool ThreadCarrierPool::watch(ThreadCarrier& carrier, MonotonicTime now, Monoton
         isStuck |= carrier.m_sightingOfSameThread.age(carrier.m_numberOfSwitches + carrier.m_numberOfFinishedThreads + carrier.m_numberOfEntries, now) >= 100_ms;
     if (isStuck != carrier.m_isStuck)
         carrier.m_isStuck = isStuck;
+    Engrossed engrossed = Engrossed::No;
+    if (m_keepsThreadsApart && !isStuck && !carrier.m_isStoppedForIdling) {
+        Seconds slice = Seconds::fromMicroseconds(Options::jsThreadTimeSlice());
+        if (Seconds age = carrier.m_sightingOfOwnWork.age(carrier.m_timesOutOfWork + carrier.m_numberOfEntries, now); age >= slicesUntilOverdue * slice)
+            engrossed = age >= slicesUntilOverdueIfThreadsEnd * slice ? Engrossed::ForLong : Engrossed::Lately;
+    }
+    if (engrossed != carrier.m_engrossed)
+        carrier.m_engrossed = engrossed;
 
     bool isInEventLoop = inbox & ThreadCarrier::isInEventLoopBit;
     uint32_t requests = carrier.m_requests.load();
@@ -837,17 +904,17 @@ COLD void ThreadCarrierPool::startOverdueThreads(const Survey& survey, Monotonic
         }
     }
     Seconds slice = Seconds::fromMicroseconds(Options::jsThreadTimeSlice());
-    bool threadsEnd = m_sightingOfFinished.age(finished, now) < 5 * slice;
+    bool threadsEnd = m_sightingOfFinished.age(finished, now) < slicesUntilOverdue * slice;
     // Nobody is preempted for these.
     unsigned stalledOffers = 0;
     for (ThreadCarrier* carrier : m_keepsThreadsApart && survey.numberOfOffers ? carriers() : carriers().first(0)) {
-        if (unsigned offers = carrier->m_released.numberOfOffers; offers && (carrier->m_isPrivate || carrier->m_sightingOfWaiting.age(carrier->m_numberOfSwitches, now) >= 5 * slice))
+        if (unsigned offers = carrier->m_released.numberOfOffers; offers && (carrier->m_isPrivate || carrier->m_sightingOfWaiting.age(carrier->m_numberOfSwitches, now) >= slicesUntilOverdue * slice))
             stalledOffers += offers;
     }
     threadsEnd &= !stalledOffers;
     if (threadsEnd || !(survey.numberOfUnstarted || stalledOffers))
         m_numberOfOverdueStarts = 1;
-    Seconds patience = (threadsEnd ? 50 : 5) * slice;
+    Seconds patience = (threadsEnd ? slicesUntilOverdueIfThreadsEnd : slicesUntilOverdue) * slice;
     bool canStartByItself = !isFull(survey) && survey.numberOfRunning < m_numberOfCores;
     if (now - m_timeOfLastOverdueStart < patience || m_numberOfStartingCarriers || isTerminating())
         return;
@@ -937,6 +1004,7 @@ void ThreadCarrierPool::runMonitor()
     uint64_t activity = 0;
     MonotonicTime lastTimeWithHope = MonotonicTime::now();
     MonotonicTime timeOfLastLook = lastTimeWithHope;
+    MonotonicTime timeToGrowForStranded;
     Seconds timeLostBehindLocks;
     double rateOfLoss = 0;
     for (bool wasBusy = true; m_hasMonitor.load();) {
@@ -949,8 +1017,13 @@ void ThreadCarrierPool::runMonitor()
         MonotonicTime now = MonotonicTime::now();
         MonotonicTime next = MonotonicTime::infinity();
         bool isBusy = m_lookouts.load() & ~monitorLooksBit;
-        for (ThreadCarrier* carrier : carriers())
+        bool isAnyEngrossed = false;
+        for (ThreadCarrier* carrier : carriers()) {
             isBusy |= carrier->m_hasVM && watch(*carrier, now, next);
+            isAnyEngrossed |= carrier->m_engrossed != Engrossed::No;
+        }
+        if (isAnyEngrossed != m_isAnyEngrossed)
+            m_isAnyEngrossed = isAnyEngrossed;
 
         updateWhetherToKeepThreadsApart();
         updateCarriersInUse(now);
@@ -960,6 +1033,7 @@ void ThreadCarrierPool::runMonitor()
         Seconds mostTimeLost = 100 * Seconds::fromMicroseconds(Options::jsThreadTimeSlice());
         timeLostBehindLocks = std::clamp(timeLostBehindLocks + sinceLastLook * rateOfLoss, 0_s, mostTimeLost);
         bool isHeldUp = found.numberBehindLocks && found.numberOfUnstarted && found.numberOfOpen < m_targetSize && isFull(found) && found.numberOfRunning < m_numberOfCores;
+        isHeldUp |= found.stranded && !found.taker && found.numberBehindLocks >= m_targetSize;
         rateOfLoss = isHeldUp ? 1 : found.isAnyBehindLock ? 0 : -0.1;
         if (bool grows = timeLostBehindLocks == mostTimeLost || (m_growsDespiteLocks && timeLostBehindLocks); grows != m_growsDespiteLocks)
             m_growsDespiteLocks = grows;
@@ -1011,6 +1085,14 @@ void ThreadCarrierPool::runMonitor()
         // In place of those that have become private.
         if (m_mostThreadsKeptApart && found.numberOfOffers && !found.taker && !isFull(found) && !m_numberOfStartingCarriers && !isTerminating() && !isFull(survey(m_root, now)) && !tryAddCarrier())
             stopKeepingThreadsApart();
+        if (needsCarrierForStranded(found) && now >= timeToGrowForStranded && !isTerminating() && needsCarrierForStranded(survey(m_root, now))) {
+            if (!tryAddCarrier())
+                timeToGrowForStranded = now + 100_ms;
+            else if (!found.stranded->keepsOldestForJoin()) {
+                // Or the same Thread would get a second carrier for being overdue.
+                found.stranded->m_sightingOfOldest.forget();
+            }
+        }
         startOverdueThreads(found, now);
         deactivateIfNoThreadIsLeft();
 

@@ -5334,7 +5334,10 @@ int runJSC(const CommandLine& options, bool isWorker, UniqueRef<Worker>&& worker
 #endif // ENABLE(FUZZILLI)
     } while (options.m_reprl);
 
-    vm.codeCache()->write();
+    {
+        JSLockHolder locker(vm);
+        vm.codeCache()->write();
+    }
 
     if (options.m_destroyVM || isWorker) {
         JSLockHolder locker(vm);
