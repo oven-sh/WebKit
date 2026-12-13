@@ -695,6 +695,15 @@ void StubAssembler::returnToCaller()
     ret();
 }
 
+void StubAssembler::testOnFlags32(GPRReg reg)
+{
+#if CPU(X86_64)
+    m_assembler.testl_rr(reg, reg);
+#else
+    m_assembler.tst<32>(reg, reg);
+#endif
+}
+
 void StubAssembler::returnSmallValueToCaller()
 {
     if (m_stubBehindEveryReturn != valueIsTruthy()) {

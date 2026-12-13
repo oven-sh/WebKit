@@ -583,6 +583,7 @@ static void compareImplsAndReturn(StubAssembler& jit, Entry leaf, GPRReg firstIm
     jit.move(firstImpl, firstArgument);
     jit.move(secondImpl, secondArgument);
     jit.callLeaf(leaf);
+    jit.testOnFlags32(jit.result());
     jit.returnToCaller();
 }
 
@@ -781,11 +782,16 @@ void generateStringsAreEqual(StubAssembler& jit)
 
     areEqual.link(&jit);
     Label returnTrue = jit.label();
-    returnResult(jit, TrustedImm32(1));
+    auto returnAnswer = [&](bool areTheSame) {
+        jit.move(TrustedImm32(areTheSame), jit.result());
+        jit.testOnFlags32(jit.result());
+        jit.returnToCaller();
+    };
+    returnAnswer(true);
 
     areNotEqual.link(&jit);
     Label returnFalse = jit.label();
-    returnResult(jit, TrustedImm32(0));
+    returnAnswer(false);
 
     needsLeaf.link(&jit);
     compareImplsAndReturn(jit, Entry::operationAOTStringImplsAreEqual, firstFiber, secondFiber);
@@ -797,11 +803,13 @@ void generateStringsAreEqual(StubAssembler& jit)
     JumpList differ;
     JumpList needsOperation;
     branchIfCharactersInPlaceDiffer(jit, { first, second, firstFiber, secondFiber, length, scratch, word }, differ, needsOperation);
-    returnResult(jit, TrustedImm32(1));
+    returnAnswer(true);
 
     differ.linkTo(returnFalse, &jit);
     needsOperation.link(&jit);
-    jit.callOperationAndReturn(Entry::operationAOTStringsAreEqual, { .saves = Saves::CallerSavedRegisters, .checksException = false, .secondArgumentIn = first, .thirdArgumentIn = second });
+    jit.callOperationAndReturn(Entry::operationAOTStringsAreEqual, { .saves = Saves::CallerSavedRegisters, .checksException = false, .secondArgumentIn = first, .thirdArgumentIn = second }, [&] {
+        jit.testOnFlags32(jit.result());
+    }, SavedRegistersAreRead::ByCallerAlone);
 
     jit.bindEntry(stringEqualsNullable());
     jit.branchPtr(CCallHelpers::Equal, first, second).linkTo(returnTrue, &jit);

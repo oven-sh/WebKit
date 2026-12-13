@@ -215,6 +215,7 @@ public:
     Label bindReturnLabel(StubFrameKind);
 
     void returnToCaller();
+    void testOnFlags32(GPRReg);
     void returnSmallValueToCaller();
     void returnInt32ToCaller();
     void returnLargeValueToCaller();

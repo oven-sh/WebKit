@@ -21,9 +21,11 @@
 #include "AOTSavedFrameEmitter.h"
 #include "AOTStaticsEmitter.h"
 #include "AOTStubCatalog.h"
+#include "AOTStubsArithmetic.h"
 #include "AOTStubsCallHost.h"
 #include "AOTStubsOperations.h"
 #include "AOTStubsPropertyKeys.h"
+#include "AOTStubsStrings.h"
 #include "AOTStubsValues.h"
 #include "AOTSweep.h"
 #include "AOTThrowEmitter.h"
@@ -1084,6 +1086,8 @@ StubCallResult RuntimeCallEmitter::emitCall(const OperationContext* context, con
     if (mayBeShared)
         m_out.recordPurePatch(patchpoint);
 
+    if (returns && isCallOfStub)
+        patchpoint->setLeavesTestOfResultInFlags(isX86_64() && (bodyOf(key) == stringsAreEqual() || leavesTestOfResultInFlags(key)));
     if (returns && isCallOfStub && !request.firstRead && !options.immediate && !options.throwSite && !options.emitterOfStubCall && !receiverIsInAnyRegister && !resultIsInAnyRegister) {
         if (std::optional<StubKey> tests = readThatTestsResult(key)) {
             Machine::RegisterMask clobbered = Machine::maskOf(inputs().stubCatalog.summaryOf(*tests).clobbered);

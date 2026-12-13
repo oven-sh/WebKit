@@ -705,6 +705,8 @@ public:
     bool calleeMayTestResult() const { return m_calleeMayTestResult; }
     void setCalleeTestsResult(bool value) { m_calleeTestsResult = value; }
     bool calleeTestsResult() const { return m_calleeTestsResult; }
+    void setLeavesTestOfResultInFlags(bool value) { m_leavesTestOfResultInFlags = value; }
+    bool leavesTestOfResultInFlags() const { return m_leavesTestOfResultInFlags; }
     void setBranchesOnTruthOfOperand(bool value) { m_branchesOnTruthOfOperand = value; }
     bool branchesOnTruthOfOperand() const { return m_branchesOnTruthOfOperand; }
     void setFlagsAreSetByLastCall(bool value) { m_flagsAreSetByLastCall = value; }
@@ -773,6 +775,7 @@ private:
     Reg m_registerThatCalleeMovesIntoResult;
     bool m_calleeMayTestResult : 1 { false };
     bool m_calleeTestsResult : 1 { false };
+    bool m_leavesTestOfResultInFlags : 1 { false };
     bool m_branchesOnTruthOfOperand : 1 { false };
     bool m_flagsAreSetByLastCall : 1 { false };
     RegisterMask m_earlyClobbered { 0 };

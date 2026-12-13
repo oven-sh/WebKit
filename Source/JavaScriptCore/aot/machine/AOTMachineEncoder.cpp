@@ -838,6 +838,7 @@ ALWAYS_INLINE void Encoder::encodeBlockUnder(Block* block)
     RELEASE_ASSERT(!label.isSet());
 
     m_block = block;
+    m_callThatLeftFlags = nullptr;
     label = m_jit.label();
     if (place.isRare() && !m_proc.m_rareCodeStart.isSet() && !m_isAmongOtherCode && !m_proc.traits().fallsIntoWhatLiesBehind) {
         m_proc.m_rareCodeStart = label;
@@ -1038,46 +1039,64 @@ static NEVER_INLINE PatchOperation* findCalleeThatDoesMoveOutOfResultItself(cons
     WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 }
 
-PatchOperation* Encoder::findTruthTestOfResultOf(const Step* call, const Step* end) const
+bool Encoder::keepsFlagsUpToTerminator(const Step* call, const Step* end) const
 {
     const BlockSteps& stepsOfBlock = stepsOf(m_block);
-    RELEASE_ASSERT(stepsOfBlock.terminator != UINT32_MAX);
     WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
-    const Step& terminator = m_steps[stepsOfBlock.terminator];
-    if (terminator.operation->opcode() != Patch)
-        return nullptr;
-    auto* test = static_cast<PatchOperation*>(terminator.operation);
-    if (!test->branchesOnTruthOfOperand() || end != m_steps + stepsOfBlock.end || stepsOfBlock.beginOfEdgeMoves < stepsOfBlock.endOfEdgeMoves)
-        return nullptr;
-    RegisterMask holdsResult = maskOf(Reg(GPRInfo::returnValueGPR));
+    if (end != m_steps + stepsOfBlock.end || stepsOfBlock.beginOfEdgeMoves < stepsOfBlock.endOfEdgeMoves)
+        return false;
     for (const Step* step = call + 1; step < end; ++step) {
         switch (step->kind) {
         case StepKind::Move:
-            if (!step->sources[0].isRegister() || !step->destination.isRegister())
-                return nullptr;
-            if (step->width == Width64 && holdsResult & maskOf(step->sources[0].reg()))
-                holdsResult |= maskOf(step->destination.reg());
-            else
-                holdsResult &= ~maskOf(step->destination.reg());
-            continue;
         case StepKind::Reload:
-            if (!step->destination.isRegister())
-                return nullptr;
-            holdsResult &= ~maskOf(step->destination.reg());
-            continue;
         case StepKind::Save:
             continue;
         case StepKind::Execute:
+            if (step->operation->opcode() == Trunc)
+                continue;
+            return false;
         case StepKind::Materialize:
         case StepKind::Swap:
         case StepKind::KeepPointer:
-            return nullptr;
+            return false;
         }
     }
     WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
-    std::span<const Location> locations = m_allocation.patchAssignment(terminator.patchAssignment).locations;
-    RELEASE_ASSERT(locations.size() == 1);
-    return locations[0].isRegister() && holdsResult & maskOf(locations[0].reg()) ? test : nullptr;
+    return true;
+}
+
+void Encoder::joinTestOfResult(PatchOperation* call)
+{
+    Operation* terminator = m_block->last();
+    if (call->calleeMayTestResult() && terminator->opcode() == Patch) {
+        auto* test = static_cast<PatchOperation*>(terminator);
+        if (!test->branchesOnTruthOfOperand() || test->operands()[0] != call)
+            return;
+        call->setCalleeTestsResult(true);
+        test->setFlagsAreSetByLastCall(true);
+        return;
+    }
+    if (isX86_64() && call->leavesTestOfResultInFlags() && terminator->opcode() == Branch)
+        m_callThatLeftFlags = call;
+}
+
+std::optional<MacroAssembler::RelationalCondition> Encoder::conditionLeftInFlagsByCall(const Step& step, const Operation* predicate) const
+{
+    if (!m_callThatLeftFlags || step.operation != m_block->last())
+        return std::nullopt;
+    MacroAssembler::RelationalCondition condition = MacroAssembler::NotEqual;
+    if (isFused(predicate) && (predicate->opcode() == Equal || predicate->opcode() == NotEqual) && inlineChildWithoutCheck(predicate, 1)->isInt(0)) {
+        if (predicate->opcode() == Equal)
+            condition = MacroAssembler::Equal;
+        predicate = inlineChildWithoutCheck(predicate, 0);
+    }
+    if (predicate->type() != Int32)
+        return std::nullopt;
+    if (predicate->opcode() == Trunc)
+        predicate = inlineChildWithoutCheck(predicate, 0);
+    if (predicate != m_callThatLeftFlags)
+        return std::nullopt;
+    return condition;
 }
 
 void Encoder::encodeSteps(uint32_t begin, uint32_t end)
@@ -1121,11 +1140,10 @@ void Encoder::encodeSteps(uint32_t begin, uint32_t end)
                 continue;
             }
             ++m_numberOfOperationsEncoded;
-            if (opcode == Patch && static_cast<PatchOperation*>(step.operation)->calleeMayTestResult()) {
-                if (PatchOperation* test = findTruthTestOfResultOf(current, endOfSteps)) {
-                    static_cast<PatchOperation*>(step.operation)->setCalleeTestsResult(true);
-                    test->setFlagsAreSetByLastCall(true);
-                }
+            if (opcode == Patch) {
+                auto* call = static_cast<PatchOperation*>(step.operation);
+                if ((call->calleeMayTestResult() || call->leavesTestOfResultInFlags()) && keepsFlagsUpToTerminator(current, endOfSteps))
+                    joinTestOfResult(call);
             }
             encodeExecuteInline(step);
             storeToSpillIfSpilled(step.operation);
