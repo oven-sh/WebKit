@@ -6529,6 +6529,12 @@ void CallInLinkCalls::tellWhatReadFinds(const RowCall& call, const BuiltinProper
         });
         if (spellsNoMemberOfTable)
             return;
+        bool mayBeFunction = false;
+        forEachType(objects, [&](const LinkType& type, const Source*) {
+            mayBeFunction |= type.functions != LinkType::Functions::None;
+        });
+        if (mayBeFunction && readsThroughPrototypes && !m_flow.isInLibraryCode())
+            m_flow.note(LinkFlow::Note::ReadOffFunctionUnderKeyNobodyKnows, 0);
         break;
     }
     case BuiltinKeyKind::None:

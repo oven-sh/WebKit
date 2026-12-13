@@ -2323,7 +2323,7 @@ void StateOfLinkReach::bringAlive(FunctionID id)
     if (summary.has(SummaryTrait::HasDirectEval) && !m_flow.leavesOutDirectEvals)
         admitDirectEvalsOf(id);
     for (PropertyKeyID key : summary.textsThatNameEvents)
-        m_flow.note(LinkFlow::Note::NameRead, key.bits(), true);
+        m_flow.note(LinkFlow::Note::NameRead, key.bits(), LinkFlow::spelledByProgram | LinkFlow::becomesText);
     for (const ThinSummary::AnswerOfRequire& answer : summary.answersOfRequire) {
         const Module& module = m_program.at(answer.module);
         if (module.requireResult == RequireResult::ModuleExports && module.exportsVariable)

@@ -3301,7 +3301,7 @@ void LinkFlow::tellKeysThatBecomeTexts(LayoutID id)
     m_keysOfLayoutAreTold.set(id.index(), nothingIsLeftToTell);
     for (const Field& field : layout.fields) {
         if (namesEvent(field))
-            note(Note::NameRead, field.key.bits(), true);
+            note(Note::NameRead, field.key.bits(), spelledByProgram | becomesText);
     }
 }
 
@@ -3374,7 +3374,7 @@ void LinkFlow::tellNameThatBecomesText(FunctionID id)
     if (isInLibraryCode())
         return;
     m_nameOfFunctionIsTold.set(id.index(), nothingIsLeftToTell);
-    note(Note::NameRead, program.keyOf(program.strings.builtinName(function.name)).bits(), true);
+    note(Note::NameRead, program.keyOf(program.strings.builtinName(function.name)).bits(), spelledByProgram | becomesText);
 }
 
 void LinkFlow::noteNamesOfLostFunctionsBecomeTexts()
@@ -3692,6 +3692,8 @@ void LinkFlow::applyNote(Note note, uint32_t number, uint32_t more)
         builtinsInReach().noteNameRead(PropertyKeyID::fromBits(number));
         if (more)
             builtinsInReach().noteNameSpelledByProgram(PropertyKeyID::fromBits(number));
+        if (more & becomesText)
+            builtinsInReach().noteNameThatBecomesText(PropertyKeyID::fromBits(number));
         return;
     case Note::NameReadWithAnswerInSight:
         if (builtinsReadByNameAreUsed())
@@ -3732,6 +3734,9 @@ void LinkFlow::applyNote(Note note, uint32_t number, uint32_t more)
         return;
     case Note::ReadUnderNameThatLoopGave:
         builtinsInReach().noteReadUnderNameThatLoopGave();
+        return;
+    case Note::ReadOffFunctionUnderKeyNobodyKnows:
+        builtinsInReach().noteReadOffFunctionUnderKeyNobodyKnows();
         return;
     case Note::ReadUnderKeyNobodyKnowsOffHolder:
         builtinsInReach().noteReadUnderKeyNobodyKnowsOff(BuiltinID(number));

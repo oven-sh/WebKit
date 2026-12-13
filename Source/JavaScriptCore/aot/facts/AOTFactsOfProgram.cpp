@@ -672,6 +672,7 @@ static constexpr OperandUses usesThatOnlyWriteOnOperandInProgramFacts {
 static constexpr uint8_t writeIsNamedByRowInProgramFacts = 1;
 static constexpr uint8_t writeOnlyDeletesInProgramFacts = 2;
 static constexpr uint8_t writeIsFollowedByLinkInProgramFacts = 4;
+static constexpr uint8_t spelledAsKeyInProgramFacts = 1;
 
 struct BuiltinsHeldByVariablesInProgramFacts {
     Vector<BuiltinID> held;
@@ -718,6 +719,7 @@ private:
     BuiltinID classOfPartAt(ValueID value) const { return value && !m_classOfPartOfValue.isEmpty() ? m_classOfPartOfValue[value.index()] : BuiltinID(); }
     BuiltinID builtinThatLinkLedToAt(ValueID value) const { return value && !m_builtinThatLinkLedToOfValue.isEmpty() ? m_builtinThatLinkLedToOfValue[value.index()] : BuiltinID(); }
     void followAsComeByThroughLink(ValueID, BuiltinID canonicalAbove);
+    BuiltinID constructorOfFunctionWrittenAt(ValueID) const;
     const BuiltinCondition* lightFormAt(ValueID value) const { return builtinAt(value) ? m_rows.lightFormOf(m_builtins, m_builtins.canonicalID(builtinAt(value))) : nullptr; }
     ALWAYS_INLINE bool isFollowed(ValueID value) const { return builtinAt(value) || originOfURL(value) || holderOfMethodServed(value) || classOfPartAt(value); }
     void awaitUsesOf(ValueID value)
@@ -2515,7 +2517,14 @@ void BodyLookOfProgramFacts::noteBuiltinsSpelledIn(const DataNode& node, const B
 
 void BodyLookOfProgramFacts::noteModuleSpelledBy(PropertyKeyID id, const BodyValue& value)
 {
-    if (!id || m_rows.modulesOfLibrary.isEmpty())
+    if (!id)
+        return;
+    if (BuiltinName name = m_isOfProgram ? m_program.builtinNameOf(id) : BuiltinName()) {
+        BuiltinID global = m_builtins.findGlobal(name);
+        if (global && m_builtins.at(m_builtins.canonicalID(global)).flags.contains(BuiltinFlag::EvaluatesText))
+            note(Finding::Kind::BuiltinSpelledInText, spelledAsKeyInProgramFacts, m_builtins.canonicalID(global).index(), witnessAt(value));
+    }
+    if (m_rows.modulesOfLibrary.isEmpty())
         return;
     const PropertyKey& key = m_program.at(id);
     if (key.kind != PropertyKeyKind::Text)
@@ -2527,6 +2536,61 @@ void BodyLookOfProgramFacts::noteModuleSpelledBy(PropertyKeyID id, const BodyVal
         if (std::ranges::equal(text, spelled.specifier))
             note(Finding::Kind::NamedModule, 1, spelled.module.index(), witnessAt(value));
     }
+}
+
+BuiltinID BodyLookOfProgramFacts::constructorOfFunctionWrittenAt(ValueID value) const
+{
+    static constexpr unsigned mostSteps = 8;
+    FunctionID function;
+    for (unsigned step = 0; step < mostSteps && !function; ++step) {
+        value = m_index.stripCasts(value);
+        if (value && m_index.isParameter(value)) {
+            value = m_index.valueNarrowedInto(value);
+            if (!value)
+                return { };
+            continue;
+        }
+        if (!value)
+            return { };
+        BodyValue definition = m_index.value(value);
+        switch (definition.opcode()) {
+        case Opcode::NewClosure:
+            function = definition.as<Opcode::NewClosure>().function();
+            break;
+        case Opcode::GetModuleVariable: {
+            const Variable& variable = m_program.at(definition.as<Opcode::GetModuleVariable>().variable());
+            if (variable.initialization != VariableInitialization::Function)
+                return { };
+            function = variable.function;
+            break;
+        }
+        case Opcode::PropGet:
+            if (builtinMemberNameOf(m_program, definition.as<Opcode::PropGet>().key()).name != BuiltinNames::__proto__)
+                return { };
+            value = definition.operand(0);
+            break;
+        case Opcode::CheckInitialized:
+            value = definition.operand(0);
+            break;
+        case Opcode::Call: {
+            BuiltinID callee = m_builtinOfValue.isEmpty() ? BuiltinID() : builtinAt(definition.calleeOperand());
+            auto arguments = definition.as<Opcode::Call>().argumentsOperands();
+            BuiltinID canonical = callee ? m_builtins.canonicalID(callee) : BuiltinID();
+            bool givesPrototype = canonical && (canonical == m_builtins.canonicalID(Builtins::ObjectGetPrototypeOf) || canonical == m_builtins.canonicalID(Builtins::ReflectGetPrototypeOf));
+            if (!givesPrototype || arguments.empty())
+                return { };
+            value = arguments[0];
+            break;
+        }
+        default:
+            return { };
+        }
+    }
+    if (!function)
+        return { };
+    bool isAsync = m_program.at(function).has(FunctionFlags::IsAsync);
+    BuiltinClassID classOfFunction = m_program.at(function).has(FunctionFlags::IsGenerator) ? (isAsync ? BuiltinClasses::AsyncGeneratorFunction : BuiltinClasses::GeneratorFunction) : (isAsync ? BuiltinClasses::AsyncFunction : BuiltinClasses::Function);
+    return m_builtins.at(classOfFunction).constructor;
 }
 
 ALWAYS_INLINE void BodyLookOfProgramFacts::look(const BodyValue& value)
@@ -2544,7 +2608,7 @@ ALWAYS_INLINE void BodyLookOfProgramFacts::look(const BodyValue& value)
         noteModuleSpelledBy(value.as<Opcode::PropDefine>().key(), value);
     if (steps & Step::storesUnderName)
         noteModuleSpelledBy(value.as<Opcode::PropSet>().key(), value);
-    if ((steps & Step::makesObject) && !m_rows.modulesOfLibrary.isEmpty()) {
+    if ((steps & Step::makesObject) && (m_isOfProgram || !m_rows.modulesOfLibrary.isEmpty())) {
         auto allocation = value.as<Opcode::NewObject>();
         if (allocation.layout()) {
             const Layout& layout = m_program.at(allocation.layout());
@@ -2560,6 +2624,10 @@ ALWAYS_INLINE void BodyLookOfProgramFacts::look(const BodyValue& value)
         lookAtLoad(value);
     if ((steps & Step::readsUnderName) && (m_builtinOfValue.isEmpty() || !builtinAt(value.operand(0)))) {
         PropertyKeyID key = value.as<Opcode::PropGet>().key();
+        if (m_isOfProgram && key && m_program.builtinNameOf(key) == BuiltinNames::constructor) {
+            if (BuiltinID constructor = constructorOfFunctionWrittenAt(value.operand(0)))
+                noteUse(constructor, BuiltinUse::Constructed, value);
+        }
         if (key && m_program.builtinNameOf(key) && !m_namesReadOffUnknownValues.contains(key)) {
             m_namesReadOffUnknownValues.append(key);
             note(Finding::Kind::NameReadOffUnknownValue, 0, key.index(), witnessAt(value));
@@ -4267,6 +4335,12 @@ void WritesOnBuiltinsInProgramFacts::closeOverNamesReadThroughLostBuiltins(BitVe
     }
 }
 
+static bool evaluatesOnlyTextInProgramFacts(const BuiltinTable& builtins, BuiltinID canonical)
+{
+    const Builtin& entry = builtins.at(canonical);
+    return entry.origin == BuiltinOrigin::Engine && entry.flags.contains(BuiltinFlag::EvaluatesText) && !entry.flags.contains(BuiltinFlag::RunsUnseenCode) && !builtins.unseenCodeOf(canonical);
+}
+
 bool WritesOnBuiltinsInProgramFacts::runsCodeThatNoLockIsLaidBeside(BuiltinID canonical, bool mayPassOptionThatRunsCode) const
 {
     const Builtin& entry = m_builtins.at(canonical);
@@ -4293,8 +4367,7 @@ bool WritesOnBuiltinsInProgramFacts::runsCodeThatNoLockIsLaidBeside(BuiltinID ca
     case UnseenCodeCause::RunsMachineCode:
         return false;
     }
-    bool runsOnlyText = entry.origin == BuiltinOrigin::Engine && entry.flags.contains(BuiltinFlag::EvaluatesText) && !entry.flags.contains(BuiltinFlag::RunsUnseenCode) && !m_builtins.unseenCodeOf(canonical);
-    return !runsOnlyText && !m_builtins.has(BuiltinMark::EvaluatesTextInGlobalScope, canonical);
+    return !evaluatesOnlyTextInProgramFacts(m_builtins, canonical) && !m_builtins.has(BuiltinMark::EvaluatesTextInGlobalScope, canonical);
 }
 
 static bool exposesPrototypesInProgramFacts(const BuiltinTable& builtins, BuiltinID canonical)
@@ -4526,6 +4599,7 @@ public:
     }
     void noteNameCalledByNativeCodeOffUnseenObjects(PropertyKeyID key) { m_namesCalledByNativeCodeOffUnseenObjects.set(key.index()); }
     void noteNameSpelledByProgram(PropertyKeyID key) { m_namesSpelledByProgram.set(key.index()); }
+    void noteNameThatBecomesText(PropertyKeyID key) { m_namesThatBecomeTexts.set(key.index()); }
     void noteReadUnderKeyNobodyKnows() { m_readsUnderComputedKeys = true; }
     void noteReadUnderKeyNobodyKnowsOff(BuiltinID canonicalHolder)
     {
@@ -4535,14 +4609,31 @@ public:
     }
     void notePrototypeAboveOtherObjects(BuiltinID canonicalPrototype) { lookThrough(canonicalPrototype); }
     void noteReadUnderNameThatLoopGave() { m_readsUnderNamesThatLoopsGave = true; }
+    void noteReadOffFunctionUnderKeyNobodyKnows() { m_readsOffFunctionsUnderKeysNobodyKnows = true; }
     void noteInstancesAnswerEveryNameWithObjects() { m_objectsMayHaveMethodCalledWithStartupLoads = true; }
     std::span<const FunctionID> functionsThatAnswerEveryNameOnInstances() const { return m_functionsThatAnswerEveryNameOnInstances.span(); }
     void noteUse(BuiltinID builtin, OptionSet<BuiltinUse> uses) { m_uses[builtin.index()].add(uses); }
-    void noteCall(BuiltinID builtin) { noteUse(m_builtins.canonicalID(builtin), callingUsesOf(m_builtins.at(m_builtins.canonicalID(builtin)).kind) | OptionSet<BuiltinUse> { BuiltinUse::Read }); }
+    void noteCall(BuiltinID builtin)
+    {
+        BuiltinID canonical = m_builtins.canonicalID(builtin);
+        m_isAppliedInSight.quickSet(canonical.index());
+        noteUse(canonical, callingUsesOf(m_builtins.at(canonical).kind) | OptionSet<BuiltinUse> { BuiltinUse::Read });
+    }
     void noteReadOfMember(BuiltinID);
+    void noteReadByLink(BuiltinID member)
+    {
+        if (m_builtins.at(member).name == BuiltinNames::constructor)
+            m_isAppliedInSight.quickSet(m_builtins.canonicalID(member).index());
+        noteReadOfMember(member);
+    }
     void noteStoreUnderKeyNobodyKnowsOn(BuiltinID canonicalHolder);
     void noteDeletionOfMemberOf(BuiltinID canonicalHolder);
     void noteLossOf(BuiltinID, const Witness& = noWitness);
+    void noteLossByLink(BuiltinID builtin)
+    {
+        m_isAppliedInSight.quickSet(m_builtins.canonicalID(builtin).index());
+        noteLossOf(builtin);
+    }
     void noteCallOutOfSight(BuiltinID builtin) { m_isCalledOutOfSightOfLink.quickSet(m_builtins.canonicalID(builtin).index()); }
     void noteCallWithoutRow(BuiltinID builtin) { m_isCalledWithoutRow.quickSet(m_builtins.canonicalID(builtin).index()); }
     void noteRowApplied(BuiltinID canonical, BuiltinOverloadID row)
@@ -4580,7 +4671,12 @@ public:
         return (mode == BuiltinCallMode::Call || mode == BuiltinCallMode::Construct) && linkTellsWhichRowsApply(canonical) && !m_rowsThatLinkApplies.get(row.index());
     }
     bool anyRowMayApply(BuiltinID canonical) const { return m_isOutOfSight.quickGet(canonical.index()) || m_isCalledWithoutRow.quickGet(canonical.index()) || m_uses[canonical.index()].contains(BuiltinUse::Escaped); }
-    void noteConstruction(BuiltinID builtin) { noteUse(m_builtins.canonicalID(builtin), BuiltinUse::Constructed); }
+    void noteConstruction(BuiltinID builtin)
+    {
+        BuiltinID canonical = m_builtins.canonicalID(builtin);
+        m_isAppliedInSight.quickSet(canonical.index());
+        noteUse(canonical, BuiltinUse::Constructed);
+    }
     bool mayRun(BuiltinID canonical) const;
     bool mayRunOrHasObjects(BuiltinID canonical) const;
     bool liesInModuleThatProgramHolds(BuiltinID canonical) const;
@@ -4779,6 +4875,7 @@ private:
     bool m_climberMayBeHandedWhatNobodyKnows { false };
     BitVector m_isOutOfSight;
     BitVector m_isCalledOutOfSightOfLink;
+    BitVector m_isAppliedInSight;
     BitVector m_isCalledWithoutRow;
     BitVector m_isLetGoByOperation;
     BitVector m_isCalledWhereLinkHasNoCall;
@@ -4825,6 +4922,7 @@ private:
     BitVector m_isFoundByWhatCodeWrote;
     BitVector m_isCalledByCodeInSight;
     BitVector m_isSpelledInTexts;
+    BitVector m_isSpelledAsKey;
     BitVector m_modulesImportedByProgram;
     bool m_eventsAreWithheld { true };
     bool m_defersRuntimeNames { false };
@@ -4841,8 +4939,10 @@ private:
     BitVector m_namesCalledByNativeCodeOffUnseenObjects;
     BitVector m_classesThatRowsOfHostName;
     BitVector m_namesSpelledByProgram;
+    BitVector m_namesThatBecomeTexts;
     bool m_readsUnderComputedKeys { false };
     bool m_readsUnderNamesThatLoopsGave { false };
+    bool m_readsOffFunctionsUnderKeysNobodyKnows { false };
     Vector<BuiltinID, 2> m_makersOfObjectsThatListWhatTheyLike;
     bool m_loopsMayGiveAnyName { false };
     Vector<FunctionID> m_functionsThatAnswerEveryNameOnInstances;
@@ -4908,6 +5008,7 @@ BuilderOfProgramFacts::BuilderOfProgramFacts(const InputsOfProgramFacts& inputs,
     , m_isLetGo(m_builtins.builtinCount())
     , m_isOutOfSight(m_builtins.builtinCount())
     , m_isCalledOutOfSightOfLink(m_builtins.builtinCount())
+    , m_isAppliedInSight(m_builtins.builtinCount())
     , m_isCalledWithoutRow(m_builtins.builtinCount())
     , m_isLetGoByOperation(m_builtins.builtinCount())
     , m_isCalledWhereLinkHasNoCall(m_builtins.builtinCount())
@@ -4925,6 +5026,7 @@ BuilderOfProgramFacts::BuilderOfProgramFacts(const InputsOfProgramFacts& inputs,
     , m_isFoundByWhatCodeWrote(m_builtins.builtinCount())
     , m_isCalledByCodeInSight(m_builtins.builtinCount())
     , m_isSpelledInTexts(m_builtins.builtinCount())
+    , m_isSpelledAsKey(m_builtins.builtinCount())
     , m_modulesImportedByProgram(m_builtins.builtinCount())
     , m_writes(inputs.program, m_refused, inputs.linked.lookups)
     , m_namesOfProtocols(m_builtins.nameCount())
@@ -5140,6 +5242,8 @@ void BuilderOfProgramFacts::take(std::span<const Finding> findings)
             auto uses = OptionSet<BuiltinUse>::fromRaw(finding.detail);
             BuiltinID canonical = m_builtins.canonicalID(BuiltinID(finding.subject));
             m_uses[finding.subject].add(uses);
+            if (uses.containsAny(callingUsesInProgramFacts) || (uses.contains(BuiltinUse::Escaped) && finding.isOfProgram && finding.kind == Finding::Kind::UseOfBuiltin))
+                m_isAppliedInSight.quickSet(canonical.index());
             keepPlaceOf(canonical, m_witnesses[finding.subject], finding.witness);
             if (!(uses - OptionSet<BuiltinUse> { BuiltinUse::Tested }).isEmpty()) {
                 m_isNamedByOperation.quickSet(finding.subject);
@@ -5237,7 +5341,7 @@ void BuilderOfProgramFacts::take(std::span<const Finding> findings)
             m_callsUnderComputedKeys.append(finding);
             break;
         case Finding::Kind::BuiltinSpelledInText:
-            m_isSpelledInTexts.quickSet(finding.subject);
+            (finding.detail & spelledAsKeyInProgramFacts ? m_isSpelledAsKey : m_isSpelledInTexts).quickSet(finding.subject);
             break;
         case Finding::Kind::CallOfEvent:
             m_callsOfEventsNamedInBodies.append(finding);
@@ -5673,8 +5777,9 @@ void BuilderOfProgramFacts::take(const LookupsPastProgramObjects& lookups)
     m_namesCalledWithOperands.merge(lookups.namesCalledWithOperands);
     m_namesCalledByNativeCodeOffUnseenObjects.merge(lookups.namesCalledByNativeCodeOffUnseenObjects);
     m_namesSpelledByProgram.merge(lookups.namesSpelledByProgram);
+    m_namesThatBecomeTexts.merge(lookups.namesThatBecomeTexts);
     for (size_t index : lookups.builtinsRead)
-        noteReadOfMember(BuiltinID(static_cast<uint32_t>(index)));
+        noteReadByLink(BuiltinID(static_cast<uint32_t>(index)));
     for (size_t index : lookups.builtinsCalled)
         noteCall(BuiltinID(static_cast<uint32_t>(index)));
     for (size_t index : lookups.builtinsConstructed)
@@ -5717,7 +5822,7 @@ void BuilderOfProgramFacts::take(const LookupsPastProgramObjects& lookups)
         noteLetGoByLink(BuiltinID(static_cast<uint32_t>(index)));
     for (size_t index : lookups.builtinsLetGo) {
         noteLetGoByLink(BuiltinID(static_cast<uint32_t>(index)));
-        noteLossOf(BuiltinID(static_cast<uint32_t>(index)));
+        noteLossByLink(BuiltinID(static_cast<uint32_t>(index)));
     }
     for (size_t index : lookups.holdersStoredOnUnderAnyName)
         noteStoreUnderKeyNobodyKnowsOn(BuiltinID(static_cast<uint32_t>(index)));
@@ -5725,6 +5830,7 @@ void BuilderOfProgramFacts::take(const LookupsPastProgramObjects& lookups)
         noteDeletionOfMemberOf(BuiltinID(static_cast<uint32_t>(index)));
     m_readsUnderComputedKeys |= lookups.readsUnderKeysNobodyKnows;
     m_readsUnderNamesThatLoopsGave |= lookups.readsUnderNamesThatLoopsGave;
+    m_readsOffFunctionsUnderKeysNobodyKnows |= lookups.readsOffFunctionsUnderKeysNobodyKnows;
     m_nativeCodeMayHoldObjects |= lookups.nativeCodeMayHoldObjects;
     m_registryMayGiveKeyOfPrinter |= std::ranges::any_of(m_builtins.namesOfHostMethodsCallingStartupLoads(), [&](BuiltinName key) {
         return lookups.conditionsThatOperandsMayMeet.contains(wordOfConditionInProgramFacts(m_builtins.canonicalID(Builtins::SymbolFor), key));
@@ -6088,13 +6194,18 @@ void BuilderOfProgramFacts::listBuiltinsThatLetCodeIn()
 {
     bool someAreNamedAtRunTime = m_inputs.linked.lookups.wereRuntimeNamesDeferred;
     BitVector usedByCodeInSight = someAreNamedAtRunTime ? builtinsThatCodeInSightUses() : BitVector();
+    PropertyKeyID keyOfConstructor = m_source.keyOf(BuiltinNames::constructor);
+    bool mayReadConstructorUnderText = m_readsOffFunctionsUnderKeysNobodyKnows && keyOfConstructor && m_namesThatBecomeTexts.get(keyOfConstructor.index());
     for (size_t index : m_rows.areEvents) {
         if (someAreNamedAtRunTime && !usedByCodeInSight.quickGet(index))
             continue;
         BuiltinID builtin(static_cast<uint32_t>(index));
         OptionSet<BuiltinUse> uses = m_uses[index];
         bool readIsEvent = m_builtins.has(BuiltinMark::ReadLoadsCodeByName, builtin) || m_builtins.at(builtin).kind == BuiltinKind::Accessor;
-        if (!uses.containsAny(usesOfObjectItselfInProgramFacts) && !(readIsEvent && uses.contains(BuiltinUse::Read)))
+        // An image without unseen code refuses the text of an evaluator that comes to a call out of sight.
+        bool mayBeReadUnderText = mayReadConstructorUnderText && m_builtins.at(builtin).kind == BuiltinKind::Constructor;
+        bool onlyCallsCount = evaluatesOnlyTextInProgramFacts(m_builtins, builtin) && !m_isSpelledAsKey.quickGet(index) && !mayBeReadUnderText;
+        if (!(onlyCallsCount ? m_isAppliedInSight.quickGet(index) : uses.containsAny(usesOfObjectItselfInProgramFacts)) && !(readIsEvent && uses.contains(BuiltinUse::Read)))
             continue;
         if (std::optional<UnseenCodeCause> cause = causeOfLettingCodeIn(builtin))
             addAtCallsInTextOfProgram(m_program.unseenCode, *cause, builtin, builtin);
@@ -7854,6 +7965,14 @@ void BuiltinsInReach::noteNameSpelledByProgram(PropertyKeyID key)
     m_builder->noteNameSpelledByProgram(key);
 }
 
+void BuiltinsInReach::noteNameThatBecomesText(PropertyKeyID key)
+{
+    if (m_linked->lookups.namesThatBecomeTexts.set(key.index()))
+        return;
+    m_wasToldSomethingNew = true;
+    m_builder->noteNameThatBecomesText(key);
+}
+
 void BuiltinsInReach::noteReadOfProgramUnderKeyNobodyKnows(FunctionID reader, ValueID site)
 {
     m_linked->lookups.readsOfProgramUnderKeysNobodyKnows.add((static_cast<uint64_t>(reader.index()) + 1) << 32 | site.index());
@@ -7865,6 +7984,14 @@ void BuiltinsInReach::noteReadUnderNameThatLoopGave()
         return;
     m_wasToldSomethingNew = true;
     m_builder->noteReadUnderNameThatLoopGave();
+}
+
+void BuiltinsInReach::noteReadOffFunctionUnderKeyNobodyKnows()
+{
+    if (std::exchange(m_linked->lookups.readsOffFunctionsUnderKeysNobodyKnows, true))
+        return;
+    m_wasToldSomethingNew = true;
+    m_builder->noteReadOffFunctionUnderKeyNobodyKnows();
 }
 
 void BuiltinsInReach::noteReadUnderKeyNobodyKnowsOff(BuiltinID canonicalHolder)
@@ -7909,7 +8036,7 @@ void BuiltinsInReach::noteRead(BuiltinID builtin)
     if (m_linked->lookups.builtinsRead.set(builtin.index()))
         return;
     m_wasToldSomethingNew = true;
-    m_builder->noteReadOfMember(builtin);
+    m_builder->noteReadByLink(builtin);
 }
 
 void BuiltinsInReach::noteCalled(BuiltinID builtin)
@@ -7934,7 +8061,7 @@ void BuiltinsInReach::noteLetGo(BuiltinID builtin)
         return;
     m_wasToldSomethingNew = true;
     m_builder->noteLetGoByLink(builtin);
-    m_builder->noteLossOf(builtin);
+    m_builder->noteLossByLink(builtin);
 }
 
 void BuiltinsInReach::noteCalledAtSite(FunctionID caller, ValueID site, bool isConstruction, BuiltinID row)

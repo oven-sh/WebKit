@@ -173,6 +173,7 @@ public:
     }
     AccessInLinkAccesses(LinkFlow&, const PrivatePartsInLinkAccesses&, const SharedAccessInLinkAccesses&, uint32_t member, bool laysObservers);
 
+    bool answerIsOnlyInspected() const;
     void resolve();
     void resolveMemberOfSharedAccess();
     void storeNamePassedAt(const LinkFlow::StoreUnderParameter&, FunctionID caller, uint32_t call);
@@ -3959,6 +3960,28 @@ NEVER_INLINE void AccessInLinkAccesses::readGatheredArguments()
     m_subject = gathered;
 }
 
+bool AccessInLinkAccesses::answerIsOnlyInspected() const
+{
+    const BodyIndex* index = m_shared || !m_access.site ? nullptr : bodiesLookedAt(m_flow.looks).find(m_function);
+    if (!index)
+        return false;
+    std::optional<BodyUser> user = index->onlyUser(m_access.site);
+    if (!user)
+        return index->isUnused(m_access.site);
+    if (user->kind == BodyUseKind::TerminatorOperand)
+        return index->terminator(user->block).kind() == TerminatorKind::Branch;
+    if (user->kind != BodyUseKind::Operand)
+        return false;
+    BodyValue value = index->value(user->value);
+    if (value.opcode() == Opcode::PropGet)
+        return m_program.builtinNameOf(value.as<Opcode::PropGet>().key()) == BuiltinNames::name;
+    bool onlyInspects = true;
+    value.forEachOperand([&](ValueID operand, uint32_t place) {
+        onlyInspects &= operand != m_access.site || (value.operandUses(place) - OperandUses { OperandUse::Inspects }).isEmpty();
+    });
+    return onlyInspects;
+}
+
 void AccessInLinkAccesses::resolve()
 {
     if (!m_access.key && isRead() && !m_shared) [[unlikely]]
@@ -4064,6 +4087,12 @@ void AccessInLinkAccesses::resolve()
         m_flow.addEdge(m_subject, m_flow.unseen());
     if ((subject.hasUnknownObjects && !m_before.hasUnknownObjects) || (subject.hasDirectUnknownObjects() && !m_before.hasDirectUnknownObjects()))
         cannotTell(subject.hasDirectUnknownObjects() ? UnknownIs::InSight : UnknownIs::ByEscapeAlone);
+    if (isRead() && subject.functions != LinkType::Functions::None && !m_flow.isInLibraryCode()) {
+        if (!isNamed() && !m_keyIsOnlyNumbers && !m_keyCannotNameBuiltin)
+            m_flow.note(LinkFlow::Note::ReadOffFunctionUnderKeyNobodyKnows, 0);
+        else if (isNamed() && subject.functions != LinkType::Functions::Lost && m_program.builtinNameOf(m_access.key) == BuiltinNames::constructor && !answerIsOnlyInspected())
+            m_flow.noteLossOf(m_table.canonicalID(m_table.at(BuiltinClasses::Function).constructor));
+    }
     if (isRead() && m_value && subject.holdsLostBuiltins && isNamed()) {
         m_flow.note(LinkFlow::Note::ReadThroughLostBuiltins, m_access.key.bits());
         LinkType found = LinkType::anything();

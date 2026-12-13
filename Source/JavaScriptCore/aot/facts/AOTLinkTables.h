@@ -505,6 +505,7 @@ struct LookupsPastProgramObjects {
     BitVector namesCalledWithOperands;
     BitVector namesCalledByNativeCodeOffUnseenObjects;
     BitVector namesSpelledByProgram;
+    BitVector namesThatBecomeTexts;
     BitVector builtinsRead;
     BitVector builtinsCalled;
     BitVector builtinsConstructed;
@@ -563,6 +564,7 @@ struct LookupsPastProgramObjects {
     bool lostBuiltinsReachUnseen { false };
     bool readsUnderKeysNobodyKnows { false };
     bool readsUnderNamesThatLoopsGave { false };
+    bool readsOffFunctionsUnderKeysNobodyKnows { false };
     HashSet<uint64_t> readsOfProgramUnderKeysNobodyKnows;
     bool wereRuntimeNamesDeferred { false };
     BitVector staticallyUsedBuiltins;
