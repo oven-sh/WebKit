@@ -1038,6 +1038,48 @@ static NEVER_INLINE PatchOperation* findCalleeThatDoesMoveOutOfResultItself(cons
     WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 }
 
+PatchOperation* Encoder::findTruthTestOfResultOf(const Step* call, const Step* end) const
+{
+    const BlockSteps& stepsOfBlock = stepsOf(m_block);
+    RELEASE_ASSERT(stepsOfBlock.terminator != UINT32_MAX);
+    WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
+    const Step& terminator = m_steps[stepsOfBlock.terminator];
+    if (terminator.operation->opcode() != Patch)
+        return nullptr;
+    auto* test = static_cast<PatchOperation*>(terminator.operation);
+    if (!test->branchesOnTruthOfOperand() || end != m_steps + stepsOfBlock.end || stepsOfBlock.beginOfEdgeMoves < stepsOfBlock.endOfEdgeMoves)
+        return nullptr;
+    RegisterMask holdsResult = maskOf(Reg(GPRInfo::returnValueGPR));
+    for (const Step* step = call + 1; step < end; ++step) {
+        switch (step->kind) {
+        case StepKind::Move:
+            if (!step->sources[0].isRegister() || !step->destination.isRegister())
+                return nullptr;
+            if (step->width == Width64 && holdsResult & maskOf(step->sources[0].reg()))
+                holdsResult |= maskOf(step->destination.reg());
+            else
+                holdsResult &= ~maskOf(step->destination.reg());
+            continue;
+        case StepKind::Reload:
+            if (!step->destination.isRegister())
+                return nullptr;
+            holdsResult &= ~maskOf(step->destination.reg());
+            continue;
+        case StepKind::Save:
+            continue;
+        case StepKind::Execute:
+        case StepKind::Materialize:
+        case StepKind::Swap:
+        case StepKind::KeepPointer:
+            return nullptr;
+        }
+    }
+    WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
+    std::span<const Location> locations = m_allocation.patchAssignment(terminator.patchAssignment).locations;
+    RELEASE_ASSERT(locations.size() == 1);
+    return locations[0].isRegister() && holdsResult & maskOf(locations[0].reg()) ? test : nullptr;
+}
+
 void Encoder::encodeSteps(uint32_t begin, uint32_t end)
 {
     auto executesStore = [](const Step& candidate) {
@@ -1079,6 +1121,12 @@ void Encoder::encodeSteps(uint32_t begin, uint32_t end)
                 continue;
             }
             ++m_numberOfOperationsEncoded;
+            if (opcode == Patch && static_cast<PatchOperation*>(step.operation)->calleeMayTestResult()) {
+                if (PatchOperation* test = findTruthTestOfResultOf(current, endOfSteps)) {
+                    static_cast<PatchOperation*>(step.operation)->setCalleeTestsResult(true);
+                    test->setFlagsAreSetByLastCall(true);
+                }
+            }
             encodeExecuteInline(step);
             storeToSpillIfSpilled(step.operation);
             continue;

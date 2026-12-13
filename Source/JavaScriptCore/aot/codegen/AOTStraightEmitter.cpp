@@ -431,6 +431,7 @@ bool StraightEmitter::isReadByNextCodeAlone(const BodyValue& value) const
 
 void StraightEmitter::boxWhatWaitsInRegister()
 {
+    RELEASE_ASSERT(m_formInRegister != FormInRegister::Flags);
     if (m_formInRegister == FormInRegister::Test) {
         if (m_testInRegister.mask)
             m_jit->and64(CCallHelpers::TrustedImm32(m_testInRegister.mask), resultGPR);
@@ -654,6 +655,13 @@ void StraightEmitter::defineTest(const BodyValue& value, StraightTest test)
     m_valueInRegister = value.id();
     m_formInRegister = FormInRegister::Test;
     m_testInRegister = test;
+}
+
+void StraightEmitter::defineTruthInFlags(const BodyValue& value)
+{
+    RELEASE_ASSERT(!m_valueInRegister && isReadByBranchAlone(value));
+    m_valueInRegister = value.id();
+    m_formInRegister = FormInRegister::Flags;
 }
 
 void StraightEmitter::throwIfEmpty(const BodyValue& check, ValueID checked, const ThrowSite& throwSite)
@@ -1753,13 +1761,23 @@ void StraightEmitter::branchOnCondition(ValueID condition, bool jumpsIfTrue, Blo
         return;
     }
     if (!givesBoolean(condition)) {
-        StraightArgument tested(condition);
-        callStub(Origin { }, AOT::toBoolean(), { &tested, 1 }, { });
-        m_jumps.append({ m_jit->branchTest32(jumpsIfTrue ? CCallHelpers::NonZero : CCallHelpers::Zero, resultOfCall()), target });
+        m_jumps.append({ branchOnTruthOfAnyValue(condition, jumpsIfTrue), target });
         return;
     }
     GPRReg boxed = loadIntoResultRegister(condition);
     m_jumps.append({ m_jit->branch32(jumpsIfTrue ? CCallHelpers::Equal : CCallHelpers::NotEqual, boxed, CCallHelpers::TrustedImm32(JSValue::ValueTrue)), target });
+}
+
+CCallHelpers::Jump StraightEmitter::branchOnTruthOfAnyValue(ValueID condition, bool jumpsIfTrue)
+{
+    if (waitsInRegister(condition) && m_formInRegister == FormInRegister::Flags)
+        m_valueTakenOutOfRegister = std::exchange(m_valueInRegister, { });
+    else {
+        StraightArgument tested(condition);
+        callStub(Origin { }, valueIsTruthy(), { &tested, 1 }, { });
+    }
+    RELEASE_ASSERT(signatureOf(valueIsTruthy()).trueCondition == MacroAssembler::NonZero);
+    return m_jit->branchOnFlags(jumpsIfTrue ? CCallHelpers::NotEqual : CCallHelpers::Equal);
 }
 
 bool StraightEmitter::givesBoolean(ValueID value) const
@@ -1843,11 +1861,8 @@ void StraightEmitter::generateTerminator(BodyBlock block, const BodyTerminator& 
         CCallHelpers::Jump isFalse;
         if (givesBoolean(condition))
             isFalse = m_jit->branch32(CCallHelpers::NotEqual, loadIntoResultRegister(condition), CCallHelpers::TrustedImm32(JSValue::ValueTrue));
-        else {
-            StraightArgument tested(condition);
-            callStub(Origin { }, AOT::toBoolean(), { &tested, 1 }, { });
-            isFalse = m_jit->branchTest32(CCallHelpers::Zero, resultOfCall());
-        }
+        else
+            isFalse = branchOnTruthOfAnyValue(condition, false);
         passArguments(terminator, 0, taken);
         m_jumps.append({ m_jit->jump(), taken.block() });
         isFalse.link(m_jit);

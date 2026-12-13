@@ -24,6 +24,7 @@
 #include "AOTStubsCallHost.h"
 #include "AOTStubsOperations.h"
 #include "AOTStubsPropertyKeys.h"
+#include "AOTStubsValues.h"
 #include "AOTSweep.h"
 #include "AOTThrowEmitter.h"
 #include "AllowMacroScratchRegisterUsage.h"
@@ -220,8 +221,24 @@ static bool holdsFPR(Machine::RegisterMask registers)
     return registers & allFPRs;
 }
 
+static std::optional<StubKey> readThatTestsResult(StubKey key)
+{
+    switch (key.family()) {
+    case StubFamily::ReadAtSite:
+        return key.withFamily(StubFamily::ReadTruthAtSite);
+    case StubFamily::ReadAtSiteAskingStructureFirst:
+        return key.withFamily(StubFamily::ReadTruthAtSiteAskingStructureFirst);
+    default:
+        return std::nullopt;
+    }
+}
+
 void CallGenerator::generate(CCallHelpers& jit, const Machine::PatchParameters& params) const
 {
+    if (params.value()->flagsAreSetByLastCall()) {
+        emitBranchOnFlags(jit, params);
+        return;
+    }
     AllowMacroScratchRegisterUsage allowScratch(jit);
     StubKey called = key;
     if (preservingCall) {
@@ -262,6 +279,10 @@ void CallGenerator::generate(CCallHelpers& jit, const Machine::PatchParameters& 
     }
     if (resultIsInAnyRegister && (params[0].gpr() != signature.firstResult.gpr() || !namesRegisterOfResult(descriptorOf(called.family()).operandRegisters)))
         called = called.withOperandRegister(params[0].gpr());
+    if (params.value()->calleeTestsResult()) {
+        RELEASE_ASSERT(called == key);
+        called = *readThatTestsResult(key);
+    }
     if (params.value()->leavesMoveOutOfResultToCallee()) [[unlikely]] {
         RELEASE_ASSERT(moves.isEmpty());
         records->stubCalls.enterNextStubInFront(params.value()->registerThatCalleeFillsOutOfResult(), params.value()->registerThatCalleeMovesIntoResult());
@@ -1063,7 +1084,14 @@ StubCallResult RuntimeCallEmitter::emitCall(const OperationContext* context, con
     if (mayBeShared)
         m_out.recordPurePatch(patchpoint);
 
+    if (returns && isCallOfStub && !request.firstRead && !options.immediate && !options.throwSite && !options.emitterOfStubCall && !receiverIsInAnyRegister && !resultIsInAnyRegister) {
+        if (std::optional<StubKey> tests = readThatTestsResult(key)) {
+            Machine::RegisterMask clobbered = Machine::maskOf(inputs().stubCatalog.summaryOf(*tests).clobbered);
+            patchpoint->setCalleeMayTestResult(!(clobbered & ~(shape->lateClobbered | Machine::maskOf(signature->firstResult))));
+        }
+    }
     if (branchesOnFlags) {
+        patchpoint->setBranchesOnTruthOfOperand(key == valueIsTruthy());
         m_out.appendSuccessor(request.targets->notTaken);
         m_out.appendSuccessor(request.targets->taken);
     }

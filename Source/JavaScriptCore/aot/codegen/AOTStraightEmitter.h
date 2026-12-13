@@ -167,6 +167,7 @@ public:
     void defineDouble(const BodyValue& value) { defineDouble(value, resultFPR); }
     void defineSameAs(const BodyValue&, ValueID);
     bool isReadByBranchAlone(const BodyValue&) const;
+    void defineTruthInFlags(const BodyValue&);
     void defineTest(const BodyValue&, StraightTest);
     void throwIfEmpty(const BodyValue& check, ValueID checked, const ThrowSite&);
     void defineConstant(const BodyValue&);
@@ -279,7 +280,7 @@ private:
         MacroAssembler::Label* label;
     };
 
-    enum class FormInRegister : uint8_t { Boxed, ZeroOrOne, Test };
+    enum class FormInRegister : uint8_t { Boxed, ZeroOrOne, Test, Flags };
 
     static const OpcodeSet& opcodesWithStraightForm();
     void findValuesNobodyReads();
@@ -334,6 +335,7 @@ private:
     void bringAll(std::span<const StraightArgument>, NOESCAPE const Invocable<GPRReg(size_t)> auto& registerOf, ArgumentMoves* leftToThunk = nullptr);
     bool leavesArgumentsToThunk(StubKey, const StraightCallOptions&) const;
     void branchOnCondition(ValueID condition, bool jumpsIfTrue, BlockID);
+    CCallHelpers::Jump branchOnTruthOfAnyValue(ValueID, bool jumpsIfTrue);
     bool givesBoolean(ValueID) const;
     enum class ImmediateOfThunk : bool { IsMovedBySite, IsMovedByThunk };
     void emitCallInstruction(StubKey, const StubSignature&, OptionalIndex site, OptionalIndex firstRead, const StraightCallOptions&, const ArgumentMoves& = { }, ImmediateOfThunk = ImmediateOfThunk::IsMovedBySite);

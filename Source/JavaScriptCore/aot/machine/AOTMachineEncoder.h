@@ -196,6 +196,7 @@ public:
     MacroAssembler::Label m_lastCall;
     bool m_mayEndLoop { false };
     void encodeSteps(uint32_t begin, uint32_t end);
+    PatchOperation* findTruthTestOfResultOf(const Step* call, const Step* end) const;
     void encodeExecute(const Step&);
     ALWAYS_INLINE void encodeExecuteInline(const Step&);
     void storeToSpillIfSpilled(const Operation* value)

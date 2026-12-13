@@ -1030,16 +1030,8 @@ struct ReadAtSiteInWork {
 
     void returnUndefined() const
     {
-        if (!asksTruth) {
-            jit.move(TrustedImm64(JSValue::ValueUndefined), result);
-            jit.returnToCaller();
-            return;
-        }
-        RELEASE_ASSERT(signatureOf(valueIsTruthy()).trueCondition == CCallHelpers::NonZero);
-        jit.move(TrustedImm32(0), result);
-        jit.goOnAtEveryReturnIn(std::nullopt);
-        jit.returnFlagsTest32(result, TrustedImm32(1));
-        jit.goOnAtEveryReturnIn(valueIsTruthy());
+        jit.move(TrustedImm64(JSValue::ValueUndefined), result);
+        jit.returnSmallValueToCaller();
     }
 
     void goOnBehindSite(WayBehindSite way) const
@@ -1278,7 +1270,7 @@ void generateReadAnswerAtSite(StubAssembler& jit)
         jit.load64(Address(receiver, JSArrayBufferView::offsetOfLength()), operand);
         isNotAsked.append(jit.branch64(CCallHelpers::Above, operand, TrustedImm32(std::numeric_limits<int32_t>::max())));
         boxInt32(jit, operand, result);
-        jit.returnToCaller();
+        jit.returnInt32ToCaller();
         break;
     case Form::GetterInStorageOfHolder: {
         const GPRReg index = loadStorageOfHolderAndIndex();
