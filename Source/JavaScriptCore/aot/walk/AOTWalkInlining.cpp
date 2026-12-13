@@ -3867,9 +3867,9 @@ bool Walker::isElementReadByName(Reference argument, const BodyIndex& callback, 
 
 bool Walker::fillsListOfFusedChain(const Draft& draft, const Effects& effects) const
 {
-    static constexpr OpcodeSet storesIntoNewList { Opcode::TryPutIndex, Opcode::TryPutByValDirect, Opcode::ElemDefine, Opcode::PutContiguousIndex, Opcode::PutOwnContiguousIndex, Opcode::AppendElement };
-    static constexpr OpcodeSet newLists { Opcode::NewArray, Opcode::NewArrayLike, Opcode::SortKeyArray };
-    static constexpr OpcodeSet allocationsOfArrayLength { Opcode::NewArrayLike, Opcode::SortKeyArray };
+    static constexpr OpcodeSet storesIntoNewList { Opcode::TryPutIndex, Opcode::TryPutByValDirect, Opcode::ElemDefine, Opcode::PutContiguousIndex, Opcode::PutOwnContiguousIndex, Opcode::AppendElement, Opcode::TryCopyFilledElements, Opcode::TruncateNewArray };
+    static constexpr OpcodeSet newLists { Opcode::NewArray, Opcode::NewArrayLike, Opcode::NewContiguousArray, Opcode::SortKeyArray };
+    static constexpr OpcodeSet allocationsOfArrayLength { Opcode::NewArrayLike, Opcode::NewContiguousArray, Opcode::SortKeyArray };
     if (allocationsOfArrayLength.contains(draft.opcode) && m_frames.size() == m_frameOfFusedChain)
         return true;
     if (draft.opcode == Opcode::SortByKeys && m_frames.size() == m_frameOfFusedChain)
