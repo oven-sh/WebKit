@@ -360,6 +360,29 @@ bool Modules::canLoadWithoutLoader(ModuleID module)
     return !data(module).isLoadedByLoader() && !data(module).reachesUncompiledCode() && !statementThatEndsLoad(module);
 }
 
+// The code of a module that is left to the loader counts on it to run the files of the graph, level by level, before the link.
+void Modules::evaluateFilesInPlaceOfLoader(ModuleID root)
+{
+    auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
+    BitVector seen(m_table.size());
+    seen.quickSet(root.index());
+    Vector<ModuleID, 16> inOrder { root };
+    for (size_t next = 0; next < inOrder.size(); ++next) {
+        ModuleID module = inOrder[next];
+        if (isCommonJSModuleOrFacade(module)) {
+            waitForOtherThreads(module);
+            RETURN_IF_EXCEPTION(scope, void());
+            evaluateLoadedCommonJSFile(module);
+            RETURN_IF_EXCEPTION(scope, void());
+        } else if (data(module).isESModuleOfProgram() && status(module) <= ModuleStatus::Linked) {
+            for (const ModuleRequestData& request : m_table.requests(module)) {
+                if (!request.isRequire && !seen.quickSet(request.target()))
+                    inOrder.append(request.targetModule());
+            }
+        }
+    }
+}
+
 void Modules::noteFirstRequestFromHost(ModuleID module)
 {
     m_firstModuleRequestedByHost = module;

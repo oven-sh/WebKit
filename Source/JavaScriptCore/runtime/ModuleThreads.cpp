@@ -90,8 +90,10 @@ struct Claims {
     Record* keep(VM&, Record*);
 
     Lock lock;
-    // In the order in which they were made.
+    // Those that have not ended, in the order in which they were made.
     Vector<Ref<Record>> records;
+    // Those that have ended before the rest of their cycle.
+    HashMap<const void*, Vector<Ref<Record>, 1>> endedByKey;
     Vector<Wait> waits;
     Vector<PostponedEnd> postponedEnds;
     Vector<Ref<Record>> kept;
@@ -216,12 +218,14 @@ Vector<Record*, 4> Claims::unfinishedOf(VM& vm, const void* key)
 {
     Vector<Record*, 4> unfinished;
     for (auto& record : records) {
-        if (record->key != key || record->group != vm.group())
-            continue;
-        if (record->owner)
+        if (record->key == key && record->group == vm.group())
             unfinished.append(record.ptr());
-        else
-            appendUnfinishedOfEndedClaim(vm, record, unfinished);
+    }
+    if (auto ended = endedByKey.find(key); ended != endedByKey.end()) {
+        for (auto& record : ended->value) {
+            if (record->group == vm.group())
+                appendUnfinishedOfEndedClaim(vm, record, unfinished);
+        }
     }
     return unfinished;
 }
@@ -246,7 +250,8 @@ bool Claims::waitFor(VM& vm, const void* key, Locker<Lock>& locker, bool& isCycl
                 if (claim->owner != ownerFor(vm))
                     claim->wasSeenByOtherThread.store(true);
             }
-            if (Record* own = unfinished.isEmpty() ? nullptr : innermostOwnedBy(vm)) {
+            // The group is the key of every link, and one link inside another is no cycle.
+            if (Record* own = unfinished.isEmpty() || key == vm.group() ? nullptr : innermostOwnedBy(vm)) {
                 for (Record* claim : unfinished)
                     own->unfinished.appendIfNotContains(claim);
             }
@@ -603,6 +608,12 @@ static void registerOutcome(JSGlobalObject* globalObject, JSModuleLoader* loader
         entry->setRecordOfOtherThread(vm, record);
 }
 
+// The main thread only loads directly for a require() that its loader has refused. In a cycle, the refusal stands.
+static bool isCycleOfMainThread(VM& vm, const Identifier& key)
+{
+    return !vm.isThreadVM() && ModuleClaim::isUnfinished(vm, key.impl()) && !ModuleClaim::wouldWaitFor(vm, key.impl());
+}
+
 AbstractModuleRecord* DirectLoad::obtainRecord(JSGlobalObject* globalObject, const Identifier& key, const Request& request, const String& referrer)
 {
     VM& vm = globalObject->vm();
@@ -656,7 +667,7 @@ AbstractModuleRecord* DirectLoad::obtainRecord(JSGlobalObject* globalObject, con
         return uncheckedDowncast<AbstractModuleRecord>(promise->result());
 
     // Who finds the record does not wait.
-    if (claim.isInCycleWithOtherThread(vm)) {
+    if (promise->status() == JSPromise::Status::Fulfilled && claim.isInCycleWithOtherThread(vm)) {
         claim.finish(vm);
         RETURN_IF_EXCEPTION(scope, nullptr);
     }
@@ -688,7 +699,8 @@ AbstractModuleRecord* DirectLoad::run(JSGlobalObject* globalObject)
     Vector<std::pair<CyclicModuleRecord*, unsigned>, 16> stack;
     auto enter = [&](AbstractModuleRecord* record) {
         auto* module = dynamicDowncast<CyclicModuleRecord>(record);
-        if (module && module->status() == Status::New && visited.add(module).isNewEntry)
+        // The main thread also looks for a cycle in what is loaded already.
+        if (module && module->status() <= (vm.isThreadVM() ? Status::New : Status::Linked) && visited.add(module).isNewEntry)
             stack.append({ module, 0 });
     };
 
@@ -708,6 +720,8 @@ AbstractModuleRecord* DirectLoad::run(JSGlobalObject* globalObject)
             letOtherThreadsUseModules(vm);
             Identifier key = m_pendingRequest == &request ? m_pendingKey : m_loader->resolve(globalObject, request.m_specifier, module->moduleKey(), m_fetcher, true);
             RETURN_IF_EXCEPTION(scope, nullptr);
+            if (key != m_request.m_specifier && isCycleOfMainThread(vm, key))
+                return nullptr;
             AbstractModuleRecord* imported = obtainRecord(globalObject, key, request, module->moduleKey().isSymbol() ? emptyString() : String(module->moduleKey().string()));
             RETURN_IF_EXCEPTION(scope, nullptr);
             if (!imported)
@@ -715,6 +729,8 @@ AbstractModuleRecord* DirectLoad::run(JSGlobalObject* globalObject)
             if (!findImported())
                 module->setImportedModule(globalObject, request, imported);
         }
+        if (findImported() != root && isCycleOfMainThread(vm, findImported()->moduleKey()))
+            return nullptr;
         enter(findImported());
     }
 
@@ -792,12 +808,31 @@ void ModuleClaim::releaseSlow()
                 record->unfinished.appendIfNotContains(claim);
         }
     }
+    for (Record* earlier : std::exchange(ended->endedInCycle, { })) {
+        earlier->unfinished.removeFirst(ended.ptr());
+        for (Record* claim : ended->unfinished) {
+            if (earlier->unfinished.appendIfNotContains(claim))
+                claim->endedInCycle.append(earlier);
+        }
+        if (!earlier->unfinished.isEmpty())
+            continue;
+        auto ofKey = claims.endedByKey.find(earlier->key);
+        ofKey->value.removeFirstMatching([&](auto& record) {
+            return record.ptr() == earlier;
+        });
+        if (ofKey->value.isEmpty())
+            claims.endedByKey.remove(ofKey);
+    }
     // The status of a record says all that others need.
     if (!ended->name)
         ended->unfinished.clear();
+    for (Record* claim : ended->unfinished)
+        claim->endedInCycle.append(ended.ptr());
+    if (!ended->unfinished.isEmpty())
+        claims.endedByKey.add(ended->key, Vector<Ref<Record>, 1> { }).iterator->value.append(ended);
     claims.wake(ended.ptr());
-    claims.records.removeAllMatching([](auto& record) {
-        return !record->owner && record->unfinished.isEmpty();
+    claims.records.removeLastMatching([&](auto& record) {
+        return record.ptr() == ended.ptr();
     });
 }
 
