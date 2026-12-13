@@ -673,7 +673,8 @@ ALWAYS_INLINE bool ThreadCarrier::hasRareState() const
 {
     VM& vm = *m_vm;
     if (m_isPreempting || !vm.m_defaultMicrotaskQueue->isEmpty() || vm.hasOwnLastIndices() || !m_member->keptWeakRefTargets.isEmpty()
-        || !vm.m_aboutToBeNotifiedRejectedPromises.isEmpty() || vm.stringRecursionCheckFirstObject || vm.topJSPIContext || vm.watchdog() || modules.numberOfClaims) [[unlikely]]
+        || !vm.m_aboutToBeNotifiedRejectedPromises.isEmpty() || vm.stringRecursionCheckFirstObject || vm.topJSPIContext || vm.watchdog() || modules.numberOfClaims
+        || vm.traps().isDeferringTermination()) [[unlikely]]
         return true;
 #if ENABLE(AOT)
     if (auto& instances = vm.aotState().instances; !instances.isEmpty())
