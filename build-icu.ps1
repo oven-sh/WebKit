@@ -42,6 +42,8 @@ $ICU_INCLUDE_DIR = Join-Path $OutputDir "include"
 # Which ICU: icu/source.json, the same file the Dockerfiles get it from (by way of .github/scripts/lanes.mjs).
 $icu = Get-Content (Join-Path $PSScriptRoot "icu/source.json") -Raw | ConvertFrom-Json
 $ICU_VERSION = $icu.version
+# The time zone rules that stage 1b puts in place of that ICU's own were chosen for one ICU.
+if ($icu.zoneinfo64.forICU -ne $ICU_VERSION) { throw "Recheck the time zone override for ICU $ICU_VERSION" }
 $ICU_MAJOR = $ICU_VERSION.Split(".")[0]
 $ICU_SOURCE_URL = "https://github.com/unicode-org/icu/releases/download/release-$ICU_VERSION/icu4c-$ICU_VERSION-sources.tgz"
 
@@ -260,7 +262,6 @@ if ((Test-Path $icupkg) -and $datFile) {
         Where-Object { $_ -notmatch '^rbnf/(root|res_index|ja|zh|zh_Hant)\.res$' } |
         Set-Content $rmList -Encoding ascii
     $filtered = Join-Path $datFile.DirectoryName "icudt_filtered.dat"
-    if ($icu.zoneinfo64.forICU -ne $ICU_VERSION) { throw "Recheck the time zone override for ICU $ICU_VERSION" }
     $zoneinfo = Join-Path $OutputDir "zoneinfo64.res"
     if (!(Test-Path $zoneinfo) -or (Get-FileHash $zoneinfo -Algorithm SHA256).Hash -ne $icu.zoneinfo64.digest) {
         Invoke-WebRequest -Uri $icu.zoneinfo64.url -OutFile $zoneinfo
@@ -277,7 +278,8 @@ if ((Test-Path $icupkg) -and $datFile) {
     if ($LASTEXITCODE -ne 0) { throw "MSBuild failed for makedata (filtered) with exit code $LASTEXITCODE" }
     Write-Host ":: Rebuilt makedata with filtered ICU data"
 } else {
-    Write-Host ":: WARNING: icupkg.exe or icudt*l.dat not found; skipping ICU data filter"
+    # Without this stage the data would keep the ICU's own time zone rules, and no other output would show it.
+    throw "icupkg.exe or icudt*l.dat not found: cannot filter the ICU data and replace its time zone rules"
 }
 
 # ========================================================================
