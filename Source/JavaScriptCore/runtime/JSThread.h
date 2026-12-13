@@ -105,6 +105,7 @@ public:
     }
 
     uint64_t id() const { return m_id; }
+    bool isFinished() const { return m_state.load() & isFinishedBit; }
     // That of the module whose evaluation started the thread.
     ModuleClaim::Record* moduleClaim() const { return m_moduleClaim; }
     // The thread whose join() this one is in.
@@ -140,7 +141,6 @@ private:
     inline JSThread(VM&, Structure*, uint64_t id);
     static JSCell* createListOfArguments(VM&, const ArgList&);
 
-    bool isFinished() const { return m_state.load() & isFinishedBit; }
     friend class AwaitedAnswer;
     ThreadMailbox* mailboxUnlessFinished() WTF_REQUIRES_LOCK(m_lock);
     void closeMailbox(VM&);

@@ -36,10 +36,17 @@ public:
     void publishStores(VM&);
 
     struct Setting {
-        // What it was at its first use. Until then both are empty.
+        // Everybody's value at the first use or the last wait. Until the first use both are empty.
         WriteBarrier<Unknown> original;
         WriteBarrier<Unknown> own;
-        bool wasRead { false };
+        bool wasStored { false };
+
+        void drop()
+        {
+            original.clear();
+            own.clear();
+            wasStored = false;
+        }
     };
     std::array<Setting, count> settings;
     WriteBarrier<ErrorSettings> shared;
@@ -164,7 +171,6 @@ JSValue ErrorSettings::load(JSGlobalObject* realm, Which which)
         setting.original.set(vm, &turn, turn.shared->m_values[which].get());
         setting.own.set(vm, &turn, setting.original.get());
     }
-    setting.wasRead = true;
     return setting.own.get();
 }
 
@@ -179,6 +185,7 @@ void ErrorSettings::store(JSGlobalObject* realm, Which which, JSValue value)
     if (!setting.original)
         setting.original.set(vm, &turn, turn.shared->m_values[which].get());
     setting.own.set(vm, &turn, value);
+    setting.wasStored = true;
 }
 
 bool ErrorSettings::tryRedefine(JSObject* errorConstructor, PropertyName name, PropertyDescriptor& current, const PropertyDescriptor& descriptor)
@@ -194,14 +201,11 @@ bool ErrorSettings::tryRedefine(JSObject* errorConstructor, PropertyName name, P
     if (!current.configurable() && (attributes ^ before) & (PropertyAttribute::DontDelete | PropertyAttribute::DontEnum))
         return false;
     auto* custom = uncheckedDowncast<CustomGetterSetter>(errorConstructor->getDirect(offset));
-    attributes |= PropertyAttribute::CustomValue;
-    Which which = name == vm.propertyNames->stackTraceLimit ? StackTraceLimit : PrepareStackTrace;
-    // As without threads, a hook that is defined with other attributes is not installed. A delete would not remove it.
-    bool definesAnotherHook = which == PrepareStackTrace && !current.enumerable() && attributes != before && descriptor.value() && descriptor.value() != current.value();
-    if (attributes & PropertyAttribute::ReadOnly || definesAnotherHook) {
+    if (attributes & PropertyAttribute::ReadOnly) {
         ErrorSettings* shared = realm->m_errorSettings.get();
-        if (OfTurn* turn = shared->ofTurn(vm); turn && !turn->hasChanged(which)) {
-            turn->settings[which].original.clear();
+        Which which = name == vm.propertyNames->stackTraceLimit ? StackTraceLimit : PrepareStackTrace;
+        if (OfTurn* turn = shared->ofTurn(vm); turn && !turn->settings[which].wasStored && !descriptor.value()) {
+            turn->settings[which].drop();
             current.setValue(JSValue::decode(custom->getter()(realm, JSValue::encode(errorConstructor), name)));
         }
         if (which == PrepareStackTrace) {
@@ -211,6 +215,7 @@ bool ErrorSettings::tryRedefine(JSObject* errorConstructor, PropertyName name, P
         }
         return false;
     }
+    attributes |= PropertyAttribute::CustomValue;
     if (attributes != before)
         errorConstructor->replaceValueAndAttributesAtomically(vm, name, offset, custom, attributes);
     if (JSValue value = descriptor.value())
@@ -218,37 +223,27 @@ bool ErrorSettings::tryRedefine(JSObject* errorConstructor, PropertyName name, P
     return true;
 }
 
-void ErrorSettings::publish(VM& vm, Which which, JSValue value)
-{
-    publicationFence();
-    m_values[which].set(vm, this, value);
-}
-
-void ErrorSettings::willWait(VM& vm)
-{
-    bool keepsCopy = false;
-    for (OfTurn* turn = OfTurn::first(vm); turn; turn = turn->next.get()) {
-        for (Which which : { StackTraceLimit, PrepareStackTrace }) {
-            auto& setting = turn->settings[which];
-            if (setting.wasRead) {
-                keepsCopy = true;
-                continue;
-            }
-            if (turn->hasChanged(which))
-                turn->shared->publish(vm, which, setting.own.get());
-            setting.original.clear();
-            setting.own.clear();
-        }
-    }
-    if (!keepsCopy)
-        endTurn(vm);
-}
-
 void ErrorSettings::OfTurn::publishStores(VM& vm)
 {
     for (Which which : { StackTraceLimit, PrepareStackTrace }) {
-        if (hasChanged(which))
-            shared->publish(vm, which, settings[which].own.get());
+        if (!hasChanged(which))
+            continue;
+        publicationFence();
+        shared->m_values[which].set(vm, shared.get(), settings[which].own.get());
+    }
+}
+
+void ErrorSettings::willWait(VM& vm, bool blocks)
+{
+    if (blocks)
+        return callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, ErrorSettings::endTurn>(vm);
+    for (OfTurn* turn = OfTurn::first(vm); turn; turn = turn->next.get()) {
+        for (Which which : { StackTraceLimit, PrepareStackTrace }) {
+            if (turn->hasChanged(which))
+                turn->settings[which].original.set(vm, turn, turn->shared->m_values[which].get());
+            else
+                turn->settings[which].drop();
+        }
     }
 }
 

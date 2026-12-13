@@ -198,7 +198,7 @@ static EncodedJSValue SYSV_ABI beginJoin(JSGlobalObject* globalObject, CallFrame
     assumeThreadsEnabledIs<true>();
     BEGIN_THREAD_METHOD(JSThread, thread, "Thread.prototype.join");
     if (JSThread::errorSettingsOfTurn(vm)) [[unlikely]]
-        callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, ErrorSettings::willWait>(vm);
+        callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, ErrorSettings::willWait>(vm, !thread->isFinished());
     RELEASE_AND_RETURN(scope, JSValue::encode(thread->join(globalObject, vm, wait)));
 }
 
@@ -617,6 +617,8 @@ static JSValue waitOnProperty(JSGlobalObject* globalObject, AtomicProperty& prop
     CellLocker locker { property.object() };
     bool isExpected = hasExpectedValue();
     RETURN_IF_EXCEPTION(scope, { });
+    if (!isAsync && JSThread::errorSettingsOfTurn(vm)) [[unlikely]]
+        callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, ErrorSettings::willWait>(vm, isExpected && timeout);
     if (!isExpected)
         return resultFor(vm.smallStrings.notEqualString());
     if (!timeout)
@@ -891,9 +893,6 @@ static NEVER_INLINE EncodedJSValue performPropertyAtomicUnderLock(JSGlobalObject
 
 static EncodedJSValue SYSV_ABI beginWaitOnProperty(JSGlobalObject* globalObject, CallFrame* callFrame, void*, ThreadWait& wait)
 {
-    VM& vm = globalObject->vm();
-    if (JSThread::errorSettingsOfTurn(vm)) [[unlikely]]
-        callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, ErrorSettings::willWait>(vm);
     return performPropertyAtomicUnderLock(globalObject, callFrame, PropertyAtomic::Wait, &wait);
 }
 
