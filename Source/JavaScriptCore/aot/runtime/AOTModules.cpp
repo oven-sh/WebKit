@@ -5493,7 +5493,7 @@ JSPromise* Modules::import(ModuleID module, ModuleID referrer, JSValue options)
     Identifier key;
     {
         ResolveOfImportCall resolve(*m_instance.vm, fetchParameters->get());
-        key = resolvedKey(module);
+        key = resolvedKey(module, AnswerOfOtherThread::IsReplaced);
         RETURN_IF_EXCEPTION(scope, importPromiseRejectedByLoader(realm, scope));
         if (hasAskedLoader) {
             key = loader()->resolve(realm, pathString(module), pathString(*data(module).referrerModule()), nullptr, true);
@@ -7350,7 +7350,7 @@ bool Modules::isImportedDataURL(StringView url) const
     });
 }
 
-const Identifier& Modules::resolvedKey(ModuleID external)
+const Identifier& Modules::resolvedKey(ModuleID external, AnswerOfOtherThread otherAnswer)
 {
     ASSERT(data(external).isUncompiledCode());
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
@@ -7364,6 +7364,8 @@ const Identifier& Modules::resolvedKey(ModuleID external)
     RETURN_IF_EXCEPTION(scope, loaded.resolvedKey);
     willAnswerNameLeftToHostWith(key);
     RETURN_IF_EXCEPTION(scope, loaded.resolvedKey);
+    if (threadsEnabled() && otherAnswer == AnswerOfOtherThread::IsKept && !loaded.resolvedKey.isNull() && m_instance.vm->group()->hasThreads()) [[unlikely]]
+        return loaded.resolvedKey;
     loaded.resolvedKey = WTF::move(key);
     loaded.keyOfLatestLoad = loaded.resolvedKey;
     return loaded.resolvedKey;
@@ -7656,6 +7658,22 @@ void Modules::appendRequestsForLoader(ModuleID module, ModuleRecord* record, Mod
         }
     }
 
+    // Resolving lets other threads in, and they take a list of requests that is not empty to be complete.
+    std::optional<std::pair<ModuleID, Exception*>> unresolvable;
+    if (threadsEnabled() && m_instance.vm->group()->hasThreads()) [[unlikely]] {
+        for (const ModuleRequestData& request : m_table.imports(module)) {
+            if (request.isHoisted || !data(request.targetModule()).isUncompiledCode() || wasLoadedWithEarlierGraph(request.targetModule()))
+                continue;
+            resolvedKey(request.targetModule());
+            if (Exception* exception = scope.exception()) {
+                TRY_CLEAR_EXCEPTION(scope, void());
+                unresolvable.emplace(request.targetModule(), exception);
+                break;
+            }
+        }
+        if (!record->requestedModules().isEmpty())
+            return;
+    }
     countEvent(*m_instance.vm, RuntimeCounterID::CompiledModulesWalkedByLoader);
     HashSet<ModuleMapKey, ModuleMapHash> keys;
     WTF::Vector<Identifier, 8> keptAlive;
@@ -7668,7 +7686,10 @@ void Modules::appendRequestsForLoader(ModuleID module, ModuleRecord* record, Mod
             continue;
         const ModuleData& targetData = data(target);
         if (targetData.isUncompiledCode()) {
-            keptAlive.append(resolvedKey(target));
+            if (unresolvable && unresolvable->first == target) [[unlikely]]
+                throwException(m_instance.globalObject, scope, unresolvable->second);
+            else
+                keptAlive.append(resolvedKey(target));
             if (Exception* exception = scope.exception()) [[unlikely]] {
                 VM& vm = *m_instance.vm;
                 TRY_CLEAR_EXCEPTION(scope, void());
@@ -7874,8 +7895,11 @@ ModuleRecord* Modules::appendRequestsOfUncompiledCode(ModuleID module, ModuleRec
     if (!data(module).reachesUncompiledCode())
         return record;
     RequestsOfUncompiledCode requests;
+    size_t requestsBeforeResolving = record->requestedModules().size();
     collectRequestsOfUncompiledCode(module, requests);
     RETURN_IF_EXCEPTION(scope, nullptr);
+    if (threadsEnabled() && vm.group()->hasThreads() && record->requestedModules().size() != requestsBeforeResolving) [[unlikely]]
+        return record;
     for (auto& request : requests.list) {
         if (std::optional<ModuleID> compiled = m_table.findByPath(request.key.string()); compiled && isCommonJSModuleOrFacade(*compiled)) {
             noteLoadOfFile(*compiled, loader()->registryEntry(request.key) ? LoadOfFile::HasComeToFile : LoadOfFile::IsRequested);

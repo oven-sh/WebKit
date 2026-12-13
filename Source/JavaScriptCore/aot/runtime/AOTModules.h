@@ -2699,7 +2699,8 @@ private:
     JSPromise* askLoaderForImport(ModuleID, std::optional<int64_t> referrerAsyncOrder, JSPromise* resultPromise = nullptr);
     std::optional<int64_t> asyncEvaluationOrder(ModuleID) const;
     ModuleRecord* registerWithLoader(ModuleID, RecordHolder = RecordHolder::Anyone);
-    const Identifier& resolvedKey(ModuleID);
+    enum class AnswerOfOtherThread : bool { IsKept, IsReplaced };
+    const Identifier& resolvedKey(ModuleID, AnswerOfOtherThread = AnswerOfOtherThread::IsKept);
     void willAnswerNameLeftToHostWith(const Identifier& key);
 
     State& m_state;
