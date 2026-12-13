@@ -847,9 +847,8 @@ bool hasOrdinaryDefineForName(VM& vm, JSCell* base, Structure* structure, Unique
         return false;
     if (base->type() == FinalObjectType)
         return true;
-    // See otherThreadsMayTakeForPristineArray().
     if (isJSArray(base))
-        return uid != vm.propertyNames->length.impl() && !(threadsEnabled() && uid == vm.propertyNames->constructor.impl());
+        return uid != vm.propertyNames->length.impl();
     if (structure->classInfoForCells() == ErrorInstance::info())
         return !ErrorInstance::isLazilyMaterialized(vm, uid);
     TypeInfo typeInfo = structure->typeInfo();

@@ -1356,7 +1356,15 @@ JSC_DEFINE_JIT_OPERATION(operationAOTStringSearchRegExp, EncodedJSValue, (Instan
     auto* regExpObject = cellArgument<RegExpObject>(regExp, Entry::operationAOTStringSearchRegExp);
     if (regExpObject->isSymbolSearchFastAndNonObservable(globalObject)) [[likely]]
         OPERATION_RETURN(scope, JSValue::encode(regExpSearchFast(globalObject, regExpObject, subject)));
-    OPERATION_RETURN(scope, JSValue::encode(regExpSearchGeneric(globalObject, regExpObject, subject)));
+    if (!threadsEnabled())
+        OPERATION_RETURN(scope, JSValue::encode(regExpSearchGeneric(globalObject, regExpObject, subject)));
+    // The caller counts on the built-in exec(). A lookup could find one that another thread has added since.
+    if (!regExpObject->lastIndexIsWritable()) {
+        JSValue lastIndex = regExpObject->getLastIndex();
+        if (regExpObject->regExp()->globalOrSticky() || !lastIndex.isNumber() || std::bit_cast<uint64_t>(lastIndex.asNumber()))
+            OPERATION_RETURN(scope, throwVMTypeError(globalObject, scope, ReadonlyPropertyWriteError));
+    }
+    OPERATION_RETURN(scope, JSValue::encode(regExpSearchFast(globalObject, regExpObject, subject)));
 }
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RegExpLiterals);
