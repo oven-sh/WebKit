@@ -1031,6 +1031,16 @@ private:
                 steps.append(value);
         }
 
+        bool finishesDelegateByReturn(ValueID value, const Edge& leavesBy)
+        {
+            ValueID sent = body.returnHandedToDelegateThatFinishes(value, leavesBy);
+            if (!sent)
+                return false;
+            Finder ofSent { body, { }, parametersFollowed };
+            ofSent.follow(sent, leavesBy.from, std::nullopt);
+            return ofSent.steps.isEmpty();
+        }
+
         void follow(ValueID value, uint32_t block, std::optional<Edge> leavesBy)
         {
             while (!body.m_blocks[block].holds(value)) {
@@ -1045,7 +1055,7 @@ private:
 
             std::optional<uint32_t> parameter = body.m_blocks[block].indexOfParameter(value);
             if (!parameter) {
-                if (!leavesBy || !body.isSentByReturn(value, *leavesBy))
+                if (!leavesBy || !(body.isSentByReturn(value, *leavesBy) || finishesDelegateByReturn(value, *leavesBy)))
                     add(value);
                 return;
             }
@@ -1064,6 +1074,30 @@ private:
                 follow(body.argumentOf(edge, *parameter), edge.from, edge);
         }
     };
+
+    ValueID returnHandedToDelegateThatFinishes(ValueID value, const Edge& leavesBy) const
+    {
+        const BodyBlock& block = m_blocks[leavesBy.from];
+        BodyTerminator end = block.terminator();
+        if (!end.isConditionalBranch() || leavesBy.target)
+            return { };
+        ValueID resumption;
+        ValueID sent;
+        bool isStep = false;
+        bool isTested = false;
+        for (BodyValue operation : block.values()) {
+            if (operation.opcode() == Opcode::IteratorResume) {
+                auto resume = operation.as<Opcode::IteratorResume>();
+                resumption = resume.resumeMode() == ResumeMode::Return ? operation.id() : ValueID();
+                sent = resume.sentOperand();
+                isStep = isTested = false;
+            } else if (operation.opcode() == Opcode::ResultAt && resumption && operation.as<Opcode::ResultAt>().resultsOperand() == resumption) {
+                isStep |= operation.id() == value && operation.as<Opcode::ResultAt>().index() == static_cast<uint32_t>(IteratorResumeResult::Value);
+                isTested |= operation.id() == end.operand(0) && operation.as<Opcode::ResultAt>().index() == static_cast<uint32_t>(IteratorResumeResult::Done);
+            }
+        }
+        return isStep && isTested ? sent : ValueID();
+    }
 
     static constexpr size_t mostParametersFollowed = 32;
 
@@ -1529,7 +1563,8 @@ private:
     void convertOperandOfEquality(const BodyValue&, uint32_t operandIndex, ListInScan);
     void constructBySpecies(ValueID site, ListInScan, uint32_t block);
     ListInScan openIterator(ValueID site, ListInScan iterable, IteratorKind, uint32_t block);
-    uint32_t stepAsyncIterator(ValueID site, ListInScan iterator, std::optional<ListInScan> sent, uint32_t block);
+    uint32_t stepAsyncIterator(ValueID site, ListInScan iterator, BuiltinName method, std::optional<ListInScan> sent, uint32_t block);
+    void handReturnToDelegate(const BodyValue& resumption, uint32_t step, size_t callOfReturn, std::optional<ListInScan> sent);
     uint32_t stepIterator(ValueID site, ListInScan iterator, BuiltinName method, std::optional<ListInScan> sent, uint32_t block);
     void readIteration(const BodyValue&, const OperandInfo&, ListInScan, uint32_t block);
     void callHasInstance(const BodyValue&, uint32_t operandIndex, ListInScan constructor, uint32_t block);
@@ -1669,6 +1704,7 @@ private:
     void noteBlockTookObject(uint32_t block, uint32_t root);
     void noteEntryParameterHandedToBlock(uint32_t entryParameter, uint32_t block, uint32_t position);
     void handToBlock(ValueID, uint32_t from, uint32_t block, uint32_t position, KindOfEdgeInScan);
+    ListInScan listHandedOver(ValueID argument, uint32_t from, BodyTarget);
     void takeObjectsHandedTo(const BodyBlock&);
     void carryFillsOver(uint32_t from, uint32_t to);
     void listConstructions();
@@ -1932,6 +1968,15 @@ private:
         uint32_t block { 0 };
     };
     Vector<ReturnOfCoroutineInScan> m_returnsOfCoroutine;
+    struct StepOfReturnHandedOnInScan {
+        static constexpr uint32_t noBlock = UINT32_MAX;
+
+        ValueID resumption;
+        uint32_t step { 0 };
+        uint32_t block { noBlock };
+        uint32_t blockThatGoesOn { noBlock };
+    };
+    Vector<StepOfReturnHandedOnInScan> m_stepsOfReturnsHandedOn;
     Vector<EdgeLeadingBackInScan> m_edgesLeadingBack;
     bool m_listsDefinitions { false };
     struct ValueMadeForVariableInScan {
@@ -2582,6 +2627,7 @@ void ScanOfBody::reset()
     m_readsNotYetNeeded.shrink(0);
     m_heritages.shrink(0);
     m_returnsOfCoroutine.shrink(0);
+    m_stepsOfReturnsHandedOn.shrink(0);
     m_returns.shrink(0);
     m_edgesLeadingBack.shrink(0);
     m_listsDefinitions = listsDefinitions();
@@ -4254,6 +4300,16 @@ void ScanOfBody::readEntryParameter(uint32_t parameter)
     m_incoming.append(IncomingInScan { entryBlock.index(), parameter, listOfNode(node), { } });
 }
 
+ListInScan ScanOfBody::listHandedOver(ValueID argument, uint32_t from, BodyTarget target)
+{
+    if (m_stepsOfReturnsHandedOn.isEmpty() || m_stepsOfReturnsHandedOn.last().block != from) [[likely]]
+        return listOf(argument);
+    const StepOfReturnHandedOnInScan& handedOn = m_stepsOfReturnsHandedOn.last();
+    BodyValue value = definitionOf(argument.index());
+    bool isStep = value && value.opcode() == Opcode::ResultAt && value.as<Opcode::ResultAt>().resultsOperand() == handedOn.resumption && value.as<Opcode::ResultAt>().index() == static_cast<uint32_t>(IteratorResumeResult::Value);
+    return isStep && handedOn.blockThatGoesOn == target.block().index() ? listOfNode(handedOn.step) : listOf(argument);
+}
+
 ALWAYS_INLINE_INTO_OTHER_FILES void ScanOfBody::readArgumentsOf(uint32_t from, BodyTarget target, KindOfEdgeInScan kind)
 {
     uint32_t to = target.block().index();
@@ -4274,7 +4330,7 @@ ALWAYS_INLINE_INTO_OTHER_FILES void ScanOfBody::readArgumentsOf(uint32_t from, B
         if (argument) {
             noteTakerOfValueMadeForVariable(argument);
             handToBlock(argument, from, to, position, kind);
-            m_incoming.append(IncomingInScan { to, position, listOf(argument), { } });
+            m_incoming.append(IncomingInScan { to, position, listHandedOver(argument, from, target), { } });
         }
         ++position;
     }
@@ -5334,24 +5390,26 @@ void ScanOfBody::constructBySpecies(ValueID site, ListInScan list, uint32_t bloc
 ListInScan ScanOfBody::openIterator(ValueID site, ListInScan iterable, IteratorKind kind, uint32_t block)
 {
     const BuiltinTable& builtins = m_program.builtins();
-    ListInScan iterator = listOfNode(resultOfCall(callMember(site, iterable, builtins.nameOf(WellKnownSymbol::Iterator), { }, block)));
+    uint32_t syncIterator = resultOfCall(callMember(site, iterable, builtins.nameOf(WellKnownSymbol::Iterator), { }, block));
+    ListInScan iterator = listOfNode(syncIterator);
     switch (kind) {
     case IteratorKind::Sync:
         addRead(site, iterator, m_program.keyOf(BuiltinNames::next));
         return iterator;
     case IteratorKind::Async: {
         handToCodeThatRuns(iterator);
-        ListInScan asyncIterator = listOfNode(resultOfCall(callMember(site, iterable, builtins.nameOf(WellKnownSymbol::AsyncIterator), { }, block)));
-        addRead(site, asyncIterator, m_program.keyOf(BuiltinNames::next));
-        return asyncIterator;
+        Vector<uint32_t> atoms { resultOfCall(callMember(site, iterable, builtins.nameOf(WellKnownSymbol::AsyncIterator), { }, block)), syncIterator };
+        ListInScan eitherIterator = internAtoms(atoms);
+        addRead(site, eitherIterator, m_program.keyOf(BuiltinNames::next));
+        return eitherIterator;
     }
     }
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-uint32_t ScanOfBody::stepAsyncIterator(ValueID site, ListInScan iterator, std::optional<ListInScan> sent, uint32_t block)
+uint32_t ScanOfBody::stepAsyncIterator(ValueID site, ListInScan iterator, BuiltinName method, std::optional<ListInScan> sent, uint32_t block)
 {
-    uint32_t call = sent ? callMember(site, iterator, BuiltinNames::next, { *sent }, block) : callMember(site, iterator, BuiltinNames::next, { }, block);
+    uint32_t call = sent ? callMember(site, iterator, method, { *sent }, block) : callMember(site, iterator, method, { }, block);
     size_t numberOfAccesses = m_summary.accesses.size();
     ListInScan result = settle(site, listOfNode(resultOfCall(call)), block);
     if (m_summary.accesses.size() > numberOfAccesses)
@@ -5366,6 +5424,14 @@ uint32_t ScanOfBody::stepIterator(ValueID site, ListInScan iterator, BuiltinName
     ListInScan result = listOfNode(resultOfCall(call));
     addRead(site, result, m_program.keyOf(BuiltinNames::done));
     return addRead(site, result, m_program.keyOf(BuiltinNames::value));
+}
+
+void ScanOfBody::handReturnToDelegate(const BodyValue& resumption, uint32_t step, size_t callOfReturn, std::optional<ListInScan> sent)
+{
+    m_summary.calls[callOfReturn].handsReturnOn = true;
+    m_stepsOfReturnsHandedOn.append({ resumption.id(), step });
+    if (sent)
+        addList(*sent);
 }
 
 void ScanOfBody::readIteration(const BodyValue& value, const OperandInfo& info, ListInScan list, uint32_t block)
@@ -5403,27 +5469,38 @@ void ScanOfBody::readIteration(const BodyValue& value, const OperandInfo& info, 
             m_blocksOfCalls.append(block);
         }
         auto open = value.as<Opcode::IteratorOpen>();
-        ListInScan iterator = openIterator(site, list, open.iteratorKind(), block);
-        if (open.iteratorKind() == IteratorKind::Async && open.isDelegating()) {
-            handToCodeThatRuns(iterator);
-            iterator = listOfNode(0);
-        }
-        addList(iterator);
+        addList(openIterator(site, list, open.iteratorKind(), block));
         return;
     }
     if (info.kind == OperandKind::IteratorState && !stepsSynchronousIteratorInScan(value)) {
-        if (opcode == Opcode::IteratorResume && value.as<Opcode::IteratorResume>().resumeMode() == ResumeMode::Next) {
-            ValueID operand = value.as<Opcode::IteratorResume>().sentOperand();
-            addNode(stepAsyncIterator(site, list, operand ? std::optional(listOf(operand)) : std::nullopt, block));
-            addNode(0);
+        if (opcode == Opcode::IteratorResume) {
+            auto resume = value.as<Opcode::IteratorResume>();
+            std::optional<ListInScan> sent;
+            if (ValueID operand = resume.sentOperand())
+                sent = listOf(operand);
+            size_t firstCall = m_summary.calls.size();
+            uint32_t step = 0;
+            switch (resume.resumeMode()) {
+            case ResumeMode::Next:
+                step = stepAsyncIterator(site, list, BuiltinNames::next, sent, block);
+                break;
+            case ResumeMode::Throw:
+                step = stepAsyncIterator(site, list, BuiltinNames::throwKeyword, sent, block);
+                settle(site, listOfNode(resultOfCall(callMember(site, list, BuiltinNames::returnKeyword, { }, block))), block);
+                break;
+            case ResumeMode::Return:
+                step = stepAsyncIterator(site, list, BuiltinNames::returnKeyword, sent, block);
+                handReturnToDelegate(value, step, firstCall, sent ? std::optional(settle(site, *sent, block)) : std::nullopt);
+                break;
+            }
+            addList(settle(site, listOfNode(step), block));
+            addNode(constant(TypeTable::undefined));
             return;
         }
         if (opcode == Opcode::IteratorClose) {
             settle(site, listOfNode(resultOfCall(callMember(site, list, BuiltinNames::returnKeyword, { }, block))), block);
             return;
         }
-        if (opcode == Opcode::IteratorResume && value.as<Opcode::IteratorResume>().resumeMode() == ResumeMode::Throw)
-            callMember(site, listOfNode(0), BuiltinNames::throwKeyword, { listOfNode(0) }, block);
         handToCodeThatRuns(list);
         addNode(0);
         return;
@@ -5445,11 +5522,13 @@ void ScanOfBody::readIteration(const BodyValue& value, const OperandInfo& info, 
             addNode(stepIterator(site, list, BuiltinNames::throwKeyword, sent, block));
             callMember(site, list, BuiltinNames::returnKeyword, { }, block);
             break;
-        case ResumeMode::Return:
-            addNode(stepIterator(site, list, BuiltinNames::returnKeyword, sent, block));
-            if (sent)
-                addList(*sent);
+        case ResumeMode::Return: {
+            size_t callOfReturn = m_summary.calls.size();
+            uint32_t step = stepIterator(site, list, BuiltinNames::returnKeyword, sent, block);
+            handReturnToDelegate(value, step, callOfReturn, sent);
+            addNode(step);
             break;
+        }
         }
         addNode(constant(TypeTable::undefined));
         return;
@@ -7983,6 +8062,12 @@ ALWAYS_INLINE const uint32_t* ScanOfBody::readTerminator(const BodyTerminator& t
         ValueID condition = terminator.as<TerminatorKind::Branch>().conditionOperand();
         test = condition ? definitionOf(condition.index()) : BodyValue();
         proof = test ? provesOf(test.opcode()) : Proof::None;
+    }
+    if (!m_stepsOfReturnsHandedOn.isEmpty() && test && test.opcode() == Opcode::ResultAt && test.as<Opcode::ResultAt>().resultsOperand() == m_stepsOfReturnsHandedOn.last().resumption && test.as<Opcode::ResultAt>().index() == static_cast<uint32_t>(IteratorResumeResult::Done)) [[unlikely]] {
+        if (terminator.taken().block() != terminator.notTaken().block()) {
+            m_stepsOfReturnsHandedOn.last().block = block;
+            m_stepsOfReturnsHandedOn.last().blockThatGoesOn = terminator.notTaken().block().index();
+        }
     }
     std::optional<uint32_t> targetWithoutParent = findTargetWithoutParent(test);
     std::optional<uint32_t> onlyTarget;

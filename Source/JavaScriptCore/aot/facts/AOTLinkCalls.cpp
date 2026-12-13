@@ -1174,6 +1174,7 @@ private:
     bool handlerMayBeThere(RowCall&, const BuiltinPlace& callee);
     using PathIntoLiteral = PathIntoLiteralInLinkCalls;
     bool isTakenApart(const RowCall&, std::optional<BuiltinOperand>) const;
+    bool isWhatReturnWasHanded(const RowCall&, const BuiltinTransfer&) const;
     uint32_t nodeOfWrittenParts(const RowCall&, ContentsSlot) const;
     bool mayTakeApartLiteralAt(RowCall&, const BuiltinParameter&, bool byFields = false);
     bool stepsAreFieldsOrAbsent(RowCall&, const BuiltinParameter&, std::span<const PathIntoLiteral>);
@@ -5116,6 +5117,8 @@ void CallInLinkCalls::applyRow(RowCall& call)
     for (const BuiltinTransfer& transfer : row.flow.transfers) {
         if (isTakenApart(call, transfer.from.operand))
             continue;
+        if (!m_shared && m_call.handsReturnOn && isWhatReturnWasHanded(call, transfer))
+            continue;
         const BuiltinParameter* source = transfer.from.kind == BuiltinPlaceKind::OwnValues ? m_builtins.parameterFor(row, *transfer.from.operand) : nullptr;
         if (source && source->roles.contains(BuiltinOperandRole::ArraysAmongContentsAreFlattened)) {
             storeAt(call, transfer.to, flattened(contentsOf(valuesAt(call, *transfer.from.operand), NamesRead::ThoseThatMayBeIndexes)));
@@ -5150,6 +5153,19 @@ void CallInLinkCalls::applyRow(RowCall& call)
         noteKeysOfPrinterThatRegistryMayGive(call);
     if (call.builtin == m_builtins.canonicalID(Builtins::Proxy))
         noteTrapsOfHandler(call);
+}
+
+// A delegating generator hands on what its own return() was handed. A step that finishes by it answers whoever called return(), and is none of the steps that the delegating generator yields.
+bool CallInLinkCalls::isWhatReturnWasHanded(const RowCall& call, const BuiltinTransfer& transfer) const
+{
+    if (transfer.to.kind != BuiltinPlaceKind::ResultField || !transfer.to.holdsOnlyWhatIsStored)
+        return false;
+    BuiltinID callee = m_builtins.canonicalID(call.builtin);
+    if (callee != m_builtins.canonicalID(Builtins::GeneratorPrototypeReturn) && callee != m_builtins.canonicalID(Builtins::AsyncGeneratorPrototypeReturn))
+        return false;
+    if (transfer.from.kind == BuiltinPlaceKind::Operand)
+        return transfer.from.operand->kind() == BuiltinOperand::Kind::Argument;
+    return transfer.from.kind == BuiltinPlaceKind::NewValue && m_builtins.at(transfer.from.newValueType).isAnything();
 }
 
 static bool holdsObjectsOfLayoutsAlone(const LinkType& type)

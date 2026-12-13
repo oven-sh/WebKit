@@ -218,6 +218,7 @@ struct SummaryCall {
     bool describesPrototypeInSight : 1 { false };
     bool copiesIntoPrototype : 1 { false };
     bool passesWrittenParts : 1 { false };
+    bool handsReturnOn : 1 { false };
     uint16_t lengthOfWrittenList : 13 { 0 };
     FunctionID function;
     BuiltinID builtin;
