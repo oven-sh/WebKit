@@ -5,6 +5,7 @@
 
 #include "config.h"
 #include "AOTArrayAllocationProfile.h"
+#include "AOTAtomListTable.h"
 
 #if ENABLE(AOT)
 
@@ -1204,6 +1205,16 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArraySearchOfAnyValue, EncodedJSValue, (Ins
     if (searched.isString() && startsInArray && isJSArray(receiver) && hasContiguous(asArray(receiver)->indexingType())) {
         JSArray* array = asArray(receiver);
         JSString* text = asString(searched);
+        if (fromIndex.isUndefined() && isCopyOnWrite(array->indexingMode()) && !JSCellButterfly::isOutsideHeap(array->butterfly())) {
+            if (const auto* storage = JSCellButterfly::fromButterfly(array->butterfly()); storage->perCellBit()) {
+                auto view = text->view(globalObject);
+                OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
+                if (view->is8Bit()) {
+                    std::optional<unsigned> found = findInAtomListTable(*storage, view->span8());
+                    OPERATION_RETURN(scope, JSValue::encode(answersIndex ? jsNumber(found ? static_cast<int32_t>(*found) : -1) : jsBoolean(!!found)));
+                }
+            }
+        }
         unsigned textLength = text->length();
         unsigned length = array->butterfly()->publicLength();
         const WriteBarrier<Unknown>* elements = array->butterfly()->contiguous().data();

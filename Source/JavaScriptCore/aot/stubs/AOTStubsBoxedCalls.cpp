@@ -44,6 +44,7 @@
 #include "JSArrayBufferView.h"
 #include "JSBoundFunction.h"
 #include "JSCallee.h"
+#include "JSCellButterfly.h"
 #include "JSGlobalObject.h"
 #include "JSMap.h"
 #include "JSObject.h"
@@ -617,6 +618,24 @@ static void emitArraySearch(StubAssembler& jit, GPRReg scratch, JumpList& callsH
     jit.load8(Address(searched, JSCell::typeInfoTypeOffset()), element);
     callsHostFunction.append(jit.branch32(CCallHelpers::Equal, element, TrustedImm32(HeapBigIntType)));
     isReady.append(jit.branch32(CCallHelpers::NotEqual, element, TrustedImm32(StringType)));
+
+    JumpList hasNoTable;
+    hasNoTable.append(jit.branchTest8(CCallHelpers::Zero, Address(thisGPR, JSCell::indexingTypeAndMiscOffset()), TrustedImm32(CopyOnWrite)));
+    constexpr ptrdiff_t offsetOfStorageCell = -static_cast<ptrdiff_t>(JSCellButterfly::offsetOfData());
+    jit.loadPtr(Address(thisGPR, JSObject::butterflyOffset()), cursor);
+    jit.load32(Address(cursor, offsetOfStorageCell + JSCell::structureIDOffset()), element);
+    hasNoTable.append(jit.branch32(CCallHelpers::NotEqual, element, Address(instanceGPR, AOT_INSTANCE_OFFSET(realm.constantListStructureID))));
+    hasNoTable.append(jit.branchTest8(CCallHelpers::Zero, Address(cursor, offsetOfStorageCell + JSCell::typeInfoFlagsOffset()), TrustedImm32(TypeInfoPerCellBit)));
+    JumpList isAtFront;
+    isAtFront.append(jit.branch64(CCallHelpers::Equal, Address(cursor), searched));
+    jit.addPtr(TrustedImm32(sizeof(EncodedJSValue)), cursor);
+    isAtFront.append(jit.branch64(CCallHelpers::Equal, Address(cursor), searched));
+    OperationCall searchInTable { .secondArgumentIn = thisGPR, .thirdArgumentIn = searched };
+    searchInTable.constantArguments[0] = OperationCall::ConstantArgument { operationArgumentGPR(3), static_cast<uint32_t>(JSValue::ValueUndefined) };
+    searchInTable.constantArguments[1] = OperationCall::ConstantArgument { operationArgumentGPR(4), static_cast<BoxedCallForm>(jit.key().form()) == BoxedCallForm::ArrayIndexOf };
+    jit.callOperationAndReturn(Entry::operationAOTArraySearchOfAnyValue, searchInTable);
+    hasNoTable.link(&jit);
+
     loadSearchedText();
     Jump seeksRope = jit.branchIfRopeStringImpl(searchedText);
     loadSearchedLength();
@@ -645,6 +664,7 @@ static void emitArraySearch(StubAssembler& jit, GPRReg scratch, JumpList& callsH
     };
     JumpList isFound;
     JumpList isAtEnd;
+    isFound.append(isAtFront);
     loadEnd();
     isAtEnd.append(jit.branchPtr(CCallHelpers::AboveOrEqual, cursor, end));
     Jump seeksText = jit.branchTestPtr(CCallHelpers::NonZero, searchedText);

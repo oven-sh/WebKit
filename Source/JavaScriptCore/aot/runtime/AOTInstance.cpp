@@ -356,6 +356,7 @@ static void fillRealmWords(Instance& instance, VM& vm, JSGlobalObject* realm)
     words.boundFunctionStructureID = realm->boundFunctionStructure()->id().bits();
     words.hostFunctionStructureID = realm->hostFunctionStructure()->id().bits();
     words.atomListStructureID = realm->vm().cellButterflyOnlyAtomStringsStructure->id().bits();
+    words.constantListStructureID = realm->vm().cellButterflyStructure(CopyOnWriteArrayWithContiguous)->id().bits();
     constexpr bool targetIsJSFunction = false;
     words.boundFunctionExecutable = vm.getBoundFunction(targetIsJSFunction, SourceTaintedOrigin::Untainted);
     words.emptyExtraPropertiesStructure = JSFinalObject::createStructure(vm, realm, jsNull(), extraPropertiesInlineCapacity);

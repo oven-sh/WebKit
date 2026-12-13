@@ -2293,14 +2293,14 @@ JSC_DEFINE_JIT_OPERATION(operationAOTStringReplaceAllString, JSCell*, (Instance*
 
 static constexpr size_t minWordsOfAtomList = 8;
 
-static void fillAtomListTable(JSCellButterfly* butterfly, unsigned length)
+void fillAtomListTable(JSCellButterfly* butterfly, unsigned length)
 {
     auto elements = butterfly->toButterfly()->contiguous().data();
     auto impl = [&](unsigned index) {
         return asString(elements[index].get())->getValueImpl();
     };
     for (unsigned index = 0; index < length; ++index) {
-        if (!impl(index)->is8Bit())
+        if (!impl(index)->is8Bit() || !impl(index)->length())
             return;
     }
     std::span<uint8_t> slots { reinterpret_cast<uint8_t*>(elements + length), AtomListTable::numberOfSlots };
@@ -2313,6 +2313,21 @@ static void fillAtomListTable(JSCellButterfly* butterfly, unsigned length)
             slots[slot] = static_cast<uint8_t>(index + 1);
     }
     butterfly->setPerCellBit(true);
+}
+
+std::optional<unsigned> findInAtomListTable(const JSCellButterfly& butterfly, std::span<const Latin1Character> word)
+{
+    ASSERT(butterfly.perCellBit());
+    if (word.empty())
+        return std::nullopt;
+    auto elements = butterfly.toButterfly()->contiguous().data();
+    std::span<const uint8_t> slots { reinterpret_cast<const uint8_t*>(elements + butterfly.publicLength()), AtomListTable::numberOfSlots };
+    for (unsigned slot = AtomListTable::hash(word); slots[slot]; ++slot) {
+        unsigned index = slots[slot] - 1;
+        if (equalSpans(asString(elements[index].get())->getValueImpl()->span8(), word))
+            return index;
+    }
+    return std::nullopt;
 }
 
 static JSArray* tryCreateAtomList(JSGlobalObject* globalObject, VM& vm, StringView subject, std::span<const unsigned> ends, unsigned separatorLength)

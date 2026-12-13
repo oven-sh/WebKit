@@ -8,6 +8,7 @@
 #if ENABLE(AOT)
 
 #include "AOTArrayAllocationProfile.h"
+#include "AOTAtomListTable.h"
 #include "AOTCheckedSpan.h"
 #include "AOTCompactTable.h"
 #include "AOTConvention.h"
@@ -383,6 +384,26 @@ static JSArray* tryBuildArrayOfValues(Builder& builder, const ArrayNode& node)
     return createArrayCell(builder, header, butterfly);
 }
 
+static JSCellButterfly* tryCreateStorageOfWords(VM& vm, State& state, const ArrayNode& node)
+{
+    uint32_t count = static_cast<uint32_t>(node.words.size());
+    if (node.indexingType != ArrayWithContiguous || count < AtomListTable::fewestWordsOfConstantList || count > AtomListTable::maxWords)
+        return nullptr;
+    bool holdsWordsAlone = std::ranges::all_of(node.words, [](uint64_t word) {
+        return DataWord::kindOf(word) == DataWord::Kind::StringConstant;
+    });
+    JSCellButterfly* storage = holdsWordsAlone ? JSCellButterfly::tryCreate(vm, CopyOnWriteArrayWithContiguous, count + AtomListTable::sizeInElements) : nullptr;
+    if (!storage)
+        return nullptr;
+    EnsureStillAliveScope storageScope(storage);
+    storage->toButterfly()->setPublicLength(count);
+    storage->toButterfly()->setVectorLength(count);
+    for (uint32_t index = 0; index < count; ++index)
+        storage->setIndex(vm, index, constantOfDataWord(state, node.words[index]));
+    fillAtomListTable(storage, count);
+    return storage;
+}
+
 static NEVER_INLINE JSArray* buildArrayAsRealmDoes(Builder& builder, const ArrayNode& node)
 {
     VM& vm = builder.vm;
@@ -542,6 +563,10 @@ static NEVER_INLINE JSObject* buildNodeSlow(Builder& builder, uint32_t first)
     switch (header.kind()) {
     case DataNodeHeader::Kind::Array: {
         ArrayNode array = arrayNodeAt(node, header);
+        if (uint64_t headerOfCell = first == builder.nodeWithOwnStorage ? 0 : headerOfCopyOnWriteArray(builder.state.instance, array.indexingType)) {
+            if (JSCellButterfly* storage = tryCreateStorageOfWords(vm, builder.state, array))
+                return createArrayCell(builder, headerOfCell, storage->toButterfly());
+        }
         JSArray* created = tryBuildArrayOfValues(builder, array);
         RETURN_IF_EXCEPTION(scope, nullptr);
         if (created)
@@ -590,6 +615,8 @@ static JSCellButterfly* tryCreateSharedStorage(JSGlobalObject* realm, State& sta
 {
     VM& vm = realm->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
+    if (JSCellButterfly* storage = tryCreateStorageOfWords(vm, state, node))
+        return storage;
     uint32_t count = static_cast<uint32_t>(node.words.size());
     JSCellButterfly* storage = JSCellButterfly::tryCreate(vm, node.indexingType | CopyOnWrite, count);
     if (!storage) {
