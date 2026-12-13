@@ -94,9 +94,13 @@ public:
             buffer = wrapper->impl();
         if (!buffer || buffer->isShared() || type == Type::JSValue || type == Type::BufferLength)
             return;
-        // It can move when it grows, pinned or not.
+        // Any but a fast memory moves when it grows, pinned or not.
         if (buffer->isWasmMemory()) {
-            m_whileBlocked = WhileBlocked::Collect;
+            // The second byte, since the one right behind a fast memory counts as part of it.
+            if (buffer->byteLength() && BufferMemoryManager::singleton().isInGrowableOrFastMemory(&buffer->mutableSpan()[1]))
+                m_wasmMemories.append(buffer->ownersOfWasmMemory());
+            else
+                m_whileBlocked = WhileBlocked::Collect;
             return;
         }
         buffer->pin();
@@ -118,6 +122,7 @@ public:
 
 private:
     Vector<ArrayBuffer*, 4> m_pinnedBuffers;
+    Vector<ArrayBuffer::OwnersOfWasmMemory, 1> m_wasmMemories;
     JSValue m_resultOfLastCallback;
     WhileBlocked m_whileBlocked { WhileBlocked::ChangeAnything };
     bool m_usesHeap { false };
