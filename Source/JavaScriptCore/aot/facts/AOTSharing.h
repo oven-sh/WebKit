@@ -105,6 +105,10 @@ public:
     // Also if only the part behind an await or a yield may.
     bool mayRunOffMainThread(FunctionID function) const { return m_tables && lookUpMayRunOffMainThread(function); }
 
+    // Where the run time enters code of the program that is taken to run on the main thread, that code makes sure of it.
+    bool checksThreadAtStart(FunctionID function) const { return m_tables && lookUpChecksThreadAtStart(function); }
+    bool checksThreadWhenResumed(FunctionID function) const { return m_tables && lookUpChecksThreadWhenResumed(function); }
+
     // For a function of the program. What is said of the others leaves out what it does.
     bool isTakenNeverToRun(FunctionID) const;
 
@@ -135,6 +139,8 @@ private:
     Sharing lookUpLayout(LayoutID) const;
     Sharing lookUpKind(SharedKind) const;
     bool lookUpMayRunOffMainThread(FunctionID) const;
+    bool lookUpChecksThreadAtStart(FunctionID) const;
+    bool lookUpChecksThreadWhenResumed(FunctionID) const;
 
     std::unique_ptr<SharingTables> m_tables;
 };

@@ -20,6 +20,7 @@ public:
     explicit EntryEmitter(CodeGenerator& generator) : OperationEmitter(generator) { }
 
     void generateEntries();
+    void checkThreadBehindSuspension();
 
     Word32 argumentCount() const;
     Pointer argumentList() const;
@@ -29,11 +30,14 @@ public:
 private:
     void generateEntry(uint16_t entry, const ArgumentLocations&);
     Operand read(const ArgumentLocation&, EntryConvention);
+    void stopUnlessOnMainThread();
 
     Word32 m_argumentCount;
     Pointer m_argumentList;
     uint32_t m_indexOfFirstArgumentInList { 0 };
 };
+
+bool checksThreadAtEntry(const CodeGenerationInputs&, CodeUnit);
 
 // All of it falls through to the primary entry, but in a parameter guard, which begins with its way to the slow version: the way to the fast one has to come last.
 [[nodiscard]] CCallHelpers::Jump emitEntryPreambles(CCallHelpers&, const CodeGenerationInputs&, CodeUnit, CodeRecords&);
