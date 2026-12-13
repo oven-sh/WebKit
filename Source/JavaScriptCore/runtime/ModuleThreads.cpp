@@ -818,8 +818,9 @@ AbstractModuleRecord* DirectLoad::run(JSGlobalObject* globalObject, [[maybe_unus
             // A file that threw has loaded its own importer, so no later load comes to the error.
             if (auto* compiled = dynamicDowncast<AOT::ModuleRecord>(root); compiled && scope.exception() && !vm.hasPendingTerminationException() && findImported()) {
                 ModuleRegistryEntry* entry = m_loader->getRegisteredMayBeNull(key, request.type());
-                if (entry && !entry->recordOfAnyThread())
-                    compiled->keepErrorOfDirectLoad(scope.exception()->value());
+                Step& step = m_stepsOfCompiledModules.find(compiled)->value[stack.first().second - 1];
+                if (entry && !entry->recordOfAnyThread() && !compiled->boundUncompiledRecord(step.module))
+                    compiled->keepErrorOfDirectLoad(step.module, step.record, scope.exception()->value());
             }
 #endif
             RETURN_IF_EXCEPTION(scope, nullptr);

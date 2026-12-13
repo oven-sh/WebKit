@@ -130,6 +130,8 @@ struct LinkContext {
     macro(JSValue, handedOnInPlaceOfNamespace) \
     macro(JSObject*, handedOnByMocks) \
     macro(JSValue, cachedLoadError) \
+    macro(JSValue, errorOfDirectLoad) \
+    macro(JSValue, recordOfFailedDirectLoad) \
     macro(JSValue, errorOfImportThatFailedUnderMock) \
     macro(JSObject*, exportsWhileRequired) \
     macro(JSObject*, capturedExports) \
@@ -4276,7 +4278,7 @@ public:
     bool waitForOtherThreads(ModuleID, bool mayHoldLoaderStep = true);
     WTF::Vector<ModuleID> stepsOfDirectLoad(ModuleID root);
     std::optional<AbstractModuleRecord::ModuleRequest> takeStepOfDirectLoad(ModuleID);
-    void keepErrorOfDirectLoad(ModuleID root, JSValue);
+    void keepErrorOfDirectLoad(ModuleID external, AbstractModuleRecord*, JSValue);
     bool isClaimedByOtherThread(ModuleID) const;
     AbstractModuleRecord* boundUncompiledRecord(ModuleID external) const;
     void bindUncompiledRecord(ModuleID external, AbstractModuleRecord*);
