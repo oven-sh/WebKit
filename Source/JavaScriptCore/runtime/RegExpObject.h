@@ -133,8 +133,13 @@ public:
     }
     JSValue getLastIndex() const
     {
-        if (isSharedByThreads())
-            return lastIndexOfCurrentThread();
+        if (threadsEnabled()) [[unlikely]] {
+            if (isSharedByThreads())
+                return lastIndexOfCurrentThread();
+            // Another thread may have just made it read-only, with its last value.
+            if (!lastIndexIsWritable())
+                subscriptionFence();
+        }
         return m_lastIndex.get();
     }
 
