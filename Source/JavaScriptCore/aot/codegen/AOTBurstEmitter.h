@@ -33,6 +33,8 @@ public:
     void askLimit(const TerminatorContext&);
     void generateGuard(const ValueContext&);
     void generateEnd(const ValueContext&);
+    // For LoopHolds::checkMayStop().
+    void markIsInBurst(bool);
     static bool remembersResult(const Code&, ValueID);
     void generateRemembered(const ValueContext&);
     void generateAccess(const ValueContext&, const Bursts::Part&);

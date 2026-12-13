@@ -17,6 +17,7 @@
 #include "InternalFieldTuple.h"
 #include "JSCInlines.h"
 #include "JSThread.h"
+#include "LoopHolds.h"
 #include "MachineStackMarker.h"
 #include "MicrotaskQueue.h"
 #include "OwnLastIndices.h"
@@ -1602,6 +1603,7 @@ NEVER_INLINE void ThreadCarrier::suspend(ThreadFiber& fiber)
 
 ALWAYS_INLINE bool ThreadCarrier::mayParkAtOnce(ThreadFiber& fiber) const
 {
+    LoopHolds::checkMayStop();
     return !fiber.isWoken && !m_vm->traps().needHandling(VMTraps::NeedTermination | VMTraps::NeedWatchdogCheck | VMTraps::NeedExceptionHandling)
         && !m_vm->hasTerminationRequest() && !m_member->isTerminated.load() && m_pool.m_hasMonitor.load();
 }
@@ -1620,6 +1622,7 @@ ALWAYS_INLINE ParkResult ThreadCarrier::park(ThreadFiber& fiber, MonotonicTime d
 
 NEVER_INLINE ParkResult ThreadCarrier::parkSlow(ThreadFiber& fiber, MonotonicTime deadline)
 {
+    LoopHolds::checkMayStop();
     VM& vm = *m_vm;
     auto scope = DECLARE_THROW_SCOPE(vm);
     for (;;) {
@@ -2258,6 +2261,7 @@ ALWAYS_INLINE void ThreadCarrier::inviteHelper()
 
 void ThreadCarrier::join(JSThread* thread, ThreadWait* wait)
 {
+    LoopHolds::checkMayStop();
     assumeThreadsEnabledIs<true>();
     m_vm->didReachSynchronizationPoint();
     uint32_t index = thread->m_indexOfQueue.load(std::memory_order_acquire);

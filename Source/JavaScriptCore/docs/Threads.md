@@ -984,6 +984,9 @@ The walk builds a burst on trust, and `Bursts::findFault()` checks the swept cod
 burst. A burst is unrolled and vectorized. Of the rewrites of loop nests it gets only the sums of several columns at once, which hold no list while they store.
 One that has ended begins again only when its loop is next entered.
 
+A compiler with assertions marks the thread from the begin of a burst to its exits. `LoopHolds::checkMayStop()` then fails wherever the thread may stop, wait, let go of its locks
+or enter JavaScript outside a pause, whether or not another thread wants anything. While a list is held it may not get to the slow path of an allocation either.
+
 ## Which compiled programs have threads
 
 One bit decides, `AdmittedCode::Threads`. The front end sets it if the code that it keeps uses the API. The image records it, the host sets the option from the image, and an image is refused if the two differ. The compiler asks `Program::usesThreads` or `StubOptions::usesThreads`, never `threadsEnabled()`, which speaks of the compiling process.

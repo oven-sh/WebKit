@@ -153,6 +153,10 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTPauseBurst, size_t, (Instance* ins
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTPauseBurst);
     LoopHolds& holds = *instance->ownership.loopHolds;
     const auto pause = static_cast<LoopHolds::Pause>(request);
+#if ASSERT_ENABLED
+    ASSERT(holds.isInBurst() || pause != LoopHolds::Pause::MayStop);
+    SetForScope isInBurst { holds.isInBurst(), holds.isInBurst() && pause != LoopHolds::Pause::MayStop };
+#endif
     if (pause == LoopHolds::Pause::LendLists) {
         holds.lend();
         return true;
@@ -1278,6 +1282,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTThrowAtSite, void, (Instance* instance, con
 {
     if (threadsEnabled()) [[unlikely]]
         instance->ownership.loopHolds->releaseAll();
+    LoopHolds::willThrow();
     AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, Entry::operationAOTThrowAtSite);
     site = removeReturnAddressSignature(site);
     if (static_cast<ThrowSiteSource>(source) == ThrowSiteSource::FaultSite)

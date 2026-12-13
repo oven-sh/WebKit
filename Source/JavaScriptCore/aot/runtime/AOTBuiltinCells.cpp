@@ -38,6 +38,7 @@
 #include "GlobalObjectMethodTable.h"
 #include "ImmutablePropertyNames.h"
 #include "JSCInlines.h"
+#include "LoopHolds.h"
 #include "Options.h"
 #include "TopExceptionScope.h"
 #include <algorithm>
@@ -457,6 +458,7 @@ JSCell* BuiltinCells::cell(uint32_t number)
         return filled;
     if (m_isUnavailable.get(number))
         return nullptr;
+    LoopHolds::checkMayStop();
     if (wasStoredInPlaceOfAwaitedMember(number))
         return nullptr;
 

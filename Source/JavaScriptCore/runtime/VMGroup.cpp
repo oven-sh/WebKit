@@ -389,6 +389,7 @@ static NEVER_INLINE SUPPRESS_ASAN SUPPRESS_TSAN void copyRegistersAndStack(Vecto
 
 void VMGroup::releaseAccess(VM& vm)
 {
+    LoopHolds::checkMayStop();
     requestCollectionIfDue(vm);
     if (rootMustConduct()) [[unlikely]]
         stopForCollectionIfNecessary(vm);
@@ -485,6 +486,7 @@ void VMGroup::runEpilogueIfPossible(VM& vm)
 
 bool VMGroup::stopAtPoll(VM& vm)
 {
+    LoopHolds::checkMayStop();
     VMGroupMember& member = *vm.groupMember();
     uint8_t stopped = whatMayBeDoneHere(vm, WhileBlocked::ChangeAnything);
     if (isHeld(member.m_state.load() | stopped))
@@ -495,6 +497,7 @@ bool VMGroup::stopAtPoll(VM& vm)
 
 void VMGroup::stopForCollectionIfNecessary(VM& vm)
 {
+    LoopHolds::checkMayStopForCollection();
     VMGroupMember& member = *vm.groupMember();
     // Not running, this is another thread in actAsEachVM() or an embedder that has not acquired access.
     if (!member.m_isRunning)
@@ -745,6 +748,7 @@ bool VMGroup::resumeThreads(Members& stopped, uint8_t wanted, GiveTurn giveTurn)
 // The collector can have its pauses until this returns, and afterwards only where the caller lets it.
 void VMGroup::stopOtherThreads(VM& vm, uint8_t wanted) WTF_IGNORES_THREAD_SAFETY_ANALYSIS
 {
+    LoopHolds::checkMayStop();
     if (currentThreadHasStoppedOthers()) {
         ++s_depthOfStop;
         return;
@@ -1160,6 +1164,7 @@ void VMGroup::conductInStoppedRoot()
 // Returns whether stopForCollectionIfNecessary() has something to do.
 bool VMGroup::reportAllocation(VM& vm)
 {
+    LoopHolds::checkMayStopForCollection();
     VMGroupMember& member = *vm.groupMember();
     size_t allowed = bytesAllowedPerCycle();
     size_t bytes = vm.heap.totalBytesAllocatedThisCycle() - member.m_bytesReported;
@@ -1530,6 +1535,7 @@ static VM* vmThatCanBlock()
 
 void BlockingScope::run(WhileBlocked whileBlocked, const ScopedLambda<void()>& function)
 {
+    LoopHolds::checkMayStop();
     VM* vm = vmThatCanBlock();
     if (!vm)
         return function();

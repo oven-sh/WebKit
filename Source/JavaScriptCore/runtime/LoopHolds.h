@@ -36,6 +36,20 @@ public:
     static constexpr ptrdiff_t offsetOfRefusalsOfShortLists() { return OBJECT_OFFSETOF(LoopHolds, m_refusalsOfShortLists); }
     static constexpr ptrdiff_t offsetOfFencesLeft() { return OBJECT_OFFSETOF(LoopHolds, m_fencesLeft); }
     static constexpr ptrdiff_t offsetOfLimitWithoutFence() { return OBJECT_OFFSETOF(LoopHolds, m_limitWithoutFence); }
+    static constexpr ptrdiff_t offsetOfIsInBurst() { return OBJECT_OFFSETOF(LoopHolds, m_isInBurst); }
+
+    // Only a compiler with assertions marks its bursts. The checks go wherever the thread may stop, in front of asking whether it has to.
+#if ASSERT_ENABLED
+    bool& isInBurst() { return m_isInBurst; }
+    static LoopHolds* ofCurrentBurst();
+    static void checkMayStop();
+    static void checkMayStopForCollection();
+    static void willThrow();
+#else
+    static void checkMayStop() { }
+    static void checkMayStopForCollection() { }
+    static void willThrow() { }
+#endif
 
     // For when machine code could not. Leaves the slot empty if it fails.
     bool tryHold(JSCell*, unsigned slot, OptionSet<Request>);
@@ -78,6 +92,7 @@ private:
     int32_t m_fencesLeft { fencesWorthFencingAllCores };
     uint8_t m_jitter { 0 };
     uint8_t m_numberOfListsLent { 0 };
+    bool m_isInBurst { false };
     unsigned m_numberOfPreemptedLoops { 0 };
 
     alignas(64) std::atomic<int32_t> m_limitWithoutFence { fences };
