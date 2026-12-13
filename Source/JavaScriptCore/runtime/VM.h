@@ -1062,9 +1062,14 @@ public:
     ALWAYS_INLINE StringSplitCache* stringSplitCache() { return m_stringSplitCache.getIfExists(); }
     StringSplitCache& ensureStringSplitCache() { return m_stringSplitCache.get(*this); }
 
-    LazyUniqueRef<VM, JSONCache> m_jsonCache;
-    ALWAYS_INLINE JSONCache* jsonCacheIfExists() { return m_jsonCache.getIfExists(); }
-    JSONCache& jsonCache() { return m_jsonCache.get(*this); }
+    const std::unique_ptr<JSONCache> m_jsonCache;
+    bool m_usesJSONCache { false };
+    ALWAYS_INLINE JSONCache* jsonCacheIfUsed() { return m_usesJSONCache ? m_jsonCache.get() : nullptr; }
+    JSONCache& jsonCache()
+    {
+        m_usesJSONCache = true;
+        return *m_jsonCache;
+    }
 
     const UniqueRef<MicrotaskCallCache> m_syncResumeCallCache;
     MicrotaskCallCache& syncResumeCallCache() { return m_syncResumeCallCache.get(); }

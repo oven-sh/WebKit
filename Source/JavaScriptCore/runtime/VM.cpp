@@ -342,6 +342,7 @@ VM::VM(VMType vmType, HeapType heapType, WTF::RunLoop* runLoop, bool* success)
 #endif
     , m_regExpCache(makeUnique<RegExpCache>())
     , m_compactVariableMap(adoptRef(*new CompactTDZEnvironmentMap))
+    , m_jsonCache(JSONCache::create())
     , m_syncResumeCallCache(makeUniqueRef<MicrotaskCallCache>())
     , m_codeCache(makeUnique<CodeCache>())
     , m_intlCache(makeUnique<IntlCache>())
@@ -364,12 +365,6 @@ VM::VM(VMType vmType, HeapType heapType, WTF::RunLoop* runLoop, bool* success)
 
         m_megamorphicCache.initLater([](VM&, auto& ref) {
             ref.set(makeUniqueRef<MegamorphicCache>());
-        });
-
-        m_jsonCache.initLater([](VM&, auto& ref) {
-            auto cache = makeUniqueRef<JSONCache>();
-            WTF::storeStoreFence(); // A marking thread may visit it at once.
-            ref.set(WTF::move(cache));
         });
 
         m_stringSplitCache.initLater([](VM&, auto& ref) {
@@ -2465,7 +2460,7 @@ void VM::beginMarking()
 void VM::reconcileWeakReferencesAtGCEnd()
 {
     m_syncResumeCallCache->reconcileWeakReferencesAtGCEnd(*this);
-    if (JSONCache* cache = jsonCacheIfExists())
+    if (JSONCache* cache = jsonCacheIfUsed())
         cache->reconcileTransitionsAtGCEnd();
 }
 
@@ -2495,7 +2490,7 @@ void VM::visitAggregateImpl(Visitor& visitor)
     }
 #endif
     numericStrings.visitAggregate(visitor);
-    if (JSONCache* cache = jsonCacheIfExists())
+    if (JSONCache* cache = jsonCacheIfUsed())
         cache->visitAggregate(visitor);
     m_builtinExecutables->visitAggregate(visitor);
     m_regExpCache->visitAggregate(visitor);

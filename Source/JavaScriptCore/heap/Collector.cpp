@@ -613,7 +613,7 @@ void Collector::createParallelSlotVisitors()
 
 void Collector::setUpVisitors(CollectionScope scope)
 {
-    if (m_parallelSlotVisitors.isEmpty())
+    if (m_parallelSlotVisitors.isEmpty() && !(startsHelpersLazily() && hasAddressSpaceLimit()))
         createParallelSlotVisitors();
     HeapVersion markingVersion = m_heaps.first()->objectSpace().markingVersion();
     bool isAnalyzingHeap = false;
@@ -656,7 +656,7 @@ void Collector::startHelpers()
     if (AOT::RuntimeHooks::isInNoHelperThreadsScope())
         return;
 #endif
-    if (startsHelpersLazily() && (hasAddressSpaceLimit() || m_collectionsWithoutHelpers.load(std::memory_order_relaxed)))
+    if (startsHelpersLazily() && (hasAddressSpaceLimit() || m_parallelSlotVisitors.isEmpty() || m_collectionsWithoutHelpers.load(std::memory_order_relaxed)))
         return;
     if (m_hasStartedHelpers.exchange(true))
         return;
