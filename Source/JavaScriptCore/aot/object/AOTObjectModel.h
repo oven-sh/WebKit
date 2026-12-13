@@ -92,11 +92,12 @@ private:
     static constexpr size_t minRecordsToIndex = 12;
     static bool hasLiteralName(const FieldData&) { return true; }
     static bool hasLiteralName(const MethodData& method) { return !(method.flags & methodHasComputedName); }
-    template<typename Record> static Vector<uint32_t> indexByName(std::span<const Record>);
+    static constexpr size_t maxRecordsToIndex = UINT16_MAX;
+    template<typename Record> static Vector<uint16_t> indexByName(std::span<const Record>);
     template<typename Record> const Record* findInIndex(std::span<const Record>, uint32_t indexKey, uint32_t identifierNumber);
     template<typename Record> const Record* findByName(std::span<const Record> records, uint32_t indexKey, uint32_t identifierNumber)
     {
-        if (records.size() >= minRecordsToIndex) [[unlikely]]
+        if (records.size() >= minRecordsToIndex && records.size() <= maxRecordsToIndex) [[unlikely]]
             return findInIndex(records, indexKey, identifierNumber);
         for (const Record& record : records) {
             if (hasLiteralName(record) && record.name == identifierNumber)
@@ -110,7 +111,7 @@ private:
     CachedField* m_cachedFields { nullptr };
     uint32_t m_maskOfCachedFields { initialCachedFields - 1 };
     uint32_t m_fieldsCachedSinceGrowth { 0 };
-    HashMap<uint32_t, Vector<uint32_t>> m_recordsByName;
+    HashMap<uint32_t, Vector<uint16_t>> m_recordsByName;
 };
 
 class StructureTable {
