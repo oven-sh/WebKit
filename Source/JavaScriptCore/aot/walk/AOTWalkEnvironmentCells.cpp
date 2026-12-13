@@ -853,7 +853,27 @@ void Walker::noteSlotStore(Reference object, PropertyKeyID key, Reference before
         const Operation& step = m_code.at(underlyingCellOf(m_code, stored.id()));
         return std::ranges::contains(steps, step.opcode) && isOwnValue(step.operand(0));
     };
+    auto stepByConstant = [&] {
+        if (m_code.isConstant(stored.id()))
+            return Range::empty();
+        const Operation& sum = m_code.at(underlyingCellOf(m_code, stored.id()));
+        if (sum.opcode == Opcode::Increment || sum.opcode == Opcode::Decrement)
+            return isOwnValue(sum.operand(0)) ? Range::one(sum.opcode == Opcode::Increment ? 1 : -1) : Range::empty();
+        if (sum.opcode != Opcode::Add && sum.opcode != Opcode::Sub)
+            return Range::empty();
+        bool isFirstOperand = isOwnValue(sum.operand(0));
+        if (!isFirstOperand && (sum.opcode == Opcode::Sub || !isOwnValue(sum.operand(1))))
+            return Range::empty();
+        TypeID typeOfAdded = m_code.at(sum.operand(isFirstOperand ? 1 : 0)).type;
+        if (!typeOfAdded)
+            return Range::empty();
+        Type added = m_types.at(typeOfAdded);
+        if (!added.isInteger() || added.integers.minimum != added.integers.maximum || !added.integers.isSubsetOf(shortSteps))
+            return Range::empty();
+        return Range::one(sum.opcode == Opcode::Add ? added.integers.minimum : -added.integers.minimum);
+    };
     std::optional<bool> staysInt32;
+    Range step = stepByConstant();
     bool stepsByOne = isStep({ Opcode::Increment, Opcode::Decrement });
     bool isStepUp = isStep({ Opcode::Increment });
     bool isComputedFromItself = isComputedFromInWalk(m_code, stored, before);
@@ -868,6 +888,7 @@ void Walker::noteSlotStore(Reference object, PropertyKeyID key, Reference before
             staysInt32 = isInt32(type) || isSumWithInt32();
         visit.slotAccesses.append(SlotAccess { cell, key, before && before.isValue() ? underlyingCellOf(m_code, before.id()) : ValueID(), underlyingCellOf(m_code, stored.id()), *staysInt32, stepsByOne, isStepUp, isFirstFill });
         visit.slotAccesses.last().isComputedFromItself = isComputedFromItself;
+        visit.slotAccesses.last().step = step;
         visit.slotAccesses.last().isInInnerLoop = m_openLoops.isEmpty() || m_openLoops.last().frame != visit.frameIndex || m_frames[visit.frameIndex].index->loop(m_openLoops.last().loop).head != visit.inputHead;
     }
 }
@@ -1079,6 +1100,22 @@ bool Walker::recordLoopSlots(LoopSummary& summary, TrialVisit& visit)
         }
         return *calls;
     };
+    std::optional<BitVector> comparedValues;
+    auto isCompared = [&](ValueID value) {
+        if (!comparedValues) {
+            comparedValues.emplace();
+            for (uint32_t record = visit.firstRecord; record < m_code.numberOfValues(); ++record) {
+                const Operation& operation = m_code.at(ValueID(record));
+                if (!allRelations.contains(operation.opcode))
+                    continue;
+                for (ValueID operand : operation.operands()) {
+                    if (operand)
+                        comparedValues->set(underlyingCellOf(m_code, operand).index());
+                }
+            }
+        }
+        return comparedValues->get(value.index());
+    };
     for (size_t first = 0; first < accesses.size();) {
         size_t end = first;
         bool isStored = false;
@@ -1088,6 +1125,7 @@ bool Walker::recordLoopSlots(LoopSummary& summary, TrialVisit& visit)
         bool isSteppedByOne = true;
         bool onlyGrows = true;
         bool isFilledOnce = true;
+        bool isSteppedByConstants = true;
         Range steps = Range::one(0);
         bool isSteppedInInnerLoop = false;
         while (end < accesses.size() && accesses[end].object == accesses[first].object && accesses[end].key == accesses[first].key) {
@@ -1102,8 +1140,10 @@ bool Walker::recordLoopSlots(LoopSummary& summary, TrialVisit& visit)
             onlyGrows &= accesses[end].isStepUp;
             isFilledOnce &= !accesses[end].stored || accesses[end].isFirstFill;
             isSteppedInInnerLoop |= accesses[end].stored && accesses[end].isInInnerLoop;
-            if (accesses[end].stored && accesses[end].isStep)
-                steps = accesses[end].isStepUp ? Range { steps.minimum, steps.maximum + 1 } : Range { steps.minimum - 1, steps.maximum };
+            if (Range step = accesses[end].step; accesses[end].stored && !step.isEmpty())
+                steps = Range { steps.minimum + std::min<int64_t>(step.minimum, 0), steps.maximum + std::max<int64_t>(step.maximum, 0) };
+            else
+                isSteppedByConstants &= !accesses[end].stored;
             ++end;
         }
         SlotAccess access = accesses[first];
@@ -1147,9 +1187,13 @@ bool Walker::recordLoopSlots(LoopSummary& summary, TrialVisit& visit)
         bool mayComeRound = isRead || (isSteppedByOne && !holderVariable) || (isReadByItsStores && !callsOnUsualWay());
         if (!mayComeRound || !object || !object.isRecord() || !findFilledSlotOf(*this, object, access.key))
             continue;
-        slots.insert(place - slots.begin(), SlotOfLoop { holder, access.key, isInt32Position, !!weight, false, isSteppedByOne && weight < methodsWeight, onlyGrows, false, Range::empty(), false, false, { }, { }, { }, holderVariable });
-        if (isInt32Position && isSteppedByOne && !isSteppedInInnerLoop && specializesLoop(visit.frameIndex, visit.inputHead))
-            slots[slots.findIf([&](const SlotOfLoop& slot) { return slot.holder == holder && slot.holderVariable == holderVariable && slot.key == access.key; })].stepsOfTurn = steps;
+        size_t inserted = place - slots.begin();
+        slots.insert(inserted, SlotOfLoop { holder, access.key, isInt32Position, !!weight, false, isSteppedByOne && weight < methodsWeight, onlyGrows, false, Range::empty(), false, false, { }, { }, { }, holderVariable });
+        bool stepsOncePerTurn = isSteppedByConstants && !isSteppedInInnerLoop;
+        slots[inserted].isSteppedByConstants = stepsOncePerTurn && !isSteppedByOne;
+        slots[inserted].isCompared = slots[inserted].isSteppedByConstants && std::ranges::any_of(values, isCompared);
+        if (stepsOncePerTurn && (isSteppedByOne ? isInt32Position && specializesLoop(visit.frameIndex, visit.inputHead) : !isInt32Position))
+            slots[inserted].stepsOfTurn = steps;
         hasLearnedMore = true;
     }
     return hasLearnedMore;
@@ -1332,6 +1376,7 @@ void Walker::findSlotsStoredByCopies(std::span<const SlotOfLoop> slots, const Ef
 
 void Walker::findLoopSlots(std::span<const SlotOfLoop> slots, uint32_t firstValueOfLoop, Vector<FieldOfScope, 4>& known, bool shouldReadBeforeHeader)
 {
+    bool comparesSteppedSlot = std::ranges::any_of(slots, [](const SlotOfLoop& slot) { return slot.isSteppedByConstants && slot.isCompared && !slot.hasLeftIntegers; });
     for (const SlotOfLoop& slot : slots) {
         if ((!slot.holder && !slot.holderVariable) || slot.isFilledOnce)
             continue;
@@ -1352,7 +1397,7 @@ void Walker::findLoopSlots(std::span<const SlotOfLoop> slots, uint32_t firstValu
         found.slotOnlyGrows = slot.onlyGrows;
         if (!slot.hasUnknownSteps)
             found.slotSteps = slot.stepsOfTurn;
-        found.mayStartAsInteger = slot.isPosition && !slot.hasLeftIntegers;
+        found.mayStartAsInteger = (slot.isPosition || (slot.isSteppedByConstants && comparesSteppedSlot)) && !slot.hasLeftIntegers;
         TypeID read = resultTypeOf(draftVariableRead(found));
         if (!read || !canCarrySlotType(read))
             continue;

@@ -369,6 +369,8 @@ struct SlotOfLoop {
     TypeID typeOfScope { };
     VariableID holderVariable { };
     Reference scope { };
+    bool isSteppedByConstants { false };
+    bool isCompared { false };
 };
 struct UnfilledSlotOfLoop {
     friend bool operator==(const UnfilledSlotOfLoop&, const UnfilledSlotOfLoop&) = default;
@@ -2691,6 +2693,7 @@ private:
         bool isFirstFill { false };
         bool isInInnerLoop { false };
         bool isComputedFromItself { false };
+        Range step { Range::empty() };
     };
     static bool isFilledOnceInLoop(const SlotOfLoop&);
     VariableID variableOfSlotHolder(const SlotOfLoop&, uint32_t firstValueOfLoop) const;
