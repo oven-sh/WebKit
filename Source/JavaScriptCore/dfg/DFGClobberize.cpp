@@ -75,6 +75,15 @@ bool clobbersHeap(Graph& graph, Node* node)
     return result;
 }
 
+bool clobbersTopForValidation(Graph& graph, Node* node)
+{
+    ASSERT(Options::validateDFGClobberize());
+    bool result = false;
+    NoOpClobberize noOp;
+    clobberize(graph, node, noOp, noOp, noOp, [&] { result = true; });
+    return result;
+}
+
 } } // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)
