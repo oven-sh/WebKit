@@ -1460,7 +1460,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTNarrowCharactersOfString, size_t, 
         return reinterpret_cast<size_t>(&answer);
     if (string->is8Bit()) {
         std::span<Latin1Character> characters { byteCast<Latin1Character>(answer.characters.data()), length };
-        if (string->isNonSubstringRope())
+        if (string->isNonSubstringRope() && !isAskedAboutForTheFirstTime(string))
             resolveComparedRope(string);
         if (!string->isRope())
             memcpySpan(characters, string->tryGetValueImpl()->span8());
@@ -1506,7 +1506,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTStringSwitchCase, size_t, (Instanc
     std::array<Latin1Character, StringSwitchTable::maxLength> characters;
     auto narrow = std::span { characters }.first(length);
     if (string->is8Bit()) {
-        if (string->isNonSubstringRope())
+        if (string->isNonSubstringRope() && !isAskedAboutForTheFirstTime(string))
             resolveComparedRope(string);
         string->resolveToBuffer(narrow);
         return StringSwitchTable::indexOf(bytes, asBytes(narrow));
