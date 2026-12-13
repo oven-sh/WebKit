@@ -33,6 +33,8 @@ struct SharingTables {
         Sharing call { Sharing::Confined };
         Sharing closures { Sharing::Confined };
         bool mayRunOffMainThread { false };
+        bool checksThreadAtStart { false };
+        bool checksThreadWhenResumed { false };
         bool standsForBuiltin { false };
         bool isNeverCalled { false };
     };
@@ -53,6 +55,7 @@ struct SharingTables {
     bool mayChangeStorageOfSharedViews { true };
     Vector<Wire::SharingRemarkRecord> remarks;
     bool namesRestrict { false };
+    bool shouldAssumeMainSideStaysOnMainThread { false };
     bool tellsLibraryApart { false };
     BitVector layoutsFrozen;
     BitVector layoutsLosingAnyKey;
@@ -221,6 +224,7 @@ private:
     Sharing sharingOfObject(Object);
     BitVector shareModulesForThreads(SharingTables&);
     void fillLibrary(SharingTables&, Sharing most);
+    void fillChecksOfThread(SharingTables&);
     void fillLayouts(SharingTables&, Sharing SharingTables::OfLayout::*, Sharing ofLibrary, Sharing ofUnknown, Sharing ofLocal, const ScopedLambda<Sharing(Object)>&);
     Wire::SourceLocation locationOf(Step);
 
@@ -1579,12 +1583,38 @@ void Classifier::fillLayouts(SharingTables& tables, Sharing SharingTables::OfLay
     }
 }
 
+void Classifier::fillChecksOfThread(SharingTables& tables)
+{
+    auto isOffMainThread = [&](Step step) { return m_offMainThread.contains(step) && !(tables.shouldAssumeMainSideStaysOnMainThread && m_flow.sideOf(step) == Side::Main); };
+    auto isFromRunTime = [&](uint32_t edge) { return !m_flow.at(m_flow.at(m_flow.edges[edge].from).activation).function; };
+    BitVector startsOffMainThread;
+    BitVector runsOffMainThread;
+    for (uint32_t index = 0; index < m_flow.activations.size(); ++index) {
+        const ActivationData& activation = m_flow.activations[index];
+        if (!activation.function || activation.steps.isEmpty() || m_flow.isOfLibrary(activation.function))
+            continue;
+        const Function& function = m_program.at(activation.function);
+        SharingTables::OfFunction& row = tables.functions[activation.function.index()];
+        row.checksThreadAtStart |= function.isModuleBody() || std::ranges::any_of(m_edgesTo[index], isFromRunTime);
+        row.checksThreadWhenResumed = function.has(FunctionFlags::IsAsync);
+        if (isOffMainThread(activation.steps[0]))
+            startsOffMainThread.set(activation.function.index());
+        if (std::ranges::any_of(activation.steps, isOffMainThread))
+            runsOffMainThread.set(activation.function.index());
+    }
+    for (size_t index : startsOffMainThread)
+        tables.functions[index].checksThreadAtStart = false;
+    for (size_t index : runsOffMainThread)
+        tables.functions[index].checksThreadWhenResumed = false;
+}
+
 void Classifier::fill(SharingTables& tables)
 {
     tables.mayChangeStorageOfSharedViews = m_mayChangeStorage;
     tables.onlyEntriesOfThreads = m_flow.onlyEntriesOfThreads();
     tables.tellsLibraryApart = m_flow.tellsLibraryApart();
     tables.functions.grow(m_program.functions.size());
+    fillChecksOfThread(tables);
     tables.layouts.grow(m_program.layouts.size());
     tables.kinds.fill(m_library, numberOfSharedKinds);
     for (uint32_t index = 0; index < m_program.variables.size(); ++index) {
@@ -1870,6 +1900,18 @@ bool SharingFacts::lookUpMayRunOffMainThread(FunctionID function) const
 {
     auto* row = m_tables->find(function);
     return !row || row->mayRunOffMainThread;
+}
+
+bool SharingFacts::lookUpChecksThreadAtStart(FunctionID function) const
+{
+    auto* row = m_tables->find(function);
+    return row && row->checksThreadAtStart;
+}
+
+bool SharingFacts::lookUpChecksThreadWhenResumed(FunctionID function) const
+{
+    auto* row = m_tables->find(function);
+    return row && row->checksThreadWhenResumed;
 }
 
 Sharing SharingFacts::lookUpVariable(VariableID variable) const
@@ -2246,6 +2288,7 @@ SharingFacts analyzeSharing(const Facts& facts, BuildContext& build)
 {
     auto tables = makeUnique<SharingTables>();
     tables->namesRestrict = someBodyNamesForSharing(facts, Builtins::ThreadRestrict, BodiesForSharing::All);
+    tables->shouldAssumeMainSideStaysOnMainThread = hasFlag(build.options().injectedFaults, Wire::FaultInjection::AssumeMainSideStaysOnMainThread);
     bool explains = hasFlag(build.options().reports, Wire::ReportSet::Sharing);
     // A program that names nothing of threads has them because the build asks for them, so it finds them in some other way.
     bool namesThreads = std::ranges::any_of(facts.program().builtins().marked(BuiltinMark::NeedsThreads), [&](const BuiltinMarkedEntry& entry) { return facts.isUsedByOperation(entry.builtin); })

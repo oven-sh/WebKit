@@ -675,6 +675,16 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTStopAtStaleLoad, void, (Instance* 
     CRASH();
 }
 
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTStopOffMainThread, void, (Instance* instance, uint32_t function))
+{
+    RuntimeCheckFailure failure("main-thread check failed"_s);
+    failure.inFunction(FunctionID(function));
+    failure.detail("code that was compiled for the main thread alone was about to run on a Thread");
+    failure.report("Build with --aot-testing=ShareEverything"_s);
+    failure.crashInHost(instance->globalObject);
+    CRASH();
+}
+
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTEnterBodyThatRunsOnce, void, (Instance* instance, uint32_t function))
 {
     if (instance->state->functionsEnteredThatRunOnce.add(function).isNewEntry) [[likely]]

@@ -1106,6 +1106,8 @@ Link follows what the function of a `Thread` returns to `join()` and `asyncJoin(
 
 ### Checking the answers
 
+Every executable checks one answer: code of the program that is taken to run only on the main thread stops the process with "main-thread check failed" if it finds itself on another (`fillChecksOfThread()`). It looks where the run time enters it: at the start of a module's body, at the start of a function that a job or unknown code calls, and behind each suspension of an async function or body that is for the main thread as a whole. The library does not look, nor does a synchronous generator that is resumed, nor a function that only the program calls. So a callback is not covered behind a wrapper whose code threads use too.
+
 An executable built with `--aot-testing=CheckSharingAtRunTime` records which threads touch each object and variable, in the program and in the library (`walk/AOTWalkSharingChecks.cpp`, `runtime/AOTSharingCheck.cpp`). `test/aot/check-sharing-of-built-ins.ts` in Bun runs it on calls of the built-ins: use that whenever you add or change a row. It prints the source positions and aborts if:
 
 - two threads touch the same thing after it was published, one of them writes, and one of the accesses is not `Shared`;

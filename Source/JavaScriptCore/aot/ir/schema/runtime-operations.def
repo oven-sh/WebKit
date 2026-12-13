@@ -217,6 +217,7 @@ runtime CheckFreshResult : void (EncodedJSValue result, uint64_t collectionsBefo
 runtime PoisonCell : void (JSCell* cell, uint32_t function) ; reads(all) writes(ShapeWords, OrderWords, NamedProperties, ObjectFields, ArrayStorage, Elements, AllocatorState, RuntimeState)
 runtime StopAtFalseProof : void (EncodedJSValue found, uint32_t function, uint32_t position, uint32_t source) ; reads(all) writes(ExternalState)
 runtime StopAtStaleLoad : void (uint32_t function, uint32_t position) ; reads(all) writes(ExternalState)
+runtime StopOffMainThread : void (uint32_t function) ; reads(RuntimeState) writes(ExternalState)
 runtime StopUnlessValueHasType : void (uint32_t kindsAndSource, uint32_t type, EncodedJSValue value) ; reads(all) writes(AllocatorState, RuntimeState, ExternalState)
 runtime StopAtFalseEffects : void (uint32_t function, uint32_t position, uint32_t part, uint32_t rows, uint64_t differs) ; reads(all) writes(ExternalState)
 runtime DigestForEffectsNet : uint64_t (EncodedJSValue value, uint64_t lanes) ; reads(all) ; leaf
