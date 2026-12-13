@@ -251,6 +251,8 @@ public:
     JS_EXPORT_PRIVATE static bool tryRunElsewhere(VM&, const ScopedLambda<void()>&, Seconds patience = { }, Lane* = nullptr);
     // Lets the other Threads of the VM run. May throw termination.
     JS_EXPORT_PRIVATE static void sleep(VM&, Seconds);
+    // For native frames that may hold ThreadLocks, with no JavaScript below them to tell so.
+    JS_EXPORT_PRIVATE static void waitWithLocksSetAside(VM&, const ScopedLambda<void()>& wait);
 
     // The failure is an uncaught exception, unless the thread has been joined when its starter's event loop comes to it.
     void threadDidFail(JSThread*);
