@@ -732,6 +732,9 @@ JSPromise* CyclicModuleRecord::evaluate(JSGlobalObject* globalObject)
         ASSERT(module->evaluationError() == exception->value());
         // 9.d. Perform ! Call(capability.[[Reject]], undefined, « result.[[Value]] »).
         capability->rejectWithCaughtException(vm, scope);
+    } else if (threadsEnabled() && module->evaluationError()) [[unlikely]] {
+        // Another thread has ended its asynchronous evaluation while this one waited at the end of the walk.
+        capability->reject(vm, module->evaluationError());
     // 10. Else,
     } else {
         // 10.a. Assert: module.[[Status]] is either EVALUATING-ASYNC or EVALUATED.
