@@ -2500,12 +2500,16 @@ void StateOfLinkReach::bringAlive(FunctionID id)
         m_flow.addEdge(nodeAt(edge.from), nodeAt(edge.to), edge.passes);
     }
 
-    for (const SummaryMember& member : summary.members) {
+    for (uint32_t index = 0; index < summary.members.size(); ++index) {
+        const SummaryMember& member = summary.members[index];
         if (member.key)
             continue;
         switch (member.side) {
         case ClassSide::Prototype:
-            m_flow.escape(member.classLayout);
+            if (m_flow.hasFollowedMemberKeys(member.classLayout))
+                watch(member.keyNode, FlowObserver::Kind::KeyOfMember, index);
+            else
+                m_flow.escape(member.classLayout);
             break;
         case ClassSide::Static:
             if (FunctionID constructor = m_program.at(member.classLayout).constructor)

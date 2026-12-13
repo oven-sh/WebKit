@@ -90,6 +90,7 @@ enum class SinkKindInScan : uint8_t {
     SubjectOfChange,
     OtherOfChange,
     ValueOfMember,
+    KeyOfMember,
     ConvertedToPrimitive,
     SubjectOfInspection,
     GetterInSightOfChange,
@@ -5121,8 +5122,12 @@ void ScanOfBody::readDefineMethod(const BodyValue& value)
     member.index = definition.index();
     member.key = definition.key();
     m_summary.members.append(member);
-    if (!member.key && definition.computedKeyOperand())
-        m_keysWrittenForMembers.append({ place, definition.computedKeyOperand() });
+    if (ValueID written = member.key ? ValueID() : definition.computedKeyOperand()) {
+        m_keysWrittenForMembers.append({ place, written });
+        BodyValue conversion = definitionBehindCasts(written);
+        ValueID converted = conversion && conversion.opcode() == Opcode::ToPropertyKey ? conversion.operand(0) : ValueID();
+        addSink(SinkKindInScan::KeyOfMember, listOf(converted ? converted : written), place);
+    }
 
     if (ValueID classObject = definition.classObjectOperand())
         noteLeaving(classObject);
@@ -9347,6 +9352,9 @@ void ScanOfBody::applySinks()
             addEdge(value, nodeFor(SummaryNode::Kind::Member, member.classLayout.index(), member.index | (member.side == ClassSide::Static ? staticSideBit : 0)));
             break;
         }
+        case SinkKindInScan::KeyOfMember:
+            m_summary.members[sink.target].keyNode = oneNodeFor(sink.value);
+            break;
         case SinkKindInScan::GetterInSightOfChange:
             m_summary.changes[sink.target].getterInSight = oneNodeFor(sink.value);
             break;

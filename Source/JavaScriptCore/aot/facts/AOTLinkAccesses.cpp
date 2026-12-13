@@ -4277,7 +4277,7 @@ void AccessInLinkAccesses::resolveOnLayout(LayoutID id, const LinkType& pooled)
     }
 
     bool isDefinition = m_access.kind == Kind::Define;
-    if (!isDefinition && m_flow.namesMayBeIncomplete(id, ClassSide::Prototype)) {
+    if (!isDefinition && m_flow.mayFindUnlistedMember(id, m_access.key)) {
         m_flow.escape(id);
         cannotTell();
     }
@@ -4674,7 +4674,7 @@ void AccessInLinkAccesses::resolveOnPrototype(LayoutID id)
     }
 
     bool isDefinition = m_access.kind == Kind::Define;
-    if (!isDefinition && m_flow.namesMayBeIncomplete(id, ClassSide::Prototype)) {
+    if (!isDefinition && m_flow.mayFindUnlistedMember(id, m_access.key)) {
         letPrototypeEscape(id);
         cannotTell();
     }

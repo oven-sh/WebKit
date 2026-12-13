@@ -601,7 +601,7 @@ private:
 using FlowNodeID = ID<struct FlowNodeIDTag>;
 
 struct FlowObserver {
-    enum class Kind : uint8_t { SubjectOfCall, CalleeOfCall, ReceiverOfCall, SubjectOfAccess, KeyOfAccess, SubjectOfChange, OtherOfChange, OperandOfOperator, Inspected, MemberOfSharedCall, MemberOfSharedAccess, MemberOfAccess, SymbolOfPreparation, PassedToBeNamed, PassedToBeLinked, OperandOnlyLookedAt, KeysAreListed, TestedParameter, FieldOfAccessorLaid, FieldIsOnlyAsked };
+    enum class Kind : uint8_t { SubjectOfCall, CalleeOfCall, ReceiverOfCall, SubjectOfAccess, KeyOfAccess, SubjectOfChange, OtherOfChange, OperandOfOperator, Inspected, MemberOfSharedCall, MemberOfSharedAccess, MemberOfAccess, SymbolOfPreparation, PassedToBeNamed, PassedToBeLinked, OperandOnlyLookedAt, KeysAreListed, TestedParameter, KeyOfMember, FieldOfAccessorLaid, FieldIsOnlyAsked };
 
     Kind kind { Kind::SubjectOfCall };
     FunctionID function;
@@ -846,6 +846,9 @@ public:
     };
     FoundMembers findMembers(LayoutID, ClassSide, PropertyKeyID) const;
     bool namesMayBeIncomplete(LayoutID, ClassSide) const;
+    bool mayFindUnlistedMember(LayoutID, PropertyKeyID) const;
+    bool hasFollowedMemberKeys(LayoutID layout) const { return m_classesWithFollowedMemberKeys.get(layout.index()); }
+    bool isIncompleteOnlyByFollowedKeys(LayoutID layout) const { return m_layoutsIncompleteOnlyByFollowedKeys.get(layout.index()); }
     bool hasComputedKeysOfItsOwn(LayoutID, ClassSide) const;
     bool staticNamesMayBeIncompleteBesideConstructorFunctions(LayoutID layout) const { return m_staticSidesBelowIncompleteNamesBesideConstructorFunctions.quickGet(layout.index()); }
     bool extendsAloneLinksClassObjects(LayoutID below, LayoutID above) const;
@@ -1823,6 +1826,7 @@ public:
     void noteKeyOfAccessInLibrary(FunctionID, uint32_t record, const SummaryAccess&);
     void changeObserved(const FlowObserver&, const LinkType&);
     void passedToBeNamedObserved(const FlowObserver&, const LinkType&);
+    void keyOfMemberObserved(const FlowObserver&, const LinkType&);
     void prototypeHelperCallObserved(const FlowObserver&);
     bool isPlainClosureMadeWith(FunctionID, PropertyKeyID) const;
     bool isClassObjectMadeWith(FunctionID, PropertyKeyID) const;
@@ -2607,6 +2611,7 @@ private:
         MethodKind kind { MethodKind::Method };
         uint32_t index { 0 };
         FunctionID function;
+        bool keyIsFollowed { false };
     };
 
     struct Deferred {
@@ -2896,6 +2901,8 @@ private:
     Vector<MemberOfClass> m_membersOfClasses;
     std::array<BitVector, 2> m_keysOfMembers;
     BitVector m_sidesWithComputedKeys;
+    BitVector m_classesWithFollowedMemberKeys;
+    BitVector m_layoutsIncompleteOnlyByFollowedKeys;
     BitVector m_fieldsWithSettersWritten;
     BitVector m_layoutsWithAccessorsWritten;
     static constexpr uint32_t siteAmongNodesOnDemand = 1u << 27;

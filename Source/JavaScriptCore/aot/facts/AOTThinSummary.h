@@ -343,6 +343,7 @@ struct SummaryMember {
     uint32_t index { 0 };
     PropertyKeyID key;
     uint32_t value { 0 };
+    uint32_t keyNode { noSummaryNode };
 };
 
 bool canHoldAccessors(const Program&, LayoutID);

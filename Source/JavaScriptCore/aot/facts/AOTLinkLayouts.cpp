@@ -1880,6 +1880,7 @@ void LinkFlow::changeObserved(const FlowObserver& observer, const LinkType& now)
     case FlowObserver::Kind::OperandOnlyLookedAt:
     case FlowObserver::Kind::KeysAreListed:
     case FlowObserver::Kind::TestedParameter:
+    case FlowObserver::Kind::KeyOfMember:
     case FlowObserver::Kind::FieldIsOnlyAsked:
         RELEASE_ASSERT_NOT_REACHED();
     }
@@ -2980,7 +2981,7 @@ private:
 
     bool mayRunAccessor(PropertyKeyID key) const
     {
-        if (m_flow.namesMayBeIncomplete(m_made, ClassSide::Prototype) || m_program.nameClassOf(key) == NameClass::Proto)
+        if (m_flow.mayFindUnlistedMember(m_made, key) || m_program.nameClassOf(key) == NameClass::Proto)
             return true;
         const PropertyKey& record = m_program.at(key);
         if (record.kind == PropertyKeyKind::Text && m_program.isOpenedSomewhere(record.text))
@@ -3190,7 +3191,6 @@ public:
         : m_flow(flow)
         , m_program(flow.program)
         , m_made(made)
-        , m_namesMayBeIncomplete(flow.namesMayBeIncomplete(made, ClassSide::Prototype))
         , m_goesToEnds(follows == Follows::UntilEnds)
     {
     }
@@ -3347,7 +3347,7 @@ private:
     {
         m_lookedUp.append(key);
         m_hasLookedUpNameThatEveryClassHides |= classHolderIsMadeWithName(m_program, ClassSide::Prototype, key);
-        if (m_namesMayBeIncomplete || m_program.nameClassOf(key) == NameClass::Proto)
+        if (m_flow.mayFindUnlistedMember(m_made, key) || m_program.nameClassOf(key) == NameClass::Proto)
             return Found::Accessor;
         const PropertyKey& record = m_program.at(key);
         if (record.kind == PropertyKeyKind::Text && m_program.isOpenedSomewhere(record.text))
@@ -3371,7 +3371,6 @@ private:
     const LinkFlow& m_flow;
     const Program& m_program;
     LayoutID m_made;
-    bool m_namesMayBeIncomplete;
     bool m_goesToEnds;
     bool m_hasGoneThroughRow { false };
     bool m_hasLookedUpNameThatEveryClassHides { false };

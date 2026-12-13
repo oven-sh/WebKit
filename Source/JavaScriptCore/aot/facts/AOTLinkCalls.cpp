@@ -2795,8 +2795,8 @@ void CallInLinkCalls::callMemberOfInstance(LayoutID id)
     }
 
     NameClass nameClass = m_flow.nameClassOf(m_call.key);
-    if (nameClass == NameClass::Proto || m_flow.escapedLayouts.get(id.index()) || m_flow.namesMayBeIncomplete(id, ClassSide::Prototype)) {
-        bool givesUpInSight = nameClass == NameClass::Proto || m_flow.namesMayBeIncomplete(id, ClassSide::Prototype);
+    if (nameClass == NameClass::Proto || m_flow.escapedLayouts.get(id.index()) || m_flow.mayFindUnlistedMember(id, m_call.key)) {
+        bool givesUpInSight = nameClass == NameClass::Proto || m_flow.mayFindUnlistedMember(id, m_call.key);
         callUnseen(givesUpInSight ? UnknownIs::InSight : UnknownIs::ByEscapeAlone);
         if (givesUpInSight) {
             if (nameClass != NameClass::Proto)
@@ -2876,8 +2876,8 @@ void CallInLinkCalls::callMemberOfPrototype(LayoutID id)
     bool isResolvedByProgram = !members.lookupGoesOnAboveClasses() || ((members.mayAnswer() || foundOnPrototypes) && m_flow.isAbsentFromObjectPrototype(m_call.key));
     BuiltinID above = findOwnMember(m_program, m_builtins.canonicalID(Builtins::ObjectPrototype), m_call.key);
     bool isResolvedByTable = !isResolvedByProgram && inheritsFromObjectAlone(id) && (isNameOfConversion() || (above && m_builtins.at(above).kind == BuiltinKind::Method));
-    if ((!isResolvedByProgram && !isResolvedByTable) || m_flow.escapedLayouts.get(id.index()) || m_flow.namesMayBeIncomplete(id, ClassSide::Prototype)) {
-        bool givesUpInSight = (!isResolvedByProgram && !isResolvedByTable) || m_flow.namesMayBeIncomplete(id, ClassSide::Prototype);
+    if ((!isResolvedByProgram && !isResolvedByTable) || m_flow.escapedLayouts.get(id.index()) || m_flow.mayFindUnlistedMember(id, m_call.key)) {
+        bool givesUpInSight = (!isResolvedByProgram && !isResolvedByTable) || m_flow.mayFindUnlistedMember(id, m_call.key);
         callUnseen(givesUpInSight ? UnknownIs::InSight : UnknownIs::ByEscapeAlone);
         if (givesUpInSight)
             return;
