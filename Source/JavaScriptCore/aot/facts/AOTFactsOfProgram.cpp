@@ -720,6 +720,7 @@ private:
     BuiltinID builtinThatLinkLedToAt(ValueID value) const { return value && !m_builtinThatLinkLedToOfValue.isEmpty() ? m_builtinThatLinkLedToOfValue[value.index()] : BuiltinID(); }
     void followAsComeByThroughLink(ValueID, BuiltinID canonicalAbove);
     BuiltinID constructorOfFunctionWrittenAt(ValueID) const;
+    bool isNameOfMethod(BuiltinName) const;
     const BuiltinCondition* lightFormAt(ValueID value) const { return builtinAt(value) ? m_rows.lightFormOf(m_builtins, m_builtins.canonicalID(builtinAt(value))) : nullptr; }
     ALWAYS_INLINE bool isFollowed(ValueID value) const { return builtinAt(value) || originOfURL(value) || holderOfMethodServed(value) || classOfPartAt(value); }
     void awaitUsesOf(ValueID value)
@@ -2538,6 +2539,15 @@ void BodyLookOfProgramFacts::noteModuleSpelledBy(PropertyKeyID id, const BodyVal
     }
 }
 
+bool BodyLookOfProgramFacts::isNameOfMethod(BuiltinName name) const
+{
+    return name && std::ranges::any_of(m_builtins.classesWithInstanceMember(name), [&](BuiltinClassID builtinClass) {
+        BuiltinID prototype = m_builtins.at(builtinClass).prototype;
+        BuiltinID member = prototype ? m_builtins.findMember(m_builtins.canonicalID(prototype), name).member : BuiltinID();
+        return member && m_builtins.at(member).kind == BuiltinKind::Method;
+    });
+}
+
 BuiltinID BodyLookOfProgramFacts::constructorOfFunctionWrittenAt(ValueID value) const
 {
     static constexpr unsigned mostSteps = 8;
@@ -2564,11 +2574,13 @@ BuiltinID BodyLookOfProgramFacts::constructorOfFunctionWrittenAt(ValueID value) 
             function = variable.function;
             break;
         }
-        case Opcode::PropGet:
-            if (builtinMemberNameOf(m_program, definition.as<Opcode::PropGet>().key()).name != BuiltinNames::__proto__)
-                return { };
+        case Opcode::PropGet: {
+            BuiltinName name = builtinMemberNameOf(m_program, definition.as<Opcode::PropGet>().key()).name;
+            if (name != BuiltinNames::__proto__)
+                return isNameOfMethod(name) ? m_builtins.at(BuiltinClasses::Function).constructor : BuiltinID();
             value = definition.operand(0);
             break;
+        }
         case Opcode::CheckInitialized:
             value = definition.operand(0);
             break;
@@ -2625,7 +2637,7 @@ ALWAYS_INLINE void BodyLookOfProgramFacts::look(const BodyValue& value)
     if ((steps & Step::readsUnderName) && (m_builtinOfValue.isEmpty() || !builtinAt(value.operand(0)))) {
         PropertyKeyID key = value.as<Opcode::PropGet>().key();
         if (m_isOfProgram && key && m_program.builtinNameOf(key) == BuiltinNames::constructor) {
-            if (BuiltinID constructor = constructorOfFunctionWrittenAt(value.operand(0)))
+            if (BuiltinID constructor = constructorOfFunctionWrittenAt(value.operand(0)); constructor && !constructorIsOnlyInspected(m_program, m_index, value.id()))
                 noteUse(constructor, BuiltinUse::Constructed, value);
         }
         if (key && m_program.builtinNameOf(key) && !m_namesReadOffUnknownValues.contains(key)) {

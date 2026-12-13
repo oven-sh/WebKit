@@ -1200,6 +1200,8 @@ bool classHolderIsMadeWithName(const Program&, ClassSide, PropertyKeyID);
 
 bool isGlobalObject(const Program&, const LinkTables&, const ThinSummary&, uint32_t node, uint32_t globalObject);
 
+bool constructorIsOnlyInspected(const Program&, const BodyIndex&, ValueID read);
+
 } } } // namespace JSC::AOT::Typed
 
 #endif // ENABLE(AOT)

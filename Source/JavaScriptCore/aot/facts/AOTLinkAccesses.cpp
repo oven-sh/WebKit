@@ -3977,22 +3977,23 @@ static bool isOnlyInspectedInLinkAccesses(const BodyIndex& index, ValueID id)
     return isInspected;
 }
 
-bool AccessInLinkAccesses::answerIsOnlyInspected() const
+bool constructorIsOnlyInspected(const Program& program, const BodyIndex& index, ValueID read)
 {
-    const BodyIndex* index = m_shared || !m_access.site ? nullptr : bodiesLookedAt(m_flow.looks).find(m_function);
-    if (!index)
-        return false;
-    std::optional<BodyUser> user = index->onlyUser(m_access.site);
-    if (!user)
-        return index->isUnused(m_access.site);
-    if (user->kind == BodyUseKind::Operand) {
-        BodyValue value = index->value(user->value);
+    std::optional<BodyUser> user = index.onlyUser(read);
+    if (user && user->kind == BodyUseKind::Operand) {
+        BodyValue value = index.value(user->value);
         if (value.opcode() == Opcode::PropGet) {
-            BuiltinName name = m_program.builtinNameOf(value.as<Opcode::PropGet>().key());
+            BuiltinName name = program.builtinNameOf(value.as<Opcode::PropGet>().key());
             return name != BuiltinNames::constructor && name != BuiltinNames::prototype && name != BuiltinNames::__proto__;
         }
     }
-    return isOnlyInspectedInLinkAccesses(*index, m_access.site);
+    return isOnlyInspectedInLinkAccesses(index, read);
+}
+
+bool AccessInLinkAccesses::answerIsOnlyInspected() const
+{
+    const BodyIndex* index = m_shared || !m_access.site ? nullptr : bodiesLookedAt(m_flow.looks).find(m_function);
+    return index && constructorIsOnlyInspected(m_program, *index, m_access.site);
 }
 
 void AccessInLinkAccesses::resolve()

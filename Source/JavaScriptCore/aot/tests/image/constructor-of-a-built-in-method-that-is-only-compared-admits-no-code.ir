@@ -1,0 +1,20 @@
+# if ("text".at.constructor === "text") take()
+# Nobody calls the constructor: it is only compared. The control: constructor-of-a-built-in-method-that-is-called-admits-code.ir.
+# OPTIONS: exclude=CodeOutsideImage
+# RUN: image
+# CHECK: flags
+# CHECK-NOT: AdmitsUnknownJavaScript
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = String string="text"
+    v1 = PropGet v0 key="at"
+    v2 = PropGet v1 key="constructor"
+    v3 = StrictEq v2, v0
+    Branch v3 -> taken b1(), notTaken b1()
+  b1():
+    v9 = Undefined
+    Return v9
+}
