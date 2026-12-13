@@ -278,8 +278,16 @@ Modules::OfThread& Modules::ofThreadSlow() const
     return *m_ofOtherThreads[index - 1];
 }
 
+void Modules::forgetRequiresOfUnfinishedModules()
+{
+    for (ModuleID required : std::exchange(ofThread().requiredWhileUnfinished, { }))
+        unsafeMakeSpan(instance().modules.status, m_table.size())[required.index()] = static_cast<uint8_t>(StoredModuleStatus::Unlinked);
+}
+
 void Modules::setStateOfThreadAside(const ScopedLambda<void()>& function)
 {
+    // The next thread of the carrier has the same instance, and has to wait for them.
+    forgetRequiresOfUnfinishedModules();
     EnsureStillAliveScope keepsRequirer { ofThread().hostRequestRequirerObject };
     auto other = makeUnique<OfThread>();
     auto swap = [&] {
@@ -301,10 +309,8 @@ std::unique_ptr<ModuleClaim> Modules::claimEvaluation(ModuleID module)
 {
     auto claim = makeUniqueWithoutFastMallocCheck<ModuleClaim>(*m_instance.vm, nameOfClaim(module));
     // A module that requires one of these becomes a member of its cycle, which only the slow path of require() finds out.
-    if (status(module) <= ModuleStatus::Linked) {
-        for (ModuleID required : std::exchange(m_requiredWhileUnfinished, { }))
-            forgetThatThreadsHaveRequired(required);
-    }
+    if (status(module) <= ModuleStatus::Linked)
+        forgetRequiresOfUnfinishedModules();
     return claim;
 }
 
@@ -11202,8 +11208,11 @@ unsigned ModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObject, Modul
 void ModuleRecord::didChangeStatus()
 {
     modules().didChangeStatusInRecord(m_module);
-    if (evaluationError()) [[unlikely]]
+    if (evaluationError()) [[unlikely]] {
         modules().didFailRecord(m_module);
+        if (threadsEnabled())
+            modules().rejectImportsOfFailedRecord(*this);
+    }
 }
 
 void ModuleRecord::setEvaluationError(VM& vm, JSValue error)

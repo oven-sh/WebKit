@@ -111,8 +111,11 @@ public:
     // the locks have been let go and termination may have been thrown.
     JS_EXPORT_PRIVATE static bool waitFor(VM&, const void* key);
     static bool wouldWaitFor(VM&, const void* key);
+    // Whether a thread waits for the module or for one that it is loading, or waits for another one while it evaluates this one.
+    static bool involvesWaitingThread(VM&, const void* key);
     // Whether the module or the rest of its cycle is being evaluated, other than in a claim that this thread was started in.
     static bool isUnfinished(VM&, const void* key);
+    static bool isUnfinishedOnOtherThread(VM&, const void* key);
 
     // For JSThread.
     static Record* claimForNewThread(VM&);
