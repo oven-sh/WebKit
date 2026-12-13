@@ -1635,6 +1635,71 @@ static bool storeMayChangeSlotOfForTypedAccess(Walker& walker, Reference object,
     return !walker.isInvariantInInnermostLoop(other) || mayBeSameObject(walker, object, other);
 }
 
+static Reference buildStoreNotingAliasesForTypedAccess(Walker& walker, Draft&& store, Walker::AliasedSlots& aliases)
+{
+    bool keepsAliases = walker.isInLoop() && !walker.coldCopyDepth() && !walker.isUnreachable();
+    uint32_t firstBuilt = walker.code().numberOfValues();
+    Reference built;
+    {
+        SetForScope noted(walker.aliasedSlotsOfStore(), keepsAliases && store.opcode == Opcode::PutSlot ? &aliases : nullptr);
+        built = walker.build(WTF::move(store));
+    }
+    if (aliases.slots.isEmpty())
+        return built;
+    unsigned numberOfStores = 0;
+    bool writesElsewhere = false;
+    for (uint32_t record = firstBuilt; record < walker.code().numberOfValues(); ++record) {
+        const Operation& operation = walker.code().at(ValueID(record));
+        if (!operation.block() || !(operation.traits().mayWriteObservableState() || operation.traits().mayRunOtherCode()))
+            continue;
+        if (operation.opcode == Opcode::PutSlot)
+            ++numberOfStores;
+        else
+            writesElsewhere = true;
+    }
+    if (numberOfStores != 1 || writesElsewhere)
+        aliases.slots.clear();
+    return built;
+}
+
+static void noteStoreIntoSlotForTypedAccess(Walker& walker, Reference object, Reference stored, const Walker::AliasedSlots& aliases, Origin origin)
+{
+    FieldReference place = aliases.place;
+    walker.state().invalidateAliasedSlots(object, place, isNewCellItselfForTypedAccess(walker.code(), object), scopedLambda<bool(Reference)>([&](Reference other) {
+        return storeMayChangeSlotOfForTypedAccess(walker, object, other);
+    }), scopedLambda<bool(Reference, LayoutID)>([&](Reference named, LayoutID layout) {
+        return isOfLayoutAlone(walker, named, layout);
+    }));
+    walker.state().noteSlot(object, place, stored);
+
+    for (const Walker::AliasedSlot& alias : aliases.slots) {
+        if (walker.hasFailed() || walker.isUnreachable())
+            return;
+        if (!object.isValue() || underlyingCellOf(walker.code(), alias.object.id()) == underlyingCellOf(walker.code(), object.id()))
+            continue;
+        if (!stored.isValue() || walker.representationOf(stored) != walker.representationOf(alias.held))
+            continue;
+        Draft comparison(Opcode::StrictEq, origin);
+        walker.chooseConservativeFields(comparison);
+        comparison.setLeftOperand(object);
+        comparison.setRightOperand(alias.object);
+        Reference isSame = walker.build(WTF::move(comparison));
+        if (!isSame || !isSame.isValue() || walker.hasFailed() || walker.isUnreachable())
+            return;
+        BlockID same = walker.addBlock(BlockFrequency::Rare);
+        BlockID different = walker.addBlock();
+        BlockID meeting = walker.addBlock();
+        Reference held = walker.addParameter(meeting, walker.types().unionOf(walker.typeOf(stored), walker.typeOf(alias.held)), walker.representationOf(stored));
+        walker.branch(isSame, same, different);
+        walker.continueIn(same);
+        walker.jumpTo(meeting, singleElementSpan(stored));
+        walker.continueIn(different);
+        walker.jumpTo(meeting, singleElementSpan(alias.held));
+        walker.continueIn(meeting);
+        walker.state().noteSlot(alias.object, place, held);
+    }
+}
+
 static bool updatesOwnValueForTypedAccess(const Code& code, Reference stored, Reference held)
 {
     static constexpr OpcodeSet updates = allBitwiseOperators | OpcodeSet { Opcode::Increment, Opcode::Decrement, Opcode::Add, Opcode::Sub };
@@ -5668,19 +5733,15 @@ static TypedForm buildStoreForTypedAccess(Walker& walker, const BodyValue& value
     }
     Reference overwritten = isDefinition ? Reference() : arrayFreedByStoreInTypedAccess(walker, value, object, *receivers, field, key);
     uint32_t firstBuilt = walker.code().numberOfValues();
-    Reference built = walker.build(WTF::move(store));
+    Walker::AliasedSlots aliases { field.place };
+    Reference built = buildStoreNotingAliasesForTypedAccess(walker, WTF::move(store), aliases);
     stored = slotValueAfterStep(walker, firstBuilt, opcode, key, stored);
     if (overwritten && !walker.isUnreachable())
         releaseListInTypedAccess(walker, value, overwritten);
     if (storesByNameIntoSlots.contains(value.opcode()))
         walker.bind(value.id(), built);
 
-    walker.state().invalidateAliasedSlots(object, field.place, isNewCellItselfForTypedAccess(walker.code(), object), scopedLambda<bool(Reference)>([&](Reference other) {
-        return storeMayChangeSlotOfForTypedAccess(walker, object, other);
-    }), scopedLambda<bool(Reference, LayoutID)>([&](Reference named, LayoutID layout) {
-        return isOfLayoutAlone(walker, named, layout);
-    }));
-    walker.state().noteSlot(object, field.place, stored);
+    noteStoreIntoSlotForTypedAccess(walker, object, stored, aliases, walker.originOf(value));
     noteFilledSlotForTypedAccess(walker, object, *receivers, field, key);
     if (opcode == Opcode::PutSlotOrAdd)
         walker.state().noteOrderWord(object, orderWordAfter);
@@ -5951,15 +6012,11 @@ static TypedForm buildAccessUnderPrivateNameForTypedAccess(Walker& walker, const
                 draft.setOrderWordAfter(OrderWord(*orderWordAfter));
         }
         uint32_t firstBuilt = walker.code().numberOfValues();
-        walker.bind(value.id(), walker.build(WTF::move(draft)));
+        Walker::AliasedSlots aliases { field.place };
+        walker.bind(value.id(), buildStoreNotingAliasesForTypedAccess(walker, WTF::move(draft), aliases));
         stored = slotValueAfterStep(walker, firstBuilt, store, key, stored);
 
-        walker.state().invalidateAliasedSlots(object, field.place, isNewCellItselfForTypedAccess(walker.code(), object), scopedLambda<bool(Reference)>([&](Reference other) {
-            return storeMayChangeSlotOfForTypedAccess(walker, object, other);
-        }), scopedLambda<bool(Reference, LayoutID)>([&](Reference named, LayoutID layout) {
-            return isOfLayoutAlone(walker, named, layout);
-        }));
-        walker.state().noteSlot(object, field.place, stored);
+        noteStoreIntoSlotForTypedAccess(walker, object, stored, aliases, walker.originOf(value));
         if (store == Opcode::PutSlotOrAdd) {
             walker.state().noteOrderWord(object, orderWordAfter);
             bool wasUnfinished = !walker.state().cellFacts(object).contains(CellFact::BearsNoMark);

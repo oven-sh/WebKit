@@ -872,6 +872,35 @@ void Walker::noteSlotStore(Reference object, PropertyKeyID key, Reference before
     }
 }
 
+void Walker::noteObjectThatStoreMayChange(Reference object)
+{
+    static constexpr size_t maxAliasedSlots = 2;
+    if (!m_aliasedSlotsOfStore || !object.isValue() || !isInvariantInInnermostLoop(object))
+        return;
+    auto& slots = m_aliasedSlotsOfStore->slots;
+    if (slots.size() == maxAliasedSlots || slots.containsIf([&](const AliasedSlot& slot) { return slot.object == object; }))
+        return;
+    Reference held = m_state.slot(object, m_aliasedSlotsOfStore->place);
+    if (!held || !held.isValue())
+        return;
+    Representation form = representationOf(held);
+    if ((form == Representation::Double || form == Representation::Int32) && isFieldCarried(object, m_aliasedSlotsOfStore->place))
+        slots.append({ object, held });
+}
+
+bool Walker::isFieldCarried(Reference object, FieldReference place) const
+{
+    if (m_fieldsOfScopesOfHeads.isEmpty())
+        return false;
+    ValueID cell = underlyingCellOf(m_code, object.id());
+    return std::ranges::any_of(m_openLoops, [&](const OpenLoop& loop) {
+        auto fields = m_fieldsOfScopesOfHeads.find(loop.head.index());
+        return fields != m_fieldsOfScopesOfHeads.end() && std::ranges::any_of(fields->value, [&](const FieldOfScope& field) {
+            return field.field == place && field.slotKey && !field.positionOfHolder && !field.element && field.scope.isValue() && underlyingCellOf(m_code, field.scope.id()) == cell;
+        });
+    });
+}
+
 void Walker::noteUnfilledSlot(Reference object, PropertyKeyID key)
 {
     std::pair<ValueID, PropertyKeyID> slot { underlyingCellOf(m_code, object.id()), key };

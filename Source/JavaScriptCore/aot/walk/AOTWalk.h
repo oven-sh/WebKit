@@ -2175,6 +2175,17 @@ public:
     };
     void noteSlotRead(Reference object, PropertyKeyID, Reference read);
     void noteSlotStore(Reference object, PropertyKeyID, Reference before, Reference stored, bool isFirstFill = false);
+    struct AliasedSlot {
+        Reference object;
+        Reference held;
+    };
+    struct AliasedSlots {
+        FieldReference place;
+        Vector<AliasedSlot, 2> slots { };
+    };
+    AliasedSlots*& aliasedSlotsOfStore() { return m_aliasedSlotsOfStore; }
+    void noteObjectThatStoreMayChange(Reference);
+    bool isFieldCarried(Reference object, FieldReference) const;
     void noteVariableReadByCopy(VariableID, Reference held);
     void noteScopeAllocatedBefore(TypeID, uint32_t loop);
     void noteUnfilledSlot(Reference object, PropertyKeyID);
@@ -5370,6 +5381,7 @@ private:
     LayoutID m_layoutOfBirthThatListsWhatIsBehind;
     Vector<Reference, 8> m_closuresThatAllocationAloneTakes;
     uint32_t m_coldCopyDepth { 0 };
+    AliasedSlots* m_aliasedSlotsOfStore { nullptr };
     bool m_checksBitsOfUnknownValues { false };
     bool m_walksCopyWhereHolderIsNoBuiltin { false };
     bool m_walksCopyForWhatIsNoBuiltin { false };
