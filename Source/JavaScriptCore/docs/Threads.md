@@ -465,7 +465,7 @@ such a change (`AOTSharedFields.h`, `expectReshapingsForSharing()`). A wrong gue
 - An object of a `ReadOnly` layout is changed only while one thread has it. So is a literal whose accessor replaces a field that it has spread.
 
 These still stop the others once for each object that may be shared: an unexpected redefinition of a field; an unexpected freeze or computed delete of an instance; a delete from a prototype,
-or a new prototype for it; a new prototype, an accessor or an own `constructor` for an array; moving the static fields of a class to properties; freezing or recompiling a global RegExp;
+or a new prototype for it; a new prototype or an accessor for an array; moving the static fields of a class to properties; freezing or recompiling a global RegExp;
 transferring or resizing a buffer; `Thread.restrict()`. `Atomics` on the `lastIndex` of a RegExp or on an element of `arguments` stops them at every call. `--logGC=1` prints each stop.
 
 A shared layout has no mark of birth and no deferred closures. A closure that threads may share is slim only in a program with one
@@ -529,9 +529,9 @@ Everything else is left to an operation or
 to the native function, which lock. The unit is compiled again closed, in generic forms, if a shared operation loads storage itself, or calls a stub or an operation for which
 `needsUnsharedOperand()` is true. The entry of a built-in function has no caller to ask, so it is the safe one if any array or collection is shared.
 
-Compiled code tests that an array is pristine and then counts on running no JavaScript. So an array gets an indexed accessor, a `constructor`, another
+Compiled code tests that an array is pristine and then counts on running no JavaScript. So an array gets an indexed accessor, another
 prototype or a restriction while the other threads are stopped. A restricted array keeps its cell type there, and any thread can read its `length`.
-Other names are added without a stop, to arrays as to other built-in objects. So the test does not count for a built-in whose native function looks one up again: `aspectsSeenOf()` lists those.
+A name, such as `constructor`, can be added without a stop, to arrays as to other built-in objects, though most ways to give an array a named accessor make one. So the test does not count for a built-in whose native function looks one up again: `mayFindNameAddedByOtherThread()` takes those from the table.
 A typed array of a built-in class gets a `length` of its own in a stop too, which ends the bursts. It gets another prototype without one, since libraries do that for each view.
 A burst does not notice that, and a loop that uses nothing shared but views notices neither.
 
