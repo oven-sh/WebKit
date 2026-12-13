@@ -3515,6 +3515,17 @@ void WriterOfLink::writeResultsOfReadsByKey()
             const SummaryCall& call = summary.calls[subject.first];
             return call.isMadeByProtocol && call.site == access.site && call.callee == SummaryCall::Callee::Name && call.key == nextOfStep;
         };
+        BitVector sitesOfCalls;
+        bool hasListedSitesOfCalls = false;
+        auto isSiteOfCall = [&](ValueID site) {
+            if (!std::exchange(hasListedSitesOfCalls, true)) {
+                for (const SummaryCall& call : summary.calls) {
+                    if (call.site)
+                        sitesOfCalls.set(call.site.index());
+                }
+            }
+            return sitesOfCalls.get(site.index());
+        };
         auto isReadOffRecordOfBuiltin = [&](const SummaryAccess& access) {
             if (!access.key || access.receiver != noSummaryNode)
                 return false;
@@ -3522,7 +3533,7 @@ void WriterOfLink::writeResultsOfReadsByKey()
             bool holdsInstancesAlone = subject.objects == LinkType::Objects::None && subject.functions == LinkType::Functions::None && !subject.builtin && !subject.hasUnknownObjects && !subject.holdsLostBuiltins;
             if (!holdsInstancesAlone || subject.classes != LinkType::Classes::Site || subject.builtinClass != BuiltinClasses::Object || !m_flow.layoutOfRecordsOfFamilyOf(subject.site))
                 return false;
-            return std::ranges::none_of(summary.calls, [&](const SummaryCall& call) { return call.site == access.site; });
+            return !isSiteOfCall(access.site);
         };
         for (const SummaryAccess& access : summary.accesses) {
             if (access.settlesStepOfIteration && access.site && access.value != noSummaryNode && access.whatHoldsNothing() != noSummaryNode && !textsMayBeOpened) {
