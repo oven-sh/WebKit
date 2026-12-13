@@ -3691,6 +3691,46 @@ static bool readsElementsOfParameterFields(Walker& walker, const BodyIndex& inde
     return reads >= fewestReads && reads * mostValuesPerRead >= index.numberOfValues();
 }
 
+bool isKeyOfKnownRange(const BodyIndex& index, ValueID written)
+{
+    ValueID key = index.stripCasts(written);
+    if (index.isParameter(key))
+        return false;
+    Opcode opcode = index.opcodeOf(key);
+    if (opcode == Opcode::Integer)
+        return true;
+    auto isInteger = [&](ValueID operand) {
+        operand = index.stripCasts(operand);
+        return !index.isParameter(operand) && index.opcodeOf(operand) == Opcode::Integer;
+    };
+    BodyValue operation = index.value(key);
+    if (opcode == Opcode::BitAnd)
+        return isInteger(operation.operand(0)) || isInteger(operation.operand(1));
+    if (opcode == Opcode::URShift)
+        return isInteger(operation.operand(1));
+    return (opcode == Opcode::BitOr || opcode == Opcode::Add) && isKeyOfKnownRange(index, operation.operand(0)) && isKeyOfKnownRange(index, operation.operand(1));
+}
+
+static bool readsViewsUnderKeysOfKnownRanges(Walker& walker, const BodyIndex& index)
+{
+    static constexpr uint32_t fewestReads = 3;
+    static constexpr uint32_t mostValuesPerRead = 16;
+    uint32_t reads = 0;
+    for (uint32_t number = 0; number < index.numberOfBlocks(); ++number) {
+        if (!index.isReachable(BlockID(number)))
+            continue;
+        for (BodyValue operation : index.block(BlockID(number)).values()) {
+            if (operation.opcode() != Opcode::ElemGet || !isKeyOfKnownRange(index, operation.propertyOperand()))
+                continue;
+            ValueID view = index.stripCasts(operation.objectOperand());
+            Reference arriving = index.isParameter(view) && index.blockOf(view) == entryBlock ? walker.referenceBoundTo(view) : Reference();
+            if (arriving && arriving.isValue() && isViewOfNumbersReadInLine(walker, walker.typeOf(arriving)))
+                ++reads;
+        }
+    }
+    return reads >= fewestReads && reads * mostValuesPerRead >= index.numberOfValues();
+}
+
 bool stepsParameterRoundCycle(Walker&);
 
 bool Walker::mayCopyOwnBody(AdmitsCleanups admitsCleanups)
@@ -3725,6 +3765,10 @@ bool Walker::shouldSpecializeBody()
     }
     if (index.hasLoops())
         return false;
+    if (index.opcodes().contains(Opcode::ElemGet) && isCalledRepeatedly && readsViewsUnderKeysOfKnownRanges(*this, index)) {
+        count(StatisticID::BodiesCopiedForElementsOfViews);
+        return true;
+    }
     return (index.opcodes().contains(Opcode::ElemGet) && callsItself(*this, index, unit().function) && readsParameterElements(*this, index)) || stepsParameterRoundCycle(*this);
 }
 

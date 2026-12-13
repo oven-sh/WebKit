@@ -5583,6 +5583,14 @@ static std::optional<PassedTest> tryGuardIndexInBounds(AccessOfTypedElements& ac
     Reference most = mostOfSmallRangeInTypedElements(walker, access.value, access.base, key, origin);
     if (most && !viewIsUsedElsewhereInTypedElements(walker, access.value))
         most = { };
+    std::optional<int64_t> greatest;
+    if (failureLeavesBody && isReadOfBody(access) && isKeyOfKnownRange(walker.currentBodyIndex(), access.value.propertyOperand()))
+        greatest = access.key.isConstant() ? greatestWrittenIndex(walker.currentBodyIndex(), access.value) : access.typeOfKey.integers.maximum;
+    if (greatest && *greatest <= std::numeric_limits<uint16_t>::max() && access.typeOfKey.integers.minimum >= 0) {
+        Draft mostOfBlock(Opcode::Integer, origin);
+        mostOfBlock.setInteger(std::max(*greatest, access.typeOfKey.integers.maximum));
+        most = walker.constant(WTF::move(mostOfBlock));
+    }
     Draft test(Opcode::Less, origin);
     walker.chooseConservativeFields(test);
     test.setLeftOperand(most ? most : key);
