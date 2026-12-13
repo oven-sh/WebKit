@@ -964,8 +964,10 @@ bool BurstChecker::tryShareLength(ValueID list, ValueID other)
 
 String BurstChecker::findFault(LocationMasks& aliased)
 {
-    if (m_code.isReached(m_begin) && m_burst.blocks.get(m_begin.index()))
+    if (m_code.isReached(m_begin) && m_burst.blocks.get(m_begin.index())) {
+        partOf(m_burst.begin).hasBlocks = true;
         followHolds();
+    }
     for (ValueID undo : m_burst.undoingStores) {
         ValueID old = m_code.at(undo).valueOperand();
         if (readsForUndoingInBursts.contains(m_code.at(old).opcode) && m_code.isNeeded(old))

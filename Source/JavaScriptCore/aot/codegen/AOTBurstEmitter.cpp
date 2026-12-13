@@ -169,8 +169,8 @@ void BurstEmitter::generateBegin(const ValueContext& value)
     }
     m_out.forgetLoadsFrom(m_heaps.root);
     setTurnsLeft(turnsBetweenPauses, true);
-    markIsInBurst(true);
     if (const Bursts::Part* part = partOf(m_code, value.id())) {
+        markIsInBurst(part->hasBlocks);
         for (ValueID lookup : part->lookups)
             makeLookup(lookup, partOf(m_code, lookup)->holderAtBegin);
         // No operand has these bits: they are an impure NaN, or no safe integer.
