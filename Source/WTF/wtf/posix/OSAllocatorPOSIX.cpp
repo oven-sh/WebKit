@@ -139,8 +139,10 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
     // A kernel built without CONFIG_ANON_VMA_NAME fails every PR_SET_VMA_ANON_NAME with EINVAL.
     static std::atomic<bool> isAnonVMANameUnsupported { false };
     if (const char* name = vmTagName(static_cast<bmalloc::VMTag>(usage)); name && !isAnonVMANameUnsupported.load(std::memory_order_relaxed)) {
+        int savedErrno = errno;
         if (prctl(PR_SET_VMA, PR_SET_VMA_ANON_NAME, result.mutableSpan().data(), bytes, name) == -1 && errno == EINVAL)
             isAnonVMANameUnsupported.store(true, std::memory_order_relaxed);
+        errno = savedErrno;
     }
 #endif
 
@@ -162,6 +164,7 @@ void* OSAllocator::tryReserveUncommitted(size_t bytes, Usage usage, void* addres
 #if OS(LINUX) || OS(HAIKU)
     UNUSED_PARAM(usage);
     void* result = tryReserveAndCommitImpl(bytes, usage, address, writable, executable, jitCageEnabled, numGuardPagesToAddOnEachEnd, /* uncommitted */ true);
+    int savedErrno = errno;
 #if defined(MADV_DONTFORK) && !ENABLE(FUZZILLI)
     if (result)
         while (madvise(result, bytes, MADV_DONTFORK) == -1 && errno == EAGAIN) { }
@@ -173,6 +176,7 @@ void* OSAllocator::tryReserveUncommitted(size_t bytes, Usage usage, void* addres
     if (result)
         while (madvise(result, bytes, MADV_NOHUGEPAGE) == -1 && errno == EAGAIN) { }
 #endif
+    errno = savedErrno;
 #else // not OS(LINUX) || OS(HAIKU)
     void* result = tryReserveAndCommit(bytes, usage, address, writable, executable, jitCageEnabled, numGuardPagesToAddOnEachEnd);
 #if HAVE(MADV_FREE_REUSE)
@@ -283,8 +287,10 @@ void OSAllocator::commit(void* address, size_t bytes, bool writable, bool execut
 #if OS(LINUX) || OS(HAIKU) || OS(QNX)
     UNUSED_PARAM(writable);
     UNUSED_PARAM(executable);
+    int savedErrno = errno; // A kernel without CONFIG_SWAP fails this.
     while (madvise(address, bytes, MADV_WILLNEED) == -1 && errno == EAGAIN) {
     }
+    errno = savedErrno;
 #elif HAVE(MADV_FREE_REUSE)
     UNUSED_PARAM(writable);
     UNUSED_PARAM(executable);
