@@ -364,8 +364,13 @@ void GuardEmitter::generateIsPristine(const ValueContext& value)
                 branch(emitter<ClosureTestEmitter>().hasClosureStructure(cell, function), { targets.taken, unlikelyEdge(hasOtherStructure) });
                 m_out.appendTo(hasOtherStructure);
             } else if (builtinClass == BuiltinClasses::Function) {
+                Condition isSlimClosure = equal(loadStructureID(cell), loadImmutable32(AOT_INSTANCE_OFFSET(slimClosureHeaders) + FunctionKindData().slimClosureKind() * sizeof(uint64_t)));
+                if (value->aspects() == OptionSet<PristineAspects> { PristineAspects::Storage }) {
+                    branch(isSlimClosure, targets);
+                    return;
+                }
                 LBasicBlock hasOtherStructure = newBlock();
-                branch(equal(loadStructureID(cell), loadImmutable32(AOT_INSTANCE_OFFSET(slimClosureHeaders) + FunctionKindData().slimClosureKind() * sizeof(uint64_t))), { targets.taken, unlikelyEdge(hasOtherStructure) });
+                branch(isSlimClosure, { targets.taken, unlikelyEdge(hasOtherStructure) });
                 m_out.appendTo(hasOtherStructure);
             }
             branch(isClosureAsCreated(cell, builtinClass, value->aspects()), targets);

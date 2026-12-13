@@ -10784,6 +10784,21 @@ static ALWAYS_INLINE bool askGuardOfNameReadOffConstructorFunction(Walker& walke
 
 static constexpr uint32_t mostOperationsOfForwardedCallInArms = 6;
 
+static bool isReadOfFieldOfLayoutOrElement(Walker& walker, ValueID value)
+{
+    const BodyIndex& index = walker.currentBodyIndex();
+    value = index.stripCasts(value);
+    if (!value || index.isParameter(value))
+        return false;
+    BodyValue read = index.value(value);
+    return read.opcode() == Opcode::ElemGet || (read.opcode() == Opcode::PropGet && !read.isFreeName() && walker.facts().layoutsByNames().isNameOfSomeLayout(read.key()));
+}
+
+static bool hasInformativeExpectation(Walker& walker, ValueID value)
+{
+    return !walker.types().isUninformative(findDetailedExpectation(walker, value).type);
+}
+
 static bool mayReadForwarderOffClosureInLoop(Walker& walker, const BodyValue& read, Reference function)
 {
     if (!walker.isInLoop() || !walker.has(Mechanism::Guesses) || !walker.opensGuesses() || !function.isValue() || walker.facts().layoutsByNames().isNameOfSomeLayout(read.key()))
@@ -10792,19 +10807,35 @@ static bool mayReadForwarderOffClosureInLoop(Walker& walker, const BodyValue& re
     TypeID proven = walker.typeOf(function);
     if (types.isSubset(proven, TypeTable::function) || !types.overlap(proven, TypeTable::function))
         return false;
+    if (!isReadOfFieldOfLayoutOrElement(walker, read.objectOperand()) && hasInformativeExpectation(walker, read.objectOperand()))
+        return false;
     const BodyIndex& index = walker.currentBodyIndex();
-    ValueID holding = index.stripCasts(read.objectOperand());
-    if (!holding || index.isParameter(holding))
-        return false;
-    BodyValue source = index.value(holding);
-    bool isFieldOfLayout = source.opcode() == Opcode::PropGet && !source.isFreeName() && walker.facts().layoutsByNames().isNameOfSomeLayout(source.key());
-    if (!isFieldOfLayout && source.opcode() != Opcode::ElemGet)
-        return false;
     ValueID call = index.onlyUsingValue(read.id());
     if (!call || index.opcodeOf(call) != Opcode::Call)
         return false;
     auto forwarded = index.value(call).as<Opcode::Call>();
     return forwarded.calleeOperand() == read.id() && forwarded.thisValueOperand() == read.objectOperand();
+}
+
+static void walkForwardedCallOfOtherFunction(Walker& walker, BlockID otherwise, const BodyValue& read, const Walker::StretchInArms& stretch, Walker::ArmsThatMeet& built)
+{
+    walker.continueIn(otherwise);
+    Walker::ClosedArm closedArm(walker);
+    SetForScope keepsSites(walker.closedArmKeepsSites(), true);
+    walker.walkStretch(stretch.inputBlock, stretch.begin, stretch.begin + 1);
+    if (walker.hasFailed() || walker.isUnreachable())
+        return;
+    Reference forwarder = walker.referenceOf(read.id());
+    TypeID expected = typeOfFunctionReadOffFunctionPrototype(walker, read.key());
+    TypeArena& types = walker.types();
+    if (!forwarder || !forwarder.isValue() || types.isSubset(walker.typeOf(forwarder), expected) || !types.overlap(walker.typeOf(forwarder), expected)) {
+        walker.walkStretch(stretch.inputBlock, stretch.begin + 1, stretch.end);
+    } else {
+        TestOfGuess test { expected, { } };
+        test.typedRunOpensGuesses = true;
+        openGuessWithTest(walker, forwarder, test, stretch.inputBlock, stretch.begin + 1, StretchOfGuess { stretch.end, 0, { } });
+    }
+    walker.listArm(stretch, built);
 }
 
 static bool checkClosureOfForwardedCall(Walker& walker, const BodyValue& read)
@@ -10832,13 +10863,17 @@ static bool checkClosureOfForwardedCall(Walker& walker, const BodyValue& read)
         if (standsInNoStretchOfGuess(index, walker.asWalked(index.value(ValueID(first + place)))))
             return false;
     }
+    bool testsCommonestClosureAlone = walker.isInLoop() && begin + 1 < end && !functionOfForwardedCall(walker, read, proven) && !isReadOfFieldOfLayoutOrElement(walker, read.objectOperand());
     Origin origin = walker.originOf(read);
     origin.isTailCall = false;
     Draft test(Opcode::IsPristine, origin);
     walker.chooseConservativeFields(test);
     test.setValueOperand(function);
     test.setBuiltinClass(BuiltinClasses::Function);
-    test.setAspects({ PristineAspects::Storage, PristineAspects::Names });
+    if (testsCommonestClosureAlone)
+        test.setAspects({ PristineAspects::Storage });
+    else
+        test.setAspects({ PristineAspects::Storage, PristineAspects::Names });
     Reference isAsCreated = walker.build(WTF::move(test));
     if (!isAsCreated || !isAsCreated.isValue())
         return !isAsCreated;
@@ -10848,7 +10883,7 @@ static bool checkClosureOfForwardedCall(Walker& walker, const BodyValue& read)
     Walker::ArmsThatMeet built;
     BlockID meeting = walker.addBlock();
     BlockID asCreated = walker.addBlock();
-    BlockID asWritten = walker.addBlock(BlockFrequency::Rare);
+    BlockID asWritten = walker.addBlock(testsCommonestClosureAlone ? BlockFrequency::Unlikely : BlockFrequency::Rare);
     walker.branch(isAsCreated, asCreated, asWritten);
     walker.continueIn(asCreated);
     if (Reference fails = walker.drawWhetherGuessFails(origin)) {
@@ -10870,7 +10905,10 @@ static bool checkClosureOfForwardedCall(Walker& walker, const BodyValue& read)
     if (walker.hasFailed())
         return true;
     forgetStretch();
-    walker.walkClosedArm(asWritten, stretch, built);
+    if (testsCommonestClosureAlone)
+        walkForwardedCallOfOtherFunction(walker, asWritten, read, stretch, built);
+    else
+        walker.walkClosedArm(asWritten, stretch, built);
     if (walker.hasFailed())
         return true;
     walker.joinArms(stretch, built, meeting);
