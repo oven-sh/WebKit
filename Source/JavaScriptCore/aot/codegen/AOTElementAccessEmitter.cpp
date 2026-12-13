@@ -491,7 +491,10 @@ bool ElementAccessEmitter::boxIsMadeInFormOfType(ValueID id) const
 {
     while (opcodeOf(id) == Opcode::Narrowed)
         id = operationAt(id).valueOperand();
-    return opcodeOf(id) == Opcode::Box || opcodeOf(id) == Opcode::Integer;
+    if (opcodeOf(id) != Opcode::Box)
+        return opcodeOf(id) == Opcode::Integer;
+    Representation boxed = representationOf(operationAt(id).operand(0));
+    return boxed != Representation::Double && boxed != Representation::OptionalDouble;
 }
 
 void ElementAccessEmitter::storeWordOfOperand(const OperationContext& context, ValueID stored, Boxed word, const ArrayElements& elements, Integer index)
