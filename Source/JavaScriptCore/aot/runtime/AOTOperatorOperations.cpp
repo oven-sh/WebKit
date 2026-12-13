@@ -643,6 +643,11 @@ static NEVER_INLINE OperationReturnType<EncodedJSValue> JIT_OPERATION_ATTRIBUTES
     auto convert = [&](JSValue value) -> JSString* {
         if (value.isInt32())
             return instance->state->stringKeys->textOfInt32(vm, value.asInt32());
+        if (value.isDouble()) {
+            double number = value.asDouble();
+            int32_t integer = truncateDoubleToInt32(number);
+            return integer == number ? instance->state->stringKeys->textOfInt32(vm, integer) : vm.numericStrings.addJSString(vm, number);
+        }
         JSValue string = stringIfStringObject(globalObject, value);
         return string.isString() ? asString(string) : nullptr;
     };
@@ -660,14 +665,14 @@ static NEVER_INLINE OperationReturnType<EncodedJSValue> JIT_OPERATION_ATTRIBUTES
     OPERATION_RETURN(scope, JSValue::encode(joinTexts(globalObject, *instance, converted, asString(right))));
 }
 
-static ALWAYS_INLINE bool isInt32OrStringObject(JSValue value)
+static ALWAYS_INLINE bool isNumberOrStringObject(JSValue value)
 {
-    return value.isCell() ? value.asCell()->type() == StringObjectType : value.isInt32();
+    return value.isCell() ? value.asCell()->type() == StringObjectType : value.isNumber();
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTValueAdd, EncodedJSValue, (Instance* instance, EncodedJSValue encodedLeft, EncodedJSValue encodedRight))
 {
-    if (JSValue left = JSValue::decode(encodedLeft), right = JSValue::decode(encodedRight); (left.isString() && isInt32OrStringObject(right)) || (right.isString() && isInt32OrStringObject(left)))
+    if (JSValue left = JSValue::decode(encodedLeft), right = JSValue::decode(encodedRight); (left.isString() && isNumberOrStringObject(right)) || (right.isString() && isNumberOrStringObject(left)))
         AOT_MUST_TAIL_CALL return addStringAndConvertedValue(instance, encodedLeft, encodedRight);
     if (JSValue left = JSValue::decode(encodedLeft), right = JSValue::decode(encodedRight); right.isCell() && right.asCell()->type() == ArrayType && left.isString()) {
         if (JSString* known = asString(left)->length() ? nullptr : findStringOfSharedElements(instance, asArray(right.asCell())))
