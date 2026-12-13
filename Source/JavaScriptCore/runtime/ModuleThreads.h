@@ -102,11 +102,15 @@ public:
     bool isCyclic() const { return m_isCyclic; }
     // Another thread has done that with this evaluation.
     bool wasSeenByOtherThread() const { return m_record->wasSeenByOtherThread.load(); }
+    bool isInCycleWithOtherThread(VM&) const;
 
     // Waits for the claims of other threads, but not for one that this thread was started in, nor for one whose thread is
     // waiting for this thread, by claims and joins, nor once all threads are blocked. Returns whether it waited, in which case
     // the locks have been let go and termination may have been thrown.
     JS_EXPORT_PRIVATE static bool waitFor(VM&, const void* key);
+    static bool wouldWaitFor(VM&, const void* key);
+    // Whether the module or the rest of its cycle is being evaluated, other than in a claim that this thread was started in.
+    static bool isUnfinished(VM&, const void* key);
 
     // For JSThread.
     static Record* claimForNewThread(VM&);

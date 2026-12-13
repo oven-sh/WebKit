@@ -410,6 +410,9 @@ sleep until the claim ends. A thread does not wait, and sees the module as a cyc
 - the module's thread is waiting for it, through other claims and `join()`, or
 - every thread of the group sleeps until another wakes it (`ThreadWaiter::sleepAndFindDeadlock()`).
 
+One thread evaluates a whole cycle of static imports, because its members share their error and the end of their awaits. A cycle of
+`require()` can be spread over threads, and to the others none of its files is finished before all are.
+
 Nothing says which thread a pending top-level await needs. So a thread whose event loop has only imports left looks for that last
 state too (`AwaitedImports`), and then its `import()` is rejected, unless the module's own code is among those that are blocked.
 
