@@ -1750,6 +1750,13 @@ PristineAspectSet CallInWalkBuiltins::aspectsSeenOf(const Operand& operand) cons
         return seen;
     if (operand.heirBehindLook && operand.value && findKnown(m_walker, KnownNote::ElementsOfSubclassAreSeen, operand.value))
         seen.add(PristineAspects::Storage);
+    // Their native functions look up a name of the receiver again, such as `then`, which another thread can add without a stop.
+    if (m_walker.accessesShared(AbstractHeap::NamedProperties)) {
+        for (BuiltinID builtin : { BuiltinID(Builtins::ArrayPrototypeToString), BuiltinID(Builtins::DatePrototypeToJSON), BuiltinID(Builtins::PromisePrototypeFinally), BuiltinID(Builtins::TypedArrayPrototypeSlice), BuiltinID(Builtins::TypedArrayPrototypeSubarray) }) {
+            if (m_builtin == builtin)
+                return seen;
+        }
+    }
     return seen | (isKnownPristine(m_walker, operand.written) ? aspectsOfObjectAsMade : PristineAspectSet());
 }
 

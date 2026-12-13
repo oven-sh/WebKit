@@ -529,8 +529,9 @@ Everything else is left to an operation or
 to the native function, which lock. The unit is compiled again closed, in generic forms, if a shared operation loads storage itself, or calls a stub or an operation for which
 `needsUnsharedOperand()` is true. The entry of a built-in function has no caller to ask, so it is the safe one if any array or collection is shared.
 
-Compiled code tests that an array is pristine and then counts on running no JavaScript. So an array gets an accessor, a `constructor`, another
+Compiled code tests that an array is pristine and then counts on running no JavaScript. So an array gets an indexed accessor, a `constructor`, another
 prototype or a restriction while the other threads are stopped. A restricted array keeps its cell type there, and any thread can read its `length`.
+Other names are added without a stop, to arrays as to other built-in objects. So the test does not count for a built-in whose native function looks one up again: `aspectsSeenOf()` lists those.
 A typed array of a built-in class gets a `length` of its own in a stop too, which ends the bursts. It gets another prototype without one, since libraries do that for each view.
 A burst does not notice that, and a loop that uses nothing shared but views notices neither.
 
