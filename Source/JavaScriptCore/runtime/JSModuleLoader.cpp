@@ -1741,8 +1741,8 @@ JSPromise* JSModuleLoader::loadModuleSync(JSGlobalObject* globalObject, const Id
         // A graph that imports a CommonJS module that is still evaluating finishes loading when that module finishes.
         if (auto* compiled = dynamicDowncast<AOT::ModuleRecord>(entry->record()); compiled && compiled->importsEvaluatingCommonJSModule())
             return false;
-        // It is not blocked if an import() started the root's load and the step that loads the root's own requests is queued in an outer synchronous load.
-        for (auto* outer = vm.m_synchronousModuleQueue->prev; outer; outer = outer->prev) {
+        // It is not blocked if an import() inside an outer synchronous load started the root's load and the step that loads the root's own requests is queued there.
+        for (auto* outer = entry->wasLoadStartedSynchronously() ? vm.m_synchronousModuleQueue->prev : nullptr; outer; outer = outer->prev) {
             for (const VM::SynchronousModuleTask& step : outer->tasks) {
                 if (step.task != InternalMicrotask::ModuleLoadStep || uncheckedDowncast<JSPromise>(step.arg0)->status() != JSPromise::Status::Pending)
                     continue;
