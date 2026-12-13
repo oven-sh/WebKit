@@ -643,6 +643,10 @@ void generateNewAsyncGenerator(StubAssembler& jit)
         else
             jit.store64(TrustedImm64(JSValue::encode(initialValues[index])), field);
     }
+    // A compiled async generator keeps its locals in its saved frame, so it has no frame slot. The
+    // collector reads the count of them from the word behind the fields.
+    static_assert(JSAsyncGenerator::offsetOfNumberOfFrameSlots() + sizeof(uint64_t) == sizeof(JSAsyncGenerator));
+    jit.store64(TrustedImm32(0), Address(generator, JSAsyncGenerator::offsetOfNumberOfFrameSlots()));
     fenceAfterAllocation(jit);
     jit.returnToCaller();
 
