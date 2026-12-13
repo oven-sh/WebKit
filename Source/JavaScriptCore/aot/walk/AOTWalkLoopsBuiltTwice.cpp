@@ -5702,7 +5702,7 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
         if (!index.hasIrreducibleFlow())
             everyIteration.emplace(index, loop);
         SetForScope purchaseAsks(m_purchaseAsksWhetherTurnsCanBeQuiet, std::ranges::none_of(m_operationsThatRanOtherCodeOfRow, [&](ValueID ran) {
-            return ran && effectRuleOf(index.value(ran).opcode()) == EffectRule::Call && !hasFewExpectedCallees(*this, index.value(ran));
+            return ran && effectRuleOf(index.value(ran).opcode()) == EffectRule::Call && !hasFewExpectedCallees(*this, index.value(ran)) && !isMathCall(*this, index, index.value(ran));
         }));
         for (ValueID ran : m_operationsThatRanOtherCodeOfRow) {
             if (!ran || !index.isInLoop(index.blockOf(ran), loop))

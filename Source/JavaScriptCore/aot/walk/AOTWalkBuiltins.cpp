@@ -1418,6 +1418,7 @@ private:
     bool conversionsMayRunCode() const;
     bool planConversion(Operand&) const;
     bool tryGuardStringOperand(Operand&, Origin);
+    bool tryGuardNumberOperand(Operand&, Origin);
     Outcome planOperand(Operand&, BuiltinOperand) const;
     bool planOperands();
     bool hasNativeEntry() const;
@@ -2639,6 +2640,35 @@ bool CallInWalkBuiltins::tryGuardStringOperand(Operand& operand, Origin origin)
     return true;
 }
 
+bool CallInWalkBuiltins::tryGuardNumberOperand(Operand& operand, Origin origin)
+{
+    if (!m_walker.has(Mechanism::Guesses) || !m_walker.opensGuesses() || !m_walker.isInLoop() || !m_walker.canRestartIteration() || !m_walker.canBuildIterationGuard())
+        return false;
+    if (!operand.value || !operand.value.isValue() || !m_types.isUninformative(m_walker.typeOf(operand.value)))
+        return false;
+    origin.isTailCall = false;
+    Reference isNumber = buildTestOfNumber(m_walker, operand.value, TypeTable::number, origin);
+    if (!isNumber)
+        return false;
+    BlockID passed = m_walker.addBlock();
+    BlockID failed = m_walker.addBlock(BlockFrequency::Rare);
+    m_walker.letGuessFailUnasked(failed, origin);
+    m_walker.branch(isNumber, passed, failed);
+    m_walker.continueIn(failed);
+    if (!m_walker.isUnreachable())
+        m_walker.restartIteration();
+    m_walker.continueIn(passed);
+    m_walker.recordSpeculation();
+    if (m_walker.isUnreachable() || m_walker.hasFailed())
+        return false;
+    Reference number = buildProofOfNumber(m_walker, operand.value, isNumber, origin);
+    if (!number)
+        return false;
+    m_walker.count(StatisticID::NumberOperandsGuardedInIterations);
+    operand.value = number;
+    return true;
+}
+
 bool CallInWalkBuiltins::settle(Operand& operand, Origin origin)
 {
     if (!operand.written)
@@ -2649,6 +2679,8 @@ bool CallInWalkBuiltins::settle(Operand& operand, Origin origin)
         if (opcode == Opcode::ToNumber && m_types.at(m_walker.typeOf(operand.value)).isNumber())
             continue;
         if (opcode == Opcode::ToString && tryGuardStringOperand(operand, origin))
+            continue;
+        if (opcode == Opcode::ToNumber && tryGuardNumberOperand(operand, origin))
             continue;
         bool isTyped = m_walker.has(Mechanism::TypedOperations);
         if (isTyped && m_walker.isUnreachable())
