@@ -387,8 +387,12 @@ public:
             for (uint32_t number = begin; number < end; ++number) {
                 if (!isFreshHolder(m_held->m_holders[number]))
                     continue;
-                Reference object = m_held->m_holders[number].object;
-                if (!arriving.isFresh(object) || (shapeOf(object) && shapeOf(object) != arriving.shapeOf(object)) || !arriving.cellFacts(object).containsAll(cellFacts(object)) || (cellFacts(object).contains(CellFact::OrderWordIsKnown) && orderWordOf(object) != arriving.orderWordOf(object)))
+                const Holder& holder = m_held->m_holders[number];
+                Reference object = holder.object;
+                TypeID shape = mayHold(Kinds::shapes) ? holder.shape : TypeID();
+                OptionSet<CellFact> facts = mayHold(Kinds::cellFacts) ? holder.cellFacts : OptionSet<CellFact>();
+                ASSERT(shape == shapeOf(object) && facts == cellFacts(object));
+                if (!arriving.isFresh(object) || (shape && shape != arriving.shapeOf(object)) || (facts && !arriving.cellFacts(object).containsAll(facts)) || (facts.contains(CellFact::OrderWordIsKnown) && orderWordOf(object) != arriving.orderWordOf(object)))
                     functor(object, std::nullopt, Reference());
             }
         };
