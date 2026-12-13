@@ -3586,7 +3586,7 @@ static bool someGuardAsksForObjectsThatNeverCome(Walker& walker, FunctionID call
     const CallingConventions& conventions = walker.plan().conventions();
     for (uint32_t index = 0; index < entryArguments.size(); ++index) {
         TypeID tested = conventions.typeBehindGuard(callee, index);
-        if (tested && valueIsNoneOfObjects(walker, entryArguments[index], tested))
+        if (tested && entryArguments[index].isValue() && typeHoldsNoneOfObjects(walker, walker.typeOf(entryArguments[index]), tested))
             return true;
     }
     return false;

@@ -2693,10 +2693,10 @@ static bool comesFromUnseenCode(const Type& known)
     return known.hasUnboundedUnknown() && known.seeds.containsOnly(seedsAdmittedBesideThem) && (known.seeds.isEmpty() || known.seeds.containsAny(seedsOfUnseenCode));
 }
 
-bool valueIsNoneOfObjects(Walker& walker, Reference value, TypeID tested)
+bool typeHoldsNoneOfObjects(Walker& walker, TypeID type, TypeID tested)
 {
     TypeArena& types = walker.types();
-    if (!value || !value.isValue() || !types.at(tested).hasObjects() || !comesFromUnseenCode(types.at(walker.typeOf(value))))
+    if (!type || !types.at(tested).hasObjects() || !comesFromUnseenCode(types.at(type)))
         return false;
     TypeID staying = layoutsThatStayWithCompiledCodeForGuesses(walker, tested);
     return staying && types.isSubset(types.withOnlyObjects(tested), staying);
@@ -5555,7 +5555,7 @@ static DetailedExpectation findExpectationAnewForGuesses(Walker& walker, ValueID
     else if (opcode == Opcode::Convert) {
         DeclaredType declared = definition.as<Opcode::Convert>().declared();
         expectation = { targetOfConvert(expecting, declared), !declared.isExpected() };
-        if (declared.isExpected() && !types.isUninformative(expectation.type) && types.at(expectation.type).hasObjects() && (walker.isInLoop() || !walker.program().at(walker.currentFunction()).has(FunctionFlags::IsChecked))) {
+        if (declared.isExpected() && !types.isUninformative(expectation.type) && types.at(expectation.type).hasObjects() && (walker.isInLoop() || index.loopOf(index.blockOf(input)) || !walker.program().at(walker.currentFunction()).has(FunctionFlags::IsChecked))) {
             DetailedExpectation ofValue = findDetailedExpectation(walker, definition.operand(0));
             expectation.type = withoutLayoutsThatStayWithCompiledCodeForGuesses(walker, input, definition.operand(0), expectation.type, [&] { return ofValue.type; });
             if (!expectation.type)
@@ -5822,7 +5822,7 @@ static DetailedExpectation findExpectationAnewForGuesses(Walker& walker, ValueID
         DetailedExpectation stated { targetOfConvert(expecting, declared), !declared.isExpected() };
         if (types.isUninformative(stated.type) || !types.at(stated.type).hasObjects() || !admitsNoNumberOrBooleanForGuesses(types, stated.type))
             continue;
-        if (declared.isExpected() && (walker.isInLoop() || !walker.program().at(walker.currentFunction()).has(FunctionFlags::IsChecked)))
+        if (declared.isExpected() && (walker.isInLoop() || index.loopOf(index.blockOf(input)) || !walker.program().at(walker.currentFunction()).has(FunctionFlags::IsChecked)))
             stated.type = withoutLayoutsThatStayWithCompiledCodeForGuesses(walker, input, input, stated.type, [] { return TypeID(); });
         if (!stated.type)
             continue;
