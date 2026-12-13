@@ -5776,6 +5776,8 @@ static void hoistTypedArrayBoundsCheck(const AccessOfTypedElements& access, Type
     walker.count(StatisticID::TypedArrayBoundsChecksHoisted);
 }
 
+static Reference buildCarriedViewElement(const AccessOfTypedElements&, TypedArrayType);
+
 Reference buildReadOfElementOfViewBehindTestOfLength(Walker& walker, const BodyValue& read, Reference view, Origin origin, BlockID whereItLiesOutside, bool readIsUpdated)
 {
     if (walker.shouldDropLengthCheckedReads())
@@ -5784,6 +5786,8 @@ Reference buildReadOfElementOfViewBehindTestOfLength(Walker& walker, const BodyV
     TypedArrayType typedArrayType = classifyBaseOfTypedElements(walker, walker.typeOf(view)).typedArrayType;
     AccessOfTypedElements access { walker, read, view, position, { }, walker.typeOf(view), walker.types().at(walker.typeOf(position)), { }, false };
     auto buildElement = [&](const std::optional<PassedTest>& inside) {
+        if (Reference carried = inside ? buildCarriedViewElement(access, typedArrayType) : Reference())
+            return carried;
         Draft element = draftOfTypedElements(walker, read, Opcode::GetTypedArrayElement);
         element.setViewOperand(view);
         element.setPositionOperand(position);
@@ -6093,14 +6097,14 @@ static bool addsIntoSamePlaceOnEveryTurn(const AccessOfTypedElements& access, Ty
     });
 }
 
-static bool bindCarriedViewElement(const AccessOfTypedElements& access, TypedArrayType typedArrayType)
+static Reference buildCarriedViewElement(const AccessOfTypedElements& access, TypedArrayType typedArrayType)
 {
     Walker& walker = access.walker;
     if (typedArrayType != TypeFloat64 || !walker.mayCarryElements() || !walker.has(Mechanism::UnboxedNumbers) || !isReadOfBody(access))
-        return false;
+        return { };
     std::optional<KeyOfViewElement> element = keyOfViewElement(access);
     if (!element)
-        return false;
+        return { };
     Origin origin = walker.originOf(access.value);
     origin.isTailCall = false;
     Reference key = element->key ? walker.keyBehindNames(element->key) : access.key;
@@ -6128,10 +6132,8 @@ static bool bindCarriedViewElement(const AccessOfTypedElements& access, TypedArr
         number.setForm(operatorFormFor(walker, number));
         return walker.buildInFrontOfOpenLoop(openLoop, WTF::move(number));
     }));
-    if (walker.isUnreachable() || walker.hasFailed())
-        return true;
-    if (!carried)
-        return false;
+    if (walker.isUnreachable() || walker.hasFailed() || !carried)
+        return { };
     if (walker.checksProofs() && isViewOverUnsharedMemory(walker, access.base)) {
         WalkState believed = walker.state();
         if (std::optional<PassedTest> inside = walker.findWhatHoldsPositionInsideList(access.base, key))
@@ -6141,8 +6143,7 @@ static bool bindCarriedViewElement(const AccessOfTypedElements& access, TypedArr
     noteViewElement(walker, *element, carried);
     if (element->key && key != element->key)
         noteViewElement(walker, { element->view, key, element->index }, carried);
-    walker.bind(access.value.id(), carried);
-    return true;
+    return carried;
 }
 
 static bool buildViewReadOfTypedElements(const AccessOfTypedElements& access, TypedArrayType typedArrayType)
@@ -6189,8 +6190,10 @@ static bool buildViewReadOfTypedElements(const AccessOfTypedElements& access, Ty
     }
     if (!inside)
         inside = holdPositionBelowLengthOrStopInTypedElements(access, typedArrayType, read.origin());
-    if (inside && !walker.isUnreachable() && bindCarriedViewElement(access, typedArrayType))
+    if (Reference carried = inside && !walker.isUnreachable() ? buildCarriedViewElement(access, typedArrayType) : Reference()) {
+        walker.bind(access.value.id(), carried);
         return true;
+    }
     read.setViewOperand(access.base);
     read.setPositionOperand(checkedAccess.key);
     read.setTypedArrayType(typedArrayType);
