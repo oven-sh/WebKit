@@ -543,8 +543,10 @@ bool interceptsIndexedAccesses(const Object& object)
 
 void didChangeIndexedProperties(VM& vm, Object& object, bool interceptedIndexedAccessesBefore)
 {
-    if (!interceptedIndexedAccessesBefore && object.mayBePrototype() && interceptsIndexedAccesses(object))
+    if (!interceptedIndexedAccessesBefore && object.mayBePrototype() && interceptsIndexedAccesses(object)) {
+        ASSERT(!object.isOpenToRunningThreads(vm));
         object.structure()->realm()->haveABadTime(vm, &object);
+    }
 }
 
 const ClassInfo Environment::s_info = { "JSLexicalEnvironment"_s, nullptr, nullptr, nullptr, CREATE_METHOD_TABLE(Environment) };
