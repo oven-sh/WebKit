@@ -4178,11 +4178,6 @@ TypeID typeThatCollectionIsExpectedToGive(Walker& walker, const BodyValue& call)
 {
     if (call.opcode() != Opcode::Call)
         return { };
-    const LinkedContentsAtOperation* contents = walker.facts().held().contentsAtOperation(walker.currentFunction(), call.id());
-    if (!contents || !contents->value)
-        contents = walker.facts().linked().contentsAtOperation(walker.currentFunction(), call.id());
-    if (!contents || !contents->value)
-        return { };
     auto operation = call.as<Opcode::Call>();
     const BodyIndex& index = walker.currentBodyIndex();
     ValueID read = index.stripCasts(operation.calleeOperand());
@@ -4190,9 +4185,18 @@ TypeID typeThatCollectionIsExpectedToGive(Walker& walker, const BodyValue& call)
         return { };
     if (index.stripCasts(index.value(read).objectOperand()) != index.stripCasts(operation.thisValueOperand()))
         return { };
-    const BuiltinTable& table = walker.program().builtins();
+    const Program& program = walker.program();
+    PropertyKeyID key = index.value(read).key();
+    if (key != program.keyOf(BuiltinNames::get) && key != program.keyOf(BuiltinNames::pop) && key != program.keyOf(BuiltinNames::shift))
+        return { };
+    const LinkedContentsAtOperation* contents = walker.facts().held().contentsAtOperation(walker.currentFunction(), call.id());
+    if (!contents || !contents->value)
+        contents = walker.facts().linked().contentsAtOperation(walker.currentFunction(), call.id());
+    if (!contents || !contents->value)
+        return { };
+    const BuiltinTable& table = program.builtins();
     for (auto [builtinClass, method] : { std::pair { BuiltinClassID(BuiltinClasses::Map), BuiltinID(Builtins::MapPrototypeGet) }, std::pair { BuiltinClassID(BuiltinClasses::WeakMap), BuiltinID(Builtins::WeakMapPrototypeGet) }, std::pair { BuiltinClassID(BuiltinClasses::Array), BuiltinID(Builtins::ArrayPrototypePop) }, std::pair { BuiltinClassID(BuiltinClasses::Array), BuiltinID(Builtins::ArrayPrototypeShift) } }) {
-        BuiltinID member = findMemberReadOffInWalkBuiltins(walker, walker.types().builtinClass(builtinClass), index.value(read).key(), true);
+        BuiltinID member = findMemberReadOffInWalkBuiltins(walker, walker.types().builtinClass(builtinClass), key, true);
         if (member && table.canonicalID(member) == table.canonicalID(method))
             return walker.types().withPrimitives(contents->value, Primitive::Undefined);
     }
