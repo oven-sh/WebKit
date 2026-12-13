@@ -97,6 +97,9 @@ NEVER_INLINE AssignmentPlan* AssignmentPlanCache::makePlan(VM& vm, JSObject* tar
     didWritePlan(plan);
     countEvent(vm, RuntimeCounterID::AssignmentPlansCreated);
     fillPlan(vm, plan, setIndex * waysPerSet + static_cast<unsigned>(way - set.ways.begin()), target, extraProperties, source);
+    // The source may have been flattened, which can let go of the target's lock.
+    if (threadsEnabled() && (plan.target != target->structureID() || (extraProperties && plan.extraPropertiesBefore != extraProperties->structureID()))) [[unlikely]]
+        plan.forgetCells();
     didWritePlan(plan);
     return &plan;
 }
@@ -381,6 +384,9 @@ CopyOfTwoPlan* AssignmentPlanCache::planForCopyOfTwo(VM& vm, JSGlobalObject* rea
         plan.sources[index].orderWord = sources[index]->orderWord;
     }
     fillPlanForCopyOfTwo(vm, plan, realm, first, second);
+    // As in makePlan(), of the other source.
+    if (threadsEnabled() && !plan.isFor(first, second)) [[unlikely]]
+        plan.structure = nullptr;
     m_writes.recordAll();
     countEvent(vm, RuntimeCounterID::AssignmentPlansCreated);
     return &plan;
