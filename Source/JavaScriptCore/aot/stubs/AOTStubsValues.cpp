@@ -767,11 +767,25 @@ void generateToNumberAsDouble(StubAssembler& jit)
     Jump isNoLetter = jit.branch32(CCallHelpers::Above, scratch, TrustedImm32('z' - 'a'));
     isOther.append(jit.branch32(CCallHelpers::Equal, scratch, TrustedImm32('i' - 'a')));
     isNaN.link(&jit);
+    Label returnsNaN = jit.label();
     jit.move(TrustedImm64(std::bit_cast<int64_t>(PNaN)), scratch);
     jit.move64ToDouble(scratch, result);
     jit.returnToCaller();
 
     isNoLetter.link(&jit);
+    jit.loadPtr(Address(value, JSString::offsetOfValue()), scratch);
+    isOther.append(jit.branchIfRopeStringImpl(scratch));
+    Jump isNotSingleCharacter = jit.branch32(CCallHelpers::NotEqual, Address(scratch, StringImpl::lengthMemoryOffset()), TrustedImm32(1));
+    jit.loadPtr(Address(scratch, StringImpl::dataOffset()), scratch);
+    jit.load8(Address(scratch), scratch);
+    jit.sub32(TrustedImm32('!'), scratch);
+    isOther.append(jit.branch32(CCallHelpers::Above, scratch, TrustedImm32('~' - '!')));
+    jit.sub32(TrustedImm32('0' - '!'), scratch);
+    jit.branch32(CCallHelpers::Above, scratch, TrustedImm32('9' - '0')).linkTo(returnsNaN, &jit);
+    jit.convertInt32ToDouble(scratch, result);
+    jit.returnToCaller();
+
+    isNotSingleCharacter.link(&jit);
     constexpr int32_t mostCharacters = 9;
     static_assert(areDistinctOnEveryISA(StubRegister::T9, StubRegister::T10, StubRegister::T11, StubRegister::T12, StubRegister::T13));
     const GPRReg remaining = gprOf(StubRegister::T10);
@@ -783,8 +797,6 @@ void generateToNumberAsDouble(StubAssembler& jit)
         for (GPRReg reg : borrowed | std::views::reverse)
             jit.popToRestore(reg);
     };
-    jit.loadPtr(Address(value, JSString::offsetOfValue()), scratch);
-    isOther.append(jit.branchIfRopeStringImpl(scratch));
     isOther.append(jit.branch32(CCallHelpers::Above, Address(scratch, StringImpl::lengthMemoryOffset()), TrustedImm32(mostCharacters)));
     for (GPRReg reg : borrowed)
         jit.pushToSave(reg);
