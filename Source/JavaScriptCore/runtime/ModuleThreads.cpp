@@ -585,7 +585,7 @@ private:
 
     JSPromise* m_pending { nullptr };
     Identifier m_pendingKey;
-    // Points into a record that the root imports.
+    // Points into a record that the root imports, into a step or to m_request. Only compared.
     const Request* m_pendingRequest { nullptr };
 };
 
@@ -768,8 +768,14 @@ AbstractModuleRecord* DirectLoad::run(JSGlobalObject* globalObject, [[maybe_unus
             }).iterator->value;
             RETURN_IF_EXCEPTION(scope, nullptr);
             // A load inside one of the steps can have finished this one.
-            if (vm.isThreadVM() && compiled->status() > Status::Linked)
+            if (vm.isThreadVM() && compiled->status() > Status::Linked) {
+                // Another request can get the address of one that goes.
+                for (Step& step : steps) {
+                    if (step.request && m_pendingRequest == &*step.request)
+                        m_pendingRequest = nullptr;
+                }
                 steps.clear();
+            }
             if (index >= steps.size()) {
                 stack.removeLast();
                 continue;
