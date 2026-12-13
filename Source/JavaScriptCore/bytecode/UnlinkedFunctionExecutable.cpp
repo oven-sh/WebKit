@@ -351,6 +351,14 @@ void UnlinkedFunctionExecutable::decodeCachedCodeBlocks(VM& vm)
     vm.writeBarrier(this);
 }
 
+bool UnlinkedFunctionExecutable::holdsCodeOfPersistentPayload() const
+{
+    if (m_isCached)
+        return false;
+    UnlinkedFunctionCodeBlock* codeBlock = m_unlinkedCodeBlockForCall ? m_unlinkedCodeBlockForCall.get() : m_unlinkedCodeBlockForConstruct.get();
+    return codeBlock && codeBlock->cachedPayloadIndex();
+}
+
 bool UnlinkedFunctionExecutable::returnCodeToCache(VM& vm, const HashSet<UnlinkedCodeBlock*>& linkedAgainst)
 {
     if (m_isCached)

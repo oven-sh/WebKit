@@ -191,6 +191,8 @@ public:
     // them again. Only with no collection and no compiler thread running (Heap::deleteAllUnlinkedCodeBlocks).
     // (Not if one of them is in `linkedAgainst`.)
     bool returnCodeToCache(VM&, const HashSet<UnlinkedCodeBlock*>& linkedAgainst);
+    // Whether returnCodeToCache() can have something to give back: a code block that was decoded from a persistent payload.
+    bool holdsCodeOfPersistentPayload() const;
 
     void recordParse(CodeFeatures features, LexicallyScopedFeatures lexicallyScopedFeatures, bool hasCapturedVariables)
     {
