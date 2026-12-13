@@ -4778,6 +4778,7 @@ Reference Walker::build(Draft&& draft, const Effects* foundByCaller)
     bool isIgnoredArrayStore = false;
     bool endsNoGuard = false;
     bool isFirstStep = false;
+    bool isStoreThatRunsNoCode = false;
     std::optional<UndoableStore> undoableStoreOfSlot;
     if (!hasNoEffects) {
         switch (draft.opcode) {
@@ -4785,6 +4786,11 @@ Reference Walker::build(Draft&& draft, const Effects* foundByCaller)
         case Opcode::PutSlotOrAdd:
             if (!testsItsOwnGuess(draft))
                 addEffectsOfStoringNothing(*this, membersOf(m_types, draft.receivers()), draft.key(), typeOf(draft.valueOperand()), effects);
+            else
+                isStoreThatRunsNoCode = narrowEffectsOfStoreThatRunsNoCode(*this, draft, effects);
+            break;
+        case Opcode::PropSet:
+            isStoreThatRunsNoCode = !draft.isFreeName() && narrowEffectsOfStoreThatRunsNoCode(*this, draft, effects);
             break;
         case Opcode::GetPropertyOfHeir:
         case Opcode::PutPropertyOfHeir:
@@ -5038,7 +5044,7 @@ Reference Walker::build(Draft&& draft, const Effects* foundByCaller)
         m_code.noteThatOperationWritesWhatTurnHasMade(id);
     if (m_inputs.options.verifiesCode) [[unlikely]]
         noteOperationBuiltWhereCodeIsVerified(id, draft);
-    if (m_inputs.options.checksEffects && (foundByCaller || endsNoGuard || opcodesWhoseEffectsAreFoundByWalk.contains(draft.opcode))) [[unlikely]] {
+    if (m_inputs.options.checksEffects && (foundByCaller || endsNoGuard || isStoreThatRunsNoCode || opcodesWhoseEffectsAreFoundByWalk.contains(draft.opcode))) [[unlikely]] {
         Effects believed = effects;
         if (endsNoGuard)
             believed.writes.remove(AbstractHeapSet { AbstractHeap::MemberGuards });

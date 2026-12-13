@@ -5760,6 +5760,7 @@ Reference buildTestOfFilledSlot(Walker&, Reference object, PropertyKeyID, Origin
 void noteFilledSlot(Walker&, Reference object, PropertyKeyID);
 std::optional<FilledSlot> findPermanentlyFilledSlot(Walker&, TypeID typeOfObject, PropertyKeyID, bool everyStoreFits = false);
 void addEffectsOfStoringNothing(const Walker&, std::span<const LayoutID> receivers, PropertyKeyID, TypeID typeOfStored, Effects&);
+bool narrowEffectsOfStoreThatRunsNoCode(Walker&, const Draft& store, Effects&);
 void addEffectsOfStoringNothingAhead(Walker&, TypeID typeOfObject, PropertyKeyID, TypeID typeOfStored, Effects&);
 bool looksAskForValueOfWrittenType(Walker&, TypeID typeOfObject, PropertyKeyID);
 bool buildStoreThatTestsForItself(Walker&, const BodyValue& store, Reference object, TypeID guessed);

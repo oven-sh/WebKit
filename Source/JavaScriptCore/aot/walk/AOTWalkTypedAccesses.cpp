@@ -8,6 +8,7 @@
 
 #if ENABLE(AOT)
 
+#include "AOTEffectsDeclared.h"
 #include "AOTIRProgram.h"
 #include "AOTInliningAcrossFiles.h"
 #include "AOTLayout.h"
@@ -3137,6 +3138,37 @@ static bool mayFindSlotEmptyBehindLooksInTypedRead(const Walker& walker, const R
     if (!emptySlotSaysThatPropertyIsMissing || possibleChangesForbid(changesThatMayReachFieldForTypedAccess(receivers, field), TypedAccess::ReadsSlotThatMayBeEmpty, knownOfCell))
         return false;
     return lookupPassesAboveReceiversForTypedAccess(walker, receivers, field, key, LookupAbove::OfRead, stateAskedAboutGuards);
+}
+
+bool narrowEffectsOfStoreThatRunsNoCode(Walker& walker, const Draft& store, Effects& effects)
+{
+    if (!effects.mayCallUnknownCode || !walker.has(Mechanism::TypedOperations))
+        return false;
+    Reference object = store.objectOperand();
+    TypeID proven = object && object.isValue() ? walker.typeOf(object) : TypeID();
+    if (!proven || !walker.types().at(proven).isObject() || !walker.types().at(proven).hasOnlyLayouts())
+        return false;
+    std::optional<ReceiversOfTypedAccess> receivers = findReceiversOfTypedAccess(walker, proven);
+    if (!receivers)
+        return false;
+    PropertyKeyID key = store.key();
+    FieldOfTypedAccess field = describeFieldOfTypedAccess(walker, *receivers, key, { }, true);
+    if (field.coverage != CoverageOfTypedAccess::EveryReceiver || !field.liesInOneSlot || !mayCreateInTypedStore(walker, *receivers, field, key, false, factsOfExtensibleObject, &walker.state()))
+        return false;
+
+    constexpr AbstractHeapSet heapsUnderKeys { AbstractHeap::ObjectFields, AbstractHeap::NamedProperties };
+    Effects ofStore = declaredBoundOf(NamedEffectSet::DefinesProperty);
+    ofStore.merge(declaredBoundOf(NamedEffectSet::UsesRuntime));
+    ofStore.reads.add(AbstractHeapSet { AbstractHeap::PrototypeLinks, AbstractHeap::MemberGuards });
+    ofStore.writes.remove(heapsUnderKeys);
+    ofStore.writes.add(walker.program(), MemoryLocation::objectField(key));
+    ofStore.writes.add(walker.program(), MemoryLocation::at(AbstractHeap::NamedProperties, key.index()));
+    ofStore.writes.add(AbstractHeap::WrittenTypes);
+    ofStore.mayThrow = ThrowEffect(true);
+    if (store.opcode != Opcode::PropSet)
+        ofStore.merge(declaredEffectsOfOperation(walker.program(), store.opcode, store));
+    effects.intersect(ofStore);
+    return true;
 }
 
 static bool readNeedsGuards(const ReceiversOfTypedAccess& receivers, OptionSet<CellFact> askedOfCell)
