@@ -8493,6 +8493,7 @@ static bool comesRoundAsNarrowReference(Walker& walker, BlockID inputHead, uint3
     const BodyIndex& index = walker.currentBodyIndex();
     LoopID loop = index.loopOf(inputHead);
     ValueID parameter = index.block(inputHead).parameter(position);
+    RepresentationContext context { walker.program(), walker.plan(), walker.types(), walker.unit() };
     bool isRead = false;
     for (const BodyIncomingEdge& edge : walker.incomingEdgesOf(index, inputHead)) {
         if (!index.isInLoop(edge.from, loop))
@@ -8504,6 +8505,8 @@ static bool comesRoundAsNarrowReference(Walker& walker, BlockID inputHead, uint3
         if (next == parameter)
             continue;
         if (index.isParameter(next) || index.opcodeOf(next) != Opcode::PropGet)
+            return false;
+        if (representationStoredInSlot(context, index.value(next).key(), types.at(type).layouts) == Representation::JSValue)
             return false;
         isRead = true;
     }
