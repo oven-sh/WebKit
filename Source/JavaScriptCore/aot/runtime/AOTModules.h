@@ -2290,6 +2290,7 @@ private:
 #undef AOT_DECLARE_REFERENCE
         uint32_t failureLinkMoment { 0 };
         uint32_t failureReleaseMoment { 0 };
+        uint64_t requiringThread { 0 };
         bool isBeingRequired { false };
         bool isExportsVariableTakenOffModuleObject { false };
         bool isOrderOfStoreAndDeedUnknown { false };
@@ -2312,6 +2313,8 @@ private:
         Identifier resolvedKey;
         Identifier keyOfLatestLoad;
         bool wasLoadedDuringEvaluation { false };
+        // In place of that where the file keeps its error.
+        bool wasRequestedDuringEvaluation { false };
         bool wasLoadedSynchronouslyDuringEvaluation { false };
         bool wasFetchedDuringEvaluation { false };
         bool isAnsweredWithNamespace { false };
@@ -2440,6 +2443,7 @@ private:
     bool tryCaptureFields(ModuleID, JSValue exports);
     JSValue capturedField(const LoadedModule&, UniquedStringImpl* name) const;
     void makeTableOfCapturedFields(LoadedModule&);
+    JSValue getWithoutLocks(JSObject* source, const Identifier&);
     bool fillsVariablesOfExports(ModuleID);
     void fillCapturedExports(ModuleID);
     void fillDeferredExports(ModuleID importer);
@@ -4235,15 +4239,21 @@ private:
     JSC_THREADS_CALL OfThread& ofThreadSlow() const;
     mutable OfThread m_ofRootThread;
     mutable Vector<std::unique_ptr<OfThread>> m_ofOtherThreads;
+    Vector<ModuleID> m_requiredWhileUnfinished;
 
-    // The rest is for threadsEnabled() only. The first two may throw termination.
+    // The rest is for threadsEnabled() only. The first may throw termination.
     std::unique_ptr<ModuleClaim> claimEvaluation(ModuleID);
-    void waitForOtherThreads(ModuleID);
+    Identifier nameOfClaim(ModuleID) const;
+    const void* keyOfCycle(ModuleID) const;
+    bool wouldWaitForOtherThreads(ModuleID) const;
     bool canLoadWithoutLoader(ModuleID);
+    void evaluateFilesInPlaceOfLoader(ModuleID root);
     JS_EXPORT_PRIVATE void forgetThatThreadsHaveRequired(ModuleID);
     void didRequireOnThisThread(ModuleID);
 
 public:
+    // Returns whether it waited. May throw termination.
+    bool waitForOtherThreads(ModuleID);
     void startCommonJSForCompiledCode(ModuleID);
 };
 

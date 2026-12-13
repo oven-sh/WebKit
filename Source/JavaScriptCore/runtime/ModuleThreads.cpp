@@ -14,6 +14,7 @@
 #include "ErrorInstance.h"
 #include "JSAsyncFunctionGenerator.h"
 #include "JSCInlines.h"
+#include "JSCellButterfly.h"
 #include "JSModuleLoader.h"
 #include "JSModuleRecord.h"
 #include "JSNativeStdFunction.h"
@@ -82,13 +83,17 @@ struct Claims {
     Record* innermostOwnedBy(VM&);
     bool waitsFor(const void* first, VM& last);
     void wake(Record*);
+    Vector<Record*, 4> unfinishedOf(VM&, const void* key);
+    bool canWaitFor(VM&, Record*);
     bool waitFor(VM&, const void* key, Locker<Lock>&, bool& isCyclic);
     Record* add(VM&, const void* key, UniquedStringImpl* name);
     Record* keep(VM&, Record*);
 
     Lock lock;
-    // In the order in which they were made.
+    // Those that have not ended, in the order in which they were made.
     Vector<Ref<Record>> records;
+    // Those that have ended before the rest of their cycle.
+    HashMap<const void*, Vector<Ref<Record>, 1>> endedByKey;
     Vector<Wait> waits;
     Vector<PostponedEnd> postponedEnds;
     Vector<Ref<Record>> kept;
@@ -209,30 +214,44 @@ void Claims::wake(Record* claim)
     });
 }
 
+Vector<Record*, 4> Claims::unfinishedOf(VM& vm, const void* key)
+{
+    Vector<Record*, 4> unfinished;
+    for (auto& record : records) {
+        if (record->key == key && record->group == vm.group())
+            unfinished.append(record.ptr());
+    }
+    if (auto ended = endedByKey.find(key); ended != endedByKey.end()) {
+        for (auto& record : ended->value) {
+            if (record->group == vm.group())
+                appendUnfinishedOfEndedClaim(vm, record, unfinished);
+        }
+    }
+    return unfinished;
+}
+
+bool Claims::canWaitFor(VM& vm, Record* claim)
+{
+    return claim->owner != ownerFor(vm) && !wasStartedIn(vm, claim) && !waitsFor(claim->owner, vm) && !claim->threadsThatGaveUp.contains(JSThread::currentID(vm));
+}
+
 bool Claims::waitFor(VM& vm, const void* key, Locker<Lock>& locker, bool& isCyclic)
 {
     for (bool didWait = false; ; didWait = true) {
-        isCyclic = false;
-        Vector<Record*, 4> unfinished;
-        for (auto& record : records) {
-            if (record->key != key || record->group != vm.group())
-                continue;
-            if (record->owner) {
-                isCyclic = true;
-                unfinished.append(record.ptr());
-            } else
-                appendUnfinishedOfEndedClaim(vm, record, unfinished);
-        }
-
+        auto unfinished = unfinishedOf(vm, key);
+        isCyclic = unfinished.containsIf([&](Record* claim) {
+            return claim->key == key;
+        });
         auto awaited = std::ranges::find_if(unfinished, [&](Record* claim) {
-            return claim->owner != ownerFor(vm) && !wasStartedIn(vm, claim) && !waitsFor(claim->owner, vm) && !claim->threadsThatGaveUp.contains(JSThread::currentID(vm));
+            return canWaitFor(vm, claim);
         });
         if (awaited == unfinished.end()) {
             for (Record* claim : unfinished) {
                 if (claim->owner != ownerFor(vm))
                     claim->wasSeenByOtherThread.store(true);
             }
-            if (Record* own = unfinished.isEmpty() ? nullptr : innermostOwnedBy(vm)) {
+            // The group is the key of every link, and one link inside another is no cycle.
+            if (Record* own = unfinished.isEmpty() || key == vm.group() ? nullptr : innermostOwnedBy(vm)) {
                 for (Record* claim : unfinished)
                     own->unfinished.appendIfNotContains(claim);
             }
@@ -368,14 +387,16 @@ static CyclicModuleRecord* findUnfinished(VM& vm, CyclicModuleRecord* start, NOE
     return nullptr;
 }
 
-enum class IncludeStarters : bool { No, Yes };
-static Vector<CyclicModuleRecord*, 16> modulesClaimedByOtherThreads(VM& vm, IncludeStarters includeStarters)
+enum class WhichClaims : uint8_t { All, NotStartedIn, CannotBeWaitedFor };
+static Vector<CyclicModuleRecord*, 16> modulesClaimedByOtherThreads(VM& vm, WhichClaims which)
 {
     Claims& claims = Claims::singleton();
     Locker locker { claims.lock };
     Vector<CyclicModuleRecord*, 16> modules;
     for (auto& record : claims.records) {
-        if (record->module && record->owner != ownerFor(vm) && record->group == vm.group() && (includeStarters == IncludeStarters::Yes || !wasStartedIn(vm, record.ptr())))
+        if (!record->module || record->owner == ownerFor(vm) || record->group != vm.group())
+            continue;
+        if (which == WhichClaims::All || (which == WhichClaims::NotStartedIn ? !wasStartedIn(vm, record.ptr()) : !claims.canWaitFor(vm, record.ptr())))
             modules.append(record->module);
     }
     return modules;
@@ -488,15 +509,30 @@ static JSPromise* fulfilledPromise(JSGlobalObject* globalObject)
     return promise;
 }
 
+static JSFunction* createHandler(JSGlobalObject* globalObject, Function<void(JSGlobalObject*)>&& function, auto*... cells)
+{
+    return JSNativeStdFunction::create(globalObject->vm(), globalObject, 0, emptyString(), [function = WTF::move(function)](JSGlobalObject* globalObject, CallFrame*) {
+        function(globalObject);
+        return encodedJSUndefined();
+    }, cells...);
+}
+
 // The function is called with the promise settled. It may point to the cells.
 static void whenSettled(JSGlobalObject* globalObject, JSPromise* promise, Function<void(JSGlobalObject*)>&& function, auto*... cells)
 {
     VM& vm = globalObject->vm();
-    auto* handler = JSNativeStdFunction::create(vm, globalObject, 0, emptyString(), [function = WTF::move(function)](JSGlobalObject* globalObject, CallFrame*) {
-        function(globalObject);
-        return encodedJSUndefined();
-    }, promise, cells...);
+    JSFunction* handler = createHandler(globalObject, WTF::move(function), promise, cells...);
     promise->performPromiseThen(vm, globalObject, handler, handler, JSPromise::create(vm, globalObject->promiseStructure()));
+}
+
+// The same for a function that sees to it that the follower is settled. anyModuleAwaits() finds that in the context.
+static void whenSettledForFollower(JSGlobalObject* globalObject, JSPromise* promise, Function<void(JSGlobalObject*)>&& function, JSPromise* follower)
+{
+    VM& vm = globalObject->vm();
+    JSFunction* handler = createHandler(globalObject, WTF::move(function), promise, follower);
+    JSCellButterfly* box = JSCellButterfly::create(vm, CopyOnWriteArrayWithContiguous, 1);
+    box->setIndex(vm, 0, follower);
+    promise->performPromiseThenWithContext(vm, globalObject, handler, handler, JSPromise::create(vm, globalObject->promiseStructure()), box);
 }
 
 // Fetches a module and all that it imports, depth first. Where the host answers with a pending promise, run() returns, and
@@ -572,6 +608,12 @@ static void registerOutcome(JSGlobalObject* globalObject, JSModuleLoader* loader
         entry->setRecordOfOtherThread(vm, record);
 }
 
+// The main thread only loads directly for a require() that its loader has refused. In a cycle, the refusal stands.
+static bool isCycleOfMainThread(VM& vm, const Identifier& key)
+{
+    return !vm.isThreadVM() && ModuleClaim::isUnfinished(vm, key.impl()) && !ModuleClaim::wouldWaitFor(vm, key.impl());
+}
+
 AbstractModuleRecord* DirectLoad::obtainRecord(JSGlobalObject* globalObject, const Identifier& key, const Request& request, const String& referrer)
 {
     VM& vm = globalObject->vm();
@@ -624,6 +666,11 @@ AbstractModuleRecord* DirectLoad::obtainRecord(JSGlobalObject* globalObject, con
     if (claim.isCyclic() && !isRequired && promise->status() == JSPromise::Status::Fulfilled && promise->result().inherits<SyntheticModuleRecord>())
         return uncheckedDowncast<AbstractModuleRecord>(promise->result());
 
+    // Who finds the record does not wait.
+    if (promise->status() == JSPromise::Status::Fulfilled && claim.isInCycleWithOtherThread(vm)) {
+        claim.finish(vm);
+        RETURN_IF_EXCEPTION(scope, nullptr);
+    }
     registerOutcome(globalObject, m_loader, key, type, promise);
     if (!isFulfilled(promise))
         return nullptr;
@@ -652,7 +699,8 @@ AbstractModuleRecord* DirectLoad::run(JSGlobalObject* globalObject)
     Vector<std::pair<CyclicModuleRecord*, unsigned>, 16> stack;
     auto enter = [&](AbstractModuleRecord* record) {
         auto* module = dynamicDowncast<CyclicModuleRecord>(record);
-        if (module && module->status() == Status::New && visited.add(module).isNewEntry)
+        // The main thread also looks for a cycle in what is loaded already.
+        if (module && module->status() <= (vm.isThreadVM() ? Status::New : Status::Linked) && visited.add(module).isNewEntry)
             stack.append({ module, 0 });
     };
 
@@ -672,6 +720,8 @@ AbstractModuleRecord* DirectLoad::run(JSGlobalObject* globalObject)
             letOtherThreadsUseModules(vm);
             Identifier key = m_pendingRequest == &request ? m_pendingKey : m_loader->resolve(globalObject, request.m_specifier, module->moduleKey(), m_fetcher, true);
             RETURN_IF_EXCEPTION(scope, nullptr);
+            if (key != m_request.m_specifier && isCycleOfMainThread(vm, key))
+                return nullptr;
             AbstractModuleRecord* imported = obtainRecord(globalObject, key, request, module->moduleKey().isSymbol() ? emptyString() : String(module->moduleKey().string()));
             RETURN_IF_EXCEPTION(scope, nullptr);
             if (!imported)
@@ -679,6 +729,8 @@ AbstractModuleRecord* DirectLoad::run(JSGlobalObject* globalObject)
             if (!findImported())
                 module->setImportedModule(globalObject, request, imported);
         }
+        if (findImported() != root && isCycleOfMainThread(vm, findImported()->moduleKey()))
+            return nullptr;
         enter(findImported());
     }
 
@@ -756,12 +808,31 @@ void ModuleClaim::releaseSlow()
                 record->unfinished.appendIfNotContains(claim);
         }
     }
+    for (Record* earlier : std::exchange(ended->endedInCycle, { })) {
+        earlier->unfinished.removeFirst(ended.ptr());
+        for (Record* claim : ended->unfinished) {
+            if (earlier->unfinished.appendIfNotContains(claim))
+                claim->endedInCycle.append(earlier);
+        }
+        if (!earlier->unfinished.isEmpty())
+            continue;
+        auto ofKey = claims.endedByKey.find(earlier->key);
+        ofKey->value.removeFirstMatching([&](auto& record) {
+            return record.ptr() == earlier;
+        });
+        if (ofKey->value.isEmpty())
+            claims.endedByKey.remove(ofKey);
+    }
     // The status of a record says all that others need.
     if (!ended->name)
         ended->unfinished.clear();
+    for (Record* claim : ended->unfinished)
+        claim->endedInCycle.append(ended.ptr());
+    if (!ended->unfinished.isEmpty())
+        claims.endedByKey.add(ended->key, Vector<Ref<Record>, 1> { }).iterator->value.append(ended);
     claims.wake(ended.ptr());
-    claims.records.removeAllMatching([](auto& record) {
-        return !record->owner && record->unfinished.isEmpty();
+    claims.records.removeLastMatching([&](auto& record) {
+        return record.ptr() == ended.ptr();
     });
 }
 
@@ -778,6 +849,32 @@ bool ModuleClaim::waitFor(VM& vm, const void* key)
     Locker locker { claims.lock };
     bool isCyclic;
     return claims.waitFor(vm, key, locker, isCyclic);
+}
+
+bool ModuleClaim::isInCycleWithOtherThread(VM& vm) const
+{
+    Locker locker { ModuleThreadsInternal::Claims::singleton().lock };
+    return m_record->unfinished.containsIf([&](Record* claim) {
+        return claim->owner != m_record->owner && !ModuleThreadsInternal::wasStartedIn(vm, claim);
+    });
+}
+
+bool ModuleClaim::wouldWaitFor(VM& vm, const void* key)
+{
+    auto& claims = ModuleThreadsInternal::Claims::singleton();
+    Locker locker { claims.lock };
+    return claims.unfinishedOf(vm, key).containsIf([&](Record* claim) {
+        return claims.canWaitFor(vm, claim);
+    });
+}
+
+bool ModuleClaim::isUnfinished(VM& vm, const void* key)
+{
+    auto& claims = ModuleThreadsInternal::Claims::singleton();
+    Locker locker { claims.lock };
+    return claims.unfinishedOf(vm, key).containsIf([&](Record* claim) {
+        return !ModuleThreadsInternal::wasStartedIn(vm, claim);
+    });
 }
 
 #if ENABLE(AOT)
@@ -965,7 +1062,16 @@ void waitForEvaluationByOtherThreads(JSGlobalObject* globalObject, AbstractModul
         if (!start || start->status() == Status::Evaluated)
             return;
 
-        auto claimed = modulesClaimedByOtherThreads(vm, IncludeStarters::No);
+#if ENABLE(AOT)
+        // Only the asynchronous ones of the compiled modules are claimed by their records.
+        if (auto* compiled = dynamicDowncast<AOT::ModuleRecord>(start)) {
+            bool didWait = compiled->waitForOtherThreads();
+            RETURN_IF_EXCEPTION(scope, void());
+            if (didWait)
+                continue;
+        }
+#endif
+        auto claimed = modulesClaimedByOtherThreads(vm, WhichClaims::NotStartedIn);
         bool didWait = !claimed.isEmpty() && findUnfinished(vm, start, [&](CyclicModuleRecord* module) {
             return claimed.contains(module) && ModuleClaim::waitFor(vm, module);
         });
@@ -986,15 +1092,21 @@ void waitForEvaluationByOtherThreads(JSGlobalObject* globalObject, AbstractModul
     }
 }
 
-bool isCyclicAcrossThreads(VM& vm, CyclicModuleRecord* start)
+static bool isHeldUpByOtherThread(VM& vm, CyclicModuleRecord* start, ModuleThreadsInternal::WhichClaims which)
 {
     using namespace ModuleThreadsInternal;
     if (!vm.group()->hasThreads() || (start->status() != Status::Evaluating && start->status() != Status::EvaluatingAsync))
         return false;
-    auto claimed = modulesClaimedByOtherThreads(vm, IncludeStarters::Yes);
+    auto claimed = modulesClaimedByOtherThreads(vm, which);
     return findUnfinished(vm, start, [&](CyclicModuleRecord* module) {
         return claimed.contains(module) || wasStartedInAsyncEvaluation(vm, module);
     });
+}
+
+bool isCyclicAcrossThreads(VM& vm, CyclicModuleRecord* start)
+{
+    // Other claims may have been made since this thread last waited.
+    return isHeldUpByOtherThread(vm, start, ModuleThreadsInternal::WhichClaims::CannotBeWaitedFor);
 }
 
 bool tryPostponeEndOfAsyncEvaluation(VM& vm, CyclicModuleRecord* module, uint8_t status, JSValue result)
@@ -1100,7 +1212,7 @@ void AwaitedImports::giveUpLatest(VM& vm)
     locker.unlockEarly();
     vm.deferredWorkTimer->scheduleWorkSoonIfActive(import.ticket, [&vm, result = import.result, evaluated = import.evaluated](DeferredWorkTimer::Ticket&) {
         ModuleLocker moduleLocker;
-        if (evaluated && isCyclicAcrossThreads(vm, ModuleThreadsInternal::rootOfCycle(evaluated)))
+        if (evaluated && isHeldUpByOtherThread(vm, ModuleThreadsInternal::rootOfCycle(evaluated), ModuleThreadsInternal::WhichClaims::All))
             result->fulfill(vm, jsUndefined());
         else
             result->reject(vm, createError(result->realm(), "Deadlock: the imported module cannot finish while every other thread is blocked. Use asyncJoin() instead of join()"_s));
@@ -1120,6 +1232,19 @@ JSPromise* settleOnCurrentThread(JSGlobalObject* globalObject, JSPromise* promis
         else
             result->reject(vm, promise->result());
     };
+    // A ticket keeps the module alive and tells the host that work is left, so the main thread only gets one when there is some.
+    // Only the tickets of a host can be added from another thread.
+    if (!vm.isThreadVM() && vm.deferredWorkTimer->onAddPendingWork) {
+        ModuleThreadsInternal::whenSettledForFollower(globalObject, promise, [home = &vm, promise, result, settle](JSGlobalObject* globalObject) {
+            if (&globalObject->vm() == home)
+                return settle(*home);
+            auto ticket = home->deferredWorkTimer->addPendingWork(DeferredWorkTimer::WorkType::AtSomePoint, *home, result, { promise });
+            home->deferredWorkTimer->scheduleWorkSoonIfActive(ticket, [home, settle](DeferredWorkTimer::Ticket&) {
+                settle(*home);
+            });
+        }, result);
+        return result;
+    }
     // A top-level await that never ends does not keep the process alive. Running threads do.
     auto type = vm.isThreadVM() ? DeferredWorkTimer::WorkType::ImminentlyScheduled : DeferredWorkTimer::WorkType::AtSomePoint;
     Vector<JSCell*> cells { promise };
@@ -1129,7 +1254,7 @@ JSPromise* settleOnCurrentThread(JSGlobalObject* globalObject, JSPromise* promis
     RefPtr<AwaitedImports> imports;
     if (vm.groupMember()->thread)
         imports = AwaitedImports::add(vm, { result, evaluated, ticket });
-    ModuleThreadsInternal::whenSettled(globalObject, promise, [home = &vm, threadID = JSThread::currentID(vm), ticket = WTF::move(ticket), imports = WTF::move(imports), result, settle](JSGlobalObject* globalObject) {
+    ModuleThreadsInternal::whenSettledForFollower(globalObject, promise, [home = &vm, threadID = JSThread::currentID(vm), ticket = WTF::move(ticket), imports = WTF::move(imports), result, settle](JSGlobalObject* globalObject) {
         if (imports && !imports->remove(result))
             return;
         bool isHome = &globalObject->vm() == home && JSThread::currentID(*home) == threadID;
@@ -1141,6 +1266,33 @@ JSPromise* settleOnCurrentThread(JSGlobalObject* globalObject, JSPromise* promis
         });
     }, result);
     return result;
+}
+
+JSValue contextOfImportJob(VM& vm, JSPromise* awaited, JSValue context)
+{
+    if (awaited->status() != JSPromise::Status::Pending || vm.isThreadVM() || !vm.deferredWorkTimer->onAddPendingWork)
+        return context;
+    JSCellButterfly* box = JSCellButterfly::create(vm, CopyOnWriteArrayWithContiguous, 2);
+    box->setIndex(vm, 0, context);
+    return box;
+}
+
+bool tryMoveImportJobToMainThread(JSGlobalObject* globalObject, InternalMicrotask task, uint8_t payload, JSValue importPromise, JSValue resolution, JSValue& context)
+{
+    auto* box = dynamicDowncast<JSCellButterfly>(context);
+    if (!box)
+        return false;
+    context = box->get(0);
+    VM& vm = globalObject->vm();
+    if (!vm.isThreadVM())
+        return false;
+    box->setIndex(vm, 1, resolution);
+    VM& root = vm.rootVM();
+    auto ticket = root.deferredWorkTimer->addPendingWork(DeferredWorkTimer::WorkType::AtSomePoint, root, asObject(importPromise), { box });
+    root.deferredWorkTimer->scheduleWorkSoonIfActive(ticket, [&root, task, payload, importPromise, box](DeferredWorkTimer::Ticket&) {
+        asObject(importPromise)->realm()->queueMicrotask(root, task, payload, importPromise, box->get(1), box->get(0));
+    });
+    return true;
 }
 
 bool loadsModulesDirectly(VM& vm)
@@ -1187,6 +1339,13 @@ AbstractModuleRecord* requireModuleDirectly(JSGlobalObject* globalObject, JSModu
     RETURN_IF_EXCEPTION(scope, nullptr);
     if (auto* module = dynamicDowncast<CyclicModuleRecord>(record); module && module->status() == Status::Evaluating)
         return module->hasTLA() ? nullptr : module;
+    // The main thread has a load of its own under way, which evaluates the graph in its turn.
+    if (!vm.isThreadVM()) {
+        bool isReady = record->readyForSyncExecution();
+        RETURN_IF_EXCEPTION(scope, nullptr);
+        if (!isReady)
+            return nullptr;
+    }
 
     JSPromise* promise = record->evaluate(globalObject);
     RETURN_IF_EXCEPTION(scope, nullptr);
