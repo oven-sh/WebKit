@@ -228,16 +228,18 @@ bool otherThreadsMayTakeForPristineArray(VM& vm, JSObject* object)
 // https://tc39.es/ecma262/#sec-array-exotic-objects-defineownproperty-p-desc
 bool JSArray::defineOwnProperty(JSObject* object, JSGlobalObject* globalObject, PropertyName propertyName, const PropertyDescriptor& descriptor, bool throwException)
 {
+    CellLocker threadLocker { object };
     if (threadsEnabled()) [[unlikely]] {
         VM& vm = globalObject->vm();
-        if ((descriptor.isAccessorDescriptor() || propertyName == vm.propertyNames->constructor) && otherThreadsMayTakeForPristineArray(vm, object)) {
+        // A stop lets go of the lock, which the caller of an overwrite has held since its lookup.
+        bool addsConstructor = propertyName == vm.propertyNames->constructor && !isValidOffset(object->getDirectOffset(vm, propertyName));
+        if ((descriptor.isAccessorDescriptor() || addsConstructor) && otherThreadsMayTakeForPristineArray(vm, object)) {
             bool result = false;
-            vm.group()->runWithOtherThreadsStopped(vm, [&] { result = defineOwnProperty(object, globalObject, propertyName, descriptor, throwException); });
+            vm.group()->runWithOtherThreadsStopped(vm, [&] { result = object->methodTable()->defineOwnProperty(object, globalObject, propertyName, descriptor, throwException); });
             return result;
         }
     }
 
-    CellLocker threadLocker { object };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -363,11 +365,11 @@ bool JSArray::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName prope
 {
     if (threadsEnabled() && slot.thisValue() == cell) [[unlikely]] {
         VM& vm = globalObject->vm();
+        if (propertyName != vm.propertyNames->length && tryOverwriteNamedPropertyWithThreads(vm, asObject(cell), propertyName, value, slot))
+            return true;
         // That ends in defineOwnProperty().
         if (propertyName == vm.propertyNames->constructor && otherThreadsMayTakeForPristineArray(vm, asObject(cell)))
             return ordinarySetSlow(globalObject, asObject(cell), propertyName, value, cell, slot.isStrictMode());
-        if (propertyName != vm.propertyNames->length && tryOverwriteNamedPropertyWithThreads(vm, asObject(cell), propertyName, value, slot))
-            return true;
     }
 
     // Stores to all arrays come by Array.prototype, which they only read.
