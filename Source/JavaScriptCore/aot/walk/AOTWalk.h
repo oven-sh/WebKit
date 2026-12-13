@@ -1104,6 +1104,7 @@ public:
     bool isInRepeatedCode() const { return isInLoop() || isCurrentFrameRecursive() || (currentFunction() && facts().linked().function(currentFunction()).isIterationCallback); }
     void leaveCompletedDelegation(BlockID inputHead, ValueID step, Reference hasCompleted, Reference result);
     TypeID backEdgeCheckType(BlockID inputHead, uint32_t parameter) const;
+    TypeID narrowToNumberTestedOnBackEdge(BlockID head, size_t parameter, TypeID comingRound);
     bool needsBackEdgeRecheck(BlockID head, uint32_t parameter, Reference loopCarriedValue);
     TypeID typeAskedOfWhatOtherCodeBringsRound(BlockID head, TypeID ofParameter, TypeID comingRound);
     size_t depthOfCopies() const { return m_frames.size() - 1; }

@@ -108,6 +108,7 @@ public:
     }
     bool walkApartFromClosedWays();
     bool walkApartFromWaysThatForgotView();
+    bool walkApartFromWaysThatBringNoNumber();
     bool walkApartFromWaysThatDidSomething();
     bool walkForEachWayThatBringsObjectInSight();
     bool walkScalarReturnsApart();
@@ -165,6 +166,7 @@ private:
     bool accessesViewOfVariable() { return readsViewOfVariable([](VariableID) { return true; }); }
     bool waysKnowView(uint32_t place, VariableID);
     bool leansOnWhatWaysHaveProven(std::span<const uint32_t> passing, std::span<const uint32_t> closed);
+    TypeID typeOnWay(uint32_t place, ValueID, Reference name);
     bool takesApart(ValueID, uint32_t begin);
     bool asksWhetherPresent(ValueID);
     bool takesParameterAsKey(ValueID parameter);
@@ -827,6 +829,58 @@ bool KnownThreading::readsViewThatClosedWaysForgot(std::span<const uint32_t> pas
     });
 }
 
+bool KnownThreading::walkApartFromWaysThatBringNoNumber()
+{
+    Walker& walker = m_walker;
+    LoopID loop = m_index.loopOf(m_block.id());
+    bool hasLoopInside = loop && m_index.loop(loop).numberOfLoopsWithin > 1;
+    if (!hasLoopInside || m_block.terminator().kind() != TerminatorKind::Jump)
+        return false;
+    const WaysIn& ways = waysIn();
+    if (!ways.allMayBeLed || ways.places.size() < 2 || walker.isTailDuplicatingBlock(m_frameIndex) || !mayBeWalkedApartFromClosedWays())
+        return false;
+    BodyTarget target = m_block.terminator().targets()[0];
+    std::span<const ValueID> arguments = target.arguments();
+    Vector<uint32_t, 4> bringNumber;
+    Vector<uint32_t, 4> others;
+    for (uint32_t position = 0; position < arguments.size() && (bringNumber.isEmpty() || others.isEmpty()); ++position) {
+        ValueID carried = m_index.stripCasts(arguments[position]);
+        if (!carried || carried >= m_block.firstValue() || walker.backEdgeCheckType(target.block(), position) != TypeID(TypeTable::number))
+            continue;
+        bringNumber.shrink(0);
+        others.shrink(0);
+        for (uint32_t place : ways.places) {
+            TypeID type = typeOnWay(place, carried, { });
+            (type && walker.types().isSubset(type, TypeTable::number) ? bringNumber : others).append(place);
+        }
+    }
+    if (bringNumber.isEmpty() || others.isEmpty())
+        return false;
+    if (numberOfOperationsBuiltIn(0, m_block.numberOfValues(), mostOperationsOfJoinWalkedForEachWay) + numberOfNamesBroughtApart(bringNumber.span()) + numberOfNamesBroughtApart(others.span()) > mostOperationsOfJoinWalkedForEachWay)
+        return false;
+    if (!terminatorMayBeWalkedByWaysApart() || !letTerminatorBeWalkedForEachWay(m_block.firstParameter()))
+        return false;
+    bringNumber.reverse();
+    others.reverse();
+    uint32_t namesAtHead = walker.inputBlock(m_frameIndex, m_block.id()).firstNarrowerName;
+    {
+        Walker::ClosedArm closedArm(walker);
+        ++walker.m_coldCopyDepth;
+        walkBlockOnWays(others.span(), namesAtHead);
+        --walker.m_coldCopyDepth;
+    }
+    walkBlockOnWays(bringNumber.span(), namesAtHead);
+
+    frame().blocksBeingTailDuplicated.shrink(0);
+    walker.inputBlock(m_frameIndex, m_block.id()).firstNarrowerName = namesAtHead;
+    forgetValuesFrom(m_block.firstParameter());
+    if (frame().duplicatedValues)
+        walker.forgetNamesOfWay(frame());
+    walker.m_block = { };
+    walker.m_state.clear();
+    return true;
+}
+
 bool KnownThreading::walkApartFromWaysThatForgotView()
 {
     Walker& walker = m_walker;
@@ -870,22 +924,24 @@ bool KnownThreading::walkApartFromWaysThatForgotView()
     return true;
 }
 
+TypeID KnownThreading::typeOnWay(uint32_t place, ValueID value, Reference name)
+{
+    const Walker::OpenEdge& open = m_walker.m_openEdges[place];
+    if (value && value >= m_block.firstParameter())
+        name = open.arguments[value.index() - m_block.firstParameter().index()];
+    else if (value) {
+        name = m_walker.isNamedByWaysInto(frame(), value, m_block.id()) ? frame().duplicatedValues->nameOn(open.names, value) : Reference();
+        if (!name)
+            name = m_walker.referenceOf(value);
+    }
+    while (Reference checked = name ? open.state.checkedNameOf(name) : Reference())
+        name = checked;
+    return m_walker.ownTypeOf(name);
+}
+
 bool KnownThreading::leansOnWhatWaysHaveProven(std::span<const uint32_t> passing, std::span<const uint32_t> closed)
 {
     Walker& walker = m_walker;
-    auto typeOnWay = [&](uint32_t place, ValueID value, Reference name) {
-        const Walker::OpenEdge& open = walker.m_openEdges[place];
-        if (value && value >= m_block.firstParameter())
-            name = open.arguments[value.index() - m_block.firstParameter().index()];
-        else if (value) {
-            name = walker.isNamedByWaysInto(frame(), value, m_block.id()) ? frame().duplicatedValues->nameOn(open.names, value) : Reference();
-            if (!name)
-                name = walker.referenceOf(value);
-        }
-        while (Reference checked = name ? open.state.checkedNameOf(name) : Reference())
-            name = checked;
-        return walker.ownTypeOf(name);
-    };
     LookAhead look;
     look.bound = m_block.firstValue();
     look.places.append(PlaceLookedAt { m_frameIndex, m_block.id(), 0, { }, { } });
@@ -1808,6 +1864,8 @@ bool Walker::walkBlockApart(BlockID inputBlock)
     if (opensGuesses && !m_hasFailed && threading.walkApartFromClosedWays())
         return true;
     if (opensGuesses && !m_hasFailed && threading.walkApartFromWaysThatForgotView())
+        return true;
+    if (opensGuesses && !m_hasFailed && threading.walkApartFromWaysThatBringNoNumber())
         return true;
     if (!m_openLoops.isEmpty() && !m_hasFailed && threading.walkApartFromWaysThatDidSomething())
         return true;

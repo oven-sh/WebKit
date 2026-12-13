@@ -1780,9 +1780,10 @@ LoopPreview Walker::makePreviewFromSummary(BlockID inputHead, std::span<const Ty
             bool rowSaysWhatSumOfUnknownsGives = ofPlainWalk && ownStart && m_types.at(ownStart).isNumber() && m_types.at(ofPlainWalk).hasOnlyPrimitives(Primitive::Number | Primitive::AnyString | Primitive::BigInt);
             bool startsBelowPlainWalk = isTypedBuildOfPurchase && parameter < 64 && ((m_inheritedRarelyWidenedParameters >> parameter & 1) || rowSaysWhatSumOfUnknownsGives) && ofPlainWalk && ownStart && ownStart != ofPlainWalk
                 && m_types.at(ofPlainWalk).isJavaScriptValue() && m_types.at(ownStart).isJavaScriptValue() && m_types.isSubset(ownStart, ofPlainWalk) && !m_types.isSubset(ofPlainWalk, topsOfKindsInLoops(m_types, ownStart));
-            if (startsBelowPlainWalk && !(m_inheritedRarelyWidenedParameters >> parameter & 1))
+            bool backEdgesAskForNumber = checkedOnBackEdges == TypeID(TypeTable::number) && ownStart && m_types.isSubset(ownStart, TypeTable::number) && m_types.isSubset(entering, TypeTable::number) && ofPlainWalk && !m_types.isSubset(ofPlainWalk, TypeTable::number);
+            if (startsBelowPlainWalk && !backEdgesAskForNumber && !(m_inheritedRarelyWidenedParameters >> parameter & 1))
                 summary.sumsThatStartAtNumberThatEnters |= 1ull << parameter;
-            if (!startsBelowPlainWalk) {
+            if (!startsBelowPlainWalk && !backEdgesAskForNumber) {
                 summary.types[parameter] = ofPlainWalk;
                 summary.rungs[parameter] = m_inheritedWideningRungs[parameter];
             }
@@ -2423,6 +2424,7 @@ void Walker::handUpWhatCameRoundBesideParameters(const TrialVisit& trialVisit)
         const TrialVisit* taken = beside ? tryOfHeadParameter(trialVisit.headParametersThatEnter[parameter], parameterAround) : nullptr;
         if (!taken)
             continue;
+        beside = narrowToNumberTestedOnBackEdge(m_code.at(trialVisit.headParametersThatEnter[parameter]).block(), parameterAround, beside);
         Vector<TypeID, 8>& all = m_trialVisits[m_trialVisits.placeOf(*taken)].cameRoundBesideItself;
         if (all.size() <= parameterAround)
             all.grow(parameterAround + 1);
@@ -2925,6 +2927,7 @@ TypeID Walker::climbHeadAroundWith(const TrialVisit& trialVisit, size_t numberOf
     size_t place = std::ranges::lower_bound(parameters, around.index(), { }, [](ValueID each) { return each.index(); }) - parameters.begin();
     TypeID assumed = m_code.at(around).type;
     TypeID enteredUnderGuessedStart;
+    found = narrowToNumberTestedOnBackEdge(head, place, found);
     if (place < parameters.size() && parameters[place] == around && !m_types.isSubset(found, assumed))
         noteWhatCameRoundInTry(head, place, assumed, found, numberOfTriesAround, &enteredUnderGuessedStart);
     return enteredUnderGuessedStart;
@@ -3341,7 +3344,7 @@ bool Walker::runTrialVisits(BlockID inputHead, std::span<const Reference> enteri
         bool enclosingChecksFieldBound = std::exchange(m_typedVersionChecksFieldBound, false);
         SetForScope skipsFieldBounds(m_skipsFieldBounds, m_skipsFieldBoundsInVersion);
         bool isBuilt = makeBuildsAsRowSays(learned, entered, numberOfEdgesThatCameRound, standInFrontAgain);
-        bool sumWasAskedInVain = std::exchange(m_sumOfTypedBuildComesRoundUnproven, comesRoundUnprovenAround) && isBuilt && !m_sumsAreNotAskedInRow;
+        bool sumWasAskedInVain = std::exchange(m_sumOfTypedBuildComesRoundUnproven, comesRoundUnprovenAround) && isBuilt && !m_sumsAreNotAskedInRow && index.loop(loop).numberOfLoopsWithin == 1;
         bool keyWasTakenInVain = m_keyWasTakenForCounterAskedInFront && !isBuilt && !m_keysAreReadOffLookInRow;
         bool nameWasGuessedInVain = m_rowHasNameGuess && !isBuilt && !m_ignoresNameGuesses && !m_keepsNameGuesses && index.loop(loop).numberOfLoopsWithin == 1;
         bool copyBoughtNothing = std::exchange(m_ignoredNameGuessesInVain, false) && isBuilt && !m_keepsNameGuesses;

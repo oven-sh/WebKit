@@ -2034,6 +2034,19 @@ TypeID Walker::backEdgeCheckType(BlockID inputHead, uint32_t parameter) const
     return { };
 }
 
+TypeID Walker::narrowToNumberTestedOnBackEdge(BlockID head, size_t parameter, TypeID comingRound)
+{
+    for (const VersionedLoop& version : m_versionedLoops) {
+        if (version.frameIndex >= m_frames.size() || m_frames[version.frameIndex].blocks[version.inputHead.index()].head != head)
+            continue;
+        for (auto [position, held] : version.backEdgeChecks) {
+            if (position == parameter && held == TypeID(TypeTable::number) && m_types.overlap(comingRound, held))
+                comingRound = m_types.intersectionOf(comingRound, held);
+        }
+    }
+    return comingRound;
+}
+
 TypeID Walker::typeAskedOfWhatOtherCodeBringsRound(BlockID head, TypeID ofParameter, TypeID comingRound)
 {
     if (m_versionedLoops.isEmpty())
@@ -6148,8 +6161,12 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
     });
     genericVersionSpeculates |= m_ignoresNameGuesses;
     genericVersionSpeculates &= !unswitches;
-    if (!genericVersionSpeculates && counters.containsIf(testMayWellFail)) {
-        counters.removeAllMatching(testMayWellFail);
+    auto mayFailWhereOtherVersionIsSlow = [&](const HoistedCounterCheck& counter) {
+        bool entersAsNumber = counter.isSum && entering[counter.position] && m_types.isSubset(typeOf(entering[counter.position]), counter.tested);
+        return counter.testMayWellFail && !entersAsNumber;
+    };
+    if (!genericVersionSpeculates && counters.containsIf(mayFailWhereOtherVersionIsSlow)) {
+        counters.removeAllMatching(mayFailWhereOtherVersionIsSlow);
         hasTestInFront = unswitches || !guesses.isEmpty() || !listsRead.lists.isEmpty() || !counters.isEmpty() || asksAtHead || !guardsAskedOfObjectsOfTurns.isEmpty() || !fieldsTestedInFront.isEmpty();
         if (!hasTestInFront && !guardsFilledSlots && hasNoCheckedBinding && !specializedPreview && !holdsCounterBelowRoom && !guardsSecondCounters)
             return false;
