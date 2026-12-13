@@ -784,9 +784,15 @@ NEVER_INLINE void ThreadCarrier::setRegExpStaticsAside(ThreadFiber* fiber)
         if (realm)
             take(realm.get());
     }
-    // Compiled code goes to those of its realm without telling the state.
     state.regExpGlobalDataIn(m_member->thread->realm());
     m_earlierRealms.clear();
+#if ENABLE(AOT)
+    // Compiled code goes to those of its realm without telling the state, on a Thread of any realm.
+    for (AOT::Instance* instance : m_vm->aotState().instances) {
+        if (instance->globalObject != state.realmOfLastRegExpGlobalData)
+            didLeaveRealm(instance->globalObject);
+    }
+#endif
 }
 
 NEVER_INLINE void ThreadCarrier::takeBackRegExpStatics(ThreadFiber& fiber)
