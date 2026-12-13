@@ -875,21 +875,24 @@ public:
     // concurrent compilation threads finish what they're doing.
     mutable ConcurrentJSLock m_lock;
 
+    // Two bytes of eight bits each. The counters are byte-typed so that MSVC packs them with the bools, and no field
+    // lies across the two bytes, so that no compiler takes a third: the fields behind them keep their offsets.
 #if ENABLE(JIT)
-    // Byte-typed so MSVC packs them with the bools below.
     uint8_t m_capabilityLevelState : 2 { DFG::CapabilityLevelNotSet }; // DFG::CapabilityLevel
     static constexpr unsigned uncountedReoptimizationsBits = 2;
     uint8_t m_uncountedExitReoptimizations : uncountedReoptimizationsBits { 0 };
     uint8_t m_uncountedWatchpointReoptimizations : uncountedReoptimizationsBits { 0 };
     static constexpr unsigned maxUncountedReoptimizations = 3;
     static_assert(maxUncountedReoptimizations < (1u << uncountedReoptimizationsBits));
+#endif
+    bool m_didFailJITCompilation : 1;
+    bool m_didFailFTLCompilation : 1;
+
+#if ENABLE(JIT)
     static constexpr unsigned uncountedReoptimizationsForStatisticsBits = 6;
     uint8_t m_uncountedReoptimizations : uncountedReoptimizationsForStatisticsBits { 0 };
     static constexpr unsigned maxUncountedReoptimizationsForStatistics = (1u << uncountedReoptimizationsForStatisticsBits) - 1;
 #endif
-
-    bool m_didFailJITCompilation : 1;
-    bool m_didFailFTLCompilation : 1;
     bool m_hasBeenCompiledWithFTL : 1;
     bool m_isJettisoned : 1;
 
