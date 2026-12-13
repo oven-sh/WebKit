@@ -351,6 +351,9 @@ JSPromise* SavedFrame::ensurePromise(JSGlobalObject* globalObject, VM& vm)
     JSPromise* promise = JSPromise::create(vm, globalObject->promiseStructure());
     switch (continuation()) {
     case Continuation::None:
+        // The caller is about to await it. Another thread that has ended the function first would report its rejection.
+        if (threadsEnabled()) [[unlikely]]
+            promise->markAsHandled();
         break;
     case Continuation::Waiter: {
         auto* waiter = uncheckedDowncast<SavedFrame>(m_promiseOrWaiter);
