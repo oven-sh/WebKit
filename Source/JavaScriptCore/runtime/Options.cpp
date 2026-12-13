@@ -836,6 +836,8 @@ void Options::notifyOptionsChanged()
     if (thresholdForGlobalLexicalBindingEpoch == 0 || thresholdForGlobalLexicalBindingEpoch == 1)
         Options::thresholdForGlobalLexicalBindingEpoch() = UINT_MAX;
 
+    Options::regExpBacktrackingStepsPerCharacterLog2() = std::min(Options::regExpBacktrackingStepsPerCharacterLog2(), 24U);
+
     applyCompiledCodeDefaults();
 
 #if !ENABLE(OFFLINE_ASM_ALT_ENTRY)

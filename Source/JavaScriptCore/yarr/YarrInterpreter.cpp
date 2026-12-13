@@ -32,6 +32,7 @@
 #include "Options.h"
 #include "SuperSampler.h"
 #include "Yarr.h"
+#include "YarrBacktrackingBudget.h"
 #include "YarrCanonicalize.h"
 #include <numeric>
 #include <wtf/BitVector.h>
@@ -1402,6 +1403,7 @@ public:
 
         BackTrackInfoParentheticalAssertion* backTrack = reinterpret_cast<BackTrackInfoParentheticalAssertion*>(context->frame + term.frameLocation);
 
+        m_remainingSteps -= std::abs(static_cast<int64_t>(input.getPos()) - static_cast<int64_t>(backTrack->begin));
         input.setPos(backTrack->begin);
 
         // We've reached the end of the parens; if they are inverted, this is failure.
@@ -1845,8 +1847,10 @@ public:
 
         for (; (matchEnd != input.end()) && !isNewline(matchEnd); matchEnd++) { }
 
-        if (term.anchors.m_eol && matchEnd != input.end() && !term.multiline())
+        if (term.anchors.m_eol && matchEnd != input.end() && !term.multiline()) {
+            m_remainingSteps -= matchEnd - matchBegin;
             return false;
+        }
 
         context->matchBegin = matchBegin;
         context->matchEnd = matchEnd;
@@ -1899,6 +1903,9 @@ public:
     {
         if (!isSafeToRecurse()) [[unlikely]]
             return JSRegExpResult::ErrorNoMemory;
+
+        if (!chargeStep()) [[unlikely]]
+            return JSRegExpResult::ErrorHitLimit;
 
         if (countsTowardMatchLimit(disjunction, btrack) && !--remainingMatchCount) {
             dataLogLnIf(verbose, "      Reached match limit - Returning ErrorHitLimit");
@@ -2214,6 +2221,9 @@ public:
     backtrack:
         ASSERT(context->term < static_cast<int>(disjunction->terms.size()));
 
+        if (!chargeStep()) [[unlikely]]
+            return JSRegExpResult::ErrorHitLimit;
+
         DUMP_TERM();
 
         switch (currentTerm().type) {
@@ -2430,6 +2440,20 @@ public:
         return output[0];
     }
 
+    unsigned interpret(int64_t backtrackingAllowance)
+    {
+        if (!pattern->m_needsBacktrackingBudget || backtrackingAllowance == unlimitedSteps)
+            return interpret();
+
+        m_remainingSteps = backtrackingAllowance;
+        m_furthestPosition = startOffset;
+        unsigned matchStart = interpret();
+        if (m_result != JSRegExpResult::ErrorHitLimit && m_result != JSRegExpResult::ErrorNoMemory) [[likely]]
+            return matchStart;
+        output[1] = m_remainingSteps < 0 ? m_furthestPosition : offsetNoMatch;
+        return static_cast<unsigned>(JSRegExpResult::ErrorHitLimit);
+    }
+
     JSRegExpResult result() const { return m_result; }
     unsigned remainingTurns() const { return remainingMatchCount; }
 
@@ -2452,6 +2476,17 @@ private:
     NODELETE inline bool isEitherUnicodeCompilation() const { return isUnicodeCompilation() || isUnicodeSetsCompilation(); }
 
     inline bool isSafeToRecurse() { return m_stackCheck.isSafeToRecurse(); }
+
+    ALWAYS_INLINE bool chargeStep()
+    {
+        if (--m_remainingSteps >= 0) [[likely]]
+            return true;
+        if (input.getPos() > m_furthestPosition) {
+            m_remainingSteps += static_cast<int64_t>(input.getPos() - m_furthestPosition) << Options::regExpBacktrackingStepsPerCharacterLog2();
+            m_furthestPosition = input.getPos();
+        }
+        return m_remainingSteps >= 0;
+    }
 
     // False: no match can begin here or farther on.
     ALWAYS_INLINE bool moveToStartWithRequiredTexts()
@@ -2483,6 +2518,8 @@ private:
     static constexpr unsigned bolUnsatisfiable = std::numeric_limits<unsigned>::max();
     unsigned noNewlineBefore; // see matchDotStarEnclosure
     unsigned remainingMatchCount;
+    unsigned m_furthestPosition { 0 };
+    int64_t m_remainingSteps { unlimitedSteps };
     JSRegExpResult m_result { JSRegExpResult::NoMatch };
     RequiredTextPlaces m_requiredTextPlaces { };
     bool m_usesRequiredTexts;
@@ -3444,8 +3481,12 @@ void ByteTermDumper::dumpDisjunction(ByteDisjunction* disjunction, unsigned nest
 NEVER_INLINE std::unique_ptr<BytecodePattern> byteCompile(YarrPattern& pattern, BumpPointerAllocator* allocator, ErrorCode& errorCode, ConcurrentJSLock* lock, const String& source)
 {
     JSC_REMOVABLE_DEFINITION(RegExp, byteCompile);
-    if (pattern.m_analysis != PatternAnalysis::Performed)
-        return ByteCompiler(pattern).compile(allocator, lock, errorCode);
+    if (pattern.m_analysis != PatternAnalysis::Performed) {
+        auto bytecode = ByteCompiler(pattern).compile(allocator, lock, errorCode);
+        if (bytecode)
+            bytecode->m_needsBacktrackingBudget = needsBacktrackingBudget(pattern);
+        return bytecode;
+    }
 
     RequiredTexts requiredTexts = findRequiredTexts(pattern);
     std::optional<RequiredText> textOfEveryMatch = findTextOfEveryMatch(pattern);
@@ -3721,7 +3762,7 @@ bool collectMatchesOfOneSetOrRun(BytecodePattern* bytecode, StringView input, Ve
     return program && program->isOneSetOrRun && !bytecode->m_body && collectMatchesOfOneSetOrRun(*program, input, matches);
 }
 
-NEVER_INLINE unsigned interpret(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output)
+NEVER_INLINE unsigned interpret(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, int64_t backtrackingAllowance)
 {
     JSC_REMOVABLE_DEFINITION(RegExp, interpret);
     SuperSamplerScope superSamplerScope(false);
@@ -3730,8 +3771,8 @@ NEVER_INLINE unsigned interpret(BytecodePattern* bytecode, StringView input, uns
     if (bytecode->m_flatProgram) [[unlikely]]
         return interpretFlatProgram(bytecode, input, start, output);
     if (input.is8Bit())
-        return Interpreter<Latin1Character>(bytecode, output, input.span8(), start).interpret();
-    return Interpreter<char16_t>(bytecode, output, input.span16(), start).interpret();
+        return Interpreter<Latin1Character>(bytecode, output, input.span8(), start).interpret(backtrackingAllowance);
+    return Interpreter<char16_t>(bytecode, output, input.span16(), start).interpret(backtrackingAllowance);
 }
 
 // These should be the same for both char16_t & Latin1Character.

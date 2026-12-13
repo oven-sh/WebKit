@@ -40,6 +40,7 @@
 #endif
 #include "VM.h"
 #include "Yarr.h"
+#include "YarrBacktrackingBudget.h"
 #include "YarrCanonicalize.h"
 #if defined(YARR_FOR_IMAGE)
 #include "YarrCodeAddressing.h"
@@ -2948,6 +2949,108 @@ class YarrGenerator final : public YarrJITInfo {
     }
 
 #endif
+    // The backtracking budget (see LinearEngine.md) has two slots at the top of the frame. Code for an image has none.
+    static constexpr unsigned budgetSizeInBytes = 2 * sizeof(int64_t);
+    MacroAssembler::Address remainingStepsAddress() { return frameAddress().withOffset(m_callFrameSizeInBytes - budgetSizeInBytes); }
+    MacroAssembler::Address furthestIndexAddress() { return remainingStepsAddress().withOffset(sizeof(int64_t)); }
+    // An inlined test earns the steps for its whole subject at the start, and has this use for the second slot.
+    MacroAssembler::Address savedRegT1Address() { return furthestIndexAddress(); }
+
+    // Clobbers regT0.
+    void chargeSteps(auto steps)
+    {
+        if (!m_hasBudget)
+            return;
+        MacroAssembler::Label begin = m_jit.label();
+        m_jit.load64(remainingStepsAddress(), m_regs.regT0);
+        MacroAssembler::Jump overdrawn = m_jit.branchSub64(MacroAssembler::Signed, steps, m_regs.regT0);
+        m_overdrafts.append({ overdrawn, m_jit.label() });
+        m_jit.store64(m_regs.regT0, remainingStepsAddress());
+        m_budgetCodeSize += MacroAssembler::differenceBetween(begin, m_jit.label());
+    }
+
+    void chargeStep() { chargeSteps(MacroAssembler::TrustedImm32(1)); }
+
+    // A greedy run that can be long pays for all its characters when it has taken them. A short one pays for those it gives back.
+    static bool paysInAdvance(const PatternTerm& run) { return run.quantityMaxCount > 16; }
+
+    // A lazy run pays when it has tried all its lengths, which one in an assertion that has matched never will. Clobbers regT1 too.
+    void chargeForAssertion(const PatternTerm& term)
+    {
+        if (!m_hasBudget || term.parentheses.disjunction->m_hasFixedSize)
+            return;
+        loadFromFrame(term.frameLocation + BackTrackInfoParentheticalAssertion::beginIndex(), m_regs.regT1);
+        m_jit.sub32(m_regs.index, m_regs.regT1);
+        MacroAssembler::Jump isDistance = m_jit.branchTest32(MacroAssembler::PositiveOrZero, m_regs.regT1);
+        m_jit.neg32(m_regs.regT1);
+        isDistance.link(&m_jit);
+        chargeSteps(m_regs.regT1);
+    }
+
+#if !defined(YARR_FOR_IMAGE)
+    void allocateBudget()
+    {
+        m_hasBudget = m_callFrameSizeInBytes && needsBacktrackingBudget(m_pattern);
+        if (m_hasBudget)
+            m_callFrameSizeInBytes += budgetSizeInBytes;
+    }
+
+    void generateBudgetInitialization()
+    {
+        if (!m_hasBudget)
+            return;
+        MacroAssembler::Label begin = m_jit.label();
+        if (m_executionMode == ExecutionMode::InlineTest) {
+            m_jit.zeroExtend32ToWord(m_regs.length, m_regs.regT0);
+            m_jit.lshift64(MacroAssembler::TrustedImm32(Options::regExpBacktrackingStepsPerCharacterLog2()), m_regs.regT0);
+            m_jit.add64(MacroAssembler::TrustedImm32(Options::regExpBacktrackingAllowance()), m_regs.regT0);
+            m_jit.store64(m_regs.regT1, savedRegT1Address());
+        } else {
+            m_jit.load64(MacroAssembler::Address(GPRInfo::argumentGPR4, MatchingContextHolder::offsetOfBacktrackingAllowance()), m_regs.regT0);
+            m_jit.store32(m_regs.index, furthestIndexAddress());
+        }
+        m_jit.store64(m_regs.regT0, remainingStepsAddress());
+        m_budgetCodeSize += MacroAssembler::differenceBetween(begin, m_jit.label());
+    }
+
+    void generateOverdrafts()
+    {
+        if (!m_hasBudget)
+            return;
+
+        if (m_executionMode == ExecutionMode::InlineTest) {
+            for (auto& overdraft : m_overdrafts)
+                overdraft.from.link(&m_jit);
+            // The DFG lends us the register of the RegExpObject, which its slow path needs.
+            m_jit.load64(savedRegT1Address(), m_regs.regT1);
+            m_jit.move(MacroAssembler::TrustedImmPtr((void*)static_cast<size_t>(JSRegExpResult::JITCodeFailure)), m_regs.returnRegister);
+            return;
+        }
+
+        MacroAssembler::JumpList exhausted;
+        for (auto& overdraft : m_overdrafts) {
+            overdraft.from.link(&m_jit);
+            m_jit.store64(m_regs.regT0, remainingStepsAddress());
+            m_jit.load32(furthestIndexAddress(), m_regs.regT0);
+            exhausted.append(m_jit.branch32(MacroAssembler::BelowOrEqual, m_regs.index, m_regs.regT0));
+            m_jit.store32(m_regs.index, furthestIndexAddress());
+            m_jit.sub32(m_regs.index, m_regs.regT0, m_regs.regT0);
+            m_jit.lshift64(MacroAssembler::TrustedImm32(Options::regExpBacktrackingStepsPerCharacterLog2()), m_regs.regT0);
+            m_jit.add64(remainingStepsAddress(), m_regs.regT0);
+            m_jit.branchTest64(MacroAssembler::PositiveOrZero, m_regs.regT0).linkTo(overdraft.resume, &m_jit);
+            exhausted.append(m_jit.jump());
+        }
+        if (!m_hitMatchLimit.empty()) {
+            std::exchange(m_hitMatchLimit, { }).link(&m_jit);
+            m_jit.store32(MacroAssembler::TrustedImm32(offsetNoMatch), furthestIndexAddress());
+        }
+        exhausted.link(&m_jit);
+        m_jit.load32(furthestIndexAddress(), m_regs.returnRegister2);
+        m_jit.move(MacroAssembler::TrustedImmPtr((void*)static_cast<size_t>(JSRegExpResult::ErrorHitLimit)), m_regs.returnRegister);
+        generateReturn();
+    }
+#endif
+
     void generateJITFailReturn()
     {
         if (m_abortExecution.empty() && m_hitMatchLimit.empty())
@@ -5042,6 +5145,8 @@ class YarrGenerator final : public YarrJITInfo {
                 m_jit.branch32(MacroAssembler::NotEqual, countRegister, MacroAssembler::Imm32(term->quantityMaxCount)).linkTo(loop, &m_jit);
 
             failures.link(&m_jit);
+            if (paysInAdvance(*term))
+                chargeSteps(countRegister);
         }
         defineReentryLabel(op);
 
@@ -5092,6 +5197,8 @@ class YarrGenerator final : public YarrJITInfo {
         loadFromFrame(term->frameLocation + BackTrackInfoPatternCharacter::matchAmountIndex(), countRegister);
         m_backtrackingState.append(m_jit.branchTest32(MacroAssembler::Zero, countRegister));
         m_jit.sub32(MacroAssembler::TrustedImm32(1), countRegister);
+        if (!paysInAdvance(*term))
+            chargeStep();
         // Give one character back: retreat the forward frontier, or move the
         // leftward cursor back up in a backward (mirrored) frame. The character
         // is a single unit unless it is an astral literal in a unicode pattern.
@@ -5175,6 +5282,7 @@ class YarrGenerator final : public YarrJITInfo {
 
             m_jit.jump(op.m_reentry);
             nonGreedyFailures.link(&m_jit);
+            chargeSteps(countRegister);
         }
 #if defined(YARR_FOR_IMAGE)
         if (op.m_failedRunSlot)
@@ -5796,6 +5904,8 @@ class YarrGenerator final : public YarrJITInfo {
                     m_jit.branch32(MacroAssembler::NotEqual, countRegister, MacroAssembler::Imm32(term->quantityMaxCount)).linkTo(sharedLoop, &m_jit);
 
                 sharedFailures.link(&m_jit);
+                if (paysInAdvance(*term))
+                    chargeSteps(countRegister);
                 defineReentryLabel(op);
                 storeToFrame(countRegister, term->frameLocation + BackTrackInfoCharacterClass::matchAmountIndex());
                 return;
@@ -5878,6 +5988,8 @@ class YarrGenerator final : public YarrJITInfo {
         }
 
         failures.link(&m_jit);
+        if (paysInAdvance(*term))
+            chargeSteps(countRegister);
         defineReentryLabel(op);
 
         storeToFrame(countRegister, term->frameLocation + BackTrackInfoCharacterClass::matchAmountIndex());
@@ -5929,6 +6041,8 @@ class YarrGenerator final : public YarrJITInfo {
         loadFromFrame(term->frameLocation + BackTrackInfoCharacterClass::matchAmountIndex(), countRegister);
         m_backtrackingState.append(m_jit.branchTest32(MacroAssembler::Zero, countRegister));
         m_jit.sub32(MacroAssembler::TrustedImm32(1), countRegister);
+        if (!paysInAdvance(*term))
+            chargeStep();
 
         if (m_direction == Backward && !m_decodeSurrogatePairs)
             m_jit.add32(MacroAssembler::TrustedImm32(1), m_regs.index);
@@ -6070,6 +6184,7 @@ class YarrGenerator final : public YarrJITInfo {
                 m_jit.sub32(MacroAssembler::TrustedImm32(1), m_regs.index);
         }
         nonGreedyFailures.link(&m_jit);
+        chargeSteps(countRegister);
 #if defined(YARR_FOR_IMAGE)
         if (op.m_failedRunSlot)
             storeToFrame(m_regs.index, *op.m_failedRunSlot);
@@ -6244,8 +6359,16 @@ class YarrGenerator final : public YarrJITInfo {
 
         foundEndingNewLine.link(&m_jit);
 
-        if (!term->multiline() && term->anchors.eolAnchor)
+        if (!term->multiline() && term->anchors.eolAnchor) {
+            if (m_hasBudget) {
+                MacroAssembler::Jump isLastLine = m_jit.branch32(MacroAssembler::Equal, matchPos, m_regs.length);
+                getMatchStart(scratch);
+                m_jit.sub32(matchPos, scratch, scratch);
+                chargeSteps(scratch);
+                isLastLine.link(&m_jit);
+            }
             op.m_jumps.append(m_jit.branch32(MacroAssembler::NotEqual, matchPos, m_regs.length));
+        }
 
         m_jit.move(matchPos, m_regs.index);
     }
@@ -7314,6 +7437,7 @@ class YarrGenerator final : public YarrJITInfo {
                 ASSERT(!term->quantityMinCount || term->quantityMinCount == 1);
 
                 termMatchTargets.takeLast();
+                chargeStep();
 
 #if !defined(YARR_FOR_IMAGE)
                 // If the nested alternative matched without consuming any characters, punt this back to the interpreter.
@@ -7412,6 +7536,7 @@ class YarrGenerator final : public YarrJITInfo {
                 unsigned parenthesesFrameLocation = term->frameLocation;
 
                 termMatchTargets.takeLast();
+                chargeStep();
 
 #if !defined(YARR_FOR_IMAGE)
                 // If the nested alternative matched without consuming any characters, punt to interpreter.
@@ -7525,6 +7650,7 @@ class YarrGenerator final : public YarrJITInfo {
             }
             case YarrOpCode::ParenthesesSubpatternEnd: {
                 termMatchTargets.takeLast();
+                chargeStep();
 
 #if ENABLE(YARR_JIT_ALL_PARENS_EXPRESSIONS)
                 PatternTerm* term = op.m_term;
@@ -7608,6 +7734,7 @@ class YarrGenerator final : public YarrJITInfo {
                 PatternTerm* term = op.m_term;
 
                 termMatchTargets.takeLast();
+                chargeForAssertion(*term);
 #if defined(YARR_FOR_IMAGE)
 
                 if (op.m_lookaheadConsumption) {
@@ -8165,6 +8292,7 @@ class YarrGenerator final : public YarrJITInfo {
                 if (op.m_op == YarrOpCode::NestedAlternativeEnd && !isDispatchNeverReentered(op)) {
 #endif
                     m_backtrackingState.link(*this, op);
+                    chargeStep();
 
                     // Jump to the return address stored by whichever alternative was taken
                     // (stored during forward generation by NestedAlternativeNext/End, and
@@ -8273,6 +8401,7 @@ class YarrGenerator final : public YarrJITInfo {
 
                 if (term->quantityType != QuantifierType::FixedCount) {
                     m_backtrackingState.link(*this, op);
+                    chargeStep();
 
                     // Check whether we should backtrack back into the parentheses, or if we
                     // are currently in a state where we had skipped over the subpattern
@@ -13128,6 +13257,10 @@ public:
             codeBlock.setFallBackWithFailureReason(*m_failureReason);
             return;
         }
+
+        // An inlined test decides about a budget from a pattern that is optimized for another mode, so there is always room for one.
+        unsigned inlineFrameSizeInBytes = m_callFrameSizeInBytes ? m_callFrameSizeInBytes + budgetSizeInBytes : 0;
+        allocateBudget();
 #else
         if (m_failureReason)
             return false;
@@ -13196,6 +13329,9 @@ public:
             stackOk.link(&m_jit);
             m_jit.move(m_regs.regT0, MacroAssembler::stackPointerRegister);
         }
+#if !defined(YARR_FOR_IMAGE)
+        generateBudgetInitialization();
+#endif
 
 #if ENABLE(YARR_JIT_UNICODE_EXPRESSIONS)
         if (m_decodeSurrogatePairs)
@@ -13303,6 +13439,8 @@ public:
             return true;
         }());
 
+        generateOverdrafts();
+
 #else
         if (m_failureReason)
             return false;
@@ -13372,10 +13510,10 @@ public:
         if (m_executionMode == ExecutionMode::MatchOnly) {
             if (m_charSize == CharSize::Char8) {
                 codeBlock.set8BitCodeMatchOnly(FINALIZE_REGEXP_CODE(linkBuffer, YarrMatchOnly8BitPtrTag, nullptr, "Match-only 8-bit regular expression"), vmEntryPtr, WTF::move(m_bmMaps));
-                codeBlock.set8BitInlineStats(codeSize, m_callFrameSizeInBytes, canInline, m_usesT2);
+                codeBlock.set8BitInlineStats(codeSize - m_budgetCodeSize, inlineFrameSizeInBytes, canInline, m_usesT2);
             } else {
                 codeBlock.set16BitCodeMatchOnly(FINALIZE_REGEXP_CODE(linkBuffer, YarrMatchOnly16BitPtrTag, nullptr, "Match-only 16-bit regular expression"), vmEntryPtr, WTF::move(m_bmMaps));
-                codeBlock.set16BitInlineStats(codeSize, m_callFrameSizeInBytes, canInline, m_usesT2);
+                codeBlock.set16BitInlineStats(codeSize - m_budgetCodeSize, inlineFrameSizeInBytes, canInline, m_usesT2);
             }
         } else {
             if (m_charSize == CharSize::Char8)
@@ -13391,6 +13529,7 @@ public:
     void compileInline(YarrBoyerMooreData& boyerMooreData, unsigned reservedFrameSizeInBytes)
     {
         RELEASE_ASSERT(!m_pattern.m_containsBackreferences);
+        allocateBudget();
         RELEASE_ASSERT(m_callFrameSizeInBytes <= reservedFrameSizeInBytes);
 
         // We need to compile before generating code since we set flags based on compilation that
@@ -13425,6 +13564,7 @@ public:
         hasInput.link(&m_jit);
 
         skipToEndAnchoredStart();
+        generateBudgetInitialization();
 
 #if ENABLE(YARR_JIT_UNICODE_EXPRESSIONS)
         if (m_decodeSurrogatePairs)
@@ -13453,6 +13593,7 @@ public:
         RELEASE_ASSERT(!m_failureReason);
         RELEASE_ASSERT(m_abortExecution.empty());
         RELEASE_ASSERT(m_hitMatchLimit.empty());
+        generateOverdrafts();
 
         if (m_disassembler)
             m_disassembler->setEndOfCode(m_jit.label());
@@ -13835,6 +13976,13 @@ private:
     RegisterAtOffsetList m_calleeSaves;
     MacroAssembler::JumpList m_abortExecution;
     MacroAssembler::JumpList m_hitMatchLimit;
+    struct Overdraft {
+        MacroAssembler::Jump from;
+        MacroAssembler::Label resume;
+    };
+    Vector<Overdraft> m_overdrafts;
+    ptrdiff_t m_budgetCodeSize { 0 }; // Does not count against inlining.
+    bool m_hasBudget { false };
     MacroAssembler::JumpList m_inlinedMatched;
     MacroAssembler::JumpList m_inlinedFailedMatch;
     MacroAssembler::JumpList m_stringListLengthMismatches;

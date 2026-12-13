@@ -47,6 +47,7 @@ struct ImageRegExp;
 
 namespace Yarr {
 class CharacterSetView;
+class LinearMatcher;
 struct CharacterSetWithRanges;
 struct YarrPattern;
 }
@@ -208,7 +209,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
         if (m_state == ImageCode || m_state == ImageAtom)
             return true;
 #endif
-        return m_state == JITCode || m_state == ByteCode;
+        return m_state == JITCode || m_state == ByteCode || m_state == LinearCode;
     }
 
     bool hasCodeFor(Yarr::CharSize);
@@ -293,6 +294,7 @@ private:
         ImageCode,
         ImageAtom,
 #endif
+        LinearCode, // Only with forceRegExpLinearEngine. The fallback leaves the state alone.
         NotCompiled
     };
 
@@ -303,6 +305,16 @@ private:
 
     void compileMatchOnly(VM*, Yarr::CharSize, std::optional<StringView> sampleString);
     void compileIfNecessaryMatchOnly(VM&, Yarr::CharSize, std::optional<StringView> sampleString);
+
+    // These find only the bounds if the offset vector is null.
+    template<Yarr::MatchFrom> MatchResult matchOverBudget(JSGlobalObject* nullOrGlobalObject, VM&, StringView, unsigned startOffset, int* offsetVector, unsigned furthestOffset);
+    JS_EXPORT_PRIVATE MatchResult matchWithBothEngines(JSGlobalObject* nullOrGlobalObject, VM&, StringView, unsigned startOffset, int* offsetVector, unsigned furthestOffset);
+    JS_EXPORT_PRIVATE MatchResult matchWithLinearCode(VM&, StringView, unsigned startOffset, int* offsetVector);
+    MatchResult matchByBacktracking(JSGlobalObject* nullOrGlobalObject, VM&, StringView, unsigned startOffset, int* offsetVector, int64_t allowance);
+
+    void throwCompilationError(JSGlobalObject* nullOrGlobalObject, VM&);
+    Yarr::LinearMatcher& ensureLinearMatcher();
+    bool compileToLinearCode(const Yarr::YarrPattern&);
 
     static uint8_t currentUseEpoch(VM&);
     template<Yarr::MatchFrom> void noteUse(VM&);
@@ -318,7 +330,7 @@ private:
 
     struct RareData {
         WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(RareData);
-        unsigned m_numDuplicateNamedCaptureGroups;
+        unsigned m_numDuplicateNamedCaptureGroups { 0 };
         FixedVector<AtomString> m_captureGroupNames;
 
         // This first element of the RHS vector is the subpatternId in the non-duplicate case.
@@ -332,6 +344,7 @@ private:
         WriteBarrierStructureID m_cachedGroupsStructureID;
 #endif
         std::unique_ptr<const Yarr::CharacterSetWithRanges> m_specificCharacterClass;
+        std::unique_ptr<Yarr::LinearMatcher> m_linearMatcher;
     };
 
     String m_patternString;

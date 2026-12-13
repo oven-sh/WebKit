@@ -1,0 +1,690 @@
+/*
+ * Copyright (C) 2026 Oven, Inc. All rights reserved.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#include "config.h"
+#include "YarrLinearPattern.h"
+
+#include <wtf/BitVector.h>
+#include <wtf/HashMap.h>
+#include <wtf/Hasher.h>
+#include <wtf/SetForScope.h>
+#include <wtf/StackCheck.h>
+#include <wtf/TZoneMallocInlines.h>
+
+namespace JSC { namespace Yarr {
+
+WTF_MAKE_TZONE_ALLOCATED_IMPL(LinearPattern);
+
+void LinearSet::normalize()
+{
+    std::ranges::sort(m_ranges, { }, &CharacterRange::begin);
+    size_t size = 0;
+    for (auto range : m_ranges) {
+        if (size && range.begin <= m_ranges[size - 1].end + 1)
+            m_ranges[size - 1].end = std::max(m_ranges[size - 1].end, range.end);
+        else
+            m_ranges[size++] = range;
+    }
+    m_ranges.shrink(size);
+    m_ranges.shrinkToFit();
+}
+
+LinearSet LinearSet::inverted() const
+{
+    LinearSet result;
+    char32_t begin = 0;
+    for (auto range : m_ranges) {
+        if (begin < range.begin)
+            result.add(begin, range.begin - 1);
+        begin = range.end + 1;
+    }
+    if (begin <= UCHAR_MAX_VALUE)
+        result.add(begin, UCHAR_MAX_VALUE);
+    return result;
+}
+
+bool LinearSet::contains(char32_t character) const
+{
+    auto range = std::ranges::lower_bound(m_ranges, character, { }, &CharacterRange::end);
+    return range != m_ranges.end() && range->begin <= character;
+}
+
+namespace {
+
+// Splits elements into the fewest blocks such that each subset it is shown is a union of blocks.
+class Partition {
+public:
+    explicit Partition(size_t size)
+        : m_blockOfElement(FillWith { }, size, 0U)
+        , m_splitOfBlock({ 0U })
+    {
+    }
+
+    void beginSubset() { m_firstBlockOfSubset = m_splitOfBlock.size(); }
+
+    void addToSubset(unsigned element)
+    {
+        unsigned block = m_blockOfElement[element];
+        if (m_splitOfBlock[block] < m_firstBlockOfSubset) {
+            m_splitOfBlock[block] = m_splitOfBlock.size();
+            m_splitOfBlock.append(0);
+        }
+        m_blockOfElement[element] = m_splitOfBlock[block];
+    }
+
+    // For each element, the lowest element of its block.
+    Vector<unsigned> takeLeaders()
+    {
+        for (unsigned element = m_blockOfElement.size(); element--;)
+            m_splitOfBlock[m_blockOfElement[element]] = element;
+        for (auto& block : m_blockOfElement)
+            block = m_splitOfBlock[block];
+        return WTF::move(m_blockOfElement);
+    }
+
+private:
+    Vector<unsigned> m_blockOfElement;
+    Vector<unsigned> m_splitOfBlock;
+    unsigned m_firstBlockOfSubset { 0 };
+};
+
+// Emits back to front: each function takes the instruction to go on with and returns its own entry.
+class LinearCompiler {
+    using Op = LinearInstruction::Op;
+
+    static constexpr size_t maxWorkPerInstruction = 32;
+    // A state of an automaton has a word for each tag of each thread.
+    static constexpr uint64_t maxWordsInState = 1 << 22;
+    static constexpr unsigned maxSymbols = 1 << 14;
+    static constexpr unsigned maxLookarounds = 256;
+    // Matching recurses this deep without checking the stack.
+    static constexpr unsigned maxLookaroundDepth = 8;
+
+public:
+    LinearCompiler(const YarrPattern& tree, LinearPattern& pattern, unsigned maxInstructions)
+        : m_tree(tree)
+        , m_pattern(pattern)
+        , m_maxInstructions(maxInstructions)
+    {
+    }
+
+    std::optional<LinearCompileFailure> compile()
+    {
+        m_pattern.isUnicode = m_tree.eitherUnicode();
+        m_pattern.tagCount = m_tree.offsetVectorBaseForNamedCaptures();
+        m_pattern.duplicateNamedGroupForSubpatternId = m_tree.m_duplicateNamedGroupForSubpatternId;
+
+        LinearSet latin1;
+        latin1.add(0, 0xff);
+        intern(WTF::move(latin1));
+        LinearSet edge;
+        edge.add(LinearSet::edge);
+        m_edgeSet = intern(WTF::move(edge));
+
+        m_pattern.body = compileProgram(*m_tree.m_body, Forward);
+        if (!m_failure)
+            computeAlphabet();
+        if (m_failure)
+            return m_failure;
+
+        computeContexts(m_pattern.body);
+        for (auto& lookaround : m_pattern.lookarounds) {
+            computeContexts(lookaround.body);
+            computeContexts(lookaround.reversedBody);
+        }
+        m_pattern.triesOneStart = m_tree.sticky() || isAnchoredAtStart();
+        if (!m_pattern.triesOneStart)
+            computeMaxDistanceFromEnd();
+        return m_failure;
+    }
+
+private:
+    bool require(bool isWithinLimit)
+    {
+        if (!isWithinLimit && !m_failure)
+            m_failure = LinearCompileFailure::TooLarge;
+        return !m_failure;
+    }
+
+    bool spend(size_t work)
+    {
+        m_work += work;
+        return require(m_work <= maxWorkPerInstruction * m_maxInstructions);
+    }
+
+    unsigned intern(LinearSet&& set)
+    {
+        spend(set.ranges().size());
+        set.normalize();
+        Hasher hasher;
+        for (auto range : set.ranges())
+            add(hasher, static_cast<uint32_t>(range.begin), static_cast<uint32_t>(range.end));
+        auto result = m_setOfHash.add(static_cast<uint64_t>(hasher.hash()) + 1, m_pattern.sets.size());
+        if (!result.isNewEntry && m_pattern.sets[result.iterator->value] == set)
+            return result.iterator->value;
+        m_pattern.sets.append(WTF::move(set));
+        return m_pattern.sets.size() - 1;
+    }
+
+    static LinearSet membersOf(const CharacterClass& characterClass)
+    {
+        LinearSet set;
+        if (characterClass.m_anyCharacter)
+            set.add(0, UCHAR_MAX_VALUE);
+        for (auto* matches : { &characterClass.m_matches8, &characterClass.m_matches32 }) {
+            for (char32_t character : *matches)
+                set.add(character);
+        }
+        for (auto* ranges : { &characterClass.m_ranges8, &characterClass.m_ranges32 }) {
+            for (auto range : *ranges)
+                set.add(range.begin, range.end);
+        }
+        set.normalize();
+        return set;
+    }
+
+    unsigned setOf(const PatternTerm& term)
+    {
+        return m_setOfTerm.ensure(&term, [&] {
+            LinearSet set;
+            switch (term.type) {
+            case PatternTerm::Type::PatternCharacter:
+                set.add(term.patternCharacter);
+                // The parser has made a class of every other character that has cases.
+                if (term.ignoreCase() && isASCIIAlpha(term.patternCharacter))
+                    set.add(term.patternCharacter ^ 0x20);
+                break;
+            case PatternTerm::Type::CharacterClass:
+                set = membersOf(*term.characterClass);
+                if (term.invert())
+                    set = set.inverted();
+                break;
+            case PatternTerm::Type::AssertionWordBoundary:
+                set = membersOf(m_pattern.isUnicode && term.ignoreCase() ? *m_tree.wordUnicodeIgnoreCaseCharCharacterClass() : *m_tree.wordcharCharacterClass());
+                break;
+            case PatternTerm::Type::AssertionBOL:
+            case PatternTerm::Type::AssertionEOL:
+                if (term.multiline())
+                    set = membersOf(*m_tree.newlineCharacterClass());
+                set.add(LinearSet::edge);
+                break;
+            default:
+                RELEASE_ASSERT_NOT_REACHED();
+            }
+            return intern(WTF::move(set));
+        }).iterator->value;
+    }
+
+    unsigned emit(Op op, unsigned next, unsigned operand = 0, bool invert = false)
+    {
+        require(++m_instructionCount <= m_maxInstructions);
+        unsigned pc = m_program->instructions.size();
+        m_program->instructions.append(LinearInstruction { .op = op, .invert = invert, .next = next, .operand = operand, .family = pc });
+        return pc;
+    }
+
+    unsigned emitPeek(MatchDirection side, unsigned next, unsigned set, bool invert = false)
+    {
+        return emit(side == m_program->direction ? Op::PeekAhead : Op::PeekBehind, next, set, invert);
+    }
+
+    LinearProgram compileProgram(const PatternDisjunction& disjunction, MatchDirection direction)
+    {
+        LinearProgram program;
+        program.direction = direction;
+        SetForScope programScope(m_program, &program);
+        unsigned next = emit(Op::Match, LinearProgram::matchPC);
+        if (&disjunction == m_tree.m_body)
+            next = emit(Op::Save, next, 1);
+        program.start = emitDisjunction(disjunction, next);
+        program.instructions.shrinkToFit();
+
+        uint64_t maxThreads = std::ranges::count(program.instructions, Op::Consume, &LinearInstruction::op);
+        if (require(maxThreads * m_pattern.tagCount <= maxWordsInState)) {
+            computeAlwaysMatches(program);
+            computeFactsAboutPaths(program);
+        }
+        return program;
+    }
+
+    bool isSafeToRecurse()
+    {
+        if (!m_failure && !m_stackCheck.isSafeToRecurse()) [[unlikely]]
+            m_failure = LinearCompileFailure::OutOfStack;
+        return !m_failure;
+    }
+
+    unsigned emitDisjunction(const PatternDisjunction& disjunction, unsigned next)
+    {
+        std::optional<unsigned> entry;
+        for (size_t i = disjunction.m_alternatives.size(); i-- && isSafeToRecurse();) {
+            auto& terms = disjunction.m_alternatives[i]->m_terms;
+            unsigned pc = next;
+            for (size_t j = 0; j < terms.size() && !m_failure; ++j)
+                pc = emitTerm(terms[m_program->direction == Forward ? terms.size() - 1 - j : j], pc);
+            entry = entry ? emit(Op::Split, pc, *entry) : pc;
+        }
+        return entry.value_or(next);
+    }
+
+    bool atomMayBeEmpty(const PatternTerm& term)
+    {
+        if (term.type == PatternTerm::Type::PatternCharacter || term.type == PatternTerm::Type::CharacterClass)
+            return false;
+        if (term.type != PatternTerm::Type::ParenthesesSubpattern || !isSafeToRecurse())
+            return true;
+        return std::ranges::any_of(term.parentheses.disjunction->m_alternatives, [&](auto& alternative) {
+            return std::ranges::all_of(alternative->m_terms, [&](auto& inner) {
+                return !spend(1) || !inner.quantityMinCount || atomMayBeEmpty(inner);
+            });
+        });
+    }
+
+    unsigned emitTerm(const PatternTerm& term, unsigned exit)
+    {
+        unsigned min = term.quantityMinCount;
+        unsigned max = term.quantityMaxCount;
+        unsigned entry = exit;
+        if (min != max) {
+            bool mayBeEmpty = atomMayBeEmpty(term);
+            auto emitOptionalIteration = [&](unsigned next) {
+                return mayBeEmpty ? emit(Op::BeginIteration, emitAtom(term, emit(Op::EndIteration, next))) : emitAtom(term, next);
+            };
+            auto linkSplit = [&](unsigned split, unsigned iteration) {
+                auto& instruction = m_program->instructions[split];
+                (term.quantityType == QuantifierType::Greedy ? instruction.next : instruction.operand) = iteration;
+            };
+
+            if (max == quantifyInfinite) {
+                entry = emit(Op::Split, exit, exit);
+                unsigned iteration = emitOptionalIteration(entry);
+                linkSplit(entry, iteration);
+                // A mandatory iteration differs from an optional one only in that it may be empty.
+                if (min && !mayBeEmpty) {
+                    entry = iteration;
+                    --min;
+                }
+            } else {
+                unsigned firstPC = m_program->instructions.size();
+                for (unsigned i = min; i < max && !m_failure; ++i) {
+                    unsigned iteration = emitOptionalIteration(entry);
+                    entry = emit(Op::Split, exit, exit);
+                    linkSplit(entry, iteration);
+                }
+                if (max - min > 1 && !m_failure) {
+                    auto copies = m_program->instructions.mutableSpan().subspan(firstPC);
+                    for (size_t i = 0; i < copies.size(); ++i)
+                        copies[i].family = firstPC + i % (copies.size() / (max - min));
+                }
+            }
+        }
+        for (unsigned i = 0; i < min && spend(1); ++i)
+            entry = emitAtom(term, entry);
+        return entry;
+    }
+
+    unsigned emitAtom(const PatternTerm& term, unsigned next)
+    {
+        switch (term.type) {
+        case PatternTerm::Type::PatternCharacter:
+        case PatternTerm::Type::CharacterClass:
+            return emit(Op::Consume, next, setOf(term));
+        case PatternTerm::Type::AssertionBOL:
+            return emitPeek(Backward, next, setOf(term));
+        case PatternTerm::Type::AssertionEOL:
+            return emitPeek(Forward, next, setOf(term));
+        case PatternTerm::Type::AssertionWordBoundary:
+            return emit(Op::WordBoundary, next, setOf(term), term.invert());
+        case PatternTerm::Type::ParenthesesSubpattern:
+            return emitGroup(term, next);
+        case PatternTerm::Type::ParentheticalAssertion:
+            return emitLookaround(term, next);
+        case PatternTerm::Type::NumberedForwardReference:
+        case PatternTerm::Type::NamedForwardReference:
+            return next;
+        case PatternTerm::Type::NumberedBackReference:
+        case PatternTerm::Type::NamedBackReference:
+            m_failure = LinearCompileFailure::BackReference;
+            return next;
+        case PatternTerm::Type::DotStarEnclosure:
+            break;
+        }
+        RELEASE_ASSERT_NOT_REACHED();
+    }
+
+    unsigned emitGroup(const PatternTerm& term, unsigned next)
+    {
+        unsigned firstTag = 2 * term.parentheses.subpatternId;
+        bool isForward = m_program->direction == Forward;
+        if (term.capture())
+            next = emit(Op::Save, next, firstTag + isForward);
+        next = emitDisjunction(*term.parentheses.disjunction, next);
+        if (term.capture()) {
+            next = emit(Op::Save, next, firstTag + !isForward);
+            firstTag += 2;
+        }
+
+        unsigned endTag = 2 * (term.parentheses.lastSubpatternId + 1);
+        if (firstTag < endTag && (term.quantityMaxCount > 1 || term.parentheses.isCopy)) {
+            next = emit(Op::Clear, next, firstTag);
+            m_program->instructions[next].endTag = endTag;
+        }
+        return next;
+    }
+
+    unsigned emitLookaround(const PatternTerm& term, unsigned next)
+    {
+        bool captures = !term.invert() && term.containsAnyCaptures();
+        if (!m_lookaroundOfTerm.contains(&term) && !m_setOfTerm.contains(&term))
+            compileLookaround(term, captures);
+        if (m_failure)
+            return next;
+        if (auto set = m_setOfTerm.getOptional(&term))
+            return emitPeek(term.matchDirection(), next, *set, term.invert());
+
+        unsigned index = m_lookaroundOfTerm.get(&term);
+        if (captures) {
+            unsigned firstTag = m_pattern.lookarounds[index].firstTag;
+            // Compares tags because the parser copies the terms of a quantified group in a lookbehind.
+            if (!m_program->capturingLookarounds.containsIf([&](unsigned other) { return m_pattern.lookarounds[other].firstTag == firstTag; }))
+                m_program->capturingLookarounds.append(index);
+            next = emit(Op::Save, next, firstTag);
+        }
+        return emit(Op::Lookaround, next, index, term.invert());
+    }
+
+    void compileLookaround(const PatternTerm& term, bool captures)
+    {
+        SetForScope depthScope(m_lookaroundDepth, m_lookaroundDepth + 1);
+        if (!require(m_lookaroundDepth <= maxLookaroundDepth))
+            return;
+
+        LinearLookaround lookaround;
+        lookaround.body = compileProgram(*term.parentheses.disjunction, term.matchDirection());
+        if (m_failure)
+            return;
+        lookaround.possibleSet = firstSetOf(lookaround.body, Certainty::Possible);
+        lookaround.certainSet = firstSetOf(lookaround.body, Certainty::Certain);
+        if (!captures && lookaround.possibleSet == lookaround.certainSet) {
+            m_setOfTerm.add(&term, lookaround.certainSet);
+            return;
+        }
+
+        lookaround.reversedBody = compileProgram(*term.parentheses.disjunction, term.matchDirection() == Forward ? Backward : Forward);
+        if (captures) {
+            lookaround.firstTag = 2 * term.parentheses.subpatternId;
+            lookaround.endTag = 2 * (term.parentheses.lastSubpatternId + 1);
+        }
+        m_lookaroundOfTerm.add(&term, m_pattern.lookarounds.size());
+        m_pattern.lookarounds.append(WTF::move(lookaround));
+        require(m_pattern.lookarounds.size() <= maxLookarounds);
+    }
+
+    static void forEachSuccessor(const LinearInstruction& instruction, const Invocable<void(unsigned)> auto& functor)
+    {
+        if (instruction.op != Op::Match)
+            functor(instruction.next);
+        if (instruction.op == Op::Split)
+            functor(instruction.operand);
+    }
+
+    // Goes on behind the instructions for which the functor returns true.
+    static void walkFromStart(const LinearProgram& program, const Invocable<bool(const LinearInstruction&)> auto& functor)
+    {
+        BitVector visited;
+        Vector<unsigned, 16> worklist { program.start };
+        while (!worklist.isEmpty()) {
+            unsigned pc = worklist.takeLast();
+            if (!visited.set(pc) && functor(program.instructions[pc]))
+                forEachSuccessor(program.instructions[pc], [&](unsigned successor) { worklist.append(successor); });
+        }
+    }
+
+    enum class Certainty : bool { Possible, Certain };
+    unsigned firstSetOf(const LinearProgram& program, Certainty certainty)
+    {
+        LinearSet result;
+        walkFromStart(program, [&](const LinearInstruction& instruction) {
+            if (instruction.op == Op::Match)
+                result.add(0, LinearSet::edge);
+            if (instruction.op == Op::Consume || (instruction.op == Op::PeekAhead && !instruction.invert)) {
+                auto& set = m_pattern.sets[instruction.operand];
+                if ((certainty == Certainty::Possible || program.instructions[instruction.next].alwaysMatches) && spend(set.ranges().size()))
+                    result.add(set);
+                return false;
+            }
+            return certainty == Certainty::Possible || instruction.op == Op::Split || instruction.op == Op::Save || instruction.op == Op::Clear;
+        });
+        return intern(WTF::move(result));
+    }
+
+    bool isPeekAtEdge(const LinearInstruction& instruction, Op op) const
+    {
+        return instruction.op == op && instruction.operand == m_edgeSet && !instruction.invert;
+    }
+
+    bool everyPathPeeksAtEdge(Op op) const
+    {
+        bool result = true;
+        walkFromStart(m_pattern.body, [&](const LinearInstruction& instruction) {
+            result &= instruction.op != Op::Match;
+            return !isPeekAtEdge(instruction, op);
+        });
+        return result;
+    }
+
+    bool isAnchoredAtStart() const { return everyPathPeeksAtEdge(Op::PeekBehind); }
+
+    bool mayConsumePair(const LinearInstruction& instruction) const
+    {
+        return m_pattern.isUnicode && m_pattern.sets[instruction.operand].hasNonBMPCharacters();
+    }
+
+    void computeMaxDistanceFromEnd()
+    {
+        if (!everyPathPeeksAtEdge(Op::PeekAhead))
+            return;
+        Vector<unsigned> maxLengths;
+        for (auto& instruction : m_pattern.body.instructions) {
+            unsigned length = 0;
+            bool loops = false;
+            forEachSuccessor(instruction, [&](unsigned successor) {
+                if (successor < maxLengths.size())
+                    length = std::max(length, maxLengths[successor]);
+                else
+                    loops = true;
+            });
+            if (loops)
+                return;
+            if (instruction.op == Op::Consume)
+                length += mayConsumePair(instruction) ? 2 : 1;
+            maxLengths.append(length);
+        }
+        m_pattern.maxDistanceFromEnd = maxLengths[m_pattern.body.start];
+    }
+
+    // One pass is enough: only the edge into the body of a loop leads to a later instruction, and the body must consume.
+    static void computeAlwaysMatches(LinearProgram& program)
+    {
+        for (auto& instruction : program.instructions) {
+            instruction.alwaysMatches = instruction.op == Op::Match;
+            if (instruction.op == Op::Split || instruction.op == Op::Save || instruction.op == Op::Clear || instruction.op == Op::EndIteration)
+                forEachSuccessor(instruction, [&](unsigned successor) { instruction.alwaysMatches |= program.instructions[successor].alwaysMatches; });
+        }
+    }
+
+    void computeFactsAboutPaths(LinearProgram& program) const
+    {
+        constexpr unsigned variable = LinearInstruction::variableDistance;
+        BitVector reached;
+        reached.set(program.start);
+        program.instructions[program.start].distance = 0;
+        Vector<unsigned, 16> worklist { program.start };
+        while (!worklist.isEmpty()) {
+            auto& instruction = program.instructions[worklist.takeLast()];
+            unsigned distance = instruction.distance;
+            if (instruction.op == Op::Consume && distance != variable)
+                distance = mayConsumePair(instruction) ? variable : distance + 1;
+            uint64_t tags = instruction.tagsSavedOnSomePath;
+            if (instruction.op == Op::Save)
+                tags |= LinearInstruction::bitOfTag(instruction.operand);
+
+            forEachSuccessor(instruction, [&](unsigned pc) {
+                auto& successor = program.instructions[pc];
+                bool isFirstVisit = !reached.set(pc);
+                unsigned merged = isFirstVisit || successor.distance == distance ? distance : variable;
+                if (isFirstVisit || merged != successor.distance || (tags & ~successor.tagsSavedOnSomePath))
+                    worklist.append(pc);
+                successor.distance = merged;
+                successor.tagsSavedOnSomePath |= tags;
+            });
+        }
+        // A thread waits at Match while threads of higher priority go on.
+        program.instructions[LinearProgram::matchPC].distance = variable;
+    }
+
+    void computeAlphabet()
+    {
+        Vector<char32_t> bounds;
+        for (auto& set : m_pattern.sets) {
+            for (auto range : set.ranges())
+                bounds.appendList({ range.begin, static_cast<char32_t>(range.end + 1) });
+        }
+        std::ranges::sort(bounds);
+        removeRepeatedElements(bounds);
+
+        Partition partition(bounds.size() - 1);
+        for (auto& set : m_pattern.sets) {
+            partition.beginSubset();
+            for (auto range : set.ranges()) {
+                for (size_t i = std::ranges::lower_bound(bounds, range.begin) - bounds.begin(); bounds[i] <= range.end; ++i) {
+                    if (!spend(1))
+                        return;
+                    partition.addToSubset(i);
+                }
+            }
+        }
+
+        auto& alphabet = m_pattern.alphabet;
+        auto leaders = partition.takeLeaders();
+        for (unsigned i = 0; i < leaders.size(); ++i) {
+            if (bounds[i] == LinearAlphabet::pageSize)
+                alphabet.firstWideSymbol = alphabet.size();
+            unsigned symbol = leaders[i] == i ? alphabet.size() : alphabet.intervals[leaders[i]].symbol;
+            if (leaders[i] == i)
+                alphabet.representatives.append(bounds[i]);
+            alphabet.intervals.append({ bounds[i], static_cast<char32_t>(bounds[i + 1] - 1), symbol });
+        }
+        if (!require(alphabet.size() <= maxSymbols))
+            return;
+
+        unsigned interval = 0;
+        auto symbolOf = [&](char32_t character) {
+            while (alphabet.intervals[interval].end < character)
+                ++interval;
+            return alphabet.intervals[interval].symbol;
+        };
+        for (char32_t character = 0; character < LinearAlphabet::pageSize; ++character)
+            alphabet.latin1Symbols[character] = symbolOf(character);
+
+        Vector<std::optional<uint16_t>> uniformPageOfSymbol(alphabet.size());
+        char32_t limit = m_pattern.isUnicode ? UCHAR_MAX_VALUE + 1 : 0x10000;
+        alphabet.pageIndices.fill(0, limit >> LinearAlphabet::pageShift);
+        for (char32_t begin = LinearAlphabet::pageSize; begin < limit; begin += LinearAlphabet::pageSize) {
+            auto& uniformPage = uniformPageOfSymbol[symbolOf(begin)];
+            bool isUniform = alphabet.intervals[interval].end >= begin + LinearAlphabet::pageSize - 1;
+            auto& page = alphabet.pageIndices[begin >> LinearAlphabet::pageShift];
+            if (isUniform && uniformPage) {
+                page = *uniformPage;
+                continue;
+            }
+            page = alphabet.pages.size() >> LinearAlphabet::pageShift;
+            if (isUniform)
+                uniformPage = page;
+            for (unsigned i = 0; i < LinearAlphabet::pageSize; ++i)
+                alphabet.pages.append(symbolOf(begin + i));
+        }
+    }
+
+    void computeContexts(LinearProgram& program)
+    {
+        BitVector sets;
+        Vector<unsigned> worklist;
+        Vector<Vector<unsigned, 2>> predecessors(program.instructions.size());
+        for (unsigned pc = 0; pc < program.instructions.size(); ++pc) {
+            auto& instruction = program.instructions[pc];
+            if (instruction.op != Op::Consume)
+                forEachSuccessor(instruction, [&](unsigned successor) { predecessors[successor].append(pc); });
+            if (instruction.op == Op::PeekBehind || instruction.op == Op::WordBoundary) {
+                sets.set(instruction.operand);
+                worklist.append(pc);
+            } else if (instruction.op == Op::Lookaround && m_pattern.lookarounds[instruction.operand].body.direction != program.direction) {
+                sets.set(m_pattern.lookarounds[instruction.operand].possibleSet);
+                sets.set(m_pattern.lookarounds[instruction.operand].certainSet);
+                worklist.append(pc);
+            }
+        }
+        while (!worklist.isEmpty()) {
+            unsigned pc = worklist.takeLast();
+            if (!std::exchange(program.instructions[pc].needsContext, true))
+                worklist.appendVector(predecessors[pc]);
+        }
+
+        unsigned symbolCount = m_pattern.alphabet.size();
+        Partition partition(symbolCount);
+        for (size_t set : sets) {
+            if (!spend(symbolCount))
+                return;
+            partition.beginSubset();
+            for (unsigned symbol = 0; symbol < symbolCount; ++symbol) {
+                if (m_pattern.setContains(set, symbol))
+                    partition.addToSubset(symbol);
+            }
+        }
+        program.contextOfSymbol = partition.takeLeaders().map([](unsigned symbol) { return static_cast<uint16_t>(symbol); });
+    }
+
+    const YarrPattern& m_tree;
+    LinearPattern& m_pattern;
+    const unsigned m_maxInstructions;
+    LinearProgram* m_program { nullptr };
+    HashMap<uint64_t, unsigned> m_setOfHash;
+    HashMap<const PatternTerm*, unsigned> m_setOfTerm;
+    HashMap<const PatternTerm*, unsigned> m_lookaroundOfTerm;
+    StackCheck m_stackCheck;
+    size_t m_work { 0 };
+    unsigned m_edgeSet { 0 };
+    unsigned m_instructionCount { 0 };
+    unsigned m_lookaroundDepth { 0 };
+    std::optional<LinearCompileFailure> m_failure;
+};
+
+} // anonymous namespace
+
+std::expected<std::unique_ptr<LinearPattern>, LinearCompileFailure> LinearPattern::compile(StringView source, OptionSet<Flags> flags, unsigned maxInstructions)
+{
+    ErrorCode error = ErrorCode::NoError;
+    YarrPattern tree(source, flags, error, ExecutionMode::IncludeSubpatterns, PatternAnalysis::ParseOnly);
+    // The source has been parsed before.
+    if (hasError(error))
+        return std::unexpected(LinearCompileFailure::OutOfStack);
+
+    auto pattern = makeUnique<LinearPattern>();
+    if (auto failure = LinearCompiler(tree, *pattern, maxInstructions).compile())
+        return std::unexpected(*failure);
+    return pattern;
+}
+
+size_t LinearPattern::estimatedSizeInBytes() const
+{
+    size_t size = sizeof(*this) + body.instructions.sizeInBytes() + alphabet.pageIndices.sizeInBytes() + alphabet.pages.sizeInBytes() + alphabet.intervals.sizeInBytes();
+    for (auto& lookaround : lookarounds)
+        size += lookaround.body.instructions.sizeInBytes() + lookaround.reversedBody.instructions.sizeInBytes();
+    for (auto& set : sets)
+        size += set.ranges().sizeInBytes();
+    return size;
+}
+
+} } // namespace JSC::Yarr

@@ -61,6 +61,9 @@ static constexpr unsigned offsetNoMatch = std::numeric_limits<unsigned>::max();
 // avoid spending exponential time on complex regular expressions.
 static constexpr unsigned matchLimit = 100000000;
 
+// A number of steps of backtracking that is never reached, with room to add to it. See LinearEngine.md.
+static constexpr int64_t unlimitedSteps = 1LL << 60;
+
 enum class MatchFrom { VMThread, CompilerThread };
 
 enum class JSRegExpResult {
@@ -109,6 +112,7 @@ enum class PatternAnalysis : uint8_t {
     Skipped,
     CharacterClassForms,
     Performed,
+    ParseOnly, // The terms as written, without optimizations or offsets. The backtracking engines cannot run it.
 };
 
 struct BytecodePattern;

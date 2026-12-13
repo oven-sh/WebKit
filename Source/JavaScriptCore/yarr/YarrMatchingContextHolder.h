@@ -40,25 +40,27 @@ namespace Yarr {
 class MatchingContextHolder {
     WTF_FORBID_HEAP_ALLOCATION;
 public:
-    MatchingContextHolder(VM&, RegExp*, MatchFrom);
+    MatchingContextHolder(VM&, RegExp*, MatchFrom, int64_t backtrackingAllowance = Options::regExpBacktrackingAllowance());
     ~MatchingContextHolder();
 
     static constexpr ptrdiff_t offsetOfStackLimit() { return OBJECT_OFFSETOF(MatchingContextHolder, m_stackLimit); }
     static constexpr ptrdiff_t offsetOfFreeList() { return OBJECT_OFFSETOF(MatchingContextHolder, m_freeList); }
+    static constexpr ptrdiff_t offsetOfBacktrackingAllowance() { return OBJECT_OFFSETOF(MatchingContextHolder, m_backtrackingAllowance); }
 
     void* stackLimit() const { return m_stackLimit; }
     void* freeList() const { return m_freeList; }
+    int64_t backtrackingAllowance() const { return m_backtrackingAllowance; }
 
 private:
-    VM& m_vm;
+    VM* m_vm; // Null on a compiler thread.
     void* m_stackLimit;
     void* m_freeList { nullptr };
-    MatchFrom m_matchFrom;
+    int64_t m_backtrackingAllowance;
 };
 
-inline MatchingContextHolder::MatchingContextHolder(VM& vm, RegExp* regExp, MatchFrom matchFrom)
-    : m_vm(vm)
-    , m_matchFrom(matchFrom)
+inline MatchingContextHolder::MatchingContextHolder(VM& vm, RegExp* regExp, MatchFrom matchFrom, int64_t backtrackingAllowance)
+    : m_vm(matchFrom == MatchFrom::VMThread ? &vm : nullptr)
+    , m_backtrackingAllowance(backtrackingAllowance)
 {
     if (matchFrom == MatchFrom::VMThread) {
         m_stackLimit = vm.softStackLimit();
@@ -71,8 +73,8 @@ inline MatchingContextHolder::MatchingContextHolder(VM& vm, RegExp* regExp, Matc
 
 inline MatchingContextHolder::~MatchingContextHolder()
 {
-    if (m_matchFrom == MatchFrom::VMThread)
-        m_vm.m_executingRegExp = nullptr;
+    if (m_vm)
+        m_vm->m_executingRegExp = nullptr;
 }
 
 } } // namespace JSC::Yarr

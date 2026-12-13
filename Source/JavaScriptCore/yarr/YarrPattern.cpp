@@ -4598,6 +4598,11 @@ ErrorCode YarrPattern::compile(StringView patternString)
             return error;
     }
 
+    if (m_analysis == PatternAnalysis::ParseOnly) {
+        constructor.setupNamedCaptures();
+        return ErrorCode::NoError;
+    }
+
     constructor.dropMinimumOfGroupsThatCanAlwaysMatchEmpty();
     constructor.mergeSingleCharacterAlternatives();
     constructor.recomputeStartsWithBOL();

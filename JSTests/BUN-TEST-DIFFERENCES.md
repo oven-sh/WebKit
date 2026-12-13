@@ -1,10 +1,10 @@
 # Where this fork's tests differ from upstream's, and why
 
-`JSTests/`, `LayoutTests/js` and the PerformanceTests collections are upstream's tests. This fork changes 136 of them and
+`JSTests/`, `LayoutTests/js` and the PerformanceTests collections are upstream's tests. This fork changes 138 of them and
 three runner scripts. Every change is listed here by the reason for it, so that after an upstream sync a failing test can
 be sorted into one of three piles:
 
-1. **The fork behaves differently on purpose.** Update the expectation. Sections A1–A13 list every such behavior, how to
+1. **The fork behaves differently on purpose.** Update the expectation. Sections A1–A14 list every such behavior, how to
    recognize it in a failure, and the fork code that causes it. If a failure matches one of these and the fork code is
    still there, the test is the thing to change.
 2. **The test cannot pass in a mode or build we run.** Skip it in that mode only, with the reason. Section B.
@@ -192,6 +192,13 @@ Rules for an edit to an upstream test:
   it no longer holds what it was written for: upstream's synchronous compile waits for the thread that the pool promises
   the Wasm class, and here the caller compiles the module. The pool's minimums are upstream's code and have no test here.
 
+### A14. A regular expression that backtracks too much gets its answer (upstream: no match at `Yarr::matchLimit`)
+
+- Fork code: `RegExp::matchWithBothEngines` (`runtime/RegExp.cpp`), see `yarr/LinearEngine.md`.
+- How to recognize it: a test expects no match of a pattern that does match, and passes with `--useRegExpLinearFallback=0`.
+- Files: `LayoutTests/fast/regex/script-tests/slow.js` and `stress/regexp-fixedcount-zero-length-content-backtrack.js` run
+  with that option, since flat programs and the code of an image still give up. `stress/regexp-linear-fallback.js` has the answer.
+
 ---
 
 ## B. The test cannot pass in a mode or build we run: narrowed, not changed
@@ -286,6 +293,8 @@ Not upstream's: a sync neither brings nor changes them. Most are named `stress/b
 | `stress/function-prototype-call-not-called-as-a-method.js` | `f.call(...)` is compiled to a call of `f`, so only other ways reach `Function.prototype.call` itself: `call.bind(f)`, `Reflect.apply`, `call.call` and `call.apply`. Through each of them `this`, the arguments and `new.target` arrive as they should, and a callee that is not callable is a `TypeError`, in every tier |
 | `stress/regexp-greedy-group-in-tail-position.js` | a greedy `*` or `+` group that nothing can fail after runs without the state of its earlier iterations: `exec()`, `match()` and `replace()` give the listed results |
 | `stress/regexp-greedy-group-with-minimum-can-match-empty.js` | `YarrPattern` drops the minimum of a greedy group that has no maximum and whose body can match the empty string: the results are the same as with the minimum |
+| `stress/regexp-linear-engine-matches-specification.js` | the non-backtracking engine, interpreted and compiled, gives what the specification's matcher gives on random patterns |
+| `stress/regexp-linear-fallback.js`, `-from-inlined-test.js` | each way of backtracking without end is counted and handed to the non-backtracking engine, from a `test()` that the DFG or FTL inlined too |
 | `stress/regexp-long-source.js` | the limit of 1 MiB on the source of a pattern does not include the text of character classes made only of characters and ranges, up to 4 MiB in all. Everything else is "too large" where it was before |
 | `stress/regexp-lookaround-releases-paren-contexts.js` | YarrJIT frees the state of the groups in a lookaround once the lookaround has matched: a search over a long input finds its match, where it used to run out of stack and report none |
 | `stress/regexp-many-single-character-alternatives.js` | a long run of neighbouring one-character alternatives becomes several character classes: matches are right at the sizes around each split, and at 50,000 alternatives, where finishing one class was quadratic |
@@ -326,7 +335,7 @@ the programs that test ahead-of-time compilation are in Bun's `test/aot`.
 
 ## E. After a sync: a failing test, step by step
 
-1. Does the difference match A1–A13 exactly (same text, same shape)? Check that the fork code named there is still in the
+1. Does the difference match A1–A14 exactly (same text, same shape)? Check that the fork code named there is still in the
    tree, then update the expectation with a `// Bun:` comment and add the file to its list here.
 2. Does it fail only in one mode or only with ASan, for a reason in the test and not the engine (it counts JIT compiles,
    depends on allocation never failing, needs more than 300 s)? Narrow it as in B.

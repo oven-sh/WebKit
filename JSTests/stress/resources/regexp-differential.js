@@ -1,0 +1,159 @@
+// Compares RegExp with a transcription of the matcher of ECMA-262 (22.2.2), on random patterns without backreferences.
+// For a long run: jsc <options> regexp-differential.js -e 'print(JSON.stringify(compareRegExpWithSpecification(1, 1e5)))'
+
+function compareRegExpWithSpecification(firstSeed, patternCount, report = message => { throw new Error(message); }) {
+    let seed, groupCount, isUnicode, atoms;
+    function random(n) {
+        seed = seed + 0x6d2b79f5 | 0;
+        let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+        t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+        return ((t ^ t >>> 14) >>> 0) % n;
+    }
+    const pick = list => list[random(list.length)];
+
+    const narrow = ["a", "b", "c", "A", "k", "s", "1", " ", "\n", "-", "(", "\0", "\xe9", "\xc9", "\xff"];
+    const wide = ["あ", "ち", " ", "K", "ſ", "ａ", "\u{1f600}", "\u{1f601}", "\ud83d", "\ude00"];
+    const allAtoms = ["a", "b", "c", "k", "S", ".", "[ab]", "[^a]", "[^]", "[]", "\\w", "\\W", "\\s", "\\S", "\\d", "\\n", " ", "\xe9", "[^\\n-]", "あ", "[ぁ-ゖ]", "[^あ]", "[\\ud83d]", "[\\ude00]"];
+    const unicodeAtoms = ["\u{1f600}", "[^\u{1f600}]", "[a\u{1f601}]", "\\p{L}", "\\P{Ll}"];
+
+    // A node is { source, match }, and match(position, captures, continuation) returns what the continuation does, or null.
+    let subject, steps;
+    const tooSlow = { };
+    const isLineTerminator = c => c === "\n" || c === " ";
+    const splitsPair = i => isUnicode && i > 0 && subject.codePointAt(i - 1) > 0xffff;
+
+    const predicates = new Map;
+    function predicate(source, flags) {
+        flags = (flags.i ? "i" : "") + (flags.s ? "s" : "") + (isUnicode ? "u" : "");
+        const key = source + "/" + flags;
+        if (!predicates.has(key)) {
+            // The backreference keeps it on the backtracking engines.
+            const regExp = new RegExp(`^()${source}\\1$`, flags);
+            predicates.set(key, c => regExp.test(c));
+        }
+        return predicates.get(key);
+    }
+
+    function character(flags, direction) {
+        const source = pick(atoms), holds = predicate(source, flags);
+        return { source, match(i, captures, k) {
+            if (++steps > 4000)
+                throw tooSlow;
+            const j = i + (splitsPair(i + direction) ? 2 : 1) * direction;
+            return j >= 0 && j <= subject.length && holds(subject.substring(i, j)) ? k(j, captures) : null;
+        } };
+    }
+
+    function assertion(flags) {
+        const isWord = predicate("\\w", flags);
+        const [source, holds] = pick([
+            ["^", i => !i || flags.m && isLineTerminator(subject[i - 1])],
+            ["$", i => i === subject.length || flags.m && isLineTerminator(subject[i])],
+            ["\\b", i => isWord(subject.charAt(i - 1)) !== isWord(subject.charAt(i))],
+            ["\\B", i => isWord(subject.charAt(i - 1)) === isWord(subject.charAt(i))],
+        ]);
+        return { source, match: (i, captures, k) => holds(i) ? k(i, captures) : null };
+    }
+
+    function lookaround(flags, depth) {
+        const kind = pick(["=", "!", "<=", "<!"]), body = disjunction(flags, kind[0] === "<" ? -1 : 1, depth);
+        return { source: `(?${kind}${body.source})`, match(i, captures, k) {
+            const inner = body.match(i, captures, (_, result) => result);
+            return !inner === kind.endsWith("!") ? k(i, inner ?? captures) : null;
+        } };
+    }
+
+    function group(flags, direction, depth) {
+        if (random(2)) {
+            const flag = random(8) ? "" : pick(["i", "m", "s"]);
+            const body = disjunction({ ...flags, [flag]: !flags[flag] }, direction, depth);
+            return { source: `(?${flag && flags[flag] ? "-" : ""}${flag}:${body.source})`, match: body.match };
+        }
+        const id = ++groupCount, body = disjunction(flags, direction, depth);
+        return { source: `(${body.source})`, match: (i, captures, k) => body.match(i, captures, (j, inner) => k(j, inner.with(id, [Math.min(i, j), Math.max(i, j)]))) };
+    }
+
+    function term(flags, direction, depth) {
+        if (!random(9))
+            return assertion(flags);
+        if (depth && !random(8))
+            return lookaround(flags, depth - 1);
+        const firstGroup = groupCount + 1;
+        const atom = depth && !random(3) ? group(flags, direction, depth - 1) : character(flags, direction);
+        const endGroup = groupCount + 1;
+        if (random(2))
+            return atom;
+        const [source, min, max] = pick([["*", 0, Infinity], ["*", 0, Infinity], ["+", 1, Infinity], ["+", 1, Infinity], ["?", 0, 1], ["?", 0, 1], ["{2}", 2, 2], ["{0,2}", 0, 2], ["{1,3}", 1, 3], ["{2,}", 2, Infinity], ["{0}", 0, 0], ["{0,18}", 0, 18]]);
+        const isLazy = !random(3);
+        function repeat(count, i, captures, k) {
+            if (++steps > 4000)
+                throw tooSlow;
+            if (count === max)
+                return k(i, captures);
+            const iterate = () => atom.match(i, firstGroup < endGroup ? captures.slice().fill(undefined, firstGroup, endGroup) : captures, (j, inner) => count >= min && j === i ? null : repeat(count + 1, j, inner, k));
+            if (count < min)
+                return iterate();
+            return isLazy ? k(i, captures) ?? iterate() : iterate() ?? k(i, captures);
+        }
+        return { source: atom.source + source + (isLazy ? "?" : ""), match: (i, captures, k) => repeat(0, i, captures, k) };
+    }
+
+    function alternative(flags, direction, depth) {
+        const terms = Array.from({ length: pick([0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 5]) }, () => term(flags, direction, depth));
+        const ordered = direction > 0 ? terms : terms.toReversed();
+        const from = (n, i, captures, k) => n === ordered.length ? k(i, captures) : ordered[n].match(i, captures, (j, inner) => from(n + 1, j, inner, k));
+        return { source: terms.map(node => node.source).join(""), match: (i, captures, k) => from(0, i, captures, k) };
+    }
+
+    function disjunction(flags, direction, depth) {
+        const alternatives = Array.from({ length: pick([1, 1, 1, 2, 2, 3]) }, () => alternative(flags, direction, depth));
+        return { source: alternatives.map(node => node.source).join("|"), match: (i, captures, k) => alternatives.reduce((result, node) => result ?? node.match(i, captures, k), null) };
+    }
+
+    const totals = { compared: 0, matched: 0, tooSlowToCompare: 0 };
+    for (let patternSeed = firstSeed; patternSeed < firstSeed + patternCount; ++patternSeed) {
+        seed = Math.imul(patternSeed, 0x9e3779b1);
+        groupCount = 0;
+        isUnicode = !random(3);
+        atoms = random(3) ? ["a", "b", pick(allAtoms), pick(allAtoms), pick(isUnicode ? unicodeAtoms : allAtoms)] : ["a", "a", "b", "."];
+        const flags = { i: !random(4), m: !random(4), s: !random(4), u: isUnicode, y: !random(8), g: true, d: true };
+        const pattern = disjunction(flags, 1, random(4));
+        const regExp = new RegExp(pattern.source, Object.keys(flags).filter(flag => flags[flag]).join(""));
+
+        // Long runs of one character are what gets a state a vector scan.
+        const filler = pick(random(3) ? narrow : wide), hasRuns = random(2);
+        for (let n = 0; n < 16; ++n) {
+            const characters = ["a", "a", "b", pick(narrow), pick(narrow), ...(random(2) ? [] : [pick(wide), pick(wide)])];
+            subject = Array.from({ length: random(12) }, () => hasRuns && !random(3) ? filler.repeat(random(48)) : pick(characters)).join("");
+            const start = random(3) ? 0 : random(subject.length + 1);
+            if (splitsPair(start))
+                continue;
+
+            let expected = null;
+            try {
+                steps = 0;
+                for (let i = start; i <= (flags.y ? start : subject.length) && !expected; ++i) {
+                    if (!splitsPair(i))
+                        expected = pattern.match(i, Array(groupCount + 1).fill(), (j, captures) => captures.with(0, [i, j]));
+                }
+            } catch (error) {
+                if (error !== tooSlow && !(error instanceof RangeError))
+                    throw error;
+                ++totals.tooSlowToCompare;
+                continue;
+            }
+
+            regExp.lastIndex = start;
+            const indices = regExp.exec(subject)?.indices;
+            regExp.lastIndex = start;
+            const actual = JSON.stringify([indices, regExp.test(subject) ? [RegExp.leftContext.length, regExp.lastIndex] : regExp.lastIndex]);
+            if (actual !== JSON.stringify([expected, expected?.[0] ?? 0])) {
+                report(`seed ${patternSeed}: ${regExp} on ${JSON.stringify(subject)} from ${start}: expected ${JSON.stringify(expected)}, exec and test gave ${actual}`);
+                break;
+            }
+            ++totals.compared;
+            totals.matched += !!expected;
+        }
+    }
+    return totals;
+}

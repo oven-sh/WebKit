@@ -80,6 +80,7 @@ private:
     RegExp* lookupOrCreate(VM&, const WTF::String& patternString, OptionSet<Yarr::Flags>);
     template<typename Create> RegExp* lookupOrCreate(VM&, const WTF::String& patternString, OptionSet<Yarr::Flags>, const Create&);
     void addToStrongCache(RegExp*);
+    void didGrowLinearMatcher(RegExp*);
 #if ENABLE(AOT)
     // A compiled program carries the metadata and the code of the patterns that its build knows. A pattern whose source is assembled at run time is parsed when it is created, which is
     // the whole cost of creating it, and a program creates the same few hundred patterns again and again: `new RegExp(escape(name))` in a function that runs for every line.
@@ -98,6 +99,8 @@ private:
     Lock m_lock;
     RegExpCacheMap m_weakCache WTF_GUARDED_BY_LOCK(m_lock); // Holds all regular expressions currently live.
     std::array<RegExp*, maxStrongCacheableEntries> m_strongCache { }; // Holds a select few regular expressions that have compiled and executed
+    std::array<RegExp*, 16> m_ownersOfLargeLinearMatchers { };
+    unsigned m_nextOwnerOfLargeLinearMatcher { 0 };
     RegExp* m_emptyRegExp { nullptr };
 };
 

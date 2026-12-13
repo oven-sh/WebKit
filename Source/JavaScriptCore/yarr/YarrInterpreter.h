@@ -606,6 +606,7 @@ public:
     bool m_triedFrameDroppingProgram { false };
     // Where no JIT stands in front of the bytecode: a match is given up where the JIT gives it up, not earlier. See Interpreter::countsTowardMatchLimit().
     bool m_countsWhatJITCounts { false };
+    bool m_needsBacktrackingBudget { false };
 
 private:
     Vector<std::unique_ptr<ByteDisjunction>> m_allParenthesesInfo;
@@ -613,7 +614,8 @@ private:
 };
 
 JS_EXPORT_PRIVATE std::unique_ptr<BytecodePattern> byteCompile(YarrPattern&, BumpPointerAllocator*, ErrorCode&, ConcurrentJSLock* = nullptr, const String& source = { });
-JS_EXPORT_PRIVATE unsigned interpret(BytecodePattern*, StringView input, unsigned start, unsigned* output);
+// Given an allowance, it may return JSRegExpResult::ErrorHitLimit, with how far it got in output[1]. See LinearEngine.md.
+JS_EXPORT_PRIVATE unsigned interpret(BytecodePattern*, StringView input, unsigned start, unsigned* output, int64_t backtrackingAllowance = unlimitedSteps);
 bool collectMatchesOfOneSetOrRun(BytecodePattern*, StringView input, Vector<unsigned, 128>& matches);
 
 } } // namespace JSC::Yarr

@@ -1,0 +1,68 @@
+# The non-backtracking engine
+
+Yarr backtracks, so a subject can make a match take polynomial or exponential time (ReDoS). `Yarr::matchLimit` ends only the
+searches that repeat a group, and it ends them with "no match", right or not. This engine finds the same match and captures in
+time linear in the subject. Every match still begins on the backtracking engines, and comes here when it overruns a budget.
+
+## The engine
+
+| File | What it does |
+|---|---|
+| `YarrLinearPattern` | Yarr's unoptimized parse tree to prioritized NFAs, over an alphabet of character classes |
+| `YarrLinearAutomaton` | A tagged DFA for one NFA, built lazily in a bounded cache, and its interpreter |
+| `YarrLinearJIT` | Machine code for a hot automaton (x86-64, ARM64) |
+| `YarrLinearMatcher` | The automata of one `RegExp`, lookarounds, and the account of work |
+
+A **state** is the list of threads of a Pike VM, in the order backtracking would try them. For each capture bound (tag) a thread
+holds where the value is, not the value. A transition carries the moves that keep that true, so one forward pass finds the start,
+the end and the captures. A transition is built knowing the characters on both sides, so `^`, `$`, `\b` and lookarounds of one
+character cost nothing when it is taken. A full cache is cleared: at worst each character costs one step of the Pike VM.
+
+ECMAScript rejects an optional iteration that is empty, and clears captures at each iteration. The first takes one bit per thread
+(Barrière and Pit-Claudel, "Linear Matching of JavaScript Regular Expressions", PLDI 2024).
+
+Any other **lookaround** is a query on the transition. It is answered by running the body's own automaton, until that has read
+twice the subject. Then one pass of the reversed body answers it for all positions. Its captures are found after the match.
+
+The **JIT** makes a block of each state, ordered by the interpreter's counts. A state that mostly loops, and a state that waits for
+a match to begin, skip 16 characters at a time. At a transition that was not compiled the match starts over in the interpreter.
+
+## The fallback
+
+1. `needsBacktrackingBudget()` bounds the steps of a pattern by its shape. Where that is linear, nothing is counted.
+2. Otherwise the JIT and the bytecode interpreter count steps, in a `test()` that the DFG or FTL inlined too. A match may take
+   256 steps, plus 8 for each character it has got into the subject. By the length of the subject instead, each of the many
+   matches of a global search could spend the budget of the whole.
+3. Over budget, the engines take turns (`RegExp::matchWithBothEngines`). The linear one is credited with the steps that
+   backtracking wasted. It pays for compiling, building states and lookarounds, and keeps what it built. If that is not enough,
+   backtracking starts over with four times the steps.
+
+So a pattern whose DFA explodes, but which backtracks little, is still answered by backtracking. No subject changes the engine on
+which later matches begin. Only 16 `RegExp`s of a VM keep a matcher of more than 128 KB.
+
+A new way to repeat work in `YarrJIT.cpp` needs a `chargeSteps()`, and a line in `JSTests/stress/regexp-linear-fallback.js`.
+
+## What it does not protect
+
+- Patterns with backreferences, of more than 2^18 instructions, or beyond the limits of `LinearCompiler`. They run as before.
+- Code in an image and flat programs, which is what compiled programs run. They still give up at `Yarr::matchLimit`.
+  So does `Yarr::RegularExpression`.
+- The sum over many matches. `/a*b|a/g` reads to the end of `aaa...` for each match, which is quadratic in either engine.
+  So is trying a sticky pattern at every position.
+- Huge NFAs. A character can cost the size of the unrolled pattern, as in `/(?:a+){5000}b/`. When backtracking reaches
+  `Yarr::matchLimit` or runs out of memory, the linear engine has one last turn, and then the answer is still "no match".
+  That takes a few times as long as backtracking alone.
+
+## Options
+
+| Option | Default | |
+|---|---|---|
+| `useRegExpLinearFallback` | true | |
+| `forceRegExpLinearEngine` | false | No backtracking for any supported pattern |
+| `verboseRegExpLinearEngine` | false | Logs the patterns that get here |
+| `regExpBacktrackingAllowance` | 256 | |
+| `regExpBacktrackingStepsPerCharacterLog2` | 3 | |
+| `regExpLinearCacheSize` | 2 MB | For each search automaton (with and without captures). Divided among lookarounds |
+| `thresholdForRegExpLinearJIT` | 32768 | Characters |
+
+`PerformanceTests/RegExpLinear` has the benchmarks, and `JSTests/stress/resources/regexp-differential.js` is the fuzzer.

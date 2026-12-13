@@ -34,6 +34,7 @@
 #include "HeapCellInlines.h"
 #include "StrongInlines.h"
 #include "WeakInlines.h"
+#include "YarrLinearMatcher.h"
 #include <wtf/TZoneMallocInlines.h>
 
 namespace JSC {
@@ -181,8 +182,20 @@ void RegExpCache::addToStrongCache(RegExp* regExp)
         m_nextEntryInStrongCache = 0;
 }
 
+// A subject can grow a matcher to megabytes that the collector does not know of, so only a few RegExps keep a large one.
+void RegExpCache::didGrowLinearMatcher(RegExp* regExp)
+{
+    constexpr size_t maxSmallMatcherSize = 128 * KB;
+    if (regExp->m_rareData->m_linearMatcher->estimatedSizeInBytes() <= maxSmallMatcherSize || std::ranges::contains(m_ownersOfLargeLinearMatchers, regExp))
+        return;
+    RegExp* oldest = std::exchange(m_ownersOfLargeLinearMatchers[m_nextOwnerOfLargeLinearMatcher++ % m_ownersOfLargeLinearMatchers.size()], regExp);
+    if (oldest && oldest->m_state != RegExp::LinearCode)
+        oldest->m_rareData->m_linearMatcher = nullptr;
+}
+
 void RegExpCache::deleteAllCode()
 {
+    m_ownersOfLargeLinearMatchers.fill(nullptr);
     m_strongCache.fill(nullptr);
     m_nextEntryInStrongCache = 0;
 #if ENABLE(AOT)
@@ -217,6 +230,8 @@ void RegExpCache::deleteCodeNotUsedInCurrentFullCollectionCycle(VM& vm)
 template<typename Visitor>
 void RegExpCache::visitAggregateImpl(Visitor& visitor)
 {
+    for (auto cell : m_ownersOfLargeLinearMatchers)
+        visitor.appendUnbarriered(cell);
     for (auto cell : m_strongCache)
         visitor.appendUnbarriered(cell);
 #if ENABLE(AOT)

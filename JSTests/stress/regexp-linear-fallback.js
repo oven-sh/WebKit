@@ -1,0 +1,52 @@
+//@ runDefault
+//@ run("no-regexp-jit", "--useRegExpJIT=0")
+//@ run("forced", "--forceRegExpLinearEngine=1")
+
+// Backtracking alone either reaches Yarr::matchLimit on these and reports no match, or does not finish.
+
+function shouldBe(actual, expected, what) {
+    if (JSON.stringify(actual) !== JSON.stringify(expected))
+        throw new Error(`${what}: expected ${JSON.stringify(expected)} but got ${JSON.stringify(actual)}`);
+}
+
+function check(regExp, subject, expected) {
+    shouldBe(regExp.exec(subject), expected, regExp);
+    shouldBe(regExp.test(subject), !!expected, regExp);
+}
+
+const a = "a".repeat(60);
+
+// One for each place where the backtracking engines count steps.
+check(/^(?:(a+)+b|(a*)!)/, a + "!", [a + "!", undefined, a]);
+check(/(?:a|aa)+b|!/, a + "!", ["!"]);
+check(/(a*)*b|!/, a + "!", ["!", undefined]);
+for (const piece of ["a?", "\\w?", "a??", "\\w??", "a*", "\\w*", "a*?", "\\w*?", "(?:aa)?", "(?:aa)??", "(?:\\wa|a\\w|a)"])
+    check(new RegExp("^" + piece.repeat(40) + "\\d|!"), a + "!", ["!"]);
+check(new RegExp("[\u{1f600}\u{1f601}]*".repeat(20) + "\\d|!", "u"), "\u{1f600}".repeat(60) + "!", ["!"]);
+check(/(.*){1,3000}[bc]/, "b" + a, ["b", ""]);
+check(/(?:[^(?!)]||){23}z/, "/(?:[^(?!)]||){23}z/", ["{23}z"]);
+
+// What the other engine has to get right.
+check(/(?:a+)+b|(?:(x)|(y))+/, a + "xy", ["xy", undefined, "y"]);
+check(/(?:a+)+b|x(y*?)+/, a + "xyy", ["xyy", "y"]);
+check(/(?=(a+)+b|(a+)(?=(!)))/, a + "!", ["", undefined, a, "!"]);
+check(/(?<=x(?:a+)+|(a)(a+))!/, a + "!", ["!", "a", a.slice(1)]);
+check(/(?:a+)+b|[\q{xy|x}\p{RGI_Emoji_Flag_Sequence}]+/v, a + "xyx\u{1f1ef}\u{1f1f5}", ["xyx\u{1f1ef}\u{1f1f5}"]);
+check(/(?<=\u{1f600})a$/u, "b\u{1f600}a", ["a"]);
+shouldBe(/(?<n>a+)+b|(?<n>x)|(?<n>!)/.exec(a + "!").groups.n, "!", "duplicate names");
+shouldBe(`${a}!${a}!`.replace(/(?:a+)+b|(!)/g, "[$1]"), `${a}[!]${a}[!]`, "replace");
+shouldBe(`${a}!${a}`.split(/(?:a+)+b|!/), [a, a], "split");
+shouldBe([/(?:a+)+b|(!)/.test(a + "!"), RegExp.$1], [true, "!"], "RegExp.$1");
+for (const regExp of [/(?:a+)+b|a*!/g, /(?:a+)+b|a*!/y]) {
+    shouldBe([regExp.test(a + "!" + a), regExp.lastIndex], [true, 61], regExp);
+    shouldBe([regExp.test(a + "!" + a), regExp.lastIndex], [false, 0], regExp);
+}
+
+// Patterns that it declines are still matched to the end.
+check(/(a+)+b|(!)\2/, a.slice(0, 14) + "!!", ["!!", undefined, "!"]);
+check(/(a+)+b|!{1,1000000}/, a.slice(0, 16) + "!!", ["!!", undefined]);
+
+// More large matchers than a VM keeps.
+const large = Array.from({ length: 18 }, (_, i) => new RegExp(`(?:a+)+b|!{1,${1200 + i}}`));
+for (const regExp of [...large, large[0]])
+    check(regExp, a + "!!", ["!!"]);
