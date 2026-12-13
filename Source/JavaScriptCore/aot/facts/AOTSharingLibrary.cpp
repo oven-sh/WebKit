@@ -235,6 +235,8 @@ void Flow::raiseLocalReach(Object object, Reach reach)
         return raise(m_hooksLibrary);
     if (object == m_aboveUnknown || object == m_maybeAboveUnknown || data.entry)
         return raiseReach(object, reach);
+    if (data.kind == ObjectKind::Builtin)
+        mayBeInheritedByUnknown(data.builtin);
     if (data.kind == ObjectKind::Builtin && reach == Reach::Escaped) {
         didLeakBuiltin(data.builtin);
         if (confinementOf(data.builtin) != Confinement::Stays)

@@ -302,6 +302,7 @@ public:
     bool letThreadsRunAnywhere();
     // The executable has to refuse to start a thread with any other function. Nothing if it need not.
     std::optional<Vector<FunctionID>> onlyEntriesOfThreads();
+    bool mustHideCurrentThread() { return objectsOf(m_showsCurrentThread).empty(); }
 
     ObjectData& at(Object id) { return objects[id.index()]; }
     NodeData& at(Node id) { return nodes[id.index()]; }
@@ -474,10 +475,12 @@ private:
     void didRaiseReach(Object, Reach, Object world);
     void leakContents(Object, const Place&, Object world);
     bool isSeenWritten(BuiltinID) const;
+    void mayBeInheritedByUnknown(BuiltinID);
     void didLeakBuiltin(BuiltinID);
     void didSpell(Key);
     Vector<Object> withoutBindings(std::span<const Object>);
     bool followUnseenStartsOfThreads();
+    bool isReadOnlyForID(Step);
     void whenInheritsFromUnknown(Node receiver, WTF::Function<void()>&&);
     void willReadByName(Node receiver, Key, Node result);
     void willTakeByName(Node receiver, Key);
@@ -683,6 +686,8 @@ private:
     Node m_hooksStackTraces;
     Node m_threadsChangeErrorsOfEngine; // Or read what is added to them when they are printed.
     Node m_mayFindThreadUnseen;
+    Node m_showsCurrentThread;
+    Node m_inheritedByUnknown;
     Node m_threadsRunAnywhere;
     Node m_runsLocalCode;
     Node m_hooksLibrary; // Local code may run unknown code.

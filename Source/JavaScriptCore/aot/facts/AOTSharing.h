@@ -124,6 +124,8 @@ public:
 
     // The answers hold only if the executable refuses to start a thread with any other function. Null if it need not.
     const Vector<FunctionID>* onlyEntriesOfThreads() const;
+    // They also need Thread.current to be a stand-in that holds nothing. Only if there is such a list.
+    bool mustHideCurrentThread() const;
 
     // Empty unless the build asks for ReportSet::Sharing.
     std::span<const Wire::SharingRemarkRecord> remarks() const;

@@ -158,6 +158,9 @@ constexpr uint32_t methodTableEntryOf(uint32_t originOfSelector, uint32_t shape)
     FOR_EACH_AOT_MODULE_PROGRAM_TABLE(v) \
     v(onlyEntriesOfThreads, uint32_t)
 
+// The last element of onlyEntriesOfThreads, unless that is empty.
+enum class EndOfThreadEntries : uint32_t { HidesCurrentThread = UINT32_MAX - 1, ShowsCurrentThread };
+
 enum class ProgramTableIndex : uint8_t {
 #define AOT_PROGRAM_TABLE_INDEX(accessor, ElementType) accessor,
     FOR_EACH_AOT_PROGRAM_TABLE(AOT_PROGRAM_TABLE_INDEX)

@@ -34,7 +34,7 @@ Flow::Flow(const Facts& facts, const Limits& limits)
     m_primitives = newConstant({ numberObject, stringObject, symbolObject });
     m_unknown = newConstant({ unknownObject });
     m_localValue = newConstant({ localObject });
-    for (Node* node : { &m_escaped, &m_exposed, &m_threads, &m_errors, &m_climbsFromUnknown, &m_takesAnyNameFromUnknown, &m_leaksWayToThreads, &m_hooksStackTraces, &m_threadsChangeErrorsOfEngine, &m_mayFindThreadUnseen, &m_threadsRunAnywhere })
+    for (Node* node : { &m_escaped, &m_exposed, &m_threads, &m_errors, &m_climbsFromUnknown, &m_takesAnyNameFromUnknown, &m_leaksWayToThreads, &m_hooksStackTraces, &m_threadsChangeErrorsOfEngine, &m_mayFindThreadUnseen, &m_showsCurrentThread, &m_inheritedByUnknown, &m_threadsRunAnywhere })
         *node = newUnboundedNode();
     for (Object* object : { &m_writesToUnknown, &m_writesToPrototypes, &m_writesOfLibrary, &m_takenFromUnknown, &m_aboveUnknown, &m_maybeAboveUnknown })
         *object = newObject(ObjectKind::Plain);
@@ -75,6 +75,8 @@ Flow::Flow(const Facts& facts, const Limits& limits)
         const Builtin& entry = builtins.at(id);
         if (entry.name && isObjectKind(entry.kind) && builtins.canonicalID(id) != id)
             flow(foundIn(m_takenFromUnknown, keyOf(entry.name), Depth::Own), passesForUnknown(objectOf(id)));
+        if (entry.origin == BuiltinOrigin::Host && entry.inheritsFrom && builtins.at(entry.inheritsFrom).origin == BuiltinOrigin::Engine)
+            mayBeInheritedByUnknown(entry.inheritsFrom);
         // The host throws errors of its own classes too. They differ once the program adds to those.
         if (entry.origin == BuiltinOrigin::Host && entry.inheritsFrom == Builtins::ErrorPrototype) {
             whenFilled(storedKeysOf(objectOf(id)), [this, id] {
@@ -88,15 +90,19 @@ Flow::Flow(const Facts& facts, const Limits& limits)
     Node currentForUnknownCode = newUnboundedNode();
     flow(m_mainThread, currentForUnknownCode);
     whenFilled(m_threadsRunAnywhere, [=, this] { flow(m_threads, currentForUnknownCode); });
-    auto escapeAll = [=, this] { flow(currentForUnknownCode, m_escaped); };
-    whenFilled(m_mayFindThreadUnseen, escapeAll);
-    // The Unknown object may lead to Thread anyway, and nothing refuses a read of Thread.current.
+    // Any unknown code may read Thread.current. So either the Thread objects escape, or every read gets a stand-in.
+    whenFilled(m_showsCurrentThread, [=, this] {
+        flow(currentForUnknownCode, m_escaped);
+        raise(m_hooksLibrary);
+    });
+    // These are not for safety. They spare the stand-in to programs that are likely to notice it.
+    flow(m_mayFindThreadUnseen, m_showsCurrentThread);
     whenFilled(m_climbsFromUnknown, [=, this] {
-        whenFilled(foundIn(m_takenFromUnknown, keyOf(builtins.at(Builtins::ThreadCurrent).name), Depth::Own), escapeAll);
+        flow(foundIn(m_takenFromUnknown, keyOf(builtins.at(Builtins::ThreadCurrent).name), Depth::Own), m_showsCurrentThread);
         watch(currentForUnknownCode, [this](Object thread) {
-            watch(storedKeysOf(thread), [this, thread](Object place) {
+            watch(storedKeysOf(thread), [this](Object place) {
                 if (places[place.index()].key.isProperty())
-                    add(m_escaped, thread);
+                    raise(m_showsCurrentThread);
             });
         });
     });
@@ -765,6 +771,9 @@ Node Flow::foundIn(Object object, Key key, Depth depth)
         whenFilled(m_hasListeners, [=, this] { flow(foundIn(m_writesToUnknown, key, Depth::Own), found); });
     if (!key.isProperty())
         return found;
+    // Unlike other members of the engine's, this one leads to objects of the program.
+    if (isBuiltin && data.builtin == Builtins::Thread && key.isTextWildcard())
+        addBuiltinMember(Builtins::ThreadCurrent, found);
     if (isBuiltin && (depth == Depth::Own || depth == Depth::Chain) && findBuiltinMembers(object, key, found))
         return found;
     if (depth <= Depth::Own || (data.is(BuiltinClasses::RegExp) && key == keyOf(BuiltinNames::lastIndex))) {
@@ -937,6 +946,8 @@ void Flow::raiseReach(Object object, Reach reach)
         addEdge(unknownStep, localCode, EdgeKind::Call);
         addEdge(localStep, unknownCode, EdgeKind::Call);
     }
+    if (data.kind == ObjectKind::Builtin)
+        mayBeInheritedByUnknown(data.builtin);
     if (data.kind == ObjectKind::Builtin && reach == Reach::Escaped)
         didLeakBuiltin(data.builtin);
     if (data.kind == ObjectKind::Instance)
@@ -992,7 +1003,7 @@ void Flow::leakContents(Object object, const Place& place, Object world)
         };
         // A lookup in a dictionary may find a function of the engine, so stores to those are common. Unknown code reads only their members.
         if (!data.isOfHost && builtins.at(data.builtin).kind != BuiltinKind::Prototype && data.builtin != Builtins::Error && !mayReplaceMember)
-            whenFilled(join({ }, { m_climbsFromUnknown, passesForUnknown(object) }), leak);
+            whenFilled(join({ }, { m_climbsFromUnknown, passesForUnknown(object), select({ }, m_inheritedByUnknown, [id = data.builtin](auto& other) { return other.builtin == id; }) }), leak);
         else
             leak();
         return;
@@ -1067,6 +1078,16 @@ void Flow::findWritesOfLibrary()
             if (!writesAnyName)
                 writes(keyOf(value.key()));
         }
+    }
+}
+
+// The statics of a constructor can be read of its subclass, without a climb.
+void Flow::mayBeInheritedByUnknown(BuiltinID id)
+{
+    for (; id && builtins.at(id).kind != BuiltinKind::Prototype; id = builtins.at(id).inheritsFrom) {
+        add(m_inheritedByUnknown, objectOf(id));
+        if (id == Builtins::Thread)
+            flow(foundIn(m_takenFromUnknown, keyOf(builtins.at(Builtins::ThreadCurrent).name), Depth::Own), m_showsCurrentThread);
     }
 }
 

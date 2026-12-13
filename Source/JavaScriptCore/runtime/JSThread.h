@@ -83,6 +83,8 @@ public:
     inline static JSThread* create(VM&, Structure*, const ArgList& functionAndArguments);
     // Thread.current in a realm that has not started the calling thread. On the main thread that is every realm.
     static JSThread* createStandIn(JSGlobalObject*);
+    // The program was compiled for Thread.current to be a stand-in everywhere, and one that takes no properties.
+    static bool isCurrentHidden();
     static uint64_t currentID(VM& vm) { return vm.groupMember()->threadID; }
 
     // See ErrorSettings. Also for the main thread.
