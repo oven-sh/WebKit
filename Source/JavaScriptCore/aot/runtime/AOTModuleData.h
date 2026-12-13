@@ -363,6 +363,9 @@ struct ModuleExportData {
         isFromStarExport = bits >> 3;
     }
     ModuleExportKind kind() const { return static_cast<ModuleExportKind>(kindBits); }
+    // Only a namespace can be deferred, so a variable has that bit for this. It is set only in a program with threads.
+    bool isStoredOnce() const { return kind() == ModuleExportKind::Variable && isDeferred; }
+    void setIsStoredOnce(bool value) { isDeferred = value; }
     ModuleID targetModule() const { return ModuleID(module); }
 };
 

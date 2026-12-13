@@ -691,6 +691,19 @@ void CompactTable::replaceStripes(VM& vm, JSObject* owner, CompactTable* table, 
     vm.writeBarrier(this);
 }
 
+// Waits for another reader that has begun to settle this table. If a write has replaced either table, the caller was wrong to count on one thread.
+uint32_t CompactTable::sizeWhenSettled()
+{
+    CompactTable* settled;
+    {
+        Locker locker { cellLock() };
+        RELEASE_ASSERT(m_status == Status::Replaced && (m_keysShiftAndFlags & keysAreInImage));
+        settled = uncheckedDowncast<CompactTable>(successor());
+    }
+    Locker locker { settled->cellLock() };
+    return settled->size();
+}
+
 void CompactTable::giveBackPagesBehind(size_t offset)
 {
 #if OS(LINUX)

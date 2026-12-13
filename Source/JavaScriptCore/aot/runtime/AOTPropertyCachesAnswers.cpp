@@ -411,9 +411,10 @@ PropertyAnswer classifyNamespaceRead(const ReadQuery& query)
 {
     VM& vm = query.globalObject->vm();
     auto* moduleNamespace = uncheckedDowncast<ModuleNamespace>(query.base.asCell());
+    // Until then another thread can move the namespace off the structure that it shares with those of other modules.
+    ModuleLocker moduleLocker;
     if (moduleNamespace->structure() != query.structureBefore)
         return uncacheableOnce(SlotAccess::Read);
-    ModuleLocker moduleLocker;
     if (!moduleNamespace->hasOwnStructure()) {
         if (query.mode == ChainWalkMode::MayAllocate)
             moduleNamespace->ensureOwnStructure(vm);
@@ -476,6 +477,9 @@ PropertyAnswer classifyNamespaceRead(const ReadQuery& query)
             return uncacheableOnce(SlotAccess::Read);
         return { .kind = PropertyAnswerKind::Constant, .isOwn = true, .constant = held };
     }
+    // FindSharedById answers with a constant, but reads no variable. A `var` holds undefined until its store.
+    if (moduleExport.isStoredOnce() && !held.isUndefined())
+        return { .kind = PropertyAnswerKind::Constant, .isOwn = true, .constant = held };
     return { .kind = PropertyAnswerKind::Variable, .isOwn = true, .variable = moduleExport.variable };
 }
 

@@ -710,9 +710,9 @@ void SharedAccessScope::recordInterference(Walker& walker, const LocationMasks& 
 // An empty slot of a new object is read or filled behind the guards of its class. A turn may not take those from in front of its loop.
 void SharedAccessScope::countGuardsAsWritten(Walker& walker, const BodyValue& value)
 {
-    Reference holder = accessesOfOneSharedObject.contains(value.opcode()) ? holderOfSharedAccess(walker, value) : Reference();
+    Reference holder = accessesOfSharedNames.contains(value.opcode()) ? holderOfSharedAccess(walker, value) : Reference();
     if (isUnpublishedForSharedAccess(walker, holder) && walker.typeOf(holder) && walker.types().at(walker.typeOf(holder)).hasOnlyLayouts())
-        recordInterference(walker, LocationMasks(AbstractHeapSet { AbstractHeap::MemberGuards }));
+        recordInterference(walker, guardsAboveObjectsOf(walker, walker.types().at(walker.typeOf(holder)).layouts, value.key()));
 }
 
 void Walker::noteWritesOfTurnsForBursts(const Effects& effects)
@@ -1195,7 +1195,7 @@ bool SharedAccessScope::readsWhatWasNotForeseen(const Draft& draft, const Effect
         return false;
     // Asking again for each store of a constructor would be dear. See countGuardsAsWritten().
     if (draft.opcode == Opcode::AreMembersUnchanged) {
-        recordInterference(walker, LocationMasks(heaps));
+        recordInterference(walker, effects.reads.restrictedTo(heaps));
         return false;
     }
     auto operands = draft.operands();
@@ -1206,8 +1206,9 @@ bool SharedAccessScope::readsWhatWasNotForeseen(const Draft& draft, const Effect
         return isByName && !isUnpublishedForSharedAccess(walker, draft.objectOperand());
     }
     if (object != operands.end()) {
-        // See FinderOfStrayFaults.
-        if (!m_operands.containsIf([&](const Operand& operand) { return operand.cell == cellOfStrayAccess(walker, *object); }))
+        // FinderOfStrayFaults sees to any other object, but never to one that was given.
+        ValueID cell = cellOfStrayAccess(walker, *object);
+        if (!m_operands.containsIf([&](const Operand& operand) { return operand.cell == cell || operand.checkedCell == cell; }) && !(cell && wasGiven(cell, false)))
             return false;
         // Other threads have only its prototypes, and a loop that makes it anew asks them anew.
         std::optional<uint32_t> loop = walker.innermostOpenLoop();
@@ -2461,6 +2462,7 @@ static bool closeBurst(Walker& walker, const SharingLedger::Entry& begin, std::s
         reads.insert(place, &entry);
     }
     burst.readsOfTurn = reads.map([](const Entry* read) { return Bursts::Read { read->record, read->locations, read->cells[0], read->cells[1], read->followsOwnStore }; });
+    burst.loadsInPlace = !ledger.readInPlace.get(begin.burst.first).isEmpty();
     burst.tellsListsApart = ledger.loopsThatTellListsApart.contains(begin.burst.first);
     Bursts::addEnds(code, burst);
     if (!ledger.bursts->delayUndoableStores(code, burst))
@@ -2519,7 +2521,7 @@ std::shared_ptr<SharingLedger> SharedAccesses::ledgerForNextWalkBehindSweep(Walk
             atFault.append(copy);
     }
     if (atFault.isEmpty() && aliases.isEmpty()) {
-        ledger.bursts->countUsesByAliases(walker.code());
+        ledger.bursts->countAddedUses(walker.code());
         return nullptr;
     }
     auto next = ledgerBehind(ledger, atFault.span());

@@ -33,6 +33,8 @@ public:
     void askLimit(const TerminatorContext&);
     void generateGuard(const ValueContext&);
     void generateEnd(const ValueContext&);
+    static bool remembersResult(const Code&, ValueID);
+    void generateRemembered(const ValueContext&);
     void generateAccess(const ValueContext&, const Bursts::Part&);
     // Unrolled turns do not stop. They leave, with all still held, and the guard of the next turn as written does.
     void askBetweenStretches(ValueID guard, LBasicBlock writtenTurn);
@@ -54,6 +56,8 @@ private:
         LValue answer;
     };
     LValue lookUp(ValueID, Boxed receiver);
+    Vector<ValueID, 2> keysOf(ValueID remembered);
+    TypedPointer rememberedWord(ValueID, unsigned index);
     void takeValueOfAliases(const ValueContext&, const Bursts::Part&);
     void makeLookup(ValueID, ValueID holder);
     MadeLookup lastMade(ValueID lookup);
