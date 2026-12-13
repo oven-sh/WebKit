@@ -149,6 +149,7 @@ export const operandRoles = [
   "WorkerEntryPath",
   "DescribedWhenRefused",
   "ContentsOfContentsAreOnlyStored",
+  "ArraysAmongContentsAreFlattened",
   "KeepsWhatCanBeReached",
   "MayReplaceLocale",
   "PrivateFieldsAreCompared",

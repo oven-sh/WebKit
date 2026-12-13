@@ -407,6 +407,7 @@ export const membersOnlyInspected: UseSpec = { use: "Role", role: "MembersAreOnl
 export const functionsConvertedUnderNamesOnly: UseSpec = { use: "Role", role: "FunctionsAreConvertedUnderNamesOnly" };
 export const onlyBoxedPrimitivesConverted: UseSpec = { use: "Role", role: "OnlyBoxedPrimitivesAreConverted" };
 export const contentsOfContentsOnlyStored: UseSpec = { use: "Role", role: "ContentsOfContentsAreOnlyStored" };
+export const arraysAmongContentsFlattened: UseSpec = { use: "Role", role: "ArraysAmongContentsAreFlattened" };
 export const privateFieldsCompared: UseSpec = { use: "Role", role: "PrivateFieldsAreCompared" };
 export const ownPropertyTraps: readonly UseSpec[] = [{ use: "Runs", protocols: ["OwnKeys"] }];
 export const storedIn = (place: PlaceLike): UseSpec => ({ use: "Retains", in: placeOf(place) });

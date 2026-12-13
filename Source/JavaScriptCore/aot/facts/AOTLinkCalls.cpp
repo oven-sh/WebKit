@@ -1157,6 +1157,7 @@ private:
     BuiltinID m_memberWhoseOperandsAreRead;
     bool m_unseenCodeProvidesInstances { false };
     Fit fitOf(const RowCall&, const BuiltinParameter&);
+    std::optional<Range> integerWrittenAs(const RowCall&, BuiltinOperand) const;
     TypeID typeOfIntegerConstantAt(const Source*) const;
     void addFit(const LinkType&, const Source*, const BuiltinType& accepted, Fit&);
     bool isAsClassMakesIt(const LinkType& instances, PristineAspectSet, const Source*);
@@ -1230,6 +1231,7 @@ private:
     bool hasKnownPrototypeChain(LayoutID, ClassSide) const;
     LinkType prototypeOfObjectsOf(LayoutID) const;
     Values contentsOf(const Values& holders, NamesRead = NamesRead::All);
+    Values flattened(const Values&);
     void settle(Values&, bool rowHasJustMadeThem = false);
     void storeAt(RowCall&, const BuiltinPlace&, const Values&);
     bool isBoundAsReceiverThatNoRowSpeaksOf(const RowCall&, const BuiltinPlace&);
@@ -4805,6 +4807,11 @@ FitInLinkCalls CallInLinkCalls::fitOf(const RowCall& call, const BuiltinParamete
         if (takesWhateverIsPassed) {
             fit.mayBeInside = true;
             fit.mayBeInsideInSight = true;
+        } else if (std::optional<Range> written = accepted->flags.contains(BuiltinTypeFlag::HasOnlyIntegers) ? integerWrittenAs(call, operand) : std::nullopt) {
+            TypeFit fitOfInteger = fitOfPrimitiveInBuiltinType(*accepted, PrimitiveSet::Integer, *written);
+            fit.mayBeInside |= fitOfInteger != TypeFit::Outside;
+            fit.mayBeInsideInSight |= fitOfInteger != TypeFit::Outside;
+            fit.mayBeOutside |= fitOfInteger != TypeFit::Inside;
         } else if (TypeID written = accepted->flags.contains(BuiltinTypeFlag::HasOnlyIntegers) ? typeOfIntegerConstantAt(source) : TypeID()) {
             TypeFit fitOfInteger = fitOfPrimitiveInBuiltinType(*accepted, PrimitiveSet::Integer, integersInID(written));
             fit.mayBeInside |= fitOfInteger != TypeFit::Outside;
@@ -4814,6 +4821,19 @@ FitInLinkCalls CallInLinkCalls::fitOf(const RowCall& call, const BuiltinParamete
             addFit(type, source, *accepted, fit);
     });
     return fit;
+}
+
+std::optional<Range> CallInLinkCalls::integerWrittenAs(const RowCall& call, BuiltinOperand operand) const
+{
+    ValueID passed = valueWrittenAs(call, operand);
+    if (!passed)
+        return std::nullopt;
+    const BodyIndex& index = *bodiesLookedAt(m_flow.looks).find(m_caller);
+    ValueID written = index.stripCasts(passed);
+    if (!written || index.isParameter(written) || index.opcodeOf(written) != Opcode::Integer)
+        return std::nullopt;
+    int64_t integer = index.value(written).as<Opcode::Integer>().integer();
+    return Range { integer, integer };
 }
 
 TypeID CallInLinkCalls::typeOfIntegerConstantAt(const Source* source) const
@@ -5064,6 +5084,10 @@ void CallInLinkCalls::applyRow(RowCall& call)
         if (isTakenApart(call, transfer.from.operand))
             continue;
         const BuiltinParameter* source = transfer.from.kind == BuiltinPlaceKind::OwnValues ? m_builtins.parameterFor(row, *transfer.from.operand) : nullptr;
+        if (source && source->roles.contains(BuiltinOperandRole::ArraysAmongContentsAreFlattened)) {
+            storeAt(call, transfer.to, flattened(contentsOf(valuesAt(call, *transfer.from.operand), NamesRead::ThoseThatMayBeIndexes)));
+            continue;
+        }
         bool takesPairs = source && source->roles.contains(BuiltinOperandRole::ContentsOfContentsAreOnlyStored) && transfer.to.kind == BuiltinPlaceKind::ResultSlot;
         if (std::optional<ContentsSlot> slot = takesPairs ? m_builtins.at(transfer.to.slot).contentsSlot : std::nullopt) {
             if (uint32_t parts = nodeOfWrittenParts(call, *slot); parts != noSummaryNode) {
@@ -5146,7 +5170,8 @@ void CallInLinkCalls::applyParameter(RowCall& call, const BuiltinParameter& para
     });
     bool isChangedOutOfSight = uses.containsAny(usesThatChangeObjectsForLinkCalls) && !changeIsRecorded;
     escapesWhole |= isChangedOutOfSight && !((uses & usesThatChangeObjectsForLinkCalls) - usesThatOnlyWriteOnObjectsForLinkCalls).isEmpty();
-    bool looksNoFurtherThanContents = parameter.roles.contains(BuiltinOperandRole::ContentsOfContentsAreOnlyStored);
+    bool flattensArrays = parameter.roles.contains(BuiltinOperandRole::ArraysAmongContentsAreFlattened);
+    bool looksNoFurtherThanContents = flattensArrays || parameter.roles.contains(BuiltinOperandRole::ContentsOfContentsAreOnlyStored);
     escapesWhole |= parameter.roles.contains(BuiltinOperandRole::KeepsWhatCanBeReached) && !looksNoFurtherThanContents;
     bool escapes = escapesWhole || isChangedOutOfSight;
     if (escapes && parameter.protocols.contains(Protocol::Iterate)) {
@@ -5217,7 +5242,28 @@ void CallInLinkCalls::applyParameter(RowCall& call, const BuiltinParameter& para
     else
         ask(appliesToContents ? contentsOf(values, NamesRead::ThoseThatMayBeIndexes) : values, questions);
     if (uses.contains(OperandUse::AppliesTransitively))
-        ask(valuesIteratedOf(values), questions);
+        ask(flattensArrays ? contentsOf(values, NamesRead::ThoseThatMayBeIndexes) : valuesIteratedOf(values), questions);
+}
+
+ValuesInLinkCalls CallInLinkCalls::flattened(const Values& values)
+{
+    Values stored;
+    forEachType(values, [&](const LinkType& type, const Source* source) {
+        bool isArray = type.classes == LinkType::Classes::Site && type.builtinClass == BuiltinClasses::Array;
+        LinkType kept = type;
+        if (isArray) {
+            kept.dropInstances();
+            addContentsOf(type, source, stored, NamesRead::ThoseThatMayBeIndexes);
+        } else if (type.classes != LinkType::Classes::None)
+            add(stored, m_flow.contentsOf(type, ContentsSlot::Element), beyond(source));
+        add(stored, kept);
+        bool mayBeListInSight = type.hasDirectUnknownObjects() || type.builtin || mayBeListWithLayout(type);
+        if (mayBeListInSight || type.hasUnknownObjects) {
+            throwAnything();
+            add(stored, mayBeListInSight ? LinkType::anything() : LinkType::anything().asEscapeOnly());
+        }
+    });
+    return stored;
 }
 
 void CallInLinkCalls::applyCallback(RowCall& call, const BuiltinCallback& callback)
@@ -5302,17 +5348,7 @@ void CallInLinkCalls::applyCallback(RowCall& call, const BuiltinCallback& callba
             storeAt(call, callback.resultTo, answers);
         break;
     case BuiltinCallbackResultUse::Flattened: {
-        Values stored = answers;
-        forEachType(answers, [&](const LinkType& answer, const Source* source) {
-            if (answer.classes != LinkType::Classes::None)
-                add(stored, m_flow.contentsOf(answer, ContentsSlot::Element), beyond(source));
-            bool mayBeListInSight = answer.hasDirectUnknownObjects() || answer.builtin || mayBeListWithLayout(answer);
-            if (mayBeListInSight || answer.hasUnknownObjects) {
-                throwAnything();
-                add(stored, mayBeListInSight ? LinkType::anything() : LinkType::anything().asEscapeOnly());
-            }
-        });
-        storeAt(call, callback.resultTo, stored);
+        storeAt(call, callback.resultTo, flattened(answers));
         break;
     }
     }
