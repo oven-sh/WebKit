@@ -915,6 +915,53 @@ static bool buildRelationWithNumberRoundedInFrontOfLoop(Walker& walker, const Bo
     return false;
 }
 
+static std::optional<int64_t> findRemainderOfCounter(Walker& walker, const BodyIndex& index, ValueID value, int64_t divisor, unsigned depth = 0)
+{
+    constexpr unsigned deepestLoop = 3;
+    constexpr int64_t greatestStep = 1 << 16;
+    value = index.stripCasts(value);
+    if (!value || depth > deepestLoop)
+        return std::nullopt;
+    auto remainderOf = [&](int64_t integer) {
+        return (integer % divisor + divisor) % divisor;
+    };
+    auto isSmallInteger = [&](ValueID written) {
+        return written && !index.isParameter(written) && index.opcodeOf(written) == Opcode::Integer && std::abs(index.value(written).as<Opcode::Integer>().integer()) <= std::numeric_limits<int32_t>::max();
+    };
+    if (!index.isParameter(value))
+        return isSmallInteger(value) ? std::optional(remainderOf(index.value(value).as<Opcode::Integer>().integer())) : std::nullopt;
+    BlockID head = index.blockOf(value);
+    LoopID loop = index.loopOf(head);
+    if (!loop || index.loop(loop).head != head || index.hasIrreducibleFlow() || index.isEnteredByHandlerEdge(head))
+        return std::nullopt;
+    uint32_t place = value.index() - index.block(head).firstParameter().index();
+    std::optional<int64_t> remainder;
+    for (const BodyIncomingEdge& edge : walker.incomingEdgesOf(index, head)) {
+        std::span<const ValueID> arguments = edge.target.arguments();
+        ValueID passed = place < arguments.size() ? index.stripCasts(arguments[place]) : ValueID();
+        if (!passed)
+            return std::nullopt;
+        if (index.isInLoop(edge.from, loop)) {
+            if (passed == value)
+                continue;
+            if (index.isParameter(passed) || index.opcodeOf(passed) != Opcode::Add || index.stripCasts(index.value(passed).operand(0)) != value)
+                return std::nullopt;
+            ValueID step = index.stripCasts(index.value(passed).operand(1));
+            if (!isSmallInteger(step))
+                return std::nullopt;
+            int64_t stepped = index.value(step).as<Opcode::Integer>().integer();
+            if (stepped <= 0 || stepped > greatestStep || stepped % divisor)
+                return std::nullopt;
+            continue;
+        }
+        std::optional<int64_t> entering = findRemainderOfCounter(walker, index, passed, divisor, depth + 1);
+        if (!entering || remainder.value_or(*entering) != *entering)
+            return std::nullopt;
+        remainder = entering;
+    }
+    return remainder;
+}
+
 int64_t tightenBoundOfSteppedCounter(Walker& walker, const BodyIndex& index, Opcode relation, ValueID counter, int64_t bound)
 {
     constexpr int64_t greatest = std::numeric_limits<int32_t>::max();
@@ -934,9 +981,14 @@ int64_t tightenBoundOfSteppedCounter(Walker& walker, const BodyIndex& index, Opc
     };
     std::optional<int64_t> start;
     std::optional<int64_t> step;
+    bool startsWhereOtherCounterEnds = false;
     for (const BodyIncomingEdge& edge : walker.incomingEdgesOf(index, head)) {
         std::span<const ValueID> arguments = edge.target.arguments();
         ValueID passed = place < arguments.size() ? index.stripCasts(arguments[place]) : ValueID();
+        if (passed && index.isParameter(passed) && !index.isInLoop(edge.from, loop)) {
+            startsWhereOtherCounterEnds = true;
+            continue;
+        }
         if (!passed || index.isParameter(passed))
             return bound;
         std::optional<int64_t>& known = index.isInLoop(edge.from, loop) ? step : start;
@@ -950,6 +1002,12 @@ int64_t tightenBoundOfSteppedCounter(Walker& walker, const BodyIndex& index, Opc
         known = found;
     }
     int64_t last = bound - (relation == Opcode::Less);
+    if (startsWhereOtherCounterEnds) {
+        std::optional<int64_t> remainder = step && *step >= 2 && *step <= greatest ? findRemainderOfCounter(walker, index, counter, *step) : std::nullopt;
+        if (!remainder)
+            return bound;
+        return last - ((last - *remainder) % *step + *step) % *step + (relation == Opcode::Less);
+    }
     if (!start || !step || *step < 2 || last < *start)
         return bound;
     return *start + (last - *start) / *step * *step + (relation == Opcode::Less);
