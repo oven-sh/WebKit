@@ -701,6 +701,13 @@ Vector<WriterOfExportData> listWritersOfExports(const TableInputs& inputs)
     return writers;
 }
 
+static bool isStoredOnceForModuleLists(const Typed::Program& program, const Typed::Variable& variable)
+{
+    using enum Typed::ModuleFlags;
+    const Typed::Module& module = program.at(variable.module);
+    return variable.flags.contains(Typed::VariableFlags::IsImmutable) && module.kind == ModuleKind::SourceText && !module.flags.containsAny({ MayBeReevaluated, MayBeMocked, MayBeEvicted, IsLoadedByLoader });
+}
+
 template<typename Numbers>
 static void appendExportsToModuleLists(const TableInputs& inputs, const AnswersAboutModules& answers, ModuleID id, const Numbers& numbers, ModuleLists& lists)
 {
@@ -723,6 +730,7 @@ static void appendExportsToModuleLists(const TableInputs& inputs, const AnswersA
         case ModuleExportKind::Variable:
             entry.variable = numbers.slotOfVariable(moduleExport.variable);
             entry.isReplaceable = program.at(moduleExport.variable).flags.contains(Typed::VariableFlags::IsReplaceable);
+            entry.setIsStoredOnce(program.usesThreads && isStoredOnceForModuleLists(program, program.at(moduleExport.variable)));
             break;
         case ModuleExportKind::Namespace:
             entry.module = moduleExport.module.index();

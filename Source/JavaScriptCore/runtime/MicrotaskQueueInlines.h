@@ -173,7 +173,8 @@ inline void MicrotaskQueue::performMicrotaskCheckpoint(VM& vm, NOESCAPE const In
 
         vm.didEnterVM = true;
     }
-    m_queue.swap(m_toKeep);
+    if (!m_toKeep.isEmpty()) [[unlikely]]
+        m_queue.swap(m_toKeep);
 }
 
 

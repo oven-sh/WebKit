@@ -57,11 +57,11 @@ inline void JSObject::didBecomePrototype(VM& vm)
         LazyConstructors::didGetHeir(this);
     Structure* oldStructure = structure();
     // With threads a prototype has a structure of its own. Arrays that are frozen in place share one.
-    bool needsLock = threadsEnabled() && (!oldStructure->mayBePrototype() || oldStructure->hasFrozenElementsInPlace());
+    bool needsLock = threadsEnabled() && (!oldStructure->mayBePrototype() || (oldStructure->hasFrozenElementsInPlace() && !oldStructure->previousID()->hasFrozenElementsInPlace()));
     CellLocker threadLocker { needsLock ? this : nullptr };
     if (needsLock) [[unlikely]] {
         if (hasFrozenElementsInPlace())
-            moveFrozenElementsToSparseMap(vm);
+            ensureOwnStructureOfFrozenArray(vm);
         oldStructure = structure();
     }
 #if ENABLE(AOT)

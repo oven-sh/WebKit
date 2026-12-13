@@ -827,6 +827,7 @@ void CodeGenerator::findSharedOperations()
     m_headsOfLoopsWithSharedOperations.clearAll();
     m_loadsInFrontOfBursts.shrink(0);
     m_readsWithAliases.shrink(0);
+    m_rememberedResults.shrink(0);
     m_slotsLoadedByTests.shrink(0);
     m_vectorsLoadedForLengths.shrink(0);
     for (BlockID id : m_order) {
@@ -4699,7 +4700,7 @@ std::optional<CodeGenerator::CountedLoop> CodeGenerator::findCountedLoopAt(size_
             }
             if (operation.opcode == Opcode::CallInline && reckonsInLine(operation.inlineBuiltin()) && traits.isPure())
                 continue;
-            if (!operationsOfTurnsLaidOut.contains(operation.opcode) || traits.mayWriteObservableState())
+            if ((!operationsOfTurnsLaidOut.contains(operation.opcode) || traits.mayWriteObservableState()) && !(code().bursts() && BurstEmitter::remembersResult(code(), value)))
                 return false;
         }
         const Terminator& terminator = block.terminator;

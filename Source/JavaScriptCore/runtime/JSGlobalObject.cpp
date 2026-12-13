@@ -3273,7 +3273,10 @@ void JSGlobalObject::haveABadTime(VM& vm, JSObject* interceptor)
 
     DeferGC deferGC(vm);
 
-    m_typedArraysInterceptIndexedStores = true;
+    // Compiled code keeps the storage of an object over a poll, unless other threads may change that object or one of its prototypes.
+    bool convertsOnlyHeirs = threadsEnabled() && vm.group()->hasThreads();
+    if (!convertsOnlyHeirs)
+        m_typedArraysInterceptIndexedStores = true;
 
     Vector<JSObject*> foundObjects;
     Vector<JSGlobalObject*> affectedRealms;
@@ -3281,7 +3284,7 @@ void JSGlobalObject::haveABadTime(VM& vm, JSObject* interceptor)
     if (m_prototypesThatCanChangeInterceptIndexedAccesses || finder.findsNothingBelowInterceptorInAnyThread(vm))
         foundObjects.append(interceptor);
     else {
-        m_prototypesThatCanChangeInterceptIndexedAccesses = true;
+        m_prototypesThatCanChangeInterceptIndexedAccesses = !convertsOnlyHeirs;
         forEachLiveCellOfAllThreads(vm, finder);
     }
 
