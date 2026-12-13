@@ -1200,12 +1200,21 @@ void JSModuleLoader::innerModuleLoading(JSGlobalObject* globalObject, ModuleGrap
                     }
                 }
 #endif
+                std::span<const AbstractModuleRecord::ModuleRequest> requestedModules = module->requestedModules().span();
+#if ENABLE(AOT)
+                // While the host resolves one of them, another thread can add requests to a compiled module.
+                Vector<AbstractModuleRecord::ModuleRequest> ownRequests;
+                if (threadsEnabled() && AOT::compiledModule(vm, cyclic)) [[unlikely]] {
+                    ownRequests = module->requestedModules();
+                    requestedModules = ownRequests.span();
+                }
+#endif
                 // 2.b. Let requestedModulesCount be the number of elements in module.[[RequestedModules]].
-                size_t requestedModulesCount = module->requestedModules().size();
+                size_t requestedModulesCount = requestedModules.size();
                 // 2.c. Set state.[[PendingModulesCount]] to state.[[PendingModulesCount]] + requestedModulesCount.
                 state->setPendingModulesCount(state->pendingModulesCount() + requestedModulesCount);
                 // 2.d. For each ModuleRequest Record request of module.[[RequestedModules]], do
-                for (const AbstractModuleRecord::ModuleRequest& request : module->requestedModules()) {
+                for (const AbstractModuleRecord::ModuleRequest& request : requestedModules) {
                     // 2.d.i. If AllImportAttributesSupported(request.[[Attributes]]) is false, then
                     // 2.d.i.1. Let error be ThrowCompletion(a newly created SyntaxError object).
                     // 2.d.i.2. Perform ContinueModuleLoading(state, error).
