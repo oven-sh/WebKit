@@ -594,6 +594,7 @@ public:
     std::span<const std::pair<ValueID, ValueID>> usersOfLiteralInBlock(BlockID, ValueID literal);
     bool isLiteralStoredIntoByName(BlockID, ValueID literal);
     bool pushesElements();
+    bool pushesOnto(ValueID list);
     bool isLiteralHeldAcrossSuspension(BlockID, ValueID literal);
 private:
     void listUsersOfLiterals(BlockID);
@@ -601,6 +602,7 @@ private:
     Vector<std::pair<ValueID, ValueID>> m_usersOfLiteralsInBlock;
     Vector<ValueID> m_literalsStoredIntoByName;
     std::optional<bool> m_pushesElements;
+    std::optional<Vector<uint32_t, 4>> m_listsPushedOnto;
     Vector<ValueID> m_literalsHeldAcrossSuspensions;
     struct LoopCarriedString {
         ValueID string;

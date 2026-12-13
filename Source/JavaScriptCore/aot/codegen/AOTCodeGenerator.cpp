@@ -3598,6 +3598,20 @@ bool CodeGenerator::isLiteralStoredIntoByName(BlockID block, ValueID literal)
     return std::ranges::binary_search(m_literalsStoredIntoByName, literal.index(), { }, &ValueID::index);
 }
 
+bool CodeGenerator::pushesOnto(ValueID list)
+{
+    if (!m_listsPushedOnto) {
+        m_listsPushedOnto.emplace();
+        for (BlockID id : m_order) {
+            const Terminator& push = code().at(id).terminator;
+            if (push.kind == TerminatorKind::TryCallInline && push.inlineBuiltin() == InlineBuiltin::ArrayPush)
+                m_listsPushedOnto->append(push.receiverOperand().index());
+        }
+        std::ranges::sort(*m_listsPushedOnto);
+    }
+    return std::ranges::binary_search(*m_listsPushedOnto, list.index());
+}
+
 bool CodeGenerator::pushesElements()
 {
     if (!m_pushesElements) {
