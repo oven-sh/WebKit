@@ -7040,7 +7040,8 @@ bool ScanOfBody::listsFirstStoresOfBody() const
     if (!m_function->module)
         return false;
     const Module& module = m_program.at(m_function->module);
-    return (module.body == m_id || isBodyOfWrappedModule(m_program, m_id) || isBundleModuleBody(m_program, m_id)) && isEvaluatedAtMostOnceOf(module.kind) && !hasExportTableOf(module.kind)
+    bool isBodyOfFile = (module.body == m_id || isBodyOfWrappedModule(m_program, m_id)) && !hasExportTableOf(module.kind);
+    return (isBodyOfFile || isBundleModuleBody(m_program, m_id)) && isEvaluatedAtMostOnceOf(module.kind)
         && !module.flags.containsAny({ ModuleFlags::MayBeReevaluated, ModuleFlags::MayBeEvicted, ModuleFlags::MayBeMocked });
 }
 
@@ -7681,7 +7682,8 @@ void ScanOfBody::lookForFirstStoresAndUses(const BodyValue& value)
     ValueID classDefined;
     if (opcode == Opcode::PutModuleVariable) {
         VariableID variable = value.as<Opcode::PutModuleVariable>().variable();
-        if (variable && m_program.at(variable).module == m_function->module) {
+        ModuleID moduleOfVariable = variable ? m_program.at(variable).module : ModuleID();
+        if (moduleOfVariable && (moduleOfVariable == m_function->module || m_program.at(moduleOfVariable).body == m_id)) {
             m_storesOfBodyOfModule.append(PlaceInBlockInScan { variable.index(), m_position, m_blockBeingRead });
             BodyValue stored = m_program.at(variable).flags.contains(VariableFlags::IsImmutable) ? definitionBehindCasts(value.operand(0)) : BodyValue();
             WrittenUnit unit = unitWrittenInScan(stored);

@@ -1103,7 +1103,7 @@ void StateOfLinkReach::findVariablesStoredFirst(LinkFlow& flow, std::span<const 
     Vector<SummaryClassInVariable>& classesInVariables = flow.classesInVariables;
     Vector<SummaryUnitInVariable>& unitsInVariables = flow.unitsInVariables;
     BitVector isLeftOut(m_program.modules.size());
-    BitVector hasRunToItsEnd = isOfBundles ? BitVector() : findFilesThatHaveRunToTheirEndWhereOthersNameThem();
+    BitVector hasRunToItsEnd = findFilesThatHaveRunToTheirEndWhereOthersNameThem();
     BytesSharedByThreads modulesLeftOut(m_program.modules.size());
     forEachRangeOfIndicesInParallel(m_flow.loops.ofCurrentThread(), m_program.functions.size(), [&](size_t first, size_t end) {
         for (size_t index = first; index < end; ++index) {
@@ -1202,7 +1202,8 @@ void StateOfLinkReach::findVariablesStoredFirst(LinkFlow& flow, std::span<const 
             if (!mayName)
                 continue;
             auto noteUse = [&](FunctionID used) {
-                if (modulesOfBundles[used.index()] && modulesOfBundles[used.index()] != module)
+                ModuleID moduleOfUsed = modulesOfBundles[used.index()];
+                if (moduleOfUsed && moduleOfUsed != module && !hasRunToItsEnd.quickGet(moduleOfUsed.index()))
                     starts.append(Start { 0, used });
             };
             for (const SummaryNode& node : summary.nodes) {
@@ -1222,6 +1223,8 @@ void StateOfLinkReach::findVariablesStoredFirst(LinkFlow& flow, std::span<const 
         }
     }
     auto isNamedByOthers = [&](ModuleID module, uint32_t variable) {
+        if (hasRunToItsEnd.quickGet(module.index()) && m_program.variables[variable].module == module)
+            return false;
         return isOfBundles && namerOfVariable[variable] != nobody && namerOfVariable[variable] != module.index();
     };
 
@@ -1272,7 +1275,9 @@ void StateOfLinkReach::findVariablesStoredFirst(LinkFlow& flow, std::span<const 
                         toVisit.append(FunctionID(node.first));
                     if (node.kind != SummaryNode::Kind::Variable)
                         continue;
-                    if (start.position < placeOfFirstReader[node.first]) {
+                    ModuleID moduleOfVariable = m_program.variables[node.first].module;
+                    bool isOfOtherModule = isOfBundles && moduleOfVariable && moduleOfVariable != module && isModuleOfBundle(m_program, moduleOfVariable);
+                    if (!isOfOtherModule && start.position < placeOfFirstReader[node.first]) {
                         placeOfFirstReader[node.first] = start.position;
                         functionWhoseUseCounts[node.first] = start.function;
                     }
@@ -1285,8 +1290,15 @@ void StateOfLinkReach::findVariablesStoredFirst(LinkFlow& flow, std::span<const 
             }
         }
     };
+    BitVector variablesInExportTables(m_program.variables.size());
+    for (size_t index = 0; isOfBundles && index < m_program.modules.size(); ++index) {
+        for (const ModuleExport& exported : m_program.modules[index].exports) {
+            if (exported.variable)
+                variablesInExportTables.quickSet(exported.variable.index());
+        }
+    }
     auto isStoredBeforeReaders = [&](ModuleID module, SummaryPlaceInBody store) {
-        return store.position <= placeOfFirstReader[store.number] && !isNamedByOthers(module, store.number) && !m_program.variables[store.number].flags.contains(VariableFlags::HoldsInstance);
+        return !variablesInExportTables.quickGet(store.number) && store.position <= placeOfFirstReader[store.number] && !isNamedByOthers(module, store.number) && !m_program.variables[store.number].flags.contains(VariableFlags::HoldsInstance);
     };
     auto isMethodOfPlainFunction = [&](ModuleID module, const SummaryStoreOnPrototype& store) {
         if (store.kind != SummaryStoreOnPrototype::Kind::Store)
