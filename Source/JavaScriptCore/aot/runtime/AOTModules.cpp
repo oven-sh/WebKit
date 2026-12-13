@@ -6427,6 +6427,9 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
                 settleOnCurrentThread(realm, factories)->performPromiseThen(vm, realm, startAgain, jsUndefined(), promise);
                 return promise;
             }
+            // Under a require(), and on a thread, the loader replaces the record that an import in the file's cycle has made.
+            if (isCommonJSModuleOrFacade(module) && status(fileOf(module)) <= ModuleStatus::Linked && (vm.isThreadVM() || vm.synchronousModuleQueue()))
+                ensureLoaded(fileOf(module)).completesExportsForImport = true;
             noteRunWithoutLoader(module);
             queueImportJob(realm, promise, module, referrerAsyncOrder);
             RELEASE_AND_RETURN(scope, settleOnCurrentThread(realm, promise));

@@ -2316,6 +2316,8 @@ private:
         bool wasLoadedDuringEvaluation { false };
         // In place of that where the file keeps its error.
         bool wasRequestedDuringEvaluation { false };
+        bool completesExportsForImport { false };
+        bool didCompleteExportsForImport { false };
         bool wasLoadedSynchronouslyDuringEvaluation { false };
         bool wasFetchedDuringEvaluation { false };
         bool isAnsweredWithNamespace { false };

@@ -6195,7 +6195,10 @@ void Modules::evaluateCommonJS(ModuleID module)
 
     // A thread that has imported the running file got the exports that it had so far. Who imports it later gets them all.
     auto completeExports = [&] {
-        if (claim->wasSeenByOtherThread())
+        LoadedModule* loaded = loadedIfExists(module);
+        if (loaded)
+            loaded->didCompleteExportsForImport = std::exchange(loaded->completesExportsForImport, false);
+        if ((loaded && loaded->didCompleteExportsForImport) || claim->wasSeenByOtherThread())
             takeExportsAnew(moduleWithExportsOf(module));
     };
     ModuleRecord* record = recordIfExists(module);
