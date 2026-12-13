@@ -7367,6 +7367,7 @@ void Modules::appendRequestsForLoader(ModuleID module, ModuleRecord* record, Mod
     if (!isLoadedWithRequests(module) || !record->requestedModules().isEmpty())
         return;
     if (m_loadsWithoutCells->hasRequests(module)) {
+        scope.release();
         m_loadsWithoutCells->tryLoadRequests(module, record, load);
         return;
     }

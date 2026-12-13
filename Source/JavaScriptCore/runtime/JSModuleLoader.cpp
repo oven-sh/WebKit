@@ -1153,10 +1153,18 @@ void JSModuleLoader::innerModuleLoading(JSGlobalObject* globalObject, ModuleGrap
     // function entry / throw-scope / dynamicDowncast dominates. We instead drain
     // a worklist on the state: ContinueModuleLoading enqueues, and the outermost
     // call drains. Same observable [[Visited]] / [[PendingModulesCount]].
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
     walkModules(
         *state, startModule,
-        [&](AbstractModuleRecord* module) { return visitModule(globalObject, state, module); },
-        [&](AbstractModuleRecord* module) { endModuleLoading(globalObject, *state, module); });
+        [&](AbstractModuleRecord* module) {
+            ModuleVisit visit = visitModule(globalObject, state, module);
+            EXCEPTION_ASSERT(!!scope.exception() == (visit == ModuleVisit::Threw));
+            return visit;
+        },
+        [&](AbstractModuleRecord* module) {
+            scope.release();
+            endModuleLoading(globalObject, *state, module);
+        });
 }
 
 ModuleVisit JSModuleLoader::visitModule(JSGlobalObject* globalObject, ModuleGraphLoadingState* state, AbstractModuleRecord* module)
@@ -1236,7 +1244,7 @@ ModuleVisit JSModuleLoader::visitModule(JSGlobalObject* globalObject, ModuleGrap
                 compiled->didLoadImportedModule(flagsBefore);
 #endif
             if (scope.exception()) [[unlikely]]
-                return ModuleVisit::EndedLoad;
+                return ModuleVisit::Threw;
             // 2.d.iii.2. NOTE: HostLoadImportedModule will call FinishLoadingImportedModule, which re-enters the graph loading process through ContinueModuleLoading.
             //
             // If module.[[LoadedModules]] grew across the HostLoadImportedModule call, the requested

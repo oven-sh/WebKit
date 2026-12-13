@@ -33,10 +33,18 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(LoadsWithoutCells);
 
 void LoadsWithoutCells::walk(uint32_t number, ModuleID start)
 {
+    auto scope = DECLARE_THROW_SCOPE(*m_modules.m_instance.vm);
     walkModules(
         *m_loads[number], start,
-        [&](ModuleID module) { return visit(number, module); },
-        [&](ModuleID) { endLoad(number); });
+        [&](ModuleID module) {
+            ModuleVisit result = visit(number, module);
+            EXCEPTION_ASSERT(!!scope.exception() == (result == ModuleVisit::Threw));
+            return result;
+        },
+        [&](ModuleID) {
+            scope.release();
+            endLoad(number);
+        });
 }
 
 LoadsWithoutCells::LoadsWithoutCells(Modules& modules)
@@ -195,7 +203,9 @@ bool LoadsWithoutCells::tryLoadRequests(ModuleID module, ModuleRecord* record, M
     load.visited.append(module);
     m_graphs[graph]->visited.set(module.index());
     SetForScope stepsUnderWay(m_stepsUnderWay, m_stepsUnderWay + 1);
+    auto scope = DECLARE_THROW_SCOPE(*m_modules.m_instance.vm);
     walk(number, module);
+    RETURN_IF_EXCEPTION(scope, true);
     if (load.isOver)
         return true;
     load.mayQueueEnd = true;
@@ -336,12 +346,10 @@ void LoadsWithoutCells::requestFromLoader(uint32_t number, ModuleRecord& record,
 
 void LoadsWithoutCells::requestFromLoader(uint32_t number, ModuleID importer, ModuleID target)
 {
-    auto scope = DECLARE_THROW_SCOPE(*m_modules.m_instance.vm);
     ModuleRecord* record = recordOf(importer);
-    RETURN_IF_EXCEPTION(scope, void());
     Identifier key = m_modules.keyOfRequest(target);
     record->didRequestCompiledModule(key, target);
-    RELEASE_AND_RETURN(scope, requestFromLoader(number, *record, { key, nullptr, AbstractModuleRecord::ModulePhase::Evaluation }));
+    requestFromLoader(number, *record, { key, nullptr, AbstractModuleRecord::ModulePhase::Evaluation });
 }
 
 void LoadsWithoutCells::continueLoad(uint32_t number, ModuleID target)
@@ -369,7 +377,9 @@ void LoadsWithoutCells::endLoad(uint32_t number)
 
 void LoadsWithoutCells::finish(LoadedModule& loaded)
 {
+    auto scope = DECLARE_THROW_SCOPE(*m_modules.m_instance.vm);
     continueLoad(loaded.importer.load, loaded.module);
+    RETURN_IF_EXCEPTION(scope, void());
     loaded.isLoaded = true;
     for (const Importer& importer : std::exchange(loaded.laterImporters, { }))
         queueJob(Step::FinishForLaterImporter, jsNumber(m_firstLoad + importer.load), jsNumber(loaded.module.index()));
@@ -422,7 +432,9 @@ void LoadsWithoutCells::runStep(uint8_t jobStep, JSValue first, JSValue second)
     case Step::LoadRequests: {
         uint32_t own = addLoad(loaded.module, m_loads[loaded.importer.load]->graph);
         loaded.load = own;
+        auto scope = DECLARE_THROW_SCOPE(*m_modules.m_instance.vm);
         walk(own, loaded.module);
+        RETURN_IF_EXCEPTION(scope, void());
         m_loads[own]->mayQueueEnd = true;
         if (m_loads[own]->isOver)
             queue(loaded, Step::Finish);
@@ -467,8 +479,12 @@ void LoadsWithoutCells::didEndLoad(const ModuleGraphLoadingState& state)
 
 ModuleRecord* LoadsWithoutCells::recordOf(ModuleID module)
 {
+    // Making the record of a module that a load without cells came to runs no code, see isLoadedWithoutCells().
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(*m_modules.m_instance.vm);
     SetForScope isWalkingRequests(m_modules.m_isWalkingRequests, true);
-    return m_modules.exposeRecord(module, Modules::RecordHolder::Loader);
+    ModuleRecord* record = m_modules.exposeRecord(module, Modules::RecordHolder::Loader);
+    scope.assertNoExceptionExceptTermination();
+    return record;
 }
 
 void LoadsWithoutCells::didMakeRecord(ModuleID module, ModuleRecord& record)
