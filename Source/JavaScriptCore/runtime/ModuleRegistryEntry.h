@@ -112,6 +112,9 @@ public:
     void provideFailure(JSGlobalObject*, JSValue error);
     // loadPromise() is of a load that JSModuleLoader::loadModuleSync() ran.
     bool wasLoadStartedSynchronously() const { return m_wasLoadStartedSynchronously; }
+    // For threadsEnabled(). Who made loadPromise(), if that is pending.
+    enum class PendingLoad : uint8_t { None, OfThisThread, OfOtherThread };
+    PendingLoad pendingLoad(VM&) const;
 #endif
 
 private:
@@ -135,6 +138,7 @@ private:
 #if USE(BUN_JSC_ADDITIONS)
     bool m_isLoaded { false };
     bool m_wasLoadStartedSynchronously { false };
+    uint32_t m_threadOfLoad { 0 };
 #endif
 };
 

@@ -326,18 +326,18 @@ const void* Modules::keyOfCycle(ModuleID module) const
     return member ? &data(ModuleID(cycles.membersOf(member->cycle).front())) : nullptr;
 }
 
-bool Modules::waitForOtherThreads(ModuleID module)
+bool Modules::waitForOtherThreads(ModuleID module, bool mayHoldLoaderStep)
 {
     VM& vm = *m_instance.vm;
     auto scope = DECLARE_THROW_SCOPE(vm);
     bool hasEverWaited = false;
     for (bool didWait = vm.group()->hasThreads(); std::exchange(didWait, false); hasEverWaited |= didWait) {
         if (const void* cycle = status(module) <= ModuleStatus::Linked ? keyOfCycle(module) : nullptr) {
-            didWait = ModuleClaim::waitFor(vm, cycle);
+            didWait = ModuleClaim::waitFor(vm, cycle, mayHoldLoaderStep);
             RETURN_IF_EXCEPTION(scope, true);
         }
         for (ModuleID each : { fileOf(module), module }) {
-            didWait |= ModuleClaim::waitFor(vm, nameOfClaim(each).impl());
+            didWait |= ModuleClaim::waitFor(vm, nameOfClaim(each).impl(), mayHoldLoaderStep);
             RETURN_IF_EXCEPTION(scope, true);
             if (each == module)
                 break;
@@ -4993,6 +4993,11 @@ void Modules::throwFailure(ModuleFailureID id, bool isForRequire)
     auto scope = DECLARE_THROW_SCOPE(vm);
     const ModuleFailureData& failure = m_table.failure(id);
     m_failedLoadModules.set(failure.isAbsentExport() ? failure.referrerModule().index() : failure.importerModule().index());
+    // The export is absent because its file has thrown in another load.
+    if (threadsEnabled() && vm.group()->hasThreads() && failure.isAbsentExport() && !failure.isFromExportStatement()) [[unlikely]] {
+        if (ModuleID file = fileOf(failure.importerModule()); data(file).kind == ModuleKind::CommonJs && status(file) == ModuleStatus::Failed)
+            RELEASE_AND_RETURN(scope, throwEvaluationError(file));
+    }
     if (failure.isAbsentExport())
         RELEASE_AND_RETURN(scope, throwNewFailure(id, isForRequire));
     ModuleID importer = failure.importerModule();
@@ -11785,6 +11790,11 @@ AbstractModuleRecord* ModuleRecord::boundUncompiledRecord(ModuleID external) con
 void ModuleRecord::bindUncompiledRecord(ModuleID external, AbstractModuleRecord* record)
 {
     modules().bindUncompiledRecord(external, record);
+}
+
+void ModuleRecord::waitForImportsOnOtherThreads()
+{
+    modules().waitForImportsOnOtherThreads(m_module);
 }
 
 bool ModuleRecord::waitForOtherThreads()

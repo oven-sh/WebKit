@@ -56,6 +56,7 @@ public:
     WTF::Vector<AbstractModuleRecord*, 8> recordsOfImports() const;
     // Returns whether it waited. May throw termination.
     bool waitForOtherThreads();
+    void waitForImportsOnOtherThreads();
     // For DirectLoad in ModuleThreads.cpp. Taking a step runs a CommonJS file, captures the exports of a built-in module (of all of
     // them, if the step is this module), or gives the request for uncompiled code.
     static bool canLoadDirectly(JSGlobalObject*, const Identifier& key);

@@ -150,6 +150,49 @@ void Modules::gatherAsynchronousTransitiveDependencies(ModuleID start, OrderedHa
     });
 }
 
+// For those that readyForSyncExecution() would stop at, and that evaluating the module would wait for.
+void Modules::waitForImportsOnOtherThreads(ModuleID start)
+{
+    auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
+    auto isRunning = [&](ModuleID module) {
+        if (AbstractModuleRecord* uncompiled = boundUncompiledRecord(module))
+            return !uncompiled->readyForSyncExecution();
+        return data(module).isESModuleOfProgram() && (status(module) == ModuleStatus::Evaluating || status(module) == ModuleStatus::EvaluatingAsync);
+    };
+    BitVector seen(m_table.size());
+    Vector<ModuleID, 8> work { start };
+    while (!work.isEmpty()) {
+        ModuleID module = work.takeLast();
+        if (seen.quickSet(module.index()))
+            continue;
+        bool wasRunning = isRunning(module);
+        RETURN_IF_EXCEPTION(scope, void());
+        if (wasRunning) {
+            if (AbstractModuleRecord* uncompiled = boundUncompiledRecord(module))
+                waitForEvaluationByOtherThreads(m_instance.globalObject, uncompiled);
+            else if (CyclicModuleRecord* record = status(module) == ModuleStatus::EvaluatingAsync ? recordIfExists(module) : nullptr)
+                ModuleClaim::waitFor(*m_instance.vm, record);
+            else
+                waitForOtherThreads(module);
+            RETURN_IF_EXCEPTION(scope, void());
+            bool isStillRunning = isRunning(module);
+            RETURN_IF_EXCEPTION(scope, void());
+            if (isStillRunning)
+                return;
+            // Others may have begun meanwhile.
+            seen.clearAll();
+            work = { start };
+        } else if (data(module).isESModuleOfProgram() && status(module) <= ModuleStatus::Linked) {
+            if (data(module).hasTopLevelAwait())
+                return;
+            for (const ModuleRequestData& request : m_table.imports(module) | std::views::reverse) {
+                if (!request.isDeferred)
+                    work.append(request.targetModule());
+            }
+        }
+    }
+}
+
 bool Modules::readyForSyncExecution(ModuleID start, VisitedModuleRecords& seen)
 {
     ModulesThatWaitForCycles waiting;
@@ -1091,6 +1134,8 @@ void Modules::didThrowInBody(ModuleID module, JSValue error)
         setStatus(module, ModuleStatus::Evaluated);
         return;
     }
+    if (loaderKeepsErrorsOfFetchedFiles(*m_instance.vm) && data(module).kind == ModuleKind::CommonJs && isInLoadOfOtherThread(module)) [[unlikely]]
+        ensureLoaded(module).keepsErrorForOtherThread = true;
     if (data(module).kind == ModuleKind::CommonJs && (mayBeEvicted(module) || (data(module).runsAgainAfterThrow() && !isAwaitedByImportFromBeforeItRan(module))) && status(module) == ModuleStatus::Evaluating && !loaderHasFileThatThrew(module)) [[unlikely]] {
         // The loader of the load that is under way has fetched the file, and would read it a second time.
         bool isFetched = hasSynchronousLoadFetched(module);
@@ -3359,8 +3404,10 @@ void Modules::noteLoadOfFile(ModuleID module, LoadOfFile load)
     ModuleID file = m_table.moduleBehindFacade(module).value_or(module);
     if ((status(file) != ModuleStatus::Evaluating && status(module) != ModuleStatus::Evaluating) || shouldDeferAsyncLoad(file) || file == ofThread().moduleBeingTransferred)
         return;
-    if (threadsEnabled() && wouldWaitForOtherThreads(module)) [[unlikely]]
+    if (threadsEnabled() && wouldWaitForOtherThreads(module)) [[unlikely]] {
+        ensureLoaded(file).keepsErrorForOtherThread = true;
         return;
+    }
     bool isFetchedInsideCall = load == LoadOfFile::IsRootOfImport && (hostLoadsSynchronously(file) || (host().hasSourceCache && host().hasSourceCache(m_instance.globalObject)));
     if (load == LoadOfFile::IsRootOfImport && isFileOfProgram(file) && !m_instance.vm->synchronousModuleQueue() && !isFetchedInsideCall)
         return;
@@ -3516,6 +3563,8 @@ void Modules::didDiscardModuleError(const Identifier& key)
 
 void Modules::dropErrorOfFileReachedBySecondLoad(ModuleID file)
 {
+    if (ensureLoaded(file).keepsErrorForOtherThread)
+        return;
     ensureLoaded(file).wasReachedBySecondLoad = true;
     if (std::optional<ModuleID> facade = m_table.facadeOf(file))
         dropErrorOfFile(*facade);
@@ -3552,11 +3601,31 @@ void Modules::captureNoExports(ModuleID file)
     }
 }
 
+bool Modules::isInLoadOfOtherThread(ModuleID file)
+{
+    VM& vm = *m_instance.vm;
+    if (ModuleClaim::isSeenByOtherThread(vm, nameOfClaim(file).impl()))
+        return true;
+    for (const ImportOfHeldFileData& import : m_table.importsOfHeldFile(file)) {
+        if (ModuleClaim::isUnfinishedOnOtherThread(vm, nameOfClaim(ModuleID(import.importer)).impl()))
+            return true;
+    }
+    for (auto& entry : loader()->moduleMap().values()) {
+        std::optional<ModuleID> root = entry && entry->pendingLoad(vm) == ModuleRegistryEntry::PendingLoad::OfOtherThread ? findByKey(entry->key()) : std::nullopt;
+        if (root && anyImportedModule(*root, EvaluatedModules::Skip, [&](ModuleID each) { return fileOf(each) == file; }))
+            return true;
+    }
+    return false;
+}
+
 bool Modules::wasImportedDuringEvaluation(ModuleID file) const
 {
     if (isEvicted(file))
         return false;
-    if (LoadedModule* loaded = loadedIfExists(file); loaded && (loaded->wasLoadedDuringEvaluation || loaded->wasReachedBySecondLoad))
+    LoadedModule* loaded = loadedIfExists(file);
+    if (loaded && loaded->keepsErrorForOtherThread)
+        return false;
+    if (loaded && (loaded->wasLoadedDuringEvaluation || loaded->wasReachedBySecondLoad))
         return true;
     return std::ranges::any_of(m_table.importsOfHeldFile(file), [&](const ImportOfHeldFileData& import) {
         return status(ModuleID(import.importer)) > ModuleStatus::Linked;
@@ -4873,6 +4942,10 @@ void Modules::evaluateSynchronously(ModuleID module, SynchronousEvaluationReason
         RETURN_IF_EXCEPTION(scope, void());
     }
     if (reason == SynchronousEvaluationReason::DeferredNamespace) {
+        if (threadsEnabled() && m_instance.vm->group()->hasThreads()) [[unlikely]] {
+            waitForImportsOnOtherThreads(module);
+            RETURN_IF_EXCEPTION(scope, void());
+        }
         VisitedModuleRecords seen;
         bool isReady = readyForSyncExecution(module, seen);
         RETURN_IF_EXCEPTION(scope, void());
@@ -5790,7 +5863,12 @@ JSValue Modules::answerRequire(ModuleID target, ModuleID referrer, RequiredBy re
     VM& vm = *m_instance.vm;
     auto scope = DECLARE_THROW_SCOPE(vm);
     if (threadsEnabled()) [[unlikely]] {
-        waitForOtherThreads(target);
+        bool mayHoldLoaderStep = vm.synchronousModuleQueue() || ofThread().activeSynchronousLoad || ofThread().innermostEagerLoad || ofThread().innermostEvaluation;
+        if (!mayHoldLoaderStep && status(target) == ModuleStatus::Evaluating && wouldWaitForOtherThreads(target)) {
+            for (auto& entry : loader()->moduleMap().values())
+                mayHoldLoaderStep |= entry && entry->pendingLoad(vm) == ModuleRegistryEntry::PendingLoad::OfThisThread;
+        }
+        waitForOtherThreads(target, mayHoldLoaderStep);
         RETURN_IF_EXCEPTION(scope, { });
     }
     bool loadsEvictedDataFile = false;

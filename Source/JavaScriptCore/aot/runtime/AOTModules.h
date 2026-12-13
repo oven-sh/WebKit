@@ -2316,6 +2316,8 @@ private:
         bool wasLoadedDuringEvaluation { false };
         // In place of that where the file keeps its error.
         bool wasRequestedDuringEvaluation { false };
+        // The loader drops the error of a file that a load has come back to. Not if that can have been another thread's load.
+        bool keepsErrorForOtherThread { false };
         bool completesExportsForImport { false };
         bool didCompleteExportsForImport { false };
         bool wasLoadedSynchronouslyDuringEvaluation { false };
@@ -4250,6 +4252,7 @@ private:
     Identifier nameOfClaim(ModuleID) const;
     const void* keyOfCycle(ModuleID) const;
     bool wouldWaitForOtherThreads(ModuleID) const;
+    bool isInLoadOfOtherThread(ModuleID file);
     bool canLoadWithoutLoader(ModuleID);
     bool canLoadUncompiledCodeDirectly(ModuleID);
     void evaluateFilesInPlaceOfLoader(ModuleID root);
@@ -4259,12 +4262,13 @@ private:
 
 public:
     // Returns whether it waited. May throw termination.
-    bool waitForOtherThreads(ModuleID);
+    bool waitForOtherThreads(ModuleID, bool mayHoldLoaderStep = true);
     WTF::Vector<ModuleID> stepsOfDirectLoad(ModuleID root);
     std::optional<AbstractModuleRecord::ModuleRequest> takeStepOfDirectLoad(ModuleID);
     AbstractModuleRecord* boundUncompiledRecord(ModuleID external) const;
     void bindUncompiledRecord(ModuleID external, AbstractModuleRecord*);
     void startCommonJSForCompiledCode(ModuleID);
+    void waitForImportsOnOtherThreads(ModuleID);
 };
 
 class HostRequestScope {
