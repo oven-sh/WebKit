@@ -1075,6 +1075,15 @@ bool Walker::someIterationLeavesStringsUnchanged(BlockID inputHead, std::span<co
                 passedBy.append(name.value);
         }
     }
+    auto isCallThatIsNotCopied = [&](const BodyValue& call) {
+        if (call.opcode() == Opcode::CallDirect)
+            return !copyOfCalleeCalledInLoopPays(*this, call.as<Opcode::CallDirect>().function(), call.as<Opcode::CallDirect>().argumentsOperands().size());
+        return call.opcode() == Opcode::Call && expectedCallees(*this, call) && !hasFewExpectedCallees(*this, call);
+    };
+    for (ValueID ran : m_operationsThatRanOtherCodeOfRow) {
+        if (ran && ran.index() < index.numberOfValues() && !index.isParameter(ran) && isCallThatIsNotCopied(index.value(ran)))
+            passedBy.append(ran);
+    }
     return blocksThatSomeQuietTurnPassesThrough(inputHead, passedBy.span()).get(inputHead.index());
 }
 

@@ -3662,12 +3662,16 @@ BitVector Walker::findLoopsThatReckonWithElements(const BodyIndex& index)
         uint32_t count { 0 };
     };
     Vector<StoresIntoHolder> stores;
-    auto isSameHolder = [&](ValueID first, ValueID second) {
+    auto isSameHolder = [&](auto& self, ValueID first, ValueID second) -> bool {
         if (first == second)
             return true;
-        if (!first || index.isParameter(first) || index.isParameter(second) || index.opcodeOf(first) != Opcode::PropGet || index.opcodeOf(second) != Opcode::PropGet)
+        if (!first || index.isParameter(first) || index.isParameter(second) || index.opcodeOf(first) != index.opcodeOf(second))
             return false;
-        return index.value(first).key() == index.value(second).key();
+        if (index.opcodeOf(first) == Opcode::CheckInitialized)
+            return self(self, index.value(first).operand(0), index.value(second).operand(0));
+        if (index.opcodeOf(first) == Opcode::GetModuleVariable)
+            return index.value(first).variable() == index.value(second).variable();
+        return index.opcodeOf(first) == Opcode::PropGet && index.value(first).key() == index.value(second).key();
     };
     auto isNumericOperator = [](Opcode opcode) {
         return opcode != Opcode::Add && allNumericOperators.contains(opcode);
@@ -3720,7 +3724,7 @@ BitVector Walker::findLoopsThatReckonWithElements(const BodyIndex& index)
                     ValueID holder = index.stripCasts(operation.objectOperand());
                     if (!ofLoop.count)
                         ofLoop.holder = holder;
-                    if (isSameHolder(ofLoop.holder, holder) && ++ofLoop.count == fewestStoresThatVersionLargeLoop)
+                    if (isSameHolder(isSameHolder, ofLoop.holder, holder) && ++ofLoop.count == fewestStoresThatVersionLargeLoop)
                         loops.set(loop.index());
                 }
             }
