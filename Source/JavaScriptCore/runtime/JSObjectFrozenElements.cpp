@@ -53,6 +53,8 @@ void JSObject::moveFrozenElementsToSparseMap(VM& vm)
 
         Structure* frozenStructure = structure();
         Structure* originalStructure = frozenStructure->previousID();
+        if (originalStructure->hasFrozenElementsInPlace())
+            originalStructure = originalStructure->previousID();
         DeferredStructureTransitionWatchpointFire deferred(vm, frozenStructure);
         frozenStructure->didTransitionFromThisStructureWithoutFiringWatchpoint();
         frozenStructure->fireStructureTransitionWatchpoint(&deferred);
@@ -70,6 +72,17 @@ void JSObject::moveFrozenElementsToSparseMap(VM& vm)
         setButterfly(vm, array->butterfly());
         setStructure(vm, array->structure());
     }
+}
+
+// The elements stay where they are: compiled code keeps what it knows about the storage of an array that becomes a prototype.
+void JSObject::ensureOwnStructureOfFrozenArray(VM& vm)
+{
+    ASSERT(threadsEnabled() && hasFrozenElementsInPlace());
+    Structure* frozenStructure = structure();
+    if (frozenStructure->previousID()->hasFrozenElementsInPlace())
+        return;
+    DeferredStructureTransitionWatchpointFire deferred(vm, frozenStructure);
+    setStructure(vm, Structure::nonPropertyTransition(vm, frozenStructure, TransitionKind::FreezeElementsInPlace, &deferred));
 }
 
 bool JSObject::tryFreezeArrayInPlace(VM& vm)

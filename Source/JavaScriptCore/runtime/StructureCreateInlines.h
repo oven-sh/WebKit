@@ -61,7 +61,7 @@ inline void JSObject::didBecomePrototype(VM& vm)
     CellLocker threadLocker { needsLock ? this : nullptr };
     if (needsLock) [[unlikely]] {
         if (hasFrozenElementsInPlace())
-            moveFrozenElementsToSparseMap(vm);
+            ensureOwnStructureOfFrozenArray(vm);
         oldStructure = structure();
     }
 #if ENABLE(AOT)
