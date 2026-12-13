@@ -16,6 +16,7 @@
 #include "AOTNativeTest.h"
 #include "AOTProgramFile.h"
 #include "AOTRuntimeDescription.h"
+#include "AOTStubTestSupport.h"
 #include "AOTTypeArena.h"
 #include "AOTVector.h"
 #include "IdentifierInlines.h"
@@ -95,6 +96,13 @@ static void testTableDescribesItself()
     other.size += 4;
     difference = findRuntimeDifference(bytesOf(other));
     AOT_TEST_CHECK(difference && difference->name == "the size of the description of the table of built-ins"_s && difference->there == difference->here + 4);
+
+#if OS(UNIX)
+    Vector<uint8_t> record { descriptionOfThisRuntime() };
+    AOT_TEST_CHECK(runInChild([&] { targetRuntimeDescribedBy(record.span()); }) == ChildOutcome::Finished);
+    memcpySpan(record.mutableSpan(), bytesOf(describedBuiltinTable));
+    AOT_TEST_CHECK(runInChild([&] { targetRuntimeDescribedBy(record.span()); }) == ChildOutcome::Crashed);
+#endif
 }
 
 static void testNamesOfKeys()

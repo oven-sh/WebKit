@@ -457,6 +457,8 @@ static std::expected<TargetRuntime, String> readTargetRuntime(StringView value)
     std::optional<Vector<uint8_t>> description = FileSystem::readEntireFile(value.toString());
     if (!description)
         return makeUnexpected("cannot read the file"_s);
+    if (!spanHasPrefix(description->span(), descriptionOfThisRuntime().first(sizeof(RuntimeDescription::expectedMagic))))
+        return makeUnexpected("that is no description"_s);
     if (std::optional<RuntimeDifference> difference = findRuntimeDifference(description->span()))
         return makeUnexpected(difference->name.isNull() ? "that is no description"_s : makeString(difference->name, " is "_s, difference->there, " there and "_s, difference->here, " here"_s));
     return targetRuntimeDescribedBy(description->span());

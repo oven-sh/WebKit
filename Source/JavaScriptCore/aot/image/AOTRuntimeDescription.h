@@ -74,7 +74,7 @@ JS_EXPORT_PRIVATE std::span<const uint8_t> descriptionOfThisRuntime();
 JS_EXPORT_PRIVATE std::span<const ASCIILiteral> namesOfRuntimeFacts();
 // What keeps this compiler from making an image for the other runtime.
 JS_EXPORT_PRIVATE std::optional<RuntimeDifference> findRuntimeDifference(std::span<const uint8_t> other);
-// For a description without such a difference.
+// For a RuntimeDescription without such a difference.
 JS_EXPORT_PRIVATE TargetRuntime targetRuntimeDescribedBy(std::span<const uint8_t> description);
 JS_EXPORT_PRIVATE Vector<uint8_t> describeForTesting(const TargetRuntime&);
 

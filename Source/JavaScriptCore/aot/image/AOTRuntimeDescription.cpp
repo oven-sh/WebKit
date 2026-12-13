@@ -182,6 +182,7 @@ TargetRuntime targetRuntimeDescribedBy(std::span<const uint8_t> description)
     RELEASE_ASSERT(description.size() >= sizeOfDescription && !findRuntimeDifference(description));
     DescribedRuntime described;
     memcpy(&described, description.data(), sizeOfDescription);
+    RELEASE_ASSERT(described.header.magic == RuntimeDescription::expectedMagic);
     return asTarget(described);
 }
 
