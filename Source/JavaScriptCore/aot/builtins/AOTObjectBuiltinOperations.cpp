@@ -504,16 +504,9 @@ static JSValue listOwnProperties(Instance* instance, JSValue value, OwnPropertyL
     return entries;
 }
 
-JSC_DEFINE_JIT_OPERATION(operationAOTObjectToStringOfAnyValue, EncodedJSValue, (Instance* instance, EncodedJSValue encodedValue))
+static NEVER_INLINE OperationReturnType<EncodedJSValue> JIT_OPERATION_ATTRIBUTES objectToStringOfAnyValueSlow(Instance* instance, EncodedJSValue encodedValue)
 {
     JSValue value = JSValue::decode(encodedValue);
-    const SmallStrings& texts = instance->vm->smallStrings;
-    if (value.isString())
-        return { JSValue::encode(texts.objectStringString()), nullptr };
-    if (value.isNumber())
-        return { JSValue::encode(texts.objectNumberString()), nullptr };
-    if (value.isBoolean())
-        return { JSValue::encode(texts.objectBooleanString()), nullptr };
     if (value.isCell() && value.asCell()->type() == ProxyObjectType) [[unlikely]]
         return { encodedJSValue(), nullptr };
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTObjectToStringOfAnyValue);
@@ -524,6 +517,28 @@ JSC_DEFINE_JIT_OPERATION(operationAOTObjectToStringOfAnyValue, EncodedJSValue, (
         OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
     }
     OPERATION_RETURN(scope, JSValue::encode(text));
+}
+
+JSC_DEFINE_JIT_OPERATION(operationAOTObjectToStringOfAnyValue, EncodedJSValue, (Instance* instance, EncodedJSValue encodedValue))
+{
+    JSValue value = JSValue::decode(encodedValue);
+    const SmallStrings& texts = instance->vm->smallStrings;
+    if (value.isString())
+        return { JSValue::encode(texts.objectStringString()), nullptr };
+    if (value.isNumber())
+        return { JSValue::encode(texts.objectNumberString()), nullptr };
+    if (value.isBoolean())
+        return { JSValue::encode(texts.objectBooleanString()), nullptr };
+    if (value.isUndefined())
+        return { JSValue::encode(texts.objectUndefinedString()), nullptr };
+    if (value.isNull())
+        return { JSValue::encode(texts.objectNullString()), nullptr };
+    if (value.isObject() && asObject(value)->type() != ProxyObjectType) {
+        JSValue cached = asObject(value)->structure()->cachedSpecialProperty(CachedSpecialPropertyKey::ToStringTag);
+        if (cached && !asString(cached)->isRope())
+            return { JSValue::encode(cached), nullptr };
+    }
+    AOT_MUST_TAIL_CALL return objectToStringOfAnyValueSlow(instance, encodedValue);
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTObjectValues, JSCell*, (Instance* instance, EncodedJSValue encodedValue))
