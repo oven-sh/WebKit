@@ -51,6 +51,7 @@
 #include "JSMicrotask.h"
 #include "JSModuleLoader.h"
 #include "JSModuleNamespaceObject.h"
+#include "JSModuleRecord.h"
 #include "JSNativeStdFunction.h"
 #include "MicrotaskQueueInlines.h"
 #include "ModuleGraphLoadingState.h"
@@ -327,18 +328,18 @@ const void* Modules::keyOfCycle(ModuleID module) const
     return member ? &data(ModuleID(cycles.membersOf(member->cycle).front())) : nullptr;
 }
 
-bool Modules::waitForOtherThreads(ModuleID module)
+bool Modules::waitForOtherThreads(ModuleID module, bool mayHoldLoaderStep)
 {
     VM& vm = *m_instance.vm;
     auto scope = DECLARE_THROW_SCOPE(vm);
     bool hasEverWaited = false;
     for (bool didWait = vm.group()->hasThreads(); std::exchange(didWait, false); hasEverWaited |= didWait) {
         if (const void* cycle = status(module) <= ModuleStatus::Linked ? keyOfCycle(module) : nullptr) {
-            didWait = ModuleClaim::waitFor(vm, cycle);
+            didWait = ModuleClaim::waitFor(vm, cycle, mayHoldLoaderStep);
             RETURN_IF_EXCEPTION(scope, true);
         }
         for (ModuleID each : { fileOf(module), module }) {
-            didWait |= ModuleClaim::waitFor(vm, nameOfClaim(each).impl());
+            didWait |= ModuleClaim::waitFor(vm, nameOfClaim(each).impl(), mayHoldLoaderStep);
             RETURN_IF_EXCEPTION(scope, true);
             if (each == module)
                 break;
@@ -4994,6 +4995,11 @@ void Modules::throwFailure(ModuleFailureID id, bool isForRequire)
     auto scope = DECLARE_THROW_SCOPE(vm);
     const ModuleFailureData& failure = m_table.failure(id);
     m_failedLoadModules.set(failure.isAbsentExport() ? failure.referrerModule().index() : failure.importerModule().index());
+    // The export is absent because its file has thrown in another load.
+    if (threadsEnabled() && vm.group()->hasThreads() && failure.isAbsentExport() && !failure.isFromExportStatement()) [[unlikely]] {
+        if (ModuleID file = fileOf(failure.importerModule()); data(file).kind == ModuleKind::CommonJs && status(file) == ModuleStatus::Failed)
+            RELEASE_AND_RETURN(scope, throwEvaluationError(file));
+    }
     if (failure.isAbsentExport())
         RELEASE_AND_RETURN(scope, throwNewFailure(id, isForRequire));
     ModuleID importer = failure.importerModule();
@@ -5495,7 +5501,7 @@ JSPromise* Modules::import(ModuleID module, ModuleID referrer, JSValue options)
     Identifier key;
     {
         ResolveOfImportCall resolve(*m_instance.vm, fetchParameters->get());
-        key = resolvedKey(module);
+        key = resolvedKey(module, AnswerOfOtherThread::IsReplaced);
         RETURN_IF_EXCEPTION(scope, importPromiseRejectedByLoader(realm, scope));
         if (hasAskedLoader) {
             key = loader()->resolve(realm, pathString(module), pathString(*data(module).referrerModule()), nullptr, true);
@@ -6413,6 +6419,14 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
     };
     if (threadsEnabled()) [[unlikely]] {
         VM& vm = *m_instance.vm;
+        if (vm.isThreadVM() && text == ImportSourceState::MayArriveLater && !promiseOfCaller && !data(module).isLoadedByLoader() && canLoadUncompiledCodeDirectly(module)) {
+            ModuleRecord* record = ensureRecord(module);
+            record->retain();
+            JSPromise* promise = promiseForCaller();
+            scope.release();
+            importModuleDirectly(realm, loader(), promise, record->moduleKey(), String(), nullptr, nullptr, false, referrerAsyncOrder.value_or(-1), record);
+            return promise;
+        }
         bool sharesLoads = vm.isThreadVM() || (vm.group()->hasThreads() && !isTestRun());
         if (sharesLoads && text == ImportSourceState::MayArriveLater && !promiseOfCaller && canLoadWithoutLoader(module)) {
             runDataFileAgainForImport(module, caller == ImportCaller::Host ? ImportResolver::Loader : ImportResolver::Build);
@@ -6429,6 +6443,9 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
                 settleOnCurrentThread(realm, factories)->performPromiseThen(vm, realm, startAgain, jsUndefined(), promise);
                 return promise;
             }
+            // Under a require(), and on a thread, the loader replaces the record that an import in the file's cycle has made.
+            if (isCommonJSModuleOrFacade(module) && status(fileOf(module)) <= ModuleStatus::Linked && (vm.isThreadVM() || vm.synchronousModuleQueue()))
+                ensureLoaded(fileOf(module)).completesExportsForImport = true;
             noteRunWithoutLoader(module);
             queueImportJob(realm, promise, module, referrerAsyncOrder);
             RELEASE_AND_RETURN(scope, settleOnCurrentThread(realm, promise));
@@ -7349,7 +7366,7 @@ bool Modules::isImportedDataURL(StringView url) const
     });
 }
 
-const Identifier& Modules::resolvedKey(ModuleID external)
+const Identifier& Modules::resolvedKey(ModuleID external, AnswerOfOtherThread otherAnswer)
 {
     ASSERT(data(external).isUncompiledCode());
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
@@ -7363,6 +7380,8 @@ const Identifier& Modules::resolvedKey(ModuleID external)
     RETURN_IF_EXCEPTION(scope, loaded.resolvedKey);
     willAnswerNameLeftToHostWith(key);
     RETURN_IF_EXCEPTION(scope, loaded.resolvedKey);
+    if (threadsEnabled() && otherAnswer == AnswerOfOtherThread::IsKept && !loaded.resolvedKey.isNull() && m_instance.vm->group()->hasThreads()) [[unlikely]]
+        return loaded.resolvedKey;
     loaded.resolvedKey = WTF::move(key);
     loaded.keyOfLatestLoad = loaded.resolvedKey;
     return loaded.resolvedKey;
@@ -7403,7 +7422,7 @@ ModuleRecord* Modules::exposeRecord(ModuleID module, RecordHolder holder)
 {
     VM& vm = *m_instance.vm;
     auto scope = DECLARE_THROW_SCOPE(vm);
-    if ((status(module) == ModuleStatus::Unlinked || data(module).capturesExports()) && !m_isWalkingRequests && !m_levelsOfLoads.contains(module)) {
+    if ((status(module) == ModuleStatus::Unlinked || data(module).capturesExports()) && !ofThread().isWalkingRequests && !m_levelsOfLoads.contains(module)) {
         std::unique_ptr<ModuleLinkWalk> linkWalk = takeLinkWalk(module);
         loadRuntimeModules(*linkWalk, NativeModuleLoading::Deferred);
         RETURN_IF_EXCEPTION(scope, nullptr);
@@ -7430,7 +7449,7 @@ ModuleRecord* Modules::exposeRecord(ModuleID module, RecordHolder holder)
         return record;
 
     if (isLoadedWithRequests(module)) {
-        if (m_isWalkingRequests)
+        if (ofThread().isWalkingRequests)
             record->setIsRequestedByWalkedModule();
         return record;
     }
@@ -7655,6 +7674,22 @@ void Modules::appendRequestsForLoader(ModuleID module, ModuleRecord* record, Mod
         }
     }
 
+    // Resolving lets other threads in, and they take a list of requests that is not empty to be complete.
+    std::optional<std::pair<ModuleID, Exception*>> unresolvable;
+    if (threadsEnabled() && m_instance.vm->group()->hasThreads()) [[unlikely]] {
+        for (const ModuleRequestData& request : m_table.imports(module)) {
+            if (request.isHoisted || !data(request.targetModule()).isUncompiledCode() || wasLoadedWithEarlierGraph(request.targetModule()))
+                continue;
+            resolvedKey(request.targetModule());
+            if (Exception* exception = scope.exception()) {
+                TRY_CLEAR_EXCEPTION(scope, void());
+                unresolvable.emplace(request.targetModule(), exception);
+                break;
+            }
+        }
+        if (!record->requestedModules().isEmpty())
+            return;
+    }
     countEvent(*m_instance.vm, RuntimeCounterID::CompiledModulesWalkedByLoader);
     HashSet<ModuleMapKey, ModuleMapHash> keys;
     WTF::Vector<Identifier, 8> keptAlive;
@@ -7667,7 +7702,10 @@ void Modules::appendRequestsForLoader(ModuleID module, ModuleRecord* record, Mod
             continue;
         const ModuleData& targetData = data(target);
         if (targetData.isUncompiledCode()) {
-            keptAlive.append(resolvedKey(target));
+            if (unresolvable && unresolvable->first == target) [[unlikely]]
+                throwException(m_instance.globalObject, scope, unresolvable->second);
+            else
+                keptAlive.append(resolvedKey(target));
             if (Exception* exception = scope.exception()) [[unlikely]] {
                 VM& vm = *m_instance.vm;
                 TRY_CLEAR_EXCEPTION(scope, void());
@@ -7866,6 +7904,103 @@ bool Modules::comesToCodeThatDoesNotLoad(ModuleID root)
     return false;
 }
 
+bool Modules::canLoadUncompiledCodeDirectly(ModuleID module)
+{
+    const ModuleData& moduleData = data(module);
+    return moduleData.reachesUncompiledCode() && moduleData.isESModuleOfProgram() && !statementThatEndsLoad(module) && !isTestRun();
+}
+
+WTF::Vector<ModuleID> Modules::stepsOfDirectLoad(ModuleID root)
+{
+    WTF::Vector<ModuleID> steps;
+    if (std::optional<ModuleFailureID> failure = statementThatEndsLoad(root)) {
+        throwFailure(*failure, false);
+        return steps;
+    }
+    // Files that no uncompiled code comes between keep the order of the build, and run after the built-in modules are captured.
+    Vector<ModuleID, 16> files;
+    bool didCaptureLibraryModules = false;
+    auto appendFiles = [&] {
+        if (files.isEmpty())
+            return;
+        if (!std::exchange(didCaptureLibraryModules, true))
+            steps.append(root);
+        BitVector isLeft(m_table.size());
+        for (ModuleID file : files)
+            isLeft.quickSet(file.index());
+        for (const ModuleRequestData& request : m_table.imports(root)) {
+            if (request.isHoisted && isLeft.quickClear(request.target()))
+                steps.append(request.targetModule());
+        }
+        for (ModuleID file : std::exchange(files, { })) {
+            if (isLeft.quickGet(file.index()))
+                steps.append(file);
+        }
+    };
+    BitVector seen(m_table.size());
+    Vector<ModuleID, 16> work { root };
+    while (!work.isEmpty()) {
+        ModuleID module = work.takeLast();
+        if (seen.quickSet(module.index()))
+            continue;
+        const ModuleData& moduleData = data(module);
+        if (moduleData.isUncompiledCode()) {
+            appendFiles();
+            steps.append(module);
+        } else if (moduleData.capturesExports() && moduleData.exportRule == SyntheticExportRule::RuntimeModule && !isNativeModule(module))
+            steps.append(module);
+        else if (isCommonJSModuleOrFacade(module) && !data(fileOf(module)).isImportedAsESModule())
+            files.append(module);
+        else if (moduleData.isESModuleOfProgram() && status(module) <= ModuleStatus::Linked) {
+            for (const ModuleRequestData& request : m_table.requests(module) | std::views::reverse) {
+                if (!request.isRequire && !request.isHoisted)
+                    work.append(request.targetModule());
+            }
+        }
+    }
+    appendFiles();
+    return steps;
+}
+
+std::optional<AbstractModuleRecord::ModuleRequest> Modules::takeStepOfDirectLoad(ModuleID module)
+{
+    auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
+    if (data(module).isUncompiledCode()) {
+        Identifier key = resolvedKey(module);
+        RETURN_IF_EXCEPTION(scope, std::nullopt);
+        return AbstractModuleRecord::ModuleRequest { WTF::move(key), fetchParametersOf(module) };
+    }
+    if (!isCommonJSModuleOrFacade(module)) {
+        scope.release();
+        if (!data(module).isESModuleOfProgram()) {
+            if (!didCaptureExports(module))
+                ensureLoaded(module).isBeingLoadedByLoader = true;
+            captureExports(module);
+        } else if (status(module) == ModuleStatus::Unlinked)
+            captureExportsOfLibraryModules(module);
+        return std::nullopt;
+    }
+    waitForOtherThreads(module);
+    RETURN_IF_EXCEPTION(scope, std::nullopt);
+    scope.release();
+    evaluateLoadedCommonJSFile(module);
+    return std::nullopt;
+}
+
+AbstractModuleRecord* Modules::boundUncompiledRecord(ModuleID external) const
+{
+    LoadedModule* loaded = loadedIfExists(external);
+    return loaded ? loaded->uncompiledRecord.get() : nullptr;
+}
+
+void Modules::bindUncompiledRecord(ModuleID external, AbstractModuleRecord* record)
+{
+    if (boundUncompiledRecord(external))
+        return;
+    ensureLoaded(external).uncompiledRecord.set(*this, record);
+    m_modulesWithUncompiledRecord.set(external.index());
+}
+
 ModuleRecord* Modules::appendRequestsOfUncompiledCode(ModuleID module, ModuleRecord* record)
 {
     VM& vm = *m_instance.vm;
@@ -7873,8 +8008,11 @@ ModuleRecord* Modules::appendRequestsOfUncompiledCode(ModuleID module, ModuleRec
     if (!data(module).reachesUncompiledCode())
         return record;
     RequestsOfUncompiledCode requests;
+    size_t requestsBeforeResolving = record->requestedModules().size();
     collectRequestsOfUncompiledCode(module, requests);
     RETURN_IF_EXCEPTION(scope, nullptr);
+    if (threadsEnabled() && vm.group()->hasThreads() && record->requestedModules().size() != requestsBeforeResolving) [[unlikely]]
+        return record;
     for (auto& request : requests.list) {
         if (std::optional<ModuleID> compiled = m_table.findByPath(request.key.string()); compiled && isCommonJSModuleOrFacade(*compiled)) {
             noteLoadOfFile(*compiled, loader()->registryEntry(request.key) ? LoadOfFile::HasComeToFile : LoadOfFile::IsRequested);
@@ -7901,11 +8039,20 @@ ModuleRecord* Modules::registerWithLoader(ModuleID module, RecordHolder holder)
 
 AbstractModuleRecord* Modules::linkUncompiledRecord(ModuleID external)
 {
+    auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
     if (m_modulesWithRecordOfReleasedImporter.clear(external.index())) [[unlikely]] {
         ensureLoaded(external).uncompiledRecord.set(*this, nullptr);
         discardNamespace(external);
     }
-    return uncompiledRecord(external);
+    AbstractModuleRecord* record = uncompiledRecord(external);
+    RETURN_IF_EXCEPTION(scope, nullptr);
+    // Another thread has made it, and has not loaded what it imports.
+    if (auto* module = threadsEnabled() ? dynamicDowncast<JSModuleRecord>(record) : nullptr; module && module->status() == CyclicModuleRecord::Status::New && m_instance.vm->group()->hasThreads()) [[unlikely]] {
+        ensureLoaded(external).uncompiledRecord.set(*this, nullptr);
+        throwException(m_instance.globalObject, scope, createExternalModuleNotLoadedError(m_instance.globalObject, m_table.fullPath(external)));
+        return nullptr;
+    }
+    return record;
 }
 
 AbstractModuleRecord* Modules::uncompiledRecord(ModuleID external)
@@ -7917,7 +8064,7 @@ AbstractModuleRecord* Modules::uncompiledRecord(ModuleID external)
     const Identifier& key = resolvedKey(external);
     RETURN_IF_EXCEPTION(scope, nullptr);
     ModuleRegistryEntry* entry = registryEntry(key, fetchParametersOf(external).get());
-    AbstractModuleRecord* record = entry ? entry->record() : nullptr;
+    AbstractModuleRecord* record = entry ? entry->recordOfAnyThread() : nullptr;
     if (!record) {
         if (std::optional<ModuleID> compiled = m_table.findByPath(key.string()); compiled && !isEvicted(*compiled))
             record = recordForResolution(moduleWithExportsOf(fileOf(*compiled)));
@@ -11620,6 +11767,38 @@ AbstractModuleRecord* ModuleRecord::nextRequestedRecord(JSGlobalObject*, const I
     return nullptr;
 }
 
+bool ModuleRecord::canLoadDirectly(JSGlobalObject* globalObject, const Identifier& key)
+{
+    auto modules = modulesOf(globalObject);
+    return modules && !modules->isTestRun() && !key.isSymbol() && !modules->table().findByPath(key.string());
+}
+
+WTF::Vector<ModuleID> ModuleRecord::stepsOfDirectLoad()
+{
+    retain();
+    return modules().stepsOfDirectLoad(m_module);
+}
+
+auto ModuleRecord::takeStepOfDirectLoad(ModuleID module) -> std::optional<ModuleRequest>
+{
+    return modules().takeStepOfDirectLoad(module);
+}
+
+AbstractModuleRecord* ModuleRecord::boundUncompiledRecord(ModuleID external) const
+{
+    return modules().boundUncompiledRecord(external);
+}
+
+void ModuleRecord::bindUncompiledRecord(ModuleID external, AbstractModuleRecord* record)
+{
+    modules().bindUncompiledRecord(external, record);
+}
+
+void ModuleRecord::waitForImportsOnOtherThreads()
+{
+    modules().waitForImportsOnOtherThreads(m_module);
+}
+
 bool ModuleRecord::waitForOtherThreads()
 {
     if (!modules().waitForOtherThreads(m_module))
@@ -11634,7 +11813,11 @@ WTF::Vector<AbstractModuleRecord*, 8> ModuleRecord::recordsOfImports() const
     Modules& modules = this->modules();
     WTF::Vector<AbstractModuleRecord*, 8> records;
     for (const ModuleRequestData& request : modules.table().requests(m_module)) {
-        if (ModuleRecord* record = request.isRequire || request.isDeferred ? nullptr : modules.recordIfExists(request.targetModule()))
+        if (request.isRequire || request.isDeferred)
+            continue;
+        if (AbstractModuleRecord* uncompiled = modules.boundUncompiledRecord(request.targetModule()))
+            records.append(uncompiled);
+        else if (ModuleRecord* record = modules.recordIfExists(request.targetModule()))
             records.append(record);
     }
     return records;

@@ -85,7 +85,7 @@ struct Claims {
     void wake(Record*);
     Vector<Record*, 4> unfinishedOf(VM&, const void* key);
     bool canWaitFor(VM&, Record*);
-    bool waitFor(VM&, const void* key, Locker<Lock>&, bool& isCyclic);
+    bool waitFor(VM&, const void* key, Locker<Lock>&, bool& isCyclic, bool mayHoldLoaderStep = true);
     Record* add(VM&, const void* key, UniquedStringImpl* name);
     Record* keep(VM&, Record*);
 
@@ -237,7 +237,7 @@ bool Claims::canWaitFor(VM& vm, Record* claim)
     return claim->owner != ownerFor(vm) && !wasStartedIn(vm, claim) && !waitsFor(claim->owner, vm) && !claim->threadsThatGaveUp.contains(JSThread::currentID(vm));
 }
 
-bool Claims::waitFor(VM& vm, const void* key, Locker<Lock>& locker, bool& isCyclic)
+bool Claims::waitFor(VM& vm, const void* key, Locker<Lock>& locker, bool& isCyclic, bool mayHoldLoaderStep)
 {
     for (bool didWait = false; ; didWait = true) {
         auto unfinished = unfinishedOf(vm, key);
@@ -262,7 +262,8 @@ bool Claims::waitFor(VM& vm, const void* key, Locker<Lock>& locker, bool& isCycl
 
         Ref waiter = ThreadWaiter::createSync(vm);
         waits.append({ ownerFor(vm), *awaited, waiter.ptr() });
-        awaitedBySleepers.set(ownerFor(vm), Ref { **awaited });
+        if (mayHoldLoaderStep)
+            awaitedBySleepers.set(ownerFor(vm), Ref { **awaited });
         ++ThreadCarrier::numberOfWaitsForModules;
         auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
         bool isDeadlock;
@@ -545,16 +546,18 @@ static void whenSettledForFollower(JSGlobalObject* globalObject, JSPromise* prom
 class DirectLoad final : public ThreadSafeRefCounted<DirectLoad> {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(DirectLoad);
 public:
-    DirectLoad(JSModuleLoader* loader, const Identifier& key, const String& referrer, RefPtr<ScriptFetchParameters>&& parameters, RefPtr<ScriptFetcher>&& fetcher)
+    DirectLoad(JSModuleLoader* loader, const Identifier& key, const String& referrer, RefPtr<ScriptFetchParameters>&& parameters, RefPtr<ScriptFetcher>&& fetcher, AbstractModuleRecord* root)
         : m_loader(loader)
         , m_request { key, WTF::move(parameters) }
         , m_referrer(referrer)
         , m_fetcher(WTF::move(fetcher))
+        , m_root(root)
     {
     }
 
-    // Null if it has thrown, or if it waits for pending(). The caller keeps loader(), root() and pending() alive until the next call.
-    AbstractModuleRecord* run(JSGlobalObject*);
+    // Null if it has thrown, or if it waits for pending(). The caller keeps loader(), root(), pending() and what it gets in
+    // `unboundRecords` alive until the next call.
+    AbstractModuleRecord* run(JSGlobalObject*, MarkedArgumentBuffer& unboundRecords);
 
     JSModuleLoader* loader() const { return m_loader; }
     AbstractModuleRecord* root() const { return m_root; }
@@ -563,13 +566,22 @@ public:
 private:
     using Request = AbstractModuleRecord::ModuleRequest;
 
-    AbstractModuleRecord* obtainRecord(JSGlobalObject*, const Identifier& key, const Request&, const String& referrer);
+    AbstractModuleRecord* obtainRecord(JSGlobalObject*, const Identifier& key, const Request&, const String& referrer, CyclicModuleRecord* compiledImporter = nullptr);
 
     JSModuleLoader* m_loader;
     Request m_request;
     String m_referrer;
     RefPtr<ScriptFetcher> m_fetcher;
-    AbstractModuleRecord* m_root { nullptr };
+    AbstractModuleRecord* m_root;
+#if ENABLE(AOT)
+    struct Step {
+        AOT::ModuleID module;
+        std::optional<Request> request { };
+        // Any thread may link a record that is bound to the compiled code, so that waits until all has loaded.
+        AbstractModuleRecord* record { nullptr };
+    };
+    HashMap<AOT::ModuleRecord*, Vector<Step>> m_stepsOfCompiledModules;
+#endif
 
     JSPromise* m_pending { nullptr };
     Identifier m_pendingKey;
@@ -626,7 +638,7 @@ static bool isCycleOfMainThread(VM& vm, const Identifier& key)
     });
 }
 
-AbstractModuleRecord* DirectLoad::obtainRecord(JSGlobalObject* globalObject, const Identifier& key, const Request& request, const String& referrer)
+AbstractModuleRecord* DirectLoad::obtainRecord(JSGlobalObject* globalObject, const Identifier& key, const Request& request, const String& referrer, [[maybe_unused]] CyclicModuleRecord* compiledImporter)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -665,6 +677,16 @@ AbstractModuleRecord* DirectLoad::obtainRecord(JSGlobalObject* globalObject, con
             throwTypeError(globalObject, scope, "Module type not supported by environment"_s);
             return nullptr;
         }
+#if ENABLE(AOT)
+        // The host trusts a request of compiled code. That must end before makeModule() runs the file.
+        auto* compiled = static_cast<AOT::ModuleRecord*>(compiledImporter);
+        uint8_t flagsBefore = compiled ? compiled->willLoadImportedModule(key) : 0;
+        auto endRequest = makeScopeExit([&] {
+            if (compiled)
+                compiled->didLoadImportedModule(flagsBefore);
+        });
+        RETURN_IF_EXCEPTION(scope, nullptr);
+#endif
         promise = m_loader->fetch(globalObject, identifierToJSValue(vm, key), referrer, request.m_attributes, m_fetcher);
         RETURN_IF_EXCEPTION(scope, nullptr);
     }
@@ -692,11 +714,25 @@ AbstractModuleRecord* DirectLoad::obtainRecord(JSGlobalObject* globalObject, con
     return record;
 }
 
-AbstractModuleRecord* DirectLoad::run(JSGlobalObject* globalObject)
+AbstractModuleRecord* DirectLoad::run(JSGlobalObject* globalObject, [[maybe_unused]] MarkedArgumentBuffer& unboundRecords)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
+#if ENABLE(AOT)
+    bool mayImportCompiledModule = vm.hasCompiledCode() && m_loader == globalObject->moduleLoader();
+    uint8_t flagsBefore = mayImportCompiledModule ? AOT::ModuleRecord::willLoadForUncompiledReferrer(globalObject) : 0;
+    auto restoreFlags = makeScopeExit([&] {
+        if (mayImportCompiledModule)
+            AOT::ModuleRecord::didLoadForUncompiledReferrer(globalObject, flagsBefore);
+    });
+    for (auto& steps : m_stepsOfCompiledModules.values()) {
+        for (Step& step : steps) {
+            if (step.record)
+                unboundRecords.appendWithCrashOnOverflow(step.record);
+        }
+    }
+#endif
     AbstractModuleRecord* root = m_root;
     if (!root) {
         root = obtainRecord(globalObject, m_request.m_specifier, m_request, m_referrer);
@@ -709,7 +745,10 @@ AbstractModuleRecord* DirectLoad::run(JSGlobalObject* globalObject)
 
     HashSet<CyclicModuleRecord*> visited;
     Vector<std::pair<CyclicModuleRecord*, unsigned>, 16> stack;
+    Vector<AbstractModuleRecord*, 16> reachedInCompiledProgram;
     auto enter = [&](AbstractModuleRecord* record) {
+        if (vm.hasCompiledCode())
+            reachedInCompiledProgram.append(record);
         auto* module = dynamicDowncast<CyclicModuleRecord>(record);
         // The main thread also looks for a cycle in what is loaded already.
         if (module && module->status() <= (vm.isThreadVM() ? Status::New : Status::Linked) && visited.add(module).isNewEntry)
@@ -720,6 +759,39 @@ AbstractModuleRecord* DirectLoad::run(JSGlobalObject* globalObject)
     while (!stack.isEmpty()) {
         CyclicModuleRecord* module = stack.last().first;
         unsigned index = stack.last().second++;
+#if ENABLE(AOT)
+        if (auto* compiled = dynamicDowncast<AOT::ModuleRecord>(module)) {
+            auto& steps = m_stepsOfCompiledModules.ensure(compiled, [&] {
+                return WTF::map(compiled->stepsOfDirectLoad(), [](AOT::ModuleID module) {
+                    return Step { module };
+                });
+            }).iterator->value;
+            RETURN_IF_EXCEPTION(scope, nullptr);
+            if (index == steps.size()) {
+                stack.removeLast();
+                continue;
+            }
+            Step& step = steps[index];
+            if (!step.request)
+                step.request = compiled->takeStepOfDirectLoad(step.module);
+            RETURN_IF_EXCEPTION(scope, nullptr);
+            if (!step.request)
+                continue;
+            if (isCycleOfMainThread(vm, step.request->m_specifier))
+                return nullptr;
+            if (!step.record) {
+                step.record = compiled->boundUncompiledRecord(step.module);
+                if (!step.record)
+                    step.record = obtainRecord(globalObject, step.request->m_specifier, *step.request, module->moduleKey().string(), compiled);
+                RETURN_IF_EXCEPTION(scope, nullptr);
+                if (!step.record)
+                    return nullptr;
+                unboundRecords.appendWithCrashOnOverflow(step.record);
+            }
+            enter(step.record);
+            continue;
+        }
+#endif
         if (index == module->requestedModules().size()) {
             stack.removeLast();
             continue;
@@ -732,6 +804,12 @@ AbstractModuleRecord* DirectLoad::run(JSGlobalObject* globalObject)
             letOtherThreadsUseModules(vm);
             Identifier key = m_pendingRequest == &request ? m_pendingKey : m_loader->resolve(globalObject, request.m_specifier, module->moduleKey(), m_fetcher, true);
             RETURN_IF_EXCEPTION(scope, nullptr);
+#if ENABLE(AOT)
+            if (mayImportCompiledModule) {
+                AOT::ModuleRecord::checkAccessFromUncompiledReferrer(globalObject, key, module->moduleKey());
+                RETURN_IF_EXCEPTION(scope, nullptr);
+            }
+#endif
             if (key != m_request.m_specifier && isCycleOfMainThread(vm, key))
                 return nullptr;
             AbstractModuleRecord* imported = obtainRecord(globalObject, key, request, module->moduleKey().isSymbol() ? emptyString() : String(module->moduleKey().string()));
@@ -750,19 +828,36 @@ AbstractModuleRecord* DirectLoad::run(JSGlobalObject* globalObject)
         if (module->status() == Status::New)
             module->setStatus(Status::Unlinked);
     }
+#if ENABLE(AOT)
+    // Threads still use the loader for some compiled modules. It needs no steps for these.
+    for (AbstractModuleRecord* record : reachedInCompiledProgram) {
+        ModuleRegistryEntry* entry = record->inherits<AOT::ModuleRecord>() ? nullptr : m_loader->registryEntry(record->moduleKey());
+        if (entry && entry->record() == record && !entry->loadPromise())
+            entry->markLoaded();
+    }
+    for (auto& [compiled, steps] : m_stepsOfCompiledModules) {
+        for (Step& step : steps) {
+            if (step.record && visited.contains(compiled))
+                compiled->bindUncompiledRecord(step.module, step.record);
+        }
+    }
+#endif
     return root;
 }
 
-static void continueDirectImportAfter(JSGlobalObject* globalObject, JSPromise* trigger, Ref<DirectLoad>&& load, ModuleLoaderPayload* payload)
+static void continueDirectImportAfter(JSGlobalObject* globalObject, JSPromise* trigger, Ref<DirectLoad>&& load, ModuleLoaderPayload* payload, ArgList keptRecords = { })
 {
     JSCell* loader = load->loader();
+    JSCell* kept = keptRecords.isEmpty() ? loader : JSCellButterfly::tryCreateFromArgList(globalObject->vm(), keptRecords);
+    RELEASE_ASSERT(kept);
     JSCell* root = load->root() ? static_cast<JSCell*>(load->root()) : loader;
     JSCell* pending = load->pending() ? static_cast<JSCell*>(load->pending()) : loader;
     whenSettled(globalObject, trigger, [load = WTF::move(load), payload](JSGlobalObject* globalObject) {
         VM& vm = globalObject->vm();
         auto scope = DECLARE_THROW_SCOPE(vm);
         ModuleLocker locker;
-        AbstractModuleRecord* record = load->run(globalObject);
+        MarkedArgumentBuffer unboundRecords;
+        AbstractModuleRecord* record = load->run(globalObject, unboundRecords);
         if (scope.exception()) {
             payload->promise()->rejectWithCaughtException(vm, scope);
             return;
@@ -771,8 +866,8 @@ static void continueDirectImportAfter(JSGlobalObject* globalObject, JSPromise* t
         if (record)
             load->loader()->continueDynamicImport(globalObject, payload, record, nullptr);
         else
-            continueDirectImportAfter(globalObject, settleOnCurrentThread(globalObject, load->pending()), load.copyRef(), payload);
-    }, payload, loader, root, pending);
+            continueDirectImportAfter(globalObject, settleOnCurrentThread(globalObject, load->pending()), load.copyRef(), payload, unboundRecords);
+    }, payload, loader, root, pending, kept);
 }
 
 } // namespace ModuleThreadsInternal
@@ -855,12 +950,12 @@ void ModuleClaim::finishSlow(VM& vm)
     waitFor(vm, record->key);
 }
 
-bool ModuleClaim::waitFor(VM& vm, const void* key)
+bool ModuleClaim::waitFor(VM& vm, const void* key, bool mayHoldLoaderStep)
 {
     auto& claims = ModuleThreadsInternal::Claims::singleton();
     Locker locker { claims.lock };
     bool isCyclic;
-    return claims.waitFor(vm, key, locker, isCyclic);
+    return claims.waitFor(vm, key, locker, isCyclic, mayHoldLoaderStep);
 }
 
 bool ModuleClaim::isInCycleWithOtherThread(VM& vm) const
@@ -906,6 +1001,15 @@ bool ModuleClaim::isUnfinishedOnOtherThread(VM& vm, const void* key)
     Locker locker { claims.lock };
     return claims.unfinishedOf(vm, key).containsIf([&](Record* claim) {
         return claim->owner != ownerFor(vm) && !wasStartedIn(vm, claim);
+    });
+}
+
+bool ModuleClaim::isSeenByOtherThread(VM& vm, const void* key)
+{
+    auto& claims = ModuleThreadsInternal::Claims::singleton();
+    Locker locker { claims.lock };
+    return claims.unfinishedOf(vm, key).containsIf([&](Record* claim) {
+        return claim->key == key && claim->wasSeenByOtherThread.load();
     });
 }
 
@@ -1336,18 +1440,27 @@ bool tryMoveImportJobToMainThread(JSGlobalObject* globalObject, InternalMicrotas
     return true;
 }
 
-bool loadsModulesDirectly(VM& vm)
+bool canLoadModuleDirectly([[maybe_unused]] JSGlobalObject* globalObject, [[maybe_unused]] const Identifier& key)
 {
-    return vm.isThreadVM() && !vm.hasCompiledCode();
+#if ENABLE(AOT)
+    if (globalObject->vm().hasCompiledCode())
+        return AOT::ModuleRecord::canLoadDirectly(globalObject, key);
+#endif
+    return true;
 }
 
-void importModuleDirectly(JSGlobalObject* globalObject, JSModuleLoader* loader, JSPromise* result, const Identifier& key, const String& referrer, RefPtr<ScriptFetchParameters>&& parameters, RefPtr<ScriptFetcher>&& fetcher, bool deferred, int64_t referrerAsyncOrder)
+bool loadsModulesDirectly(JSGlobalObject* globalObject, const Identifier& key)
+{
+    return globalObject->vm().isThreadVM() && canLoadModuleDirectly(globalObject, key);
+}
+
+void importModuleDirectly(JSGlobalObject* globalObject, JSModuleLoader* loader, JSPromise* result, const Identifier& key, const String& referrer, RefPtr<ScriptFetchParameters>&& parameters, RefPtr<ScriptFetcher>&& fetcher, bool deferred, int64_t referrerAsyncOrder, AbstractModuleRecord* root)
 {
     using namespace ModuleThreadsInternal;
     VM& vm = globalObject->vm();
     JSPromise* namespacePromise = JSPromise::create(vm, globalObject->promiseStructure());
     namespacePromise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::ImportModuleNamespace, result, jsUndefined());
-    continueDirectImportAfter(globalObject, fulfilledPromise(globalObject), adoptRef(*new DirectLoad(loader, key, referrer, WTF::move(parameters), WTF::move(fetcher))), ModuleLoaderPayload::create(vm, namespacePromise, deferred, referrerAsyncOrder));
+    continueDirectImportAfter(globalObject, fulfilledPromise(globalObject), adoptRef(*new DirectLoad(loader, key, referrer, WTF::move(parameters), WTF::move(fetcher), root)), ModuleLoaderPayload::create(vm, namespacePromise, deferred, referrerAsyncOrder));
 }
 
 void provideFetchDirectly(JSGlobalObject* globalObject, JSModuleLoader* loader, const Identifier& key, ScriptFetchParameters::Type type, JSValue moduleData)
@@ -1363,14 +1476,22 @@ void provideFetchDirectly(JSGlobalObject* globalObject, JSModuleLoader* loader, 
     registerOutcome(globalObject, loader, key, type, made);
 }
 
-AbstractModuleRecord* requireModuleDirectly(JSGlobalObject* globalObject, JSModuleLoader* loader, const Identifier& key)
+AbstractModuleRecord* requireModuleDirectly(JSGlobalObject* globalObject, JSModuleLoader* loader, const Identifier& key, AbstractModuleRecord* root)
 {
     using namespace ModuleThreadsInternal;
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     VM::SynchronousModuleQueueScope queue(vm);
+    // They belong to other loads.
+    auto requeueStepsNotDrained = makeScopeExit([&] {
+        auto& steps = vm.synchronousModuleQueue()->tasks;
+        for (auto& step : steps)
+            globalObject->queueMicrotask(vm, step.task, step.payload, step.arg0, step.arg1, step.arg2, step.arg3);
+        steps.shrink(0);
+    });
 
-    AbstractModuleRecord* record = adoptRef(*new DirectLoad(loader, key, String(), nullptr, nullptr))->run(globalObject);
+    MarkedArgumentBuffer unboundRecords;
+    AbstractModuleRecord* record = adoptRef(*new DirectLoad(loader, key, String(), nullptr, nullptr, root))->run(globalObject, unboundRecords);
     RETURN_IF_EXCEPTION(scope, nullptr);
     if (!record)
         return nullptr;
@@ -1382,6 +1503,11 @@ AbstractModuleRecord* requireModuleDirectly(JSGlobalObject* globalObject, JSModu
         return module->hasTLA() ? nullptr : module;
     // The main thread has a load of its own under way, which evaluates the graph in its turn.
     if (!vm.isThreadVM()) {
+#if ENABLE(AOT)
+        if (auto* compiled = dynamicDowncast<AOT::ModuleRecord>(record))
+            compiled->waitForImportsOnOtherThreads();
+        RETURN_IF_EXCEPTION(scope, nullptr);
+#endif
         bool isReady = record->readyForSyncExecution();
         RETURN_IF_EXCEPTION(scope, nullptr);
         if (!isReady)

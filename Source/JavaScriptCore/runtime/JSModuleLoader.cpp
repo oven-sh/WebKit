@@ -358,7 +358,7 @@ JSArray* JSModuleLoader::dependencyKeysIfEvaluated(JSGlobalObject* globalObject,
 void JSModuleLoader::provideFetch(JSGlobalObject* globalObject, const Identifier& key, ScriptFetchParameters::Type type, SourceCode&& sourceCode)
 {
     ModuleLocker moduleLocker;
-    if (threadsEnabled() && loadsModulesDirectly(globalObject->vm())) [[unlikely]]
+    if (threadsEnabled() && loadsModulesDirectly(globalObject, key)) [[unlikely]]
         return provideFetchDirectly(globalObject, this, key, type, JSSourceCode::create(globalObject->vm(), WTF::move(sourceCode)));
     ModuleRegistryEntry* entry = ensureRegistered(globalObject, key, type);
     if (entry->status() == ModuleRegistryEntry::Status::New)
@@ -368,7 +368,7 @@ void JSModuleLoader::provideFetch(JSGlobalObject* globalObject, const Identifier
 void JSModuleLoader::provideFetch(JSGlobalObject* globalObject, const Identifier& key, ScriptFetchParameters::Type type, JSValue moduleData)
 {
     ModuleLocker moduleLocker;
-    if (threadsEnabled() && loadsModulesDirectly(globalObject->vm())) [[unlikely]]
+    if (threadsEnabled() && loadsModulesDirectly(globalObject, key)) [[unlikely]]
         return provideFetchDirectly(globalObject, this, key, type, moduleData);
     ModuleRegistryEntry* entry = ensureRegistered(globalObject, key, type);
     if (entry->status() == ModuleRegistryEntry::Status::New)
@@ -548,7 +548,7 @@ JSPromise* JSModuleLoader::requestImportModuleForKey(JSGlobalObject* globalObjec
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    if (threadsEnabled() && loadsModulesDirectly(vm)) [[unlikely]] {
+    if (threadsEnabled() && !providedRecord && loadsModulesDirectly(globalObject, resolvedKey)) [[unlikely]] {
         if (!resultPromise)
             resultPromise = JSPromise::create(vm, globalObject->promiseStructure());
         resultPromise->markAsHandled();
@@ -1835,7 +1835,7 @@ JSPromise* JSModuleLoader::makeModule(JSGlobalObject* globalObject, const Identi
 #if USE(BUN_JSC_ADDITIONS)
     // Making the record of a CommonJS module runs the module.
     // The calls of different threads do not nest.
-    bool counts = !threadsEnabled() || !loadsModulesDirectly(vm);
+    bool counts = !threadsEnabled() || !loadsModulesDirectly(globalObject, moduleKey);
     m_modulesBeingMade += counts;
     auto didMakeModule = makeScopeExit([&] {
         m_modulesBeingMade -= counts;

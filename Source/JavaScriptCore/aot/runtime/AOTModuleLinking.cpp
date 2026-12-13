@@ -1305,6 +1305,8 @@ void Modules::copyExportsOfFinishedFile(ModuleID facade)
     std::optional<ModuleID> file = m_table.moduleBehindFacade(facade);
     if (!file || !ensureLoaded(facade).capturedExports)
         return;
+    if (LoadedModule* loaded = loadedIfExists(*file); loaded && loaded->didCompleteExportsForImport)
+        return;
     if (loader()->isMakingModuleInline(moduleKey(facade)) || loader()->isMakingModuleInline(moduleKey(*file)))
         return;
     JSValue value = exportsSeenByLoader(*file);
