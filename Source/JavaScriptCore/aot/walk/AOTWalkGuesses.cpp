@@ -281,6 +281,26 @@ static DetailedExpectation classesSeenInPlaceOfInferredOnesForGuesses(const Walk
     return { types.withPrimitives(come, static_cast<uint16_t>(types.at(inferred.type).primitives & Primitive::UndefinedOrNull)), true, true };
 }
 
+static TypeID onlyClassSeenToArrive(const Walker& walker, FunctionID function, uint32_t entryParameter, const Type& family, TypeID written)
+{
+    TypeArena& types = walker.types();
+    const LinkTables& held = walker.facts().held();
+    if (function.index() >= held.functions.size())
+        return written;
+    std::span<const LinkedParameter> parameters = held.parametersOf(function);
+    TypeID seen = entryParameter < parameters.size() ? parameters[entryParameter].seenToArrive : TypeID();
+    if (!seen || types.isUninformative(seen))
+        return written;
+    LayoutID only = singleLayoutOf(types, types.at(types.withOnlyObjects(seen)));
+    if (!only || walker.program().at(only).kind != LayoutKind::Instance || only.index() >= held.layouts.size() || !walker.plan().isInUse(only) || !held.layouts[only.index()].isMadeInSight)
+        return written;
+    for (LayoutID above = only; above; above = walker.program().at(above).base) {
+        if (std::ranges::contains(membersOf(types, family), above))
+            return types.forLayout(only);
+    }
+    return written;
+}
+
 static TypeID onlyClassCreatedInCallees(const Walker& walker, FunctionID function, uint32_t entryParameter, TypeID written)
 {
     TypeArena& types = walker.types();
@@ -306,10 +326,12 @@ static TypeID onlyClassCreatedInCallees(const Walker& walker, FunctionID functio
         if (!isMade)
             continue;
         if (only)
-            return written;
+            return onlyClassSeenToArrive(walker, function, entryParameter, expected, written);
         only = layout;
     }
-    return only && someIsMadeNowhere ? types.forLayout(only) : written;
+    if (!only)
+        return onlyClassSeenToArrive(walker, function, entryParameter, expected, written);
+    return someIsMadeNowhere ? types.forLayout(only) : written;
 }
 
 static TypeID classAboveDynamicSubclass(Walker& walker, ValueID input, TypeID expected)
