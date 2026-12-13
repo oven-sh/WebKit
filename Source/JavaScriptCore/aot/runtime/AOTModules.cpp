@@ -7586,6 +7586,11 @@ void Modules::appendRequestsForLoader(ModuleID module, ModuleRecord* record, Mod
 
 std::optional<ModuleFailureID> Modules::findUnmockedFileFailure(ModuleID root) const
 {
+    bool mayBeMocked = std::ranges::any_of(m_table.programTables().moduleFailures(), [&](const ModuleFailureData& failure) {
+        return !failure.isLoadOfModule() && !failure.isAbsentExport() && data(failure.importerModule()).mayBeMocked();
+    });
+    if (!mayBeMocked)
+        return std::nullopt;
     std::optional<ModuleFailureID> failureOfRoot = loadFailure(root);
     BitVector seen(m_table.size());
     Vector<ModuleID, 16> work { root };

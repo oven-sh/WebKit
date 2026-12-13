@@ -141,7 +141,7 @@ bool LoadsWithoutCells::mayLoadWithoutCells() const
         return false;
     if (modules.m_mocks || modules.m_activeMockCount || !modules.m_modulesWithPendingMock.isEmpty() || !modules.m_evictedFiles.isEmpty())
         return false;
-    if (modules.m_table.hasLoadFailures() || modules.m_table.hasSourceStamps())
+    if (modules.m_table.hasSourceStamps())
         return false;
     return !modules.host().hasResolvePlugins || !modules.host().hasResolvePlugins(modules.m_instance.globalObject);
 }
@@ -150,6 +150,8 @@ bool LoadsWithoutCells::isLoadedWithoutCells(ModuleID module)
 {
     const ModuleData& moduleData = m_modules.data(module);
     if (!m_modules.isLoadedWithRequests(module) || m_modules.isCommonJSModuleOrFacade(module) || moduleData.isLoadedByLoader() || moduleData.reachesUncompiledCode())
+        return false;
+    if (m_modules.loadFailure(module)) [[unlikely]]
         return false;
     return std::ranges::none_of(m_modules.m_table.imports(module), [](const ModuleRequestData& request) {
         return request.isDeferred;
@@ -498,13 +500,14 @@ void LoadsWithoutCells::queueSteps(std::span<const QueuedStep> steps)
     VM& vm = *m_modules.m_instance.vm;
     JSGlobalObject* realm = m_modules.m_instance.globalObject;
     auto* synchronousQueue = vm.synchronousModuleQueue();
-    // A load that runs files counts the jobs in the queue.
-    bool mayJoinBatch = !m_batches.isEmpty() && !synchronousQueue && !m_modules.m_innermostEagerLoad;
+    // A load that runs files counts the jobs in the queue, until it hands the graph over.
+    bool needsOneJobPerStep = synchronousQueue || (m_modules.m_innermostEagerLoad && !(m_modules.m_moduleBeingTransferred && m_modules.m_innermostEagerLoad->transferredModule));
+    bool mayJoinBatch = !m_batches.isEmpty() && !needsOneJobPerStep;
     if (mayJoinBatch && realm->microtaskQueue().endsWith(InternalMicrotask::CompiledModuleLoadStep, jsNumber(m_batches.last().number))) {
         m_batches.last().steps.append(steps);
         return;
     }
-    if (steps.size() > 1 && (synchronousQueue || m_modules.m_innermostEagerLoad)) [[unlikely]] {
+    if (steps.size() > 1 && needsOneJobPerStep) [[unlikely]] {
         for (const QueuedStep& step : steps)
             queueStep(step);
         return;
