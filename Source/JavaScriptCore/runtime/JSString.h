@@ -271,6 +271,7 @@ public:
 
     bool canGetIndex(unsigned i) { return i < length(); }
     JSString* getIndex(JSGlobalObject*, unsigned);
+    JSString* getIndex(VM&, JSGlobalObject*, unsigned);
 
     static Structure* createStructure(VM&, JSGlobalObject*, JSValue);
 
@@ -717,6 +718,16 @@ public:
         return { std::bit_cast<JSString*>(word & stringMask), fiber1(), fiber2() };
     }
 
+    // For a caller that has allocated nothing since it saw the rope: a collection can resolve one too. Then only another thread can have.
+    template<bool withThreads>
+    ALWAYS_INLINE Fibers fibersWithoutAllocationSinceTest() const
+    {
+        if constexpr (withThreads)
+            return fibers();
+        ASSERT(isRope() && !isSubstring());
+        return { fiber0(), fiber1(), fiber2() };
+    }
+
     JSString* substringBase() const { return fiber1(); }
 
 #if CPU(ADDRESS64)
@@ -774,6 +785,9 @@ public:
     static void resolveToBuffer(JSString*, JSString*, JSString*, std::span<CharacterType> buffer, uint8_t* stackLimit);
 
 private:
+    template<typename CharacterType, bool withThreads>
+    static void resolveToBufferImpl(JSString*, JSString*, JSString*, std::span<CharacterType> buffer, uint8_t* stackLimit);
+
     template<typename CharacterType>
     static void resolveToBufferSlow(JSString*, JSString*, JSString*, std::span<CharacterType> buffer, uint8_t* stackLimit);
 
@@ -1104,7 +1118,11 @@ ALWAYS_INLINE GCOwnedDataScope<StringView> JSString::tryGetView() const
 
 inline JSString* JSString::getIndex(JSGlobalObject* globalObject, unsigned i)
 {
-    VM& vm = getVM(globalObject);
+    return getIndex(getVM(globalObject), globalObject, i);
+}
+
+inline JSString* JSString::getIndex(VM& vm, JSGlobalObject* globalObject, unsigned i)
+{
     auto scope = DECLARE_THROW_SCOPE(vm);
     ASSERT(canGetIndex(i));
     auto view = this->view(globalObject);
