@@ -136,6 +136,11 @@ void Modules::visitRoots(Visitor& visitor)
 #define AOT_VISIT_REFERENCE(type, name) visitor.appendUnbarriered(loaded->name.get());
             FOR_EACH_REFERENCE_OF_LOADED_MODULE(AOT_VISIT_REFERENCE)
 #undef AOT_VISIT_REFERENCE
+            if (ReferencesOfMockedModule* references = loaded->referencesOfMock) {
+#define AOT_VISIT_REFERENCE(type, name) visitor.appendUnbarriered(references->name);
+                FOR_EACH_REFERENCE_OF_MOCKED_MODULE(AOT_VISIT_REFERENCE)
+#undef AOT_VISIT_REFERENCE
+            }
             for (auto& [field, value] : loaded->fieldsBeforeMock) {
                 visitor.appendUnbarriered(field.first);
                 visitor.appendUnbarriered(value);
@@ -1342,6 +1347,12 @@ auto Modules::ensureLoaded(ModuleID module) -> LoadedModule&
     RELEASE_ASSERT(module.index() < m_table.size());
     Locker locker { m_state.caches->lock() };
     return *m_loaded.add(module, makeUnique<LoadedModule>()).iterator->value;
+}
+
+void Modules::addReferencesOfMock(ReferencesOfMockedModule*& references)
+{
+    Locker locker { m_state.caches->lock() };
+    references = new ReferencesOfMockedModule;
 }
 
 static bool isNamedByNumber(StringView path, ModuleID module)

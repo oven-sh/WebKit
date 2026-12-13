@@ -90,6 +90,24 @@ struct LinkContext {
     macro(JSValue, requireFunction) \
     macro(JSValue, requiredValue) \
     macro(JSValue, valueInRequireCache) \
+    macro(AbstractModuleRecord*, releasedFailedRecord) \
+    macro(JSValue, cachedLoadError) \
+    macro(JSObject*, exportsWhileRequired) \
+    macro(JSObject*, capturedExports) \
+    macro(JSObject*, deferredExportsSource) \
+    macro(JSObject*, namespaceOfBoundCapture) \
+    macro(JSObject*, namespaceOfPatchedCapture) \
+    macro(JSCellButterfly*, capturedFields) \
+    macro(JSCellButterfly*, capturedStars) \
+    macro(JSObject*, sourceOfCapturedFields) \
+    macro(JSObject*, earlyCapturedExports) \
+    macro(JSObject*, earlyDeferredExportsSource) \
+    macro(JSCellButterfly*, earlyCapturedFields) \
+    macro(JSObject*, earlySourceOfCapturedFields) \
+    macro(AbstractModuleRecord*, uncompiledRecord)
+
+// Null where no mock has been made.
+#define FOR_EACH_REFERENCE_OF_MOCKED_MODULE(macro) \
     macro(JSValue, valueInRequireCacheBeforeMock) \
     macro(JSValue, cachedMockError) \
     macro(JSValue, errorOfModuleThatRanBesideMock) \
@@ -123,26 +141,11 @@ struct LinkContext {
     macro(JSObject*, preloadMockWord) \
     macro(JSObject*, earlierPreloadMockState) \
     macro(JSValue, preloadInstance) \
-    macro(AbstractModuleRecord*, releasedFailedRecord) \
     macro(JSValue, instanceBesideMock) \
     macro(JSValue, preloadMockRequireValue) \
     macro(JSValue, handedOnInPlaceOfNamespace) \
     macro(JSObject*, handedOnByMocks) \
-    macro(JSValue, cachedLoadError) \
-    macro(JSValue, errorOfImportThatFailedUnderMock) \
-    macro(JSObject*, exportsWhileRequired) \
-    macro(JSObject*, capturedExports) \
-    macro(JSObject*, deferredExportsSource) \
-    macro(JSObject*, namespaceOfBoundCapture) \
-    macro(JSObject*, namespaceOfPatchedCapture) \
-    macro(JSCellButterfly*, capturedFields) \
-    macro(JSCellButterfly*, capturedStars) \
-    macro(JSObject*, sourceOfCapturedFields) \
-    macro(JSObject*, earlyCapturedExports) \
-    macro(JSObject*, earlyDeferredExportsSource) \
-    macro(JSCellButterfly*, earlyCapturedFields) \
-    macro(JSObject*, earlySourceOfCapturedFields) \
-    macro(AbstractModuleRecord*, uncompiledRecord)
+    macro(JSValue, errorOfImportThatFailedUnderMock)
 
 struct EvaluationContext {
     ModuleEvaluationStack& stack;
@@ -2316,14 +2319,64 @@ private:
         T m_value { };
     };
 
+    struct ReferencesOfMockedModule {
+        WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(ReferencesOfMockedModule);
+
+#define AOT_DECLARE_REFERENCE(type, name) type name { };
+        FOR_EACH_REFERENCE_OF_MOCKED_MODULE(AOT_DECLARE_REFERENCE)
+#undef AOT_DECLARE_REFERENCE
+    };
+
+    void addReferencesOfMock(ReferencesOfMockedModule*&);
+
+    // Stands for one member of LoadedModule::referencesOfMock, which it shares its address with.
+    template<typename T, T ReferencesOfMockedModule::* member>
+    class ReferenceOfMockedModule {
+    public:
+        operator T() const { return get(); }
+        explicit operator bool() const { return !!get(); }
+        T operator->() const { return get(); }
+        T get() const { return m_references ? m_references->*member : T { }; }
+
+        void set(Modules& modules, T value)
+        {
+            modules.didChangeLinkState();
+            setUnlinked(modules, value);
+        }
+
+        void setUnlinked(Modules& modules, T value)
+        {
+            if (!m_references) {
+                if (!value)
+                    return;
+                modules.addReferencesOfMock(m_references);
+            }
+            m_references->*member = value;
+            modules.m_storedReferences.recordAll();
+        }
+
+    private:
+        ReferencesOfMockedModule* m_references;
+    };
+
     struct LoadedModule {
         WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(LoadedModule);
+        WTF_MAKE_NONCOPYABLE(LoadedModule);
+
+        LoadedModule() = default;
+        ~LoadedModule() { delete referencesOfMock; }
 
         Reference<JSObject*>& namespaceObjectFor(ModulePhase phase) { return phase == ModulePhase::Defer ? deferredNamespaceObject : namespaceObject; }
 
 #define AOT_DECLARE_REFERENCE(type, name) Reference<type> name;
         FOR_EACH_REFERENCE_OF_LOADED_MODULE(AOT_DECLARE_REFERENCE)
 #undef AOT_DECLARE_REFERENCE
+        union {
+            ReferencesOfMockedModule* referencesOfMock { nullptr };
+#define AOT_DECLARE_REFERENCE(type, name) ReferenceOfMockedModule<type, &ReferencesOfMockedModule::name> name;
+            FOR_EACH_REFERENCE_OF_MOCKED_MODULE(AOT_DECLARE_REFERENCE)
+#undef AOT_DECLARE_REFERENCE
+        };
         uint32_t failureLinkMoment { 0 };
         uint32_t failureReleaseMoment { 0 };
         bool isBeingRequired { false };
