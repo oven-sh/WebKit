@@ -33,6 +33,7 @@
 #include "PropertyNameArray.h"
 #include "SyntheticModuleRecord.h"
 #include "TopExceptionScope.h"
+#include "VMGroup.h"
 #include <algorithm>
 #include <wtf/BitVector.h>
 #include <wtf/Scope.h>
@@ -1278,6 +1279,21 @@ void Modules::captureExports(ModuleID module)
         if (!exported)
             m_hashesOfDeferredExports |= bitOfHash(names[i]);
     }
+    // Other threads use the variables as soon as the exports count as captured, so no getter may let go of the lock after that.
+    if (threadsEnabled() && deferredExportsSource && vm.group()->hasThreads() && fillsVariablesOfExports(module)) [[unlikely]] {
+        for (const SyntheticExportData& syntheticExport : m_table.syntheticExports(module)) {
+            size_t index = syntheticExport.hasVariable && !syntheticExport.isBoundByRequiredName ? names.find(identifier(syntheticExport.name)) : notFound;
+            if (index == notFound || values.at(index))
+                continue;
+            SetForScope isBypassingMocks(ofThread().isBypassingMocks, false);
+            JSValue exported = deferredExportsSource->get(realm, names[index]);
+            RETURN_IF_EXCEPTION(scope, void());
+            if (loaded.capturedExports || loaded.capturedFields)
+                return;
+            captured->putDirectMayBeIndex(realm, names[index], exported);
+            RETURN_IF_EXCEPTION(scope, void());
+        }
+    }
     loaded.capturedExports.set(*this, captured);
     loaded.deferredExportsSource.set(*this, deferredExportsSource);
     RELEASE_AND_RETURN(scope, fillCapturedExports(module));
@@ -2092,11 +2108,16 @@ void Modules::makeTableOfCapturedFields(LoadedModule& loaded)
     loaded.capturedExports.set(*this, captured);
 }
 
+bool Modules::fillsVariablesOfExports(ModuleID module)
+{
+    return !ensureLoaded(module).bindsEarlierCapture && !hasIntactOriginal(module) && !isLibraryOriginalDisplaced(module);
+}
+
 void Modules::fillCapturedExports(ModuleID module)
 {
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
     LoadedModule& loaded = ensureLoaded(module);
-    if (loaded.bindsEarlierCapture || hasIntactOriginal(module) || isLibraryOriginalDisplaced(module)) [[unlikely]]
+    if (!fillsVariablesOfExports(module)) [[unlikely]]
         return;
 
     for (const SyntheticExportData& syntheticExport : m_table.syntheticExports(module)) {

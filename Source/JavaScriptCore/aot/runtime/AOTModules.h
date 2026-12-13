@@ -2440,6 +2440,7 @@ private:
     bool tryCaptureFields(ModuleID, JSValue exports);
     JSValue capturedField(const LoadedModule&, UniquedStringImpl* name) const;
     void makeTableOfCapturedFields(LoadedModule&);
+    bool fillsVariablesOfExports(ModuleID);
     void fillCapturedExports(ModuleID);
     void fillDeferredExports(ModuleID importer);
     AbstractModuleRecord::Resolution::Type resolveRequiredName(ModuleID exporter, const Identifier&);

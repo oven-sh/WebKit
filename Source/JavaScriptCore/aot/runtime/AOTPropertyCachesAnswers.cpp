@@ -411,9 +411,10 @@ PropertyAnswer classifyNamespaceRead(const ReadQuery& query)
 {
     VM& vm = query.globalObject->vm();
     auto* moduleNamespace = uncheckedDowncast<ModuleNamespace>(query.base.asCell());
+    // Until then another thread can move the namespace off the structure that it shares with those of other modules.
+    ModuleLocker moduleLocker;
     if (moduleNamespace->structure() != query.structureBefore)
         return uncacheableOnce(SlotAccess::Read);
-    ModuleLocker moduleLocker;
     if (!moduleNamespace->hasOwnStructure()) {
         if (query.mode == ChainWalkMode::MayAllocate)
             moduleNamespace->ensureOwnStructure(vm);
