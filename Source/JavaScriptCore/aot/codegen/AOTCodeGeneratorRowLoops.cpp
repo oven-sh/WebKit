@@ -451,7 +451,7 @@ bool RowLoopFinder::addOperation(BlockID block, ValueID value)
     }
     if (operation.opcode == Opcode::BeginBurst) {
         const Bursts::Part* part = BurstEmitter::partOf(m_code, value);
-        return !m_found.innerHead && (!part || part->usesOfBuiltins.isEmpty());
+        return !m_found.innerHead && (!part || part->usesOfLazyCells.isEmpty());
     }
     if (operation.opcode == Opcode::EndBurst) {
         m_found.numberOfSlotsHeld = std::max<unsigned>(m_found.numberOfSlotsHeld, BurstEmitter::partOf(m_code, value)->numberOfSlots);

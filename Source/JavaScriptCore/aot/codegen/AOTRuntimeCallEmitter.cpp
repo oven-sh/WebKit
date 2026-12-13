@@ -966,6 +966,8 @@ StubCallResult RuntimeCallEmitter::emitCall(const OperationContext* context, con
     bool mayCollect = knownEffects ? calleeMayCollect && effectsOfOperation->mayCollect : effects->mayCollect;
     if (m_code.bursts() && context && returns && !options.pureFunction) [[unlikely]]
         BurstEmitter(generator()).checkCall(*context, request.entry, calleeMayCollect);
+    if (m_code.bursts() && options.pureFunction) [[unlikely]]
+        BurstEmitter(generator()).checkPureCall(*options.pureFunction);
     bool mayFailToAllocate = context && returns && calleeMayCollect && !options.pureFunction && !options.followsThrow && functionHasHandlers();
     bool hasSite = mayExitSideways || options.capturesStackTrace || mayFailToAllocate;
     RELEASE_ASSERT(context || (!hasSite && (!mayCollect || options.followsThrow)));
