@@ -26,6 +26,7 @@ enum class IterationHelper : uint8_t {
     CloseIteratorAfterThrow,
     AppendGenerator,
     AppendIterable,
+    SplitIterable,
     TakeFromIterable,
     NextOfStepsOverText,
 };
@@ -55,6 +56,8 @@ inline BuiltinID builtinOfIterationHelper(IterationHelper helper)
         return Builtins::CompilerHelpersAppendGenerator;
     case IterationHelper::AppendIterable:
         return Builtins::CompilerHelpersAppendIterable;
+    case IterationHelper::SplitIterable:
+        return Builtins::CompilerHelpersSplitIterable;
     case IterationHelper::TakeFromIterable:
         return Builtins::CompilerHelpersTakeFromIterable;
     case IterationHelper::NextOfStepsOverText:

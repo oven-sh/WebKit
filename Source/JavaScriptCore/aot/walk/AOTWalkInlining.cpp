@@ -1876,6 +1876,24 @@ static bool copyOpensWhatWasJustMadeAtInlining(const Walker& walker, FunctionID 
         ValueID parameter = body->block(entryBlock).parameter(static_cast<uint32_t>(entry));
         if (isIteratorOfTableJustMade(walker, handed) && findOpeningThatAloneTakesParameter(*body, parameter))
             return true;
+        auto iteratesParameter = [&] {
+            for (uint32_t block = 0; block < body->numberOfBlocks(); ++block) {
+                for (BodyValue operation : body->block(BlockID(block)).values()) {
+                    if (operation.opcode() != Opcode::IteratorOpen)
+                        continue;
+                    auto open = operation.as<Opcode::IteratorOpen>();
+                    if (open.iteratorKind() == IteratorKind::Sync && !open.isDelegating() && !open.isDestructuring() && body->stripCasts(open.iterableOperand()) == parameter)
+                        return true;
+                }
+            }
+            return false;
+        };
+        if (walker.types().at(walker.typeOf(handed)).hasOnlyLayouts() && iteratesParameter()) {
+            Walker& mutableWalker = const_cast<Walker&>(walker);
+            FunctionID iteratorMethod = findMethodInSightOfProvenType(mutableWalker, mutableWalker.typeOf(handed), mutableWalker.types().wellKnownSymbolKey(WellKnownSymbol::Iterator));
+            if (iteratorMethod && !walker.program().at(iteratorMethod).isCoroutine())
+                return true;
+        }
         const Operation& made = walker.code().at(handed.id());
         if (made.opcode != Opcode::CallDirect || made.role() == CodeRole::CoroutineBody || !walker.program().at(made.function()).has(FunctionFlags::IsGenerator) || walker.program().at(made.function()).has(FunctionFlags::IsAsync))
             continue;
@@ -1885,15 +1903,8 @@ static bool copyOpensWhatWasJustMadeAtInlining(const Walker& walker, FunctionID 
             return true;
         if (body->numberOfLoops() || summary.numberOfOperations > inlineLimitInLoopsWithoutObjects)
             continue;
-        for (uint32_t block = 0; block < body->numberOfBlocks(); ++block) {
-            for (BodyValue operation : body->block(BlockID(block)).values()) {
-                if (operation.opcode() != Opcode::IteratorOpen)
-                    continue;
-                auto open = operation.as<Opcode::IteratorOpen>();
-                if (open.iteratorKind() == IteratorKind::Sync && !open.isDelegating() && !open.isDestructuring() && body->stripCasts(open.iterableOperand()) == parameter)
-                    return true;
-            }
-        }
+        if (iteratesParameter())
+            return true;
     }
     return false;
 }

@@ -831,6 +831,31 @@ Reference callCompilerHelper(Walker& walker, FunctionID helper, std::span<const 
     return result;
 }
 
+bool copyCompilerHelper(Walker& walker, const BodyValue& operation, FunctionID helper, std::span<const Reference> arguments)
+{
+    const Function& callee = walker.program().at(helper);
+    CallInWalkCalls request;
+    request.callee = helper;
+    request.arguments = arguments;
+    Vector<OperandInWalkCalls, 8> planned;
+    if (!walker.has(Mechanism::Inlining) || !planOperandsInWalkCalls(walker, request, callee, walker.plan().conventions().directEntryOf(helper), planned))
+        return false;
+    Origin origin = walker.originOf(operation);
+    origin.isTailCall = false;
+    Vector<Reference, 8> operands;
+    for (const OperandInWalkCalls& operand : planned) {
+        Reference built = buildOperandInWalkCalls(walker, request, callee, origin, operand);
+        if (!built)
+            return walker.isUnreachable();
+        operands.append(built);
+    }
+    Draft call(Opcode::CallDirect, origin);
+    walker.chooseConservativeFields(call);
+    call.setFunction(helper);
+    call.setVariadicOperands(operands.span());
+    return walker.walkInline(operation, helper, operands.span(), &call);
+}
+
 static bool isConstructedWithoutStubInWalkCalls(const Walker& walker, FunctionID id)
 {
     const Function& constructor = walker.program().at(id);

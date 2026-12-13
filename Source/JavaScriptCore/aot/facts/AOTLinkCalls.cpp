@@ -14,6 +14,7 @@
 #include "AOTBuiltinTypes.h"
 #include "AOTIRProgram.h"
 #include "AOTInliningAcrossFiles.h"
+#include "AOTIterationHelpers.h"
 #include "AOTLinkExceptions.h"
 #include "AOTLocalesPassedAtCalls.h"
 #include "AOTNameClass.h"
@@ -1333,6 +1334,13 @@ private:
     UsedByParts askByParts(const LinkType&, const Source*, const Questions&);
     bool callConversions(const LinkType&, const Source*, const Questions&);
     bool addConversionMethods(LayoutID, PropertyKeyID, uint8_t distance, Values&);
+    bool appendFollowedLayouts(const LinkType&, Vector<LayoutID, 4>&);
+    enum class Presence : uint8_t { IsCertain, MayBeAbsent };
+    bool addMembersUnderKey(LayoutID, PropertyKeyID, Presence, Values&);
+    bool iterateObjectsOfProgram(const LinkType&, Values& iterated);
+    bool isSurelyNotIterable(const LinkType&, const Source*);
+    void addValuesOfSteps(const Values& steps, Values& iterated);
+    void addValuesOfIterators(const Values& iterators, Values& iterated);
     bool isDataDescriptorInSight(const Source*) const;
     bool isMapOfAccessorsAsWritten(const Values&) const;
     bool mayAnswer(const LinkType&, const Source*, const Questions&, bool ownValuesAreFollowed);
@@ -5144,6 +5152,11 @@ void CallInLinkCalls::applyRow(RowCall& call)
         noteTrapsOfHandler(call);
 }
 
+static bool holdsObjectsOfLayoutsAlone(const LinkType& type)
+{
+    return type.objects != LinkType::Objects::None && type.functions == LinkType::Functions::None && type.classes == LinkType::Classes::None && !type.builtin && !type.hasUnknownObjects && !type.holdsLostBuiltins;
+}
+
 void CallInLinkCalls::applyParameter(RowCall& call, const BuiltinParameter& parameter)
 {
     ValuesAtOperandInLinkCalls atOperand = valuesAt(call, parameter.operand);
@@ -5151,6 +5164,14 @@ void CallInLinkCalls::applyParameter(RowCall& call, const BuiltinParameter& para
     forEachType(values, [&](const LinkType& type, const Source*) {
         m_flow.noteLossOfLightFormAmong(type);
     });
+    if (call.mode == BuiltinCallMode::Construct && call.builtin == m_builtins.canonicalID(Builtins::Set) && parameter.protocols.contains(Protocol::Iterate)) {
+        bool mayBeListedFirst = false;
+        forEachType(values, [&](const LinkType& type, const Source*) {
+            mayBeListedFirst |= holdsObjectsOfLayoutsAlone(type);
+        });
+        if (FunctionID appends = mayBeListedFirst ? functionOfIterationHelper(m_program, IterationHelper::AppendIterable) : FunctionID())
+            m_flow.reach(appends);
+    }
     OperandUses uses = parameter.uses;
     if (uses.containsAny(usesThatChangeListsForLinkCalls)) {
         forEachType(values, [&](const LinkType& type, const Source*) {
@@ -7229,6 +7250,14 @@ ValuesInLinkCalls CallInLinkCalls::stepValuesOf(IterationKind kind, const Values
             }
         }
         if (holder.classes == LinkType::Classes::Mixed || holder.objects != LinkType::Objects::None || holder.functions != LinkType::Functions::None || holder.hasUnknownObjects || holder.builtin) {
+            if (stepsThrough != StepsThrough::Indexes) {
+                if (iterateObjectsOfProgram(holder, held)) {
+                    add(keys, LinkType::anything());
+                    return;
+                }
+                if (isSurelyNotIterable(holder, source))
+                    return;
+            }
             escape(holder, source);
             add(keys, LinkType::anything());
             add(held, LinkType::anything());
@@ -7914,18 +7943,8 @@ bool CallInLinkCalls::addConversionMethods(LayoutID id, PropertyKeyID key, uint8
     return true;
 }
 
-bool CallInLinkCalls::callConversions(const LinkType& type, const Source* source, const Questions& questions)
+bool CallInLinkCalls::appendFollowedLayouts(const LinkType& type, Vector<LayoutID, 4>& layouts)
 {
-    Questions conversion;
-    addConversion(conversion);
-    if (m_shared || m_stepThatWatches || questions != conversion || type.holdsLostBuiltins)
-        return false;
-    uint8_t distance = static_cast<uint8_t>((source ? source->distance : 0) + 1);
-    PropertyKeyID tag = m_program.keyOf(m_builtins.nameOf(WellKnownSymbol::ToStringTag));
-    if (tag && mayFind(type, tag, distance, true, true))
-        return false;
-
-    Vector<LayoutID, 4> layouts;
     switch (type.objects) {
     case LinkType::Objects::Layout:
         layouts.append(type.layout);
@@ -7944,6 +7963,159 @@ bool CallInLinkCalls::callConversions(const LinkType& type, const Source* source
     case LinkType::Objects::Lost:
         return false;
     }
+    return std::ranges::all_of(layouts, [&](LayoutID id) {
+        const Layout& layout = m_program.at(id);
+        bool isFollowed = (layout.kind == LayoutKind::Record || layout.kind == LayoutKind::Instance) && !layout.has(LayoutFlags::IsOfCreatedObject);
+        return isFollowed && !m_flow.escapedLayouts.get(id.index()) && !m_flow.namesMayBeIncomplete(id, ClassSide::Prototype);
+    });
+}
+
+bool CallInLinkCalls::addMembersUnderKey(LayoutID id, PropertyKeyID key, Presence presence, Values& values)
+{
+    std::optional<FieldReference> field = findField(m_program, id, key);
+    if (field) {
+        const Field& listed = fieldAt(m_program, *field);
+        if (listed.form.contains(FieldForm::IsAccessor))
+            return false;
+        watch(m_flow.field(*field), 1);
+        add(values, m_flow.field(*field), 1);
+        if (std::optional<ProvenInEveryVersion> established = listed.declared.established()) {
+            if (TypeID type = *established)
+                add(values, m_flow.fromTypeID(type));
+        }
+    }
+    LinkFlow::FoundMembers members = m_flow.findMembers(id, ClassSide::Prototype, key);
+    for (const LinkFlow::FoundMember& member : members) {
+        if (member.kind != MethodKind::Method)
+            return false;
+        add(values, m_flow.member(member.classLayout, ClassSide::Prototype, member.index), 1);
+    }
+    if (!field && members.lookupGoesOnAboveClasses() && (presence == Presence::IsCertain || mayFindAbove(id, key, 0)))
+        return false;
+    Vector<FlowNodeID, 4> elsewhere { m_flow.foundBesideFieldsFor(id, key), m_flow.extraPropertyReadNode(id), m_flow.appendedField(id, key) };
+    if (FlowNodeID foundOnPrototypes = m_flow.foundOnPrototypesAbove(id, key))
+        elsewhere.append(foundOnPrototypes);
+    return std::ranges::none_of(elsewhere, [&](FlowNodeID node) {
+        return holdsMoreThanUndefined(node, 0);
+    });
+}
+
+void CallInLinkCalls::addValuesOfSteps(const Values& steps, Values& iterated)
+{
+    PropertyKeyID done = m_program.keyOf(BuiltinNames::done);
+    PropertyKeyID value = m_program.keyOf(BuiltinNames::value);
+    forEachType(steps, [&](const LinkType& step, const Source* source) {
+        if (step == primitivesForLinkCalls(step.primitives))
+            return;
+        Vector<LayoutID, 4> layouts;
+        bool isRead = holdsObjectsOfLayoutsAlone(step) && appendFollowedLayouts(step, layouts);
+        Values read;
+        Values ends;
+        for (LayoutID id : layouts)
+            isRead = isRead && addMembersUnderKey(id, done, Presence::MayBeAbsent, ends) && addMembersUnderKey(id, value, Presence::MayBeAbsent, read);
+        if (isRead) {
+            add(iterated, read);
+            add(iterated, primitivesForLinkCalls(Primitive::Undefined));
+            return;
+        }
+        escape(step, source);
+        add(iterated, LinkType::anything());
+    });
+}
+
+void CallInLinkCalls::addValuesOfIterators(const Values& iterators, Values& iterated)
+{
+    PropertyKeyID next = m_program.keyOf(BuiltinNames::next);
+    PropertyKeyID close = m_program.keyOf(BuiltinNames::returnKeyword);
+    Values others;
+    forEachType(iterators, [&](const LinkType& iterator, const Source* source) {
+        tellWhatIterationCalls(iterator);
+        struct Steps {
+            LayoutID layout;
+            Values next;
+            Values close;
+        };
+        Vector<Steps, 4> found;
+        Vector<LayoutID, 4> layouts;
+        if (iterator == primitivesForLinkCalls(iterator.primitives))
+            return;
+        bool isStepped = holdsObjectsOfLayoutsAlone(iterator) && appendFollowedLayouts(iterator, layouts);
+        for (LayoutID id : layouts) {
+            if (!isStepped)
+                break;
+            Steps steps { id, { }, { } };
+            isStepped = addMembersUnderKey(id, next, Presence::MayBeAbsent, steps.next) && addMembersUnderKey(id, close, Presence::MayBeAbsent, steps.close);
+            found.append(WTF::move(steps));
+        }
+        if (!isStepped) {
+            if (iterator.classes == LinkType::Classes::Site && iterator.objects == LinkType::Objects::None && iterator.functions == LinkType::Functions::None && !iterator.hasUnknownObjects && !iterator.builtin && !iterator.holdsLostBuiltins) {
+                if (source)
+                    add(others, source->node, 1, source->passes);
+                else
+                    add(others, iterator);
+                return;
+            }
+            escape(iterator, source);
+            add(iterated, LinkType::anything());
+            return;
+        }
+        for (const Steps& steps : found) {
+            PassedMadeInLinkCalls passed;
+            passed.receiver = valuesOf(objectsForLinkCalls(steps.layout));
+            addValuesOfSteps(callValues(steps.next, passed, true), iterated);
+            callValues(steps.close, passed, true);
+        }
+    });
+    if (!others.isEmpty())
+        add(iterated, stepValuesOf(IterationKind::Values, others));
+}
+
+bool CallInLinkCalls::iterateObjectsOfProgram(const LinkType& type, Values& iterated)
+{
+    if (m_shared || m_stepThatWatches || !holdsObjectsOfLayoutsAlone(type))
+        return false;
+    PropertyKeyID opener = m_program.keyOf(m_builtins.nameOf(WellKnownSymbol::Iterator));
+    Vector<LayoutID, 4> layouts;
+    if (!opener || !appendFollowedLayouts(type, layouts))
+        return false;
+    Vector<Values, 4> methods;
+    for (LayoutID id : layouts) {
+        Values found;
+        if (!addMembersUnderKey(id, opener, Presence::IsCertain, found))
+            return false;
+        methods.append(WTF::move(found));
+    }
+    for (size_t index = 0; index < layouts.size(); ++index) {
+        PassedMadeInLinkCalls passed;
+        passed.receiver = valuesOf(objectsForLinkCalls(layouts[index]));
+        addValuesOfIterators(callValues(methods[index], passed, true), iterated);
+    }
+    return true;
+}
+
+bool CallInLinkCalls::isSurelyNotIterable(const LinkType& type, const Source* source)
+{
+    if (!holdsObjectsOfLayoutsAlone(type))
+        return false;
+    Questions questions;
+    addKeysAnsweredByProgramAlone(questions, m_builtins.keysReadBy(Protocol::Iterate));
+    return !mayAnswer(type, source, questions, false);
+}
+
+bool CallInLinkCalls::callConversions(const LinkType& type, const Source* source, const Questions& questions)
+{
+    Questions conversion;
+    addConversion(conversion);
+    if (m_shared || m_stepThatWatches || questions != conversion || type.holdsLostBuiltins)
+        return false;
+    uint8_t distance = static_cast<uint8_t>((source ? source->distance : 0) + 1);
+    PropertyKeyID tag = m_program.keyOf(m_builtins.nameOf(WellKnownSymbol::ToStringTag));
+    if (tag && mayFind(type, tag, distance, true, true))
+        return false;
+
+    Vector<LayoutID, 4> layouts;
+    if (!appendFollowedLayouts(type, layouts))
+        return false;
     struct Conversion {
         LayoutID layout;
         bool takesHint { false };
@@ -7952,10 +8124,6 @@ bool CallInLinkCalls::callConversions(const LinkType& type, const Source* source
     Vector<Conversion, 4> conversions;
     BuiltinName nameTakingHint = m_builtins.nameOf(WellKnownSymbol::ToPrimitive);
     for (LayoutID id : layouts) {
-        const Layout& layout = m_program.at(id);
-        bool isFollowed = (layout.kind == LayoutKind::Record || layout.kind == LayoutKind::Instance) && !layout.has(LayoutFlags::IsOfCreatedObject);
-        if (!isFollowed || m_flow.escapedLayouts.get(id.index()) || m_flow.namesMayBeIncomplete(id, ClassSide::Prototype))
-            return false;
         for (BuiltinName name : m_builtins.keysReadBy(Protocol::ToPrimitive)) {
             PropertyKeyID key = name ? m_program.keyOf(name) : PropertyKeyID();
             if (!key)
@@ -8018,6 +8186,8 @@ bool CallInLinkCalls::ask(const Values& subjects, const Questions& questions)
             m_flow.note(LinkFlow::Note::ObjectHandedToFormatter, LinkFlow::walkedByFormatter);
         if (questions.iterate)
             tellWhatIterationCalls(type);
+        if (Values iterated; questions.iterate && iterateObjectsOfProgram(type, iterated))
+            return;
         UsedByParts asked = UsedByParts::NothingAnswers;
         if (mayAnswer(type, source, questions, false))
             asked = askByParts(type, source, questions);

@@ -1320,6 +1320,8 @@ TypeID typeOfIsArrayAhead(Walker& walker, const BodyIndex& index, const BodyValu
     return types.isSubset(asked, lists) ? TypeArena::fromPrimitives(Primitive::True) : TypeID();
 }
 
+bool copyCompilerHelper(Walker&, const BodyValue& operation, FunctionID helper, std::span<const Reference> arguments);
+
 namespace {
 
 class EffectsSinkInWalkBuiltins : public EffectBoundBuilder {
@@ -1354,6 +1356,8 @@ public:
     }
 
     bool plan();
+    bool hasIteratorMethodInSight(TypeID iterable);
+    Reference buildListOfElements(Reference iterable, Origin);
     FunctionID findLibraryFunctionOfRowsReached(RowsThatNameLibraryFunction);
     TypeID findTypeOfResultOfRowsReached();
     BuiltinOverloadID findMatchingOverload();
@@ -2558,12 +2562,23 @@ bool CallInWalkBuiltins::plan()
     return true;
 }
 
+bool CallInWalkBuiltins::hasIteratorMethodInSight(TypeID iterable)
+{
+    if (!iterable || !m_types.at(iterable).isObject() || !m_types.at(iterable).hasOnlyLayouts())
+        return false;
+    FunctionID method = findMethodInSightOfProvenType(m_walker, iterable, m_types.wellKnownSymbolKey(WellKnownSymbol::Iterator));
+    return method && !m_program.at(method).isCoroutine();
+}
+
 FunctionID CallInWalkBuiltins::findLibraryFunctionOfRowsReached(RowsThatNameLibraryFunction taken)
 {
     if (!findCallee() || !mayBelieveRows() || !describeOperands() || m_mode != BuiltinCallMode::Call || !rowsSpeakOfThis())
         return { };
+    BuiltinOperandTypes passed = typesAndAspectsPassed();
+    if (m_builtin == m_table.canonicalID(Builtins::ArrayFrom) && !m_passed.isEmpty() && hasIteratorMethodInSight(m_passed[0].type))
+        passed.arguments[0] = TypeTable::string;
     FunctionID named;
-    for (BuiltinOverloadID id : overloadsReachedBy(m_context, m_builtin, m_mode, typesAndAspectsPassed())) {
+    for (BuiltinOverloadID id : overloadsReachedBy(m_context, m_builtin, m_mode, passed)) {
         const BuiltinOverload& row = m_table.at(id);
         const RuntimeFunctionEntry* held = row.isUndeclared() ? nullptr : findRuntimeFunction(m_program, row.libraryFunction());
         if (!held || !held->function || (named && named != held->function))
@@ -2815,6 +2830,35 @@ bool CallInWalkBuiltins::convertForStringObject(Reference& argument, Origin orig
     return true;
 }
 
+Reference CallInWalkBuiltins::buildListOfElements(Reference iterable, Origin origin)
+{
+    FunctionID appends = functionOfIterationHelper(m_program, IterationHelper::AppendIterable);
+    bool runsOnce = !m_walker.isInLoop() && m_program.at(m_walker.unit().function).isModuleBody();
+    if (runsOnce || m_program.admitsReplacedBuiltins || !iterable || !iterable.isValue() || !canCallCompilerHelper(m_walker, appends) || !hasIteratorMethodInSight(m_walker.typeOf(iterable)))
+        return { };
+    auto resultOf = [&](FunctionID method) {
+        TypeID result = method ? m_walker.facts().linked().function(method).result : TypeID();
+        return result && m_types.at(result).isObject() && m_types.at(result).hasOnlyLayouts() ? result : TypeID();
+    };
+    TypeID iterator = resultOf(findMethodInSightOfProvenType(m_walker, m_walker.typeOf(iterable), m_types.wellKnownSymbolKey(WellKnownSymbol::Iterator)));
+    if (!iterator)
+        return { };
+    PropertyKeyID keyOfNext = m_program.keyOf(BuiltinNames::next);
+    FunctionID next = findMethodInSightOfProvenType(m_walker, iterator, keyOfNext);
+    LayoutID record = next ? LayoutID() : singleLayoutOf(m_types, m_types.at(iterator));
+    if (std::optional<FieldReference> field = record ? findField(m_program, record, keyOfNext) : std::nullopt) {
+        TypeID held = m_walker.facts().linked().provenOfField(*field);
+        next = held && m_types.at(held).isObject() ? singleFunctionOf(m_types, m_types.at(held)) : FunctionID();
+    }
+    if (!next || !resultOf(next))
+        return { };
+    Draft made(Opcode::NewArray, origin);
+    made.setContents(TypeTable::anything);
+    m_walker.chooseConservativeFields(made);
+    Reference list = m_walker.build(WTF::move(made));
+    return list && copyCompilerHelper(m_walker, m_call, appends, std::array { list, iterable }) ? list : Reference();
+}
+
 void CallInWalkBuiltins::build()
 {
     holdLinksWordAgainstOperands();
@@ -2832,6 +2876,12 @@ void CallInWalkBuiltins::build()
         if (!settle(argument, originInFrontOfCall))
             return;
         arguments.append(argument.value);
+    }
+    if (m_mode == BuiltinCallMode::Construct && m_builtin == m_table.canonicalID(Builtins::Set) && arguments.size() == 1) {
+        if (Reference list = buildListOfElements(arguments[0], originInFrontOfCall))
+            arguments[0] = list;
+        if (m_walker.isUnreachable() || m_walker.hasFailed())
+            return;
     }
 
     if (constructsStringObject()) {

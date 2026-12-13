@@ -42,6 +42,7 @@ Reference buildAwaitOfElement(Walker&, Reference element, std::span<const Refere
 bool canWaitForStepOfAsyncGenerator(Walker&);
 std::optional<Reference> buildAwaitOfProtocolCall(Walker&, const BodyValue& site, FunctionID callee, Reference thisValue, Reference closure, std::span<const Reference> held, Origin);
 bool canCallCompilerHelper(Walker&, FunctionID helper);
+bool copyCompilerHelper(Walker&, const BodyValue& operation, FunctionID helper, std::span<const Reference> arguments);
 Reference callCompilerHelper(Walker&, FunctionID helper, std::span<const Reference> arguments, Origin);
 Reference buildStepOfAsyncGenerator(Walker&, Reference generator, Reference sent, std::span<const Reference> held, BuiltinID awaitedCallee, Reference goesByDriver, Origin);
 
@@ -2359,7 +2360,48 @@ public:
         return true;
     }
 
-    bool tryAppendObjectOfProgramInLibrary(Reference array, Reference iterable)
+    bool mayCopyLoopOver(Reference iterable)
+    {
+        FunctionID iteratorMethod = findMethodInSightOfProvenType(m_walker, m_walker.typeOf(iterable), m_walker.types().wellKnownSymbolKey(WellKnownSymbol::Iterator));
+        return iteratorMethod && !m_walker.program().at(iteratorMethod).isCoroutine() && (m_walker.isInLoop() || !m_walker.program().at(m_walker.unit().function).isModuleBody());
+    }
+
+    std::optional<Walker::IndexedIteration> trySplitInLibrary(const BodyValue& open, Reference iterable, ValueID restArray)
+    {
+        TypeArena& types = m_walker.types();
+        FunctionID splits = m_walker.isUnreachable() ? FunctionID() : functionOfIterationHelper(m_walker.program(), IterationHelper::SplitIterable);
+        if (!iterable || !iterable.isValue() || !types.at(m_walker.typeOf(iterable)).isObject() || !types.at(m_walker.typeOf(iterable)).hasOnlyLayouts() || !canCallCompilerHelper(m_walker, splits) || !mayCopyLoopOver(iterable))
+            return std::nullopt;
+        auto makeList = [&] {
+            Draft made = draft(Opcode::NewArray);
+            made.setContents(TypeTable::anything);
+            return build(WTF::move(made));
+        };
+        uint32_t numberOfSteps = *open.as<Opcode::IteratorOpen>().elementCount();
+        Reference taken = makeList();
+        Reference rest = makeList();
+        if (!taken || !rest || !copyCompilerHelper(m_walker, open, splits, std::array { taken, rest, iterable, integer(numberOfSteps) }))
+            return std::nullopt;
+
+        Walker::IndexedIteration steps;
+        steps.list = taken;
+        steps.builtinClass = BuiltinClasses::Array;
+        steps.position = integer(0);
+        steps.stepsOfPatternStandInRow = true;
+        Walker::IndexedIteration pattern;
+        pattern.hasPrecomputedSteps = true;
+        for (uint32_t step = 0; step < numberOfSteps && !m_walker.isUnreachable(); ++step) {
+            Draft read = draft(Opcode::ResultAt);
+            read.setResultsOperand(resumeByIndex(steps, std::nullopt));
+            read.setIndex(static_cast<uint32_t>(IteratorResumeResult::Value));
+            pattern.precomputedSteps.append(build(WTF::move(read)));
+        }
+        pattern.restList = rest;
+        pattern.restArray = restArray;
+        return pattern;
+    }
+
+    bool tryAppendObjectOfProgramInLibrary(const BodyValue& spread, Reference array, Reference iterable)
     {
         FunctionID appends = m_walker.isUnreachable() ? FunctionID() : functionOfIterationHelper(m_walker.program(), IterationHelper::AppendIterable);
         if (!canCallCompilerHelper(m_walker, appends))
@@ -2367,7 +2409,12 @@ public:
         Draft check = draft(Opcode::RequireObjectCoercible);
         check.setValueOperand(iterable);
         check.setNullishAccess(NullishAccess::Spread);
-        callHelper(appends, { array, build(WTF::move(check)) });
+        Reference present = build(WTF::move(check));
+        if (m_walker.isUnreachable())
+            return true;
+        if (mayCopyLoopOver(present) && copyCompilerHelper(m_walker, spread, appends, std::array { array, present }))
+            return true;
+        callHelper(appends, { array, present });
         if (!m_walker.isUnreachable())
             m_walker.state().invalidateHeap();
         return true;
@@ -4876,6 +4923,16 @@ static bool openTypedIteration(Walker& walker, const BodyValue& open)
         }
     }
 
+    if (RestOfPattern rest; !isSurelyAsMade && open.as<Opcode::IteratorOpen>().hasRest() && isArrayIteratorProtocolIntact(walker) && stepsOfPatternStandInRow(index, open, &rest) && rest.array) {
+        std::optional<Walker::IndexedIteration> pattern = builder.trySplitInLibrary(open, iterable, rest.array);
+        if (walker.isUnreachable())
+            return true;
+        if (pattern) {
+            walker.bind(open.id(), walker.addIndexedIteration(WTF::move(*pattern)));
+            return true;
+        }
+    }
+
     WayOfIteration way = findWayOfIteration(index, open.id());
     if (!way.canBeFollowed)
         return false;
@@ -5691,7 +5748,7 @@ static bool appendSpreadOfList(Walker& walker, const BodyValue& spread)
         TypeID proven = iterable.isValue() ? walker.typeOf(iterable) : TypeID();
         bool isGenerator = proven && types.isSubset(proven, types.builtinClass(BuiltinClasses::Generator));
         bool isOfProgram = proven && types.at(proven).hasOnlyLayouts() && !builtinClassBelowType(walker, proven);
-        bool isInLibrary = (isGenerator && builder.tryAppendGeneratorInLibrary(array, iterable)) || (isOfProgram && builder.tryAppendObjectOfProgramInLibrary(array, iterable));
+        bool isInLibrary = (isGenerator && builder.tryAppendGeneratorInLibrary(array, iterable)) || (isOfProgram && builder.tryAppendObjectOfProgramInLibrary(spread, array, iterable));
         if (!isInLibrary)
             builder.appendAllOutOfLine(array, iterable);
     }

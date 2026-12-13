@@ -27,6 +27,7 @@ export default b.declarations(
     "%CompilerHelpers%.sortByDifference",
     "%CompilerHelpers%.sortByKeys",
     "%CompilerHelpers%.sortByReversedDifference",
+    "%CompilerHelpers%.splitIterable",
     "%CompilerHelpers%.stepIterator",
     "%CompilerHelpers%.stepIteratorInWay",
     "%CompilerHelpers%.stepMatchesInWay",

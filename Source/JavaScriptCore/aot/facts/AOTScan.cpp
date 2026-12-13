@@ -5260,12 +5260,12 @@ void ScanOfBody::readIteration(const BodyValue& value, const OperandInfo& info, 
                 m_blocksOfCalls.append(block);
             }
         }
-        if (value.as<Opcode::IteratorOpen>().isDestructuring() && functionOfIterationHelper(m_program, IterationHelper::TakeFromIterable)) {
+        if (IterationHelper helper = value.as<Opcode::IteratorOpen>().hasRest() ? IterationHelper::SplitIterable : IterationHelper::TakeFromIterable; value.as<Opcode::IteratorOpen>().isDestructuring() && functionOfIterationHelper(m_program, helper)) {
             SummaryCall call;
             call.site = site;
             call.callee = SummaryCall::Callee::Builtin;
             call.isMadeByProtocol = true;
-            call.builtin = m_program.builtins().canonicalID(builtinOfIterationHelper(IterationHelper::TakeFromIterable));
+            call.builtin = m_program.builtins().canonicalID(builtinOfIterationHelper(helper));
             call.firstArgument = static_cast<uint32_t>(m_summary.arguments.size());
             m_summary.calls.append(call);
             m_blocksOfCalls.append(block);
