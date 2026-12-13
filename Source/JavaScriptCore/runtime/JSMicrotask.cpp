@@ -1328,6 +1328,7 @@ static void runModuleGraphLoadingError(JSGlobalObject* globalObject, VM& vm, Int
         }
 #if ENABLE(AOT)
         if (vm.hasCompiledCode()) {
+            state = AOT::ModuleRecord::stateOfFailedLoad(globalObject, *state);
             AOT::ModuleRecord::didFailToLoad(globalObject, *state);
             scope.assertNoExceptionExceptTermination();
         }
@@ -2521,6 +2522,11 @@ static void runCompiledModuleImportSettled(JSGlobalObject* globalObject, VM&, In
 static void runCompiledModuleImportStep(JSGlobalObject*, VM&, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache*)
 {
     AOT::runCompiledModuleImportStep(argument0, argument1, argument2, payload);
+}
+
+static void runCompiledModuleLoadStep(JSGlobalObject* globalObject, VM&, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue, JSValue, MicrotaskCallCache*)
+{
+    AOT::runCompiledModuleLoadStep(globalObject, payload, argument0, argument1);
 }
 #endif
 

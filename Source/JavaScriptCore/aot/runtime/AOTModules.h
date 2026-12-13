@@ -182,9 +182,12 @@ struct MockedModules {
     std::optional<Hub> hub;
 };
 
+class LoadsWithoutCells;
+
 class Modules {
     WTF_MAKE_NONCOPYABLE(Modules);
     WTF_MAKE_TZONE_ALLOCATED(Modules);
+    friend class LoadsWithoutCells;
 public:
     using ModulePhase = AbstractModuleRecord::ModulePhase;
 
@@ -1894,6 +1897,7 @@ public:
     bool tryDeferForFactories(ModuleRecord&, JSCell* payload);
     void resumeGraphsDeferredForImports();
     void countLoaderStep() { ++m_loaderStepCount; }
+    LoadsWithoutCells& loadsWithoutCells() { return *m_loadsWithoutCells; }
     void didSettlePromiseOfImport(JSPromise* promise) { m_loadsInFlight.didSettle(promise); }
     void didRefetchFile(ModuleID file);
     void keepFailedImportError(JSPromise* settled);
@@ -2181,6 +2185,10 @@ public:
     JSPromise* rejectImportWithErrorOfLoad(ModuleID, ImportCaller);
     void startImportWhoseTextHasCome(JSPromise* importPromise, ModuleID, std::optional<int64_t> referrerAsyncOrder, JSPromise* loaderPromise = nullptr);
     bool tryDeferFetchFulfillment(JSPromise* fetched, ModuleRecord* requested, ModuleID requester);
+    void noteRequestOfCommonJSFile(ModuleID target, bool& comesInOrderOfRequests);
+    bool tryDeferFetchWithoutCells(ModuleID requested, ModuleID requester);
+    bool doesTextComeLater(ModuleID requested, ModuleID requester);
+    void scheduleFulfillmentOfFetch(JSObject* target);
     void fulfillFirstQueuedFetch();
     void fulfillQueuedFetch(JSPromise*);
     void fulfillQueuedFetchAfterJobs(JSPromise*);
@@ -3980,6 +3988,7 @@ private:
     Vector<ListsOfWalk> m_listsOfWalk;
     Vector<WalkedRequest> m_walkedRequests;
     HashMap<ModuleID, uint64_t> m_loadsThatHoldModules;
+    std::unique_ptr<LoadsWithoutCells> m_loadsWithoutCells;
     uint64_t m_numberOfNextLoadToGoThrough { 0 };
     void goThroughLoadsOfEarlierJobs(uint64_t endNumber);
     LoadInFlight* loadBeingLoadedThatHolds(ModuleID) const;
@@ -4017,6 +4026,9 @@ private:
         uint32_t importSequenceNumber { 0 };
         uint64_t precedingDiskReads { 0 };
         bool isImportAwaitingSource { false };
+        bool isForLoadWithoutCells { false };
+
+        bool isCallOfImport() const { return !requested && !isForLoadWithoutCells; }
     };
     Deque<QueuedFetch, 2> m_queuedFetches;
     bool m_isResumingImportAwaitingSource { false };

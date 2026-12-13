@@ -15,6 +15,7 @@
 #include "AOTErrorMessages.h"
 #include "AOTHeapCacheRegistry.h"
 #include "AOTInstance.h"
+#include "AOTLoadsWithoutCells.h"
 #include "AOTModuleNamespace.h"
 #include "AOTObjectModel.h"
 #include "AOTProgramStatics.h"
@@ -2694,7 +2695,11 @@ bool Modules::isNotLoaded(ModuleID module)
         return false;
     if (ModuleRecord* record = recordIfExists(module))
         return record->status() == CyclicModuleRecord::Status::New || record->status() == CyclicModuleRecord::Status::Unlinked;
-    return storedStatus(module) == StoredModuleStatus::Unlinked && isNotLoadedWithoutStatus(module, data(module)) && !wasFetchedByFailedLoad(module);
+    if (storedStatus(module) != StoredModuleStatus::Unlinked)
+        return false;
+    if (m_loadsWithoutCells->contains(module)) [[unlikely]]
+        return true;
+    return isNotLoadedWithoutStatus(module, data(module)) && !wasFetchedByFailedLoad(module);
 }
 
 void Modules::noteModulesLoadedWith(ModuleID root)
@@ -2803,7 +2808,8 @@ void Modules::noteLoadOfEachModuleWith(ModuleID root)
 ALWAYS_INLINE_INTO_OTHER_FILES bool Modules::isLeftAsLoaded(ModuleID module) const
 {
     ModuleRecord* record = isCommonJSModuleOrFacade(module) ? nullptr : recordIfExists(module);
-    return record && record->status() == CyclicModuleRecord::Status::Unlinked && !data(module).capturesExports();
+    bool isUnlinked = record ? record->status() == CyclicModuleRecord::Status::Unlinked : m_loadsWithoutCells->isUnlinkedWithoutRecord(module);
+    return isUnlinked && !data(module).capturesExports();
 }
 
 ALWAYS_INLINE_INTO_OTHER_FILES bool Modules::isModuleWithoutRecord(const ModuleData& moduleData, StoredModuleStatus stored) const
@@ -2813,7 +2819,11 @@ ALWAYS_INLINE_INTO_OTHER_FILES bool Modules::isModuleWithoutRecord(const ModuleD
 
 ALWAYS_INLINE_INTO_OTHER_FILES bool Modules::isFoundWithoutRecord(ModuleID module, const ModuleData& moduleData, StoredModuleStatus stored)
 {
-    return stored == StoredModuleStatus::Unlinked && !moduleData.isOfLibrary() && isNotLoadedWithoutStatus(module, moduleData);
+    if (stored != StoredModuleStatus::Unlinked || moduleData.isOfLibrary())
+        return false;
+    if (m_loadsWithoutCells->contains(module)) [[unlikely]]
+        return !isLeftAsLoaded(module);
+    return isNotLoadedWithoutStatus(module, moduleData);
 }
 
 ALWAYS_INLINE_INTO_OTHER_FILES bool Modules::isNeitherOfProgramNorData(const ModuleData& moduleData, StoredModuleStatus stored) const
@@ -3043,6 +3053,7 @@ bool Modules::planLevelsOfLoad(ModuleID root)
             return false;
         return record->isRequestedByWalkedModule() || m_loadsInFlight.hasRoot(module);
     };
+    const LoadsWithoutCells* loadsWithoutCells = m_loadsWithoutCells->isEmpty() ? nullptr : m_loadsWithoutCells.get();
     const uint32_t isNotFound = takeMarkOfSearch();
     const uint32_t firstPlaceFound = isNotFound + 1;
     PlacesSeenByPlans& placesSeen = m_placesSeenByPlans;
@@ -3105,9 +3116,11 @@ bool Modules::planLevelsOfLoad(ModuleID root)
                 StoredModuleStatus stored = storedStatus(target);
                 bool isFound;
                 bool isFile = false;
-                if (isModuleWithoutRecord(targetData, stored))
+                if (isModuleWithoutRecord(targetData, stored)) {
+                    if (loadsWithoutCells && loadsWithoutCells->isNewWithoutRecord(target))
+                        return false;
                     isFound = isFoundWithoutRecord(target, targetData, stored);
-                else if (isNeitherOfProgramNorData(targetData, stored))
+                } else if (isNeitherOfProgramNorData(targetData, stored))
                     isFound = isFile = isBuiltinModuleNewToLoader(target);
                 else if (wasLoadedWithEarlierGraph(target) || isLeftAsLoaded(target))
                     isFound = false;
@@ -5423,7 +5436,7 @@ bool Modules::wasImporterLoaded(ModuleID importer) const
 {
     if (status(importer) > ModuleStatus::Linked || (m_entryPointIsLinked && data(importer).isLinkedWithEntryPoint() && !m_modulesLinkedAfterEntryPoint.get(importer.index())))
         return true;
-    if (ModuleRecord* record = recordIfExists(importer); record && record->status() != CyclicModuleRecord::Status::New)
+    if (ModuleRecord* record = recordIfExists(importer); record ? record->status() != CyclicModuleRecord::Status::New : m_loadsWithoutCells->isUnlinkedWithoutRecord(importer))
         return true;
     return data(importer).isESModuleOfProgram() && (wasLoadedWithGraph(importer) || isBelowRootWhoseFilesRun(importer));
 }

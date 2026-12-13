@@ -16,6 +16,7 @@
 #include "AOTHeapCacheRegistry.h"
 #include "AOTImage.h"
 #include "AOTInstance.h"
+#include "AOTLoadsWithoutCells.h"
 #include "AOTMembersLeftOut.h"
 #include "AOTModuleLinkWalk.h"
 #include "AOTModuleMicrotasks.h"
@@ -183,6 +184,7 @@ Modules::Modules(State& state)
         m_momentsOfLoads.fill(0, m_table.size());
         m_loadedInPreload.ensureSize(m_table.size());
     }
+    m_loadsWithoutCells = makeUnique<LoadsWithoutCells>(*this);
     state.caches->add(CacheKind::StrongRoots, "modules"_s, *this, RootVolatility::GreyedByExecution);
 }
 
@@ -199,6 +201,7 @@ void Modules::forgetUnfinishedLoads()
     m_capabilityOfMainModule.clear();
     m_loadsInFlight.clear();
     m_loadsThatHoldModules.clear();
+    m_loadsWithoutCells->clear();
     m_levelsOfLoads.clear();
     m_deferredRequests.clear();
     m_deferredImports.clear();
@@ -1125,6 +1128,8 @@ ModuleRecord* Modules::ensureRecord(ModuleID module)
     if (moduleStatus == ModuleStatus::Evaluated)
         record->setCycleRoot(*m_instance.vm, record);
     setStoredStatus(module, StoredModuleStatus::InRecord);
+    if (!m_loadsWithoutCells->isEmpty()) [[unlikely]]
+        m_loadsWithoutCells->didMakeRecord(module, *record);
     return record;
 }
 
@@ -1220,6 +1225,7 @@ void Modules::retireRecordsOfSettledLoads()
         return;
     m_loadsInFlight.clear();
     m_loadsThatHoldModules.clear();
+    m_loadsWithoutCells->forgetLoadsIfDone();
     for (ModuleID module : std::exchange(m_modulesWhoseRecordsLoaderHolds, { })) {
         ModuleRecord* record = m_records.get(module);
         if (!record)
@@ -6004,7 +6010,7 @@ bool Modules::hasUnreadSource(ModuleID module)
     ModuleID file = fileOf(module);
     if (!isFileOfProgram(file) || m_instance.vm->synchronousModuleQueue() || isFetchedInsideCall(file) || activeMock(module) || activeMock(file))
         return false;
-    if (loader()->registryEntry(moduleKey(module)) || loader()->registryEntry(moduleKey(file)))
+    if (m_loadsWithoutCells->contains(module) || loader()->registryEntry(moduleKey(module)) || loader()->registryEntry(moduleKey(file)))
         return false;
     if (!isCommonJSModuleOrFacade(module))
         return isNotLoaded(module);
@@ -6033,7 +6039,13 @@ void Modules::enqueueFetch(JSPromise* promise, ModuleID module, ModuleRecord* re
         return fulfillQueuedFetchAfterJobs(promise);
     if (isScheduledByHost)
         return;
-    auto ticket = vm.deferredWorkTimer->addPendingWork(DeferredWorkTimer::WorkType::ImminentlyScheduled, vm, promise, { });
+    scheduleFulfillmentOfFetch(promise);
+}
+
+void Modules::scheduleFulfillmentOfFetch(JSObject* target)
+{
+    VM& vm = *m_instance.vm;
+    auto ticket = vm.deferredWorkTimer->addPendingWork(DeferredWorkTimer::WorkType::ImminentlyScheduled, vm, target, { });
     vm.deferredWorkTimer->scheduleWorkSoonIfActive(ticket, [](DeferredWorkTimer::Ticket& ticket) {
         if (Modules* modules = modulesOf(ticket.target()->realm()))
             modules->fulfillFirstQueuedFetch();
@@ -6083,12 +6095,14 @@ void Modules::fulfillFirstQueuedFetch()
     });
     QueuedFetch text = m_queuedFetches.takeFirst();
     noteThatTextHasCome(text.module);
+    if (text.isForLoadWithoutCells)
+        return m_loadsWithoutCells->didFetch(text.module);
     if (text.requested) {
         text.promise->fulfill(*m_instance.vm, text.requested.get());
         return;
     }
     Vector<QueuedFetch, 2> callsMadeWhileLoaderTookNoStep;
-    while (!m_queuedFetches.isEmpty() && !m_queuedFetches.first().requested && m_queuedFetches.first().loaderStepsAtCall == text.loaderStepsAtCall && !runsAgainAfterRefetch(fileOf(m_queuedFetches.first().module)))
+    while (!m_queuedFetches.isEmpty() && m_queuedFetches.first().isCallOfImport() && m_queuedFetches.first().loaderStepsAtCall == text.loaderStepsAtCall && !runsAgainAfterRefetch(fileOf(m_queuedFetches.first().module)))
         callsMadeWhileLoaderTookNoStep.append(m_queuedFetches.takeFirst());
     SetForScope loaderStepsAtCall(m_resumingCallLoaderSteps, text.loaderStepsAtCall);
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
@@ -6114,16 +6128,41 @@ void Modules::fulfillFirstQueuedFetch()
     }
 }
 
+bool Modules::doesTextComeLater(ModuleID requested, ModuleID requester)
+{
+    ModuleID file = fileOf(requested);
+    bool runsWhenItsTextComes = isCommonJSModuleOrFacade(requested) && hasNotBegun(file) && (m_loadsInFlight.numberBeingLoaded() > 1 || hasLoadedGraphThatIsNotRunning());
+    bool canProgramTellWhenTextsCome = !m_queuedFetches.isEmpty() || m_canJobsOfFileTellWhenTextsCome || data(requester).isLoadedByLoader() || runsWhenItsTextComes;
+    return canProgramTellWhenTextsCome && isFileOfProgram(file) && !m_instance.vm->synchronousModuleQueue() && !isFetchedInsideCall(file);
+}
+
 bool Modules::tryDeferFetchFulfillment(JSPromise* fetched, ModuleRecord* requested, ModuleID requester)
 {
-    ModuleID file = fileOf(requested->module());
-    bool runsWhenItsTextComes = isCommonJSModuleOrFacade(requested->module()) && hasNotBegun(file) && (m_loadsInFlight.numberBeingLoaded() > 1 || hasLoadedGraphThatIsNotRunning());
-    bool canProgramTellWhenTextsCome = !m_queuedFetches.isEmpty() || m_canJobsOfFileTellWhenTextsCome || data(requester).isLoadedByLoader() || runsWhenItsTextComes;
-    if (!canProgramTellWhenTextsCome || !isFileOfProgram(file) || m_instance.vm->synchronousModuleQueue() || isFetchedInsideCall(file)) {
-        noteThatTextHasCome(file);
+    if (!doesTextComeLater(requested->module(), requester)) {
+        noteThatTextHasCome(requested->module());
         return false;
     }
     enqueueFetch(fetched, requested->module(), requested, std::nullopt, turnInWhichTextCame(requester));
+    return true;
+}
+
+// What enqueueFetch() does for a request of the loader outside `bun test`.
+bool Modules::tryDeferFetchWithoutCells(ModuleID requested, ModuleID requester)
+{
+    if (!doesTextComeLater(requested, requester)) {
+        noteThatTextHasCome(requested);
+        return false;
+    }
+    putCallsThatWaitApartInLine();
+    uint64_t place = static_cast<uint64_t>(turnInWhichTextCame(requester)) << 32 | m_numberOfTextsAskedFor++;
+    QueuedFetch fetch { };
+    fetch.place = place;
+    fetch.module = requested;
+    fetch.isForLoadWithoutCells = true;
+    m_queuedFetches.appendAndBubble(WTF::move(fetch), [&](const QueuedFetch& inLine) {
+        return inLine.place > place;
+    });
+    scheduleFulfillmentOfFetch(m_instance.globalObject);
     return true;
 }
 
@@ -7231,7 +7270,7 @@ ModuleRecord* Modules::exposeRecord(ModuleID module, RecordHolder holder)
         noteThatGraphBegins(module);
         m_modulesWhoseRecordsLoaderHolds.append(module);
     }
-    if (record->status() != CyclicModuleRecord::Status::New || !record->requestedModules().isEmpty())
+    if (record->status() != CyclicModuleRecord::Status::New || !record->requestedModules().isEmpty() || m_loadsWithoutCells->hasRequests(module))
         return record;
 
     if (isLoadedWithRequests(module)) {
@@ -7266,6 +7305,8 @@ bool Modules::canTellHowGraphIsLoaded(ModuleID root)
     return !vm.defaultMicrotaskQueue().allOf([&](const QueuedTask& task) {
         if (task.job() >= InternalMicrotask::ModuleRegistryFetchSettled && task.job() <= InternalMicrotask::ImportModuleNamespace)
             return true;
+        if (task.job() == InternalMicrotask::CompiledModuleLoadStep)
+            return !LoadsWithoutCells::isPipeOfFetch(task.payload());
         if (task.job() != InternalMicrotask::PromiseResolveThenableJobFast)
             return false;
         auto* promise = dynamicDowncast<JSPromise>(task.arguments()[0]);
@@ -7308,12 +7349,27 @@ ModuleRegistryEntry* Modules::registryEntry(const Identifier& key, const ScriptF
     return loader()->moduleMap().get(placeInLoader(key, fetchParameters)).get();
 }
 
+void Modules::noteRequestOfCommonJSFile(ModuleID target, bool& comesInOrderOfRequests)
+{
+    auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
+    bool isKnownToLoader = data(fileOf(target)).isEntryPoint() || loader()->registryEntry(keyOfRequest(target));
+    LoadedModule* loadedFile = loadedIfExists(fileOf(target));
+    comesInOrderOfRequests |= loadedFile && loadedFile->beganInsideSynchronousLoad;
+    noteLoadOfFile(target, isKnownToLoader && !comesInOrderOfRequests ? LoadOfFile::HasComeToFile : LoadOfFile::IsRequested);
+    RETURN_IF_EXCEPTION(scope, void());
+    noteRequestByLoader(target);
+}
+
 void Modules::appendRequestsForLoader(ModuleID module, ModuleRecord* record, ModuleGraphLoadingState& load)
 {
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
     countLoaderStep();
     if (!isLoadedWithRequests(module) || !record->requestedModules().isEmpty())
         return;
+    if (m_loadsWithoutCells->hasRequests(module)) {
+        m_loadsWithoutCells->tryLoadRequests(module, record, load);
+        return;
+    }
     if (isMocked(module) || m_modulesWithPendingMock.get(module.index()))
         return;
     auto appendNextOnWay = [&] {
@@ -7380,7 +7436,7 @@ void Modules::appendRequestsForLoader(ModuleID module, ModuleRecord* record, Mod
                 if (imported.isFile || level->next == imported.module)
                     continue;
                 ModuleRecord* known = recordIfExists(imported.module);
-                if (known && !known->requestedModules().isEmpty())
+                if ((known && !known->requestedModules().isEmpty()) || m_loadsWithoutCells->hasRequests(imported.module))
                     continue;
                 m_levelsOfLoads.ensure(imported.module, [&] {
                     auto branch = makeUnique<LevelOfLoad>();
@@ -7460,6 +7516,11 @@ void Modules::appendRequestsForLoader(ModuleID module, ModuleRecord* record, Mod
         }
     }
 
+    bool isLoading = m_loadsWithoutCells->tryLoadRequests(module, record, load);
+    RETURN_IF_EXCEPTION(scope, void());
+    if (isLoading)
+        return;
+
     countEvent(*m_instance.vm, RuntimeCounterID::CompiledModulesWalkedByLoader);
     HashSet<ModuleMapKey, ModuleMapHash> keys;
     WTF::Vector<Identifier, 8> keptAlive;
@@ -7493,12 +7554,8 @@ void Modules::appendRequestsForLoader(ModuleID module, ModuleRecord* record, Mod
             }
         } else if (isCommonJSModuleOrFacade(target)) {
             keptAlive.append(keyOfRequest(target));
-            bool isKnownToLoader = data(fileOf(target)).isEntryPoint() || loader()->registryEntry(keptAlive.last());
-            LoadedModule* loadedFile = loadedIfExists(fileOf(target));
-            comesInOrderOfRequests |= loadedFile && loadedFile->beganInsideSynchronousLoad;
-            noteLoadOfFile(target, isKnownToLoader && !comesInOrderOfRequests ? LoadOfFile::HasComeToFile : LoadOfFile::IsRequested);
+            noteRequestOfCommonJSFile(target, comesInOrderOfRequests);
             RETURN_IF_EXCEPTION(scope, void());
-            noteRequestByLoader(target);
         } else if (targetData.kind == ModuleKind::Data || isFileOfProgram(target) || isBuiltinModuleNewToLoader(target))
             keptAlive.append(keyOfRequest(target));
         else
@@ -11184,8 +11241,31 @@ void ModuleRecord::didRequestModule(JSGlobalObject* globalObject, const Identifi
 void ModuleRecord::didSettleLoad(JSGlobalObject* globalObject, const ModuleGraphLoadingState& load)
 {
     Modules* modules = modulesOf(globalObject);
-    if (modules && modules->hasDeferredLoads()) [[unlikely]]
+    if (!modules)
+        return;
+    if (modules->hasDeferredLoads()) [[unlikely]]
         modules->didSettleLoad(load);
+    modules->loadsWithoutCells().didEndLoad(load);
+}
+
+void ModuleRecord::didLoadRequest(JSGlobalObject* globalObject, ModuleGraphLoadingState& payload, AbstractModuleRecord* record)
+{
+    if (Modules* modules = modulesOf(globalObject))
+        modules->loadsWithoutCells().didLoadRequest(payload, record);
+}
+
+ModuleGraphLoadingState* ModuleRecord::stateOfFailedLoad(JSGlobalObject* globalObject, ModuleGraphLoadingState& payload)
+{
+    Modules* modules = payload.isForLoadWithoutCells() ? modulesOf(globalObject) : nullptr;
+    return modules ? modules->loadsWithoutCells().giveCellsToAll(payload) : &payload;
+}
+
+void ModuleRecord::giveCells(JSGlobalObject* globalObject, const Identifier& key)
+{
+    Modules* modules = modulesOf(globalObject);
+    if (!modules || modules->loadsWithoutCells().isEmpty()) [[likely]]
+        return;
+    modules->loadsWithoutCells().giveCells(key);
 }
 
 void ModuleRecord::didFailToMakeModule(JSGlobalObject* globalObject, const Identifier& key)
@@ -11257,14 +11337,19 @@ bool ModuleRecord::importsEvaluatingCommonJSModule()
     return modules().importsEvaluatingCommonJSModule(m_module);
 }
 
+bool ModuleRecord::hasWalkedRequests()
+{
+    return !requestedModules().isEmpty() || modules().loadsWithoutCells().hasRequests(m_module);
+}
+
 bool ModuleRecord::takeMainModuleLoadStep()
 {
-    return !requestedModules().isEmpty() && modules().takeMainModuleLoadStep(m_module);
+    return hasWalkedRequests() && modules().takeMainModuleLoadStep(m_module);
 }
 
 bool ModuleRecord::takeMainPromiseSplit()
 {
-    return !requestedModules().isEmpty() && modules().takeMainPromiseSplit(m_module);
+    return hasWalkedRequests() && modules().takeMainPromiseSplit(m_module);
 }
 
 JSPromise* ModuleRecord::evaluateMainModule(JSPromise* evaluation)
