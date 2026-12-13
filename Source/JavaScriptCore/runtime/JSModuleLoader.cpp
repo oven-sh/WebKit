@@ -1009,6 +1009,17 @@ JSPromise* JSModuleLoader::hostLoadImportedModule(JSGlobalObject* globalObject, 
 
 #if USE(BUN_JSC_ADDITIONS)
         JSPromise* promise = isReloadingRoot ? nullptr : mapEntry->loadedPromise(globalObject);
+        if (promise && !deferredPromise && vm.hasCompiledCode() && vm.synchronousModuleQueue() && promise->status() == JSPromise::Status::Pending && mapEntry->status() == ModuleRegistryEntry::Status::EvaluationFailed && payload->inherits<ModuleGraphLoadingState>()) {
+            // The step that rejects this promise may be queued where this synchronous load does not drain it.
+            JSValue error = mapEntry->error(globalObject);
+            RETURN_IF_EXCEPTION(scope, nullptr);
+            if (CyclicModuleRecord* module = referrer.getModule())
+                module->removeResolvedRequest(moduleRequest);
+            JSPromise* rejected = JSPromise::create(vm, globalObject->promiseStructure());
+            rejected->markAsHandled();
+            rejected->reject(vm, error);
+            return rejected;
+        }
 #else
         JSPromise* promise = mapEntry->loadPromise();
 #endif
