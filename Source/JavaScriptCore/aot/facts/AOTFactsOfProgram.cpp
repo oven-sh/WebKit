@@ -5649,6 +5649,7 @@ void BuilderOfProgramFacts::noteWhatRowsMake(BuiltinID canonical)
     if (entry.instanceClass && (anyRow || uses.containsAny(callingUsesInProgramFacts)))
         noteObjectsMayExist(entry.instanceClass);
     BuiltinOrigin originOfBuiltin = origin;
+    bool exposesOnlyDescribedObjects = m_builtins.exposesOnlyDescribedObjects(canonical);
     for (BuiltinOverloadID row : m_builtins.overloadIDsOf(canonical)) {
         const BuiltinOverload& overload = m_builtins.at(row);
         bool isTaken = anyRow || (overload.mode == BuiltinCallMode::Call ? uses.contains(BuiltinUse::Called) : overload.mode != BuiltinCallMode::Construct || uses.contains(BuiltinUse::Constructed));
@@ -5676,7 +5677,7 @@ void BuilderOfProgramFacts::noteWhatRowsMake(BuiltinID canonical)
             noteKeysThatRowNames(overload);
         origin = codeOfRowIsInSight ? BuiltinOrigin::Engine : originOfBuiltin;
         bool constructsOperand = std::ranges::any_of(overload.flow.callbacks, &BuiltinCallback::constructs);
-        if (overload.isUndeclared() && !constructsOperand && !std::exchange(m_objectsOfAnyClassMayExist, true))
+        if (overload.isUndeclared() && !constructsOperand && !exposesOnlyDescribedObjects && !std::exchange(m_objectsOfAnyClassMayExist, true))
             m_classesWithObjectsHaveGrown = true;
         auto isOfCellThatTableDescribes = [&](const BuiltinPlace& place) {
             if (place.kind != BuiltinPlaceKind::NativeCell)
@@ -5690,7 +5691,7 @@ void BuilderOfProgramFacts::noteWhatRowsMake(BuiltinID canonical)
         auto goesIntoResult = [](const BuiltinTransfer& transfer) { return transfer.to.kind == BuiltinPlaceKind::Result; };
         auto answers = overload.flow.transfers | std::views::filter(goesIntoResult);
         bool answersWhatTableDescribes = !answers.empty() && std::ranges::all_of(answers, isOfCellThatTableDescribes, &BuiltinTransfer::from);
-        noteTypeIsMade(overload.result.type, answersWhatTableDescribes ? BuiltinOrigin::Engine : origin);
+        noteTypeIsMade(overload.result.type, answersWhatTableDescribes || exposesOnlyDescribedObjects ? BuiltinOrigin::Engine : origin);
         noteClassesBelowWhoseFeaturesMakerNames(canonical, overload.result.type);
         for (const BuiltinResultProperty& property : overload.result.properties)
             noteTypeIsMade(property.type, origin);
@@ -7779,7 +7780,7 @@ void BuilderOfProgramFacts::takeBuiltinsThatCameIntoReach(Vector<BuiltinID>& lis
             continue;
         const Builtin& entry = m_builtins.at(builtin);
         bool givesOnlySymbolsRegisteredUnderOtherTexts = builtin == m_builtins.canonicalID(Builtins::SymbolFor) && !m_registryMayGiveKeyOfPrinter && !anyRowMayApply(builtin);
-        bool givesSymbolInUse = mayRun(builtin) && !givesOnlySymbolsRegisteredUnderOtherTexts && !entry.flags.contains(BuiltinFlag::IsCompilerHelper) && !liesInModuleThatProgramHolds(builtin) && std::ranges::any_of(m_builtins.overloadIDsOf(builtin), [&](BuiltinOverloadID row) {
+        bool givesSymbolInUse = mayRun(builtin) && !m_builtins.exposesOnlyDescribedObjects(builtin) && !givesOnlySymbolsRegisteredUnderOtherTexts && !entry.flags.contains(BuiltinFlag::IsCompilerHelper) && !liesInModuleThatProgramHolds(builtin) && std::ranges::any_of(m_builtins.overloadIDsOf(builtin), [&](BuiltinOverloadID row) {
             if (noCallAppliesRow(builtin, row))
                 return false;
             const BuiltinOverload& overload = m_builtins.at(row);

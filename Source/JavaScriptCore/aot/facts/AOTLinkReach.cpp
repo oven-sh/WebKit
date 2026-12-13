@@ -259,7 +259,6 @@ private:
     void handOutRecordsOfInternalFiles();
     bool handsBackRecordThatStaysAsBorn(ModuleID);
     Vector<ModuleID> m_modulesThatNativeCodeReadsNamesOff;
-    bool m_hasEnteredLoaderFunctionsForTestRun { false };
     bool m_hasEnteredLoaderFunctionsForValueOfHost { false };
     void enterWhatUndeclaredNativeCodeCalls();
     void enterWhatHostLoadsToPrintObjects();
@@ -1962,7 +1961,7 @@ void StateOfLinkReach::enterLibraryBehind(BuiltinID canonical)
         waitOnConditionsOf(canonical);
     bool isNativeCodeOfHost = entry.origin == BuiltinOrigin::Host && !entry.flags.contains(BuiltinFlag::IsCompilerHelper);
     for (const BuiltinOverload& overload : builtins.overloadsOf(canonical)) {
-        if (isNativeCodeOfHost && mayRun && overload.isUndeclared())
+        if (isNativeCodeOfHost && mayRun && overload.isUndeclared() && !builtins.exposesOnlyDescribedObjects(canonical))
             enterWhatUndeclaredNativeCodeCalls();
     }
     for (const BuiltinCalledFunction& called : builtins.calledFunctionsOf(canonical)) {
@@ -2269,11 +2268,6 @@ bool StateOfLinkReach::enterLibraryInReach()
     }
     if (m_nativeCodeMayHoldObjects && m_builtinsInReach.objectsMayHaveMethodCalledWithStartupLoads())
         enterWhatHostLoadsToPrintObjects();
-    if (m_flow.testRuns().isTestRun() && !std::exchange(m_hasEnteredLoaderFunctionsForTestRun, true)) {
-        for (RuntimeFunctionID function : m_program.builtins().moduleLoaderFunctions())
-            enterLibraryFunction(function);
-        enterLibraryBehind(m_program.builtins().canonicalID(Builtins::ModuleRequireResolve));
-    }
     if (m_builtinsInReach.hostIsAskedForValueOfModule() && !std::exchange(m_hasEnteredLoaderFunctionsForValueOfHost, true)) {
         for (RuntimeFunctionID function : m_program.builtins().moduleLoaderFunctions())
             enterLibraryFunction(function);

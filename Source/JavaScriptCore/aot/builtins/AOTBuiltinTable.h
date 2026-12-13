@@ -1056,6 +1056,7 @@ public:
     std::span<const BuiltinID> lockedObjects() const { return m_data.runtime.lockedObjects; }
     std::span<const BuiltinMarkedEntry> marked(BuiltinMark) const;
     bool has(BuiltinMark mark, BuiltinID id) const { return contains(id) && m_data.builtins[id.index()].marks & bitOfMark(mark); }
+    JS_EXPORT_PRIVATE bool exposesOnlyDescribedObjects(BuiltinID) const;
     std::span<const BuiltinLoaderOfMachineCode> loadersOfMachineCode() const { return m_data.runtime.loadersOfMachineCode; }
     std::span<const BuiltinID> lockedMembers() const { return m_data.runtime.lockedMembers; }
     std::span<const RuntimeFunctionData> runtimeFunctions() const { return m_data.runtime.functions; }
