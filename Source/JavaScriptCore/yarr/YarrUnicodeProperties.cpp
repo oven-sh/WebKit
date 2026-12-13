@@ -35,7 +35,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace Yarr {
+namespace JSC::Yarr {
 
 struct HashIndex {
     int16_t value;
@@ -129,6 +129,6 @@ bool characterClassMayContainStrings(BuiltInCharacterClassID unicodeClassID)
     return unicodeCharacterClassMayContainStrings(unicodePropertyIndex);
 }
 
-} } // namespace JSC::Yarr
+} // namespace JSC::Yarr
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END

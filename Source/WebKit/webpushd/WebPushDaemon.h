@@ -99,7 +99,7 @@ public:
     void injectEncryptedPushMessageForTesting(PushClientConnection&, const String&, CompletionHandler<void(bool)>&&);
     void getPendingPushMessage(PushClientConnection&, CompletionHandler<void(const std::optional<WebKit::WebPushMessage>&)>&& replySender);
     void getPendingPushMessages(PushClientConnection&, CompletionHandler<void(const Vector<WebKit::WebPushMessage>&)>&& replySender);
-    void getPushTopicsForTesting(PushClientConnection&, CompletionHandler<void(Vector<String>, Vector<String>)>&&);
+    void getPushTopicsForTesting(PushClientConnection&, CompletionHandler<void(Vector<String>&&, Vector<String>&&)>&&);
     void subscribeToPushService(PushClientConnection&, const URL& scopeURL, const Vector<uint8_t>& applicationServerKey, CompletionHandler<void(const std::expected<WebCore::PushSubscriptionData, WebCore::ExceptionData>&)>&& replySender);
     void unsubscribeFromPushService(PushClientConnection&, const URL& scopeURL, std::optional<WebCore::PushSubscriptionIdentifier>, CompletionHandler<void(const std::expected<bool, WebCore::ExceptionData>&)>&& replySender);
     void getPushSubscription(PushClientConnection&, const URL& scopeURL, CompletionHandler<void(const std::expected<std::optional<WebCore::PushSubscriptionData>, WebCore::ExceptionData>&)>&& replySender);
@@ -122,6 +122,10 @@ public:
     void setAppBadge(PushClientConnection&, WebCore::SecurityOriginData&&, std::optional<uint64_t>);
     void getAppBadgeForTesting(PushClientConnection&, CompletionHandler<void(std::optional<uint64_t>)>&&);
 
+#if PLATFORM(MAC) && HAVE(FULL_FEATURED_USER_NOTIFICATIONS)
+    void getWebCenterNotificationsForTesting(PushClientConnection&, CompletionHandler<void(Vector<String>&&)>&&);
+#endif
+
     void setProtocolVersionForTesting(PushClientConnection&, unsigned, CompletionHandler<void()>&&);
 
     void setServiceWorkerOriginIsBeingInspected(const WebCore::SecurityOriginData&, bool isInspected);
@@ -143,6 +147,10 @@ private:
     void rescheduleSilentPushTimer();
     void silentPushTimerFired();
     void didShowNotification(const WebCore::PushSubscriptionSetIdentifier&, const String& scope);
+
+#if PLATFORM(MAC) && HAVE(FULL_FEATURED_USER_NOTIFICATIONS)
+    void showNotificationOnWebCenter(PushClientConnection&, const WebCore::PushSubscriptionSetIdentifier&, const WebCore::NotificationData&, CompletionHandler<void()>&&);
+#endif
 
 #if PLATFORM(IOS)
     void updateSubscriptionSetState();

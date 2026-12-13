@@ -208,7 +208,11 @@ void WebExtensionContext::runtimeSendMessage(const String& extensionID, const We
         auto callbackAggregator = EagerCallbackAggregator<void(std::expected<WebExtensionMessage, WebExtensionError>)>::create(WTF::move(completionHandler), { });
 
         for (auto& process : mainWorldProcesses) {
-            process->sendWithAsyncReply(Messages::WebExtensionContextProxy::DispatchRuntimeMessageEvent(targetContentWorldType, message, std::nullopt, completeSenderParameters, resolvedUserGesture), [callbackAggregator](std::optional<WebExtensionMessage>&& reply) {
+            auto replyIdentifier = beginPendingRuntimeMessageReply();
+
+            process->sendWithAsyncReply(Messages::WebExtensionContextProxy::DispatchRuntimeMessageEvent(targetContentWorldType, message, std::nullopt, completeSenderParameters, resolvedUserGesture), [this, protectedThis = Ref { *this }, replyIdentifier, callbackAggregator](std::optional<WebExtensionMessage>&& reply) {
+                endPendingRuntimeMessageReply(replyIdentifier);
+
                 // A missing reply means no listeners replied. Don't call the callbackAggregator
                 // to give other listeners in a different process a chance to reply.
                 if (!reply)
@@ -404,7 +408,7 @@ void WebExtensionContext::runtimeSendNativeMessage(const String& applicationID, 
     });
 }
 
-void WebExtensionContext::runtimeConnectNative(const String& applicationID, WebExtensionPortChannelIdentifier channelIdentifier, WebPageProxyIdentifier pageProxyIdentifier, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&& completionHandler)
+void WebExtensionContext::runtimeConnectNative(String&& applicationID, WebExtensionPortChannelIdentifier channelIdentifier, WebPageProxyIdentifier pageProxyIdentifier, CompletionHandler<void(std::expected<void, WebExtensionError>&&)>&& completionHandler)
 {
     static NSString * const apiName = @"runtime.connectNative()";
 
@@ -420,7 +424,7 @@ void WebExtensionContext::runtimeConnectNative(const String& applicationID, WebE
     // Add 1 for the starting port here so disconnect will balance with a decrement.
     addPorts(sourceContentWorldType, targetContentWorldType, channelIdentifier, { pageProxyIdentifier });
 
-    Ref nativePort = WebExtensionMessagePort::create(*this, applicationID, channelIdentifier);
+    Ref nativePort = WebExtensionMessagePort::create(*this, WTF::move(applicationID), channelIdentifier);
 
     auto delegate = extensionController->delegate();
     if (![delegate respondsToSelector:@selector(webExtensionController:connectUsingMessagePort:forExtensionContext:completionHandler:)]) {
@@ -530,7 +534,11 @@ void WebExtensionContext::runtimeWebPageSendMessage(const String& extensionID, c
         auto callbackAggregator = EagerCallbackAggregator<void(std::expected<WebExtensionMessage, WebExtensionError>)>::create(WTF::move(completionHandler), { });
 
         for (auto& process : mainWorldProcesses) {
-            process->sendWithAsyncReply(Messages::WebExtensionContextProxy::DispatchRuntimeMessageEvent(WebExtensionContentWorldType::Main, message, std::nullopt, completeSenderParameters, resolvedUserGesture), [callbackAggregator](std::optional<WebExtensionMessage>&& reply) {
+            auto replyIdentifier = beginPendingRuntimeMessageReply();
+
+            process->sendWithAsyncReply(Messages::WebExtensionContextProxy::DispatchRuntimeMessageEvent(WebExtensionContentWorldType::Main, message, std::nullopt, completeSenderParameters, resolvedUserGesture), [this, protectedThis = Ref { *this }, replyIdentifier, callbackAggregator](std::optional<WebExtensionMessage>&& reply) {
+                endPendingRuntimeMessageReply(replyIdentifier);
+
                 // A missing reply means no listeners replied. Don't call the callbackAggregator
                 // to give other listeners in a different process a chance to reply.
                 if (!reply)

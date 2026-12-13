@@ -361,6 +361,7 @@ if (ENABLE_WEBCORE)
         Tests/WebCore/LocalNetworkAccess.cpp
         Tests/WebCore/LoginStatus.cpp
         Tests/WebCore/MIMESniffer.cpp
+        Tests/WebCore/MIMEType.cpp
         Tests/WebCore/MIMETypeRegistry.cpp
         Tests/WebCore/MediaConstraintsTests.cpp
         Tests/WebCore/MediaQueryListCapacity.cpp
@@ -373,7 +374,6 @@ if (ENABLE_WEBCORE)
         Tests/WebCore/ObjectSizeNegotiationTests.cpp
         Tests/WebCore/PODIntervalTree.cpp
         Tests/WebCore/ParsedContentRange.cpp
-        Tests/WebCore/ParsedContentType.cpp
         Tests/WebCore/PathTests.cpp
         Tests/WebCore/PixelBufferConversionTests.cpp
         Tests/WebCore/PlanarImageConverterTests.cpp

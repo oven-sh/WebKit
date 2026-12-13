@@ -101,6 +101,7 @@ public:
     void removeDisplayBufferObserver(CanvasDisplayBufferObserver&);
     void notifyObserversCanvasDisplayBufferPrepared();
     bool hasDisplayBufferObservers() const { return !m_displayBufferObservers.computeIsEmpty(); }
+    bool hasObservers() const { return !m_observers.computeIsEmpty(); }
 
     HashSet<Ref<Element>> cssCanvasClients() const;
 
@@ -120,6 +121,8 @@ public:
     bool shouldAccelerate() const;
 
     NODELETE WEBCORE_EXPORT static void setMaxCanvasAreaForTesting(std::optional<size_t>);
+    // The largest canvas area, in device pixels, that the platform allows.
+    NODELETE WEBCORE_EXPORT static size_t maxCanvasArea();
     [[nodiscard]] bool validateArea() const;
 
     virtual void queueTaskKeepingObjectAlive(TaskSource, Function<void(CanvasBase&)>&&) = 0;
@@ -146,6 +149,7 @@ protected:
     void addCanvasNeedingPreparationForDisplayOrFlush();
     void removeCanvasNeedingPreparationForDisplayOrFlush();
     void setPendingEntireContentsUpdate(ShouldApplyPostProcessingToDirtyRect);
+    virtual void didChangeObservers() { }
 
 private:
     mutable IntSize m_size;

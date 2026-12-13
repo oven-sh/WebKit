@@ -66,7 +66,28 @@ void GStreamerVideoCapturer::handleSample(GRefPtr<GstSample>&& sample)
         presentationTime = fromGstClockTime(GST_BUFFER_PTS(buffer));
 
     auto rotationFromMeta = webkitGstBufferGetVideoRotation(buffer);
-    auto size = this->size();
+
+    IntSize size = this->size();
+    if (isCapturingDisplay()) {
+        auto caps = gst_sample_get_caps(sample.get());
+        if (!caps) {
+            GST_ERROR("Received video sample without caps");
+            ASSERT_NOT_REACHED();
+            return;
+        }
+        if (m_screenCaptureSize.isEmpty() || (m_screenCaptureCaps && !gst_caps_is_equal(m_screenCaptureCaps.get(), caps))) {
+            auto videoResolution = getVideoResolutionFromCaps(caps);
+            if (!videoResolution) {
+                GST_ERROR("Unable to determine video resolution from caps %" GST_PTR_FORMAT, caps);
+                ASSERT_NOT_REACHED();
+                return;
+            }
+            m_screenCaptureSize = IntSize(*videoResolution);
+            m_screenCaptureCaps = caps;
+        }
+        size = m_screenCaptureSize;
+    }
+
     VideoFrameGStreamer::CreateOptions options(WTF::move(size));
     options.presentationTime = presentationTime;
     options.rotation = rotationFromMeta.first;
@@ -407,7 +428,7 @@ void GStreamerVideoCapturer::reconfigure()
             return TRUE;
         }), &selector);
 
-    GRefPtr caps = adoptGRef(gst_caps_new_simple(selector.mimeType.ascii().data(), "width", G_TYPE_INT, selector.maxWidth,
+    GRefPtr caps = adoptGRef(gst_caps_new_simple(makeLossyASCIICString(selector.mimeType).data(), "width", G_TYPE_INT, selector.maxWidth,
         "height", G_TYPE_INT, selector.maxHeight, nullptr));
 
     GST_INFO_OBJECT(m_pipeline.get(), "Setting video capture device caps to %" GST_PTR_FORMAT, caps.get());

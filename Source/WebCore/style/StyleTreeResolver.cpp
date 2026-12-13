@@ -150,7 +150,21 @@ void TreeResolver::pushScope(ShadowRoot& shadowRoot)
 void TreeResolver::pushEnclosingScope()
 {
     ASSERT(scope().enclosingScope);
-    m_scopeStack.append(protect(*scope().enclosingScope));
+    Ref shadowScope = scope();
+    Ref enclosingScope = *shadowScope->enclosingScope;
+    m_scopeStack.append(enclosingScope.copyRef());
+
+    // Descendants of slotted elements are resolved in the enclosing scope, but their flat tree ancestors
+    // include the size query containers of the shadow tree. Hand those over until the slot is popped.
+    enclosingScope->selectorMatchingState.containerQueryEvaluationState.sizeQueryContainers.swap(shadowScope->selectorMatchingState.containerQueryEvaluationState.sizeQueryContainers);
+}
+
+void TreeResolver::popEnclosingScope()
+{
+    Ref enclosingScope = scope();
+    popScope();
+    ASSERT(scope().enclosingScope == enclosingScope.ptr());
+    enclosingScope->selectorMatchingState.containerQueryEvaluationState.sizeQueryContainers.swap(scope().selectorMatchingState.containerQueryEvaluationState.sizeQueryContainers);
 }
 
 void TreeResolver::popScope()
@@ -197,7 +211,7 @@ ResolvedStyle TreeResolver::styleForStyleable(const Styleable& styleable, Resolu
 
     auto unadjustedStyle = [&] {
         if (element->hasCustomStyleResolveCallbacks()) {
-            Style::ComputedStyle* shadowHostStyle = scope().shadowRoot ? m_update->elementStyle(*scope().shadowRoot->host()) : nullptr;
+            CheckedPtr<Style::ComputedStyle> shadowHostStyle = scope().shadowRoot ? m_update->elementStyle(*protect(scope().shadowRoot)->host()) : nullptr;
             if (auto customStyle = element->resolveCustomStyle(resolutionContext, shadowHostStyle))
                 return WTF::move(*customStyle);
         }
@@ -362,10 +376,12 @@ auto TreeResolver::resolveElement(Element& element, const Style::ComputedStyle* 
         }
     }
 
-    // This is needed for resolving color:-webkit-text for subsequent elements.
-    // FIXME: We shouldn't mutate document when resolving style.
-    if (&element == m_document->body())
-        m_document->setTextColor(protect(*update.style)->visitedDependentColor());
+    // This is needed for resolving color: -internal-document-text-color for subsequent elements.
+    if (&element == m_document->body()) {
+        CheckedRef style = *update.style;
+        m_treeResolutionState->bodyTextColor = update.style->color();
+        m_treeResolutionState->bodyTextRenderingColor = update.style->usedColor();
+    }
 
     // FIXME: These elements should not change renderer based on appearance property.
     if (auto* input = dynamicDowncast<HTMLInputElement>(element); (input && input->isSearchField())
@@ -971,7 +987,7 @@ ElementUpdate TreeResolver::createAnimatedElementUpdate(ResolvedStyle&& resolved
 
         CheckedRef parentStyle = *resolutionContext.parentStyle;
         CheckedPtr parentBoxStyle = resolutionContext.parentBoxStyle;
-        Adjuster adjuster(document, parentStyle, parentBoxStyle.get(), !styleable.pseudoElementIdentifier ? styleable.element.ptr() : nullptr);
+        Adjuster adjuster(document.get(), parentStyle, parentBoxStyle.get(), !styleable.pseudoElementIdentifier ? styleable.element.ptr() : nullptr);
         adjuster.adjustAnimatedStyle(*animatedStyle, animationImpact);
 
         return { WTF::move(animatedStyle), animationImpact };
@@ -1208,7 +1224,7 @@ void TreeResolver::pushParent(Element& element, const Style::ComputedStyle& styl
         parent.didPushScope = true;
     } else if (RefPtr slot = dynamicDowncast<HTMLSlotElement>(element); slot && slot->assignedNodes()) {
         pushEnclosingScope();
-        parent.didPushScope = true;
+        parent.didPushEnclosingScope = true;
     }
 
     parent.needsUpdateQueryContainerDependentStyle = m_parentStack.last().needsUpdateQueryContainerDependentStyle || element.needsUpdateQueryContainerDependentStyle();
@@ -1230,6 +1246,8 @@ void TreeResolver::popParent()
 
     if (parent().didPushScope)
         popScope();
+    else if (parent().didPushEnclosingScope)
+        popEnclosingScope();
 
     scope().selectorMatchingState.selectorFilter.popParent();
 
@@ -1625,6 +1643,14 @@ std::unique_ptr<Update> TreeResolver::resolve()
     m_scopeStack.append(adoptRef(*new Scope(m_document, *protect(m_update))));
     m_parentStack.append(Parent(m_document));
 
+    // Initialize body text color from existing style of <body>.
+    if (RefPtr body = m_document->body()) {
+        if (CheckedPtr bodyStyle = body->renderOrDisplayContentsStyle()) {
+            m_treeResolutionState->bodyTextColor = bodyStyle->color();
+            m_treeResolutionState->bodyTextRenderingColor = bodyStyle->usedColor();
+        }
+    }
+
     resolveComposedTree();
 
     ASSERT(m_scopeStack.size() == 1);
@@ -1671,7 +1697,7 @@ std::unique_ptr<Update> TreeResolver::resolve()
     if (!m_changedAnchorNames.isEmpty() || m_allAnchorNamesInvalid) {
         // If there are changes to the anchor names then loop through the existing anchors and see if any of them references those names.
         for (auto [anchorPositionedRenderer, anchors] : m_document->styleScope().anchorPositionedToAnchorMap()) {
-            auto anchorPositioned = Styleable::fromRenderer(anchorPositionedRenderer);
+            auto anchorPositioned = Styleable::fromRenderer(protect(anchorPositionedRenderer));
             if (!anchorPositioned)
                 continue;
 
@@ -2020,7 +2046,7 @@ void TreeResolver::updateForPositionVisibility(Style::ComputedStyle& style, cons
 
     // FIXME: Implement via "visibility: force-hidden".
     if (shouldHideAnchorPositioned())
-        style.setIsForceHidden();
+        style.setIsForceHiddenByPositionVisibility();
 }
 
 const Style::ComputedStyle* TreeResolver::beforeResolutionStyle(const Element& element, std::optional<PseudoElementIdentifier> pseudo)

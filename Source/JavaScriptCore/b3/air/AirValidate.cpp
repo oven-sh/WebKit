@@ -38,7 +38,7 @@
 #include <wtf/IndexSet.h>
 #include <wtf/StringPrintStream.h>
 
-namespace JSC { namespace B3 { namespace Air {
+namespace JSC::B3::Air {
 
 namespace {
 
@@ -357,7 +357,7 @@ std::optional<Tmp> findUndefinedTmp(Code& code)
     return std::nullopt;
 }
 
-} } } // namespace JSC::B3::Air
+} // namespace JSC::B3::Air
 
 #endif // ENABLE(B3_JIT)
 

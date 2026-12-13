@@ -37,6 +37,14 @@
 #   implementation      "custom" if the accessor is hand-written in Quirks. Only custom behaviors may set parameters
 #   parameters          QuirkParametersNeeded
 
+# cbssports.com
+# A user's unmute is remembered per-document, so a site that navigates to roll over to the next
+# video loses it and that video comes back muted. This quirk carries a recent unmute forward across
+# a same-origin navigation. It does not survive a cross-origin navigation, a reload, a later mute,
+# a gap with no playback, or an embedder autoplay policy of Deny.
+AllowsAutoplayToCarryForwardAcrossNavigationQuirk:
+  accessor: allowsAutoplayToCarryForwardAcrossNavigation
+
 # espn.com: rdar://problem/95651814
 AllowLayeredFullscreenVideos:
   available: "iOS || vision"
@@ -103,9 +111,6 @@ MayNeedToIgnoreContentObservation:
   conditions: [ElementSelector]
   accessor: shouldIgnoreContentObservationForClick
   export: true
-
-# spotify.com rdar://138918575
-NeedsBodyScrollbarWidthNoneDisabledQuirk:
 
 # box.com rdar://187475153
 NeedsBoxAnnotationQuirk:
@@ -196,10 +201,6 @@ NeedsFormControlToBeMouseFocusableQuirk:
 
 # gizmodo.com rdar://102227302
 NeedsFullscreenDisplayNoneQuirk:
-  available: iOSFamily
-
-# cnn.com rdar://119640248
-NeedsFullscreenObjectFitQuirk:
   available: iOSFamily
 
 # FIXME: Remove after the site is fixed, <rdar://problem/50374200>
@@ -304,6 +305,7 @@ NeedsSingleOwnerMainFrameCNAMECloakingCookieCapQuirk:
   implementation: custom
 
 # nest.com, google.com: rdar://73582895
+# youtube.com, google.com: rdar://188122325
 NeedsSingleOwnerLoginStorageAccessQuirk:
   conditions: [SecondaryURL]
   conditionsRequired: true
@@ -344,11 +346,6 @@ NeedsYouTubeEmbedAutoplayQuirk:
 NeedsYouTubeMouseOutQuirk:
   available: twoPhaseClicks
   implementation: custom
-
-# FIXME: Remove after the site is fixed, <rdar://problem/50374311>
-# youtube.com rdar://49582231
-NeedsYouTubeOverflowScrollQuirk:
-  available: iOSFamily
 
 # hbomax.com: rdar://138424489
 NeedsZeroMaxTouchPointsQuirk:

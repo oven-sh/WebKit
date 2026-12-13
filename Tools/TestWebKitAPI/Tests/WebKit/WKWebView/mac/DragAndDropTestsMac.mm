@@ -440,6 +440,9 @@ TEST(DragAndDropTests, DraggingAttachmentWhenEditingDelegateReplacesAttachments)
     EXPECT_FALSE(NSIsEmptyRect([simulator delegateDefaultDraggingItemFrame]));
 }
 
+// Every operation that DataTransfer.effectAllowed can allow. This is what a page that sets no effectAllowed gets.
+static constexpr NSDragOperation allDragOperations = NSDragOperationCopy | NSDragOperationLink | NSDragOperationGeneric | NSDragOperationPrivate | NSDragOperationMove | NSDragOperationDelete;
+
 TEST(DragAndDropTests, SourceOperationMaskDefaultsWithinApplication)
 {
     RetainPtr simulator = adoptNS([[DragAndDropSimulator alloc] initWithWebViewFrame:NSMakeRect(0, 0, 400, 400)]);
@@ -449,8 +452,40 @@ TEST(DragAndDropTests, SourceOperationMaskDefaultsWithinApplication)
     [simulator runFrom:NSMakePoint(150, 50) to:NSMakePoint(150, 200)];
 
     EXPECT_TRUE([simulator delegateDidRequestSourceOperationMask]);
-    EXPECT_EQ([simulator delegateDefaultSourceOperationMask], NSDragOperationGeneric | NSDragOperationMove | NSDragOperationCopy);
+    EXPECT_EQ([simulator delegateDefaultSourceOperationMask], allDragOperations);
     EXPECT_EQ([simulator delegateSourceOperationMask], [simulator delegateDefaultSourceOperationMask]);
+}
+
+TEST(DragAndDropTests, SourceOperationMaskFollowsEffectAllowed)
+{
+    RetainPtr simulator = adoptNS([[DragAndDropSimulator alloc] initWithWebViewFrame:NSMakeRect(0, 0, 400, 400)]);
+    RetainPtr webView = [simulator webView];
+    [webView synchronouslyLoadHTMLString:@"<body style='margin: 0'><div id='draggable' draggable='true' style='width: 300px; height: 100px'>Drag me</div><script>"
+        "draggable.addEventListener('dragstart', event => { event.dataTransfer.effectAllowed = 'copyLink'; event.dataTransfer.setData('application/x-custom', 'test-data'); });"
+        "document.body.addEventListener('dragover', event => event.preventDefault());"
+        "</script></body>"];
+
+    [simulator runFrom:NSMakePoint(150, 50) to:NSMakePoint(150, 200)];
+
+    EXPECT_TRUE([simulator delegateDidRequestSourceOperationMask]);
+    EXPECT_EQ([simulator delegateDefaultSourceOperationMask], NSDragOperationCopy | NSDragOperationLink);
+    EXPECT_EQ([simulator delegateSourceOperationMask], [simulator delegateDefaultSourceOperationMask]);
+}
+
+TEST(DragAndDropTests, SourceOperationMaskForLinkDragFollowsEffectAllowed)
+{
+    RetainPtr simulator = adoptNS([[DragAndDropSimulator alloc] initWithWebViewFrame:NSMakeRect(0, 0, 400, 400)]);
+    RetainPtr webView = [simulator webView];
+    [webView synchronouslyLoadHTMLString:@"<body style='margin: 0'><a id='link' href='https://webkit.org/' style='display: block; width: 300px; height: 100px'>Drag me</a><script>"
+        "link.addEventListener('dragstart', event => { event.dataTransfer.effectAllowed = 'link'; });"
+        "document.body.addEventListener('dragover', event => event.preventDefault());"
+        "</script></body>"];
+
+    [simulator runFrom:NSMakePoint(150, 50) to:NSMakePoint(150, 200)];
+
+    // Link, image and selection drags allow a generic drop and a copy by default, but not when the page sets effectAllowed.
+    EXPECT_TRUE([simulator delegateDidRequestSourceOperationMask]);
+    EXPECT_EQ([simulator delegateDefaultSourceOperationMask], NSDragOperationLink);
 }
 
 TEST(DragAndDropTests, SourceOperationMaskOutsideApplicationDefaultsToCopy)
@@ -484,7 +519,7 @@ TEST(DragAndDropTests, SourceOperationMaskDelegateOverride)
 
     EXPECT_TRUE([simulator delegateDidRequestSourceOperationMask]);
     EXPECT_EQ(observedContext, NSDraggingContextWithinApplication);
-    EXPECT_EQ(observedDefault, NSDragOperationGeneric | NSDragOperationMove | NSDragOperationCopy);
+    EXPECT_EQ(observedDefault, allDragOperations);
     EXPECT_EQ([simulator delegateSourceOperationMask], NSDragOperationCopy);
 }
 
@@ -894,20 +929,23 @@ TEST(DragAndDropTests, PromisedImageFileNameFromWebContentIsSanitized)
         {
             try {
                 const png = Uint8Array.from(atob(imageBase64), c => c.charCodeAt(0));
-                const image = IPC.createSharedMemory(png.length);
+                const image = IPC.createSharedMemory(Math.max(png.length, 16384));
                 image.writeBytes(png);
-                const archive = IPC.createSharedMemory(16);
-                archive.writeBytes(new Uint8Array(16));
 
                 IPC.sendMessage('UI', IPC.webPageProxyID, IPC.messages.WebPageProxy_SetPromisedDataForImage.name, [
                     { type: 'String', value: pasteboardName },
+                    // A Ref<SharedBuffer> sent as shared memory, which must be at least a page.
+                    { type: 'uint8_t', value: 0 },
+                    { type: 'bool', value: 1 },
                     { type: 'SharedMemory', value: image, protection: 'ReadOnly' },
+                    { type: 'String', value: 'public.png' },
+                    { type: 'bool', value: 0 },
                     { type: 'String', value: '' },
                     { type: 'String', value: 'zshrc' },
                     { type: 'String', value: 'title' },
                     { type: 'String', value: 'https://webkit.org/' },
                     { type: 'String', value: 'https://webkit.org/' },
-                    { type: 'SharedMemory', value: archive, protection: 'ReadOnly' },
+                    { type: 'bool', value: 0 },
                     { type: 'String', value: '' }
                 ]);
                 sendResult = "sent";
@@ -947,19 +985,22 @@ TEST(DragAndDropTests, MidDragPromisedImageSubstitutionWithInvalidExtensionIsIgn
     <script>
     window.substitute = function() {
         const payload = Uint8Array.from('substituted', character => character.charCodeAt(0));
-        const image = IPC.createSharedMemory(payload.length);
+        const image = IPC.createSharedMemory(Math.max(payload.length, 16384));
         image.writeBytes(payload);
-        const archive = IPC.createSharedMemory(1);
-        archive.writeBytes(new Uint8Array([0]));
         IPC.sendMessage('UI', IPC.webPageProxyID, IPC.messages.WebPageProxy_SetPromisedDataForImage.name, [
             { type: 'String', value: window.pasteboardName },
+            // A Ref<SharedBuffer> sent as shared memory, which must be at least a page.
+            { type: 'uint8_t', value: 0 },
+            { type: 'bool', value: 1 },
             { type: 'SharedMemory', value: image, protection: 'ReadOnly' },
+            { type: 'String', value: 'public.png' },
+            { type: 'bool', value: 0 },
             { type: 'String', value: 'photo' },
             { type: 'String', value: 'command' },
             { type: 'String', value: 'substituted title' },
             { type: 'String', value: 'https://substituted.invalid/x.png' },
             { type: 'String', value: 'https://substituted.invalid/x.png' },
-            { type: 'SharedMemory', value: archive, protection: 'ReadOnly' },
+            { type: 'bool', value: 0 },
             { type: 'String', value: '' },
         ]);
         return 'sent';
@@ -1010,19 +1051,22 @@ TEST(DragAndDropTests, MidDragPromisedImageSubstitutionWithImageExtensionIsIgnor
     <script>
     window.substitute = function() {
         const payload = Uint8Array.from('substituted', character => character.charCodeAt(0));
-        const image = IPC.createSharedMemory(payload.length);
+        const image = IPC.createSharedMemory(Math.max(payload.length, 16384));
         image.writeBytes(payload);
-        const archive = IPC.createSharedMemory(1);
-        archive.writeBytes(new Uint8Array([0]));
         IPC.sendMessage('UI', IPC.webPageProxyID, IPC.messages.WebPageProxy_SetPromisedDataForImage.name, [
             { type: 'String', value: window.pasteboardName },
+            // A Ref<SharedBuffer> sent as shared memory, which must be at least a page.
+            { type: 'uint8_t', value: 0 },
+            { type: 'bool', value: 1 },
             { type: 'SharedMemory', value: image, protection: 'ReadOnly' },
+            { type: 'String', value: 'public.png' },
+            { type: 'bool', value: 0 },
             { type: 'String', value: 'substituted' },
             { type: 'String', value: 'png' },
             { type: 'String', value: 'substituted title' },
             { type: 'String', value: 'https://substituted.invalid/x.png' },
             { type: 'String', value: 'https://substituted.invalid/x.png' },
-            { type: 'SharedMemory', value: archive, protection: 'ReadOnly' },
+            { type: 'bool', value: 0 },
             { type: 'String', value: '' },
         ]);
         return 'sent';
@@ -1094,19 +1138,22 @@ TEST(DragAndDropTests, PromisedImageWithNonImageExtensionIsIgnored)
 
     RetainPtr script = @R"JS(
         const bytes = new Uint8Array(await (await fetch('/icon.png')).arrayBuffer());
-        const image = IPC.createSharedMemory(bytes.length);
+        const image = IPC.createSharedMemory(Math.max(bytes.length, 16384));
         image.writeBytes(bytes);
-        const archive = IPC.createSharedMemory(1);
-        archive.writeBytes(new Uint8Array([0]));
         IPC.sendMessage('UI', IPC.webPageProxyID, IPC.messages.WebPageProxy_SetPromisedDataForImage.name, [
             { type: 'String', value: pasteboardName },
+            // A Ref<SharedBuffer> sent as shared memory, which must be at least a page.
+            { type: 'uint8_t', value: 0 },
+            { type: 'bool', value: 1 },
             { type: 'SharedMemory', value: image, protection: 'ReadOnly' },
+            { type: 'String', value: 'public.png' },
+            { type: 'bool', value: 0 },
             { type: 'String', value: 'photo' },
             { type: 'String', value: 'command' },
             { type: 'String', value: 'fabricated title' },
             { type: 'String', value: 'https://fabricated.invalid/x.png' },
             { type: 'String', value: 'https://fabricated.invalid/x.png' },
-            { type: 'SharedMemory', value: archive, protection: 'ReadOnly' },
+            { type: 'bool', value: 0 },
             { type: 'String', value: '' },
         ]);
     )JS";

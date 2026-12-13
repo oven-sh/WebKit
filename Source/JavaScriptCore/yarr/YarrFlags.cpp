@@ -30,7 +30,7 @@
 #include <wtf/OptionSet.h>
 #include <wtf/text/StringView.h>
 
-namespace JSC { namespace Yarr {
+namespace JSC::Yarr {
 
 NEVER_INLINE std::optional<OptionSet<Flags>> parseFlags(StringView string)
 {
@@ -81,4 +81,4 @@ FlagsString flagsString(OptionSet<Flags> flags)
     return string;
 }
 
-} } // namespace JSC::Yarr
+} // namespace JSC::Yarr

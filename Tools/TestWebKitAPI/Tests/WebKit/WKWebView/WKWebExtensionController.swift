@@ -1000,6 +1000,63 @@ struct WKWebExtensionControllerTests {
     }
 
     @Test
+    func dataURLResourcePathsAreNotServed() async throws {
+        // A "data:" resource path resolves as a missing lookup rather than being served.
+        let backgroundScript = """
+            (async () => {
+              // A bundled resource loads normally.
+              try {
+                const bundledResponse = await fetch(browser.runtime.getURL('resource.txt'))
+                if (!bundledResponse.ok) {
+                  browser.test.notifyFail('The bundled resource should be served, but got HTTP ' + bundledResponse.status)
+                  return
+                }
+
+                const bundledText = await bundledResponse.text()
+                if (bundledText !== 'Bundled Resource') {
+                  browser.test.notifyFail('The bundled resource should have its real contents, but got: ' + bundledText)
+                  return
+                }
+              } catch (error) {
+                browser.test.notifyFail('The bundled resource should load, but fetch threw: ' + error)
+                return
+              }
+
+              // A "data:" path is not served as a resource.
+              const dataURL = browser.runtime.getURL('') + 'data:,Hello'
+              try {
+                const dataResponse = await fetch(dataURL)
+                browser.test.notifyFail('A data: resource path should not be served, but got HTTP ' + dataResponse.status)
+              } catch (error) {
+                browser.test.notifyPass()
+              }
+            })()
+            """
+
+        let manifest: [String: Any] = [
+            "manifest_version": 3,
+
+            "name": "Test",
+            "description": "Test",
+            "version": "1.0",
+
+            "background": [
+                "scripts": ["background.js"],
+                "type": "module",
+                "persistent": false,
+            ],
+        ]
+
+        let resources: [String: Any] = [
+            "background.js": backgroundScript,
+            "resource.txt": "Bundled Resource",
+        ]
+
+        let manager = try loadWebExtension(manifest: manifest, resources: resources)
+        try await manager.run()
+    }
+
+    @Test
     func webAccessibleResourceInSubframeFromAboutBlank() async throws {
         var server = try HTTPServer(protocol: .http) {
             Route("/", headerFields: ["Content-Type": "text/html"]) {
@@ -1056,6 +1113,96 @@ struct WKWebExtensionControllerTests {
             "content.js": contentScript,
             "extension-frame.js": iframeScript,
             "extension-frame.html": "<script type='module' src='extension-frame.js'></script>",
+        ]
+
+        try await server.run { configuration in
+            let manager = try loadWebExtension(manifest: extensionManifest, resources: resources)
+            let context = try requireNonNil(manager.context)
+
+            context.setPermissionStatus(.grantedExplicitly, for: configuration.localhostAddress)
+
+            try await manager.waitForTestMessage("Load Tab")
+
+            let webView = try requireNonNil(manager.defaultTab?.webView)
+            webView.load(URLRequest(url: configuration.localhostAddress))
+
+            try await manager.run()
+        }
+    }
+
+    @Test
+    func nonWebAccessibleResourceDeniedForSubframeNavigation() async throws {
+        var server = try HTTPServer(protocol: .http) {
+            Route("/", headerFields: ["Content-Type": "text/html"]) {
+                ""
+            }
+        }
+
+        let backgroundScript = """
+            browser.test.sendMessage('Load Tab')
+            """
+
+        let extensionManifest: [String: Any] = [
+            "manifest_version": 3,
+
+            "name": "Test",
+            "description": "Test",
+            "version": "1.0",
+
+            "background": [
+                "scripts": ["background.js"],
+                "type": "module",
+                "persistent": false,
+            ],
+
+            "content_scripts": [
+                [
+                    "js": ["content.js"],
+                    "matches": ["*://localhost/*"],
+                ]
+            ],
+
+            "web_accessible_resources": [
+                [
+                    "resources": ["public.html"],
+                    "matches": ["*://localhost/*"],
+                ]
+            ],
+        ]
+
+        let publicScript = """
+            setTimeout(() => browser.test.notifyPass(), 1000)
+            """
+
+        let secretScript = """
+            browser.test.notifyFail('secret.html is not a web accessible resource and should not have loaded')
+            """
+
+        // Navigate the already-committed extension frame to a resource that is not web
+        // accessible. The frame's committed URL is the extension origin at this point,
+        // but this URL should not be used to authorize the load.
+        let contentScript = """
+            const directFrame = document.createElement('iframe')
+            directFrame.src = browser.runtime.getURL('secret.html')
+            document.documentElement.appendChild(directFrame)
+
+            const primedFrame = document.createElement('iframe')
+
+            primedFrame.onload = () => {
+              primedFrame.src = browser.runtime.getURL('secret.html')
+            }
+
+            primedFrame.src = browser.runtime.getURL('public.html')
+            document.documentElement.appendChild(primedFrame)
+            """
+
+        let resources: [String: Any] = [
+            "background.js": backgroundScript,
+            "content.js": contentScript,
+            "public.js": publicScript,
+            "public.html": "<script type='module' src='public.js'></script>",
+            "secret.js": secretScript,
+            "secret.html": "<script type='module' src='secret.js'></script>",
         ]
 
         try await server.run { configuration in
