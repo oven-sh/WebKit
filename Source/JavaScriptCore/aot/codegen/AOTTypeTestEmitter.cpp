@@ -621,6 +621,8 @@ Condition TypeTestEmitter::isIntegerIn(Number number, Range range)
     ConversionEmitter& conversions = emitter<ConversionEmitter>();
     if (std::optional<Integer> int32 = range == Range::int32() ? conversions.int32Behind(number) : std::nullopt)
         return lessThanOrEqual(*int32, integer(std::numeric_limits<int32_t>::max()));
+    if (number.value()->opcode() == Machine::IToD && number.value()->child(0)->type() == Machine::Int64 && range.isSubsetOf(Range::int32()))
+        return isInRange(Integer(number.value()->child(0)), range);
 #if CPU(ARM64)
     if (MacroAssembler::supportsDoubleToInt32ConversionUsingJavaScriptSemantics(build().targetFeatures()) && range.isSubsetOf(Range::int32())) {
         Machine::PatchOperation* patchpoint = m_out.patchpoint(Machine::Int32);

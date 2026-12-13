@@ -449,6 +449,8 @@ void ElementAccessEmitter::stopUnlessDoubleIsOf(const OperationContext& context,
     TypeID numbers = types().intersectionOf(proven, TypeTable::number);
     if (numbers == TypeID(TypeTable::number))
         return;
+    if (!emittersCheckProofs() && numbers == types().withoutPrimitives(TypeTable::number, Primitive::FractionalNumber))
+        return;
     if (context.valueID() && !emittersCheckProofs() && m_code.at(context.valueID()).representation == Representation::Double && isTruncatedAlone(context.valueID()))
         return;
     RELEASE_ASSERT(!context.valueID() || !static_cast<const ValueContext&>(context).value().traits().isRemovableWhenUnused());
