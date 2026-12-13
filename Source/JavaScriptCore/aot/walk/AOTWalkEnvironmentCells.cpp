@@ -1851,7 +1851,7 @@ bool Walker::carriedFieldsPartWays(std::span<const uint32_t> passing, std::span<
 void Walker::noteFieldOfScope(const FieldOfScope& field, Reference value)
 {
     if (field.carriedArray)
-        noteKnown(*this, KnownNote::CarriedElement, field.carriedArray, field.carriedResult, 1, LocationMasks(elementGuardHeaps), value.bits());
+        noteKnown(*this, KnownNote::CarriedElement, field.carriedArray, field.carriedResult, 1, LocationMasks(elementGuardHeaps | AbstractHeapSet { AbstractHeap::TypedArrayStorage, AbstractHeap::TypedArrayElements }), value.bits());
     else if (field.carriedResult)
         noteKnown(*this, KnownNote::CarriedResult, field.carriedResult, { }, 0, { }, value.bits());
     else if (field.variable)

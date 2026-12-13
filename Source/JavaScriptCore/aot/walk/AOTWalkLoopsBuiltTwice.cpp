@@ -6060,7 +6060,7 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
         return made ? made : referenceOf(loopBoundComparison.number);
     };
     auto asksWhetherBoundOfHeadIsNumber = [&](const HoistedSpeculation& guess) {
-        return loopBoundComparison.relation && !loopBoundComparison.variable && guess.value == invariantLoopBound() && m_types.at(guess.tested).isNumber();
+        return loopBoundComparison.relation && !loopBoundComparison.variable && guess.value == invariantLoopBound() && !guess.isAskedByKey && m_types.at(guess.tested).isNumber();
     };
     bool someReadAsksItsSite = std::ranges::any_of(m_operationsThatRanOtherCodeOfRow, [&](ValueID ran) {
         return ran && asksItsSiteAlone(index.value(ran));

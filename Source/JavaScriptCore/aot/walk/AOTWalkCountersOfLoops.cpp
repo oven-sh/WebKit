@@ -3514,7 +3514,7 @@ private:
             if (accesses.contains(operation.opcode())) {
                 m_terms.shrink(0);
                 m_hasProduct = false;
-                ValueID key = scope.body.stripCasts(operation.propertyOperand());
+                ValueID key = scope.body.stripCasts(findUpdatedKey(m_walker, scope.body, operation.propertyOperand()));
                 if (key && !scope.body.isParameter(key) && collectKey(scope, key) && m_hasProduct && !m_terms.isEmpty())
                     visit(m_terms.span());
                 continue;
@@ -3580,11 +3580,32 @@ private:
         return !scope.body.isParameter(value) && scope.body.opcodeOf(value) == Opcode::GetModuleVariable ? scope.body.value(value).variable() : VariableID();
     }
 
+    bool withReturnedNumber(const KeyScope& scope, const BodyValue& operation, NOESCAPE const Invocable<bool(const KeyScope&, ValueID)> auto& collectReturned)
+    {
+        unsigned callers = 0;
+        for (const KeyScope* caller = scope.caller; caller; caller = caller->caller)
+            ++callers;
+        FunctionID callee = callers < deepestCall ? m_walker.facts().linked().calleeAt(scope.function, operation.id()) : FunctionID();
+        const BodyIndex* body = callee ? m_walker.facts().bodies().find(callee) : nullptr;
+        auto call = operation.as<Opcode::Call>();
+        if (!body || body->numberOfBlocks() != 1 || m_walker.program().at(callee).isCoroutine() || !copyOfCalleeCalledInLoopPays(m_walker, callee, call.argumentsOperands().size()))
+            return false;
+        BodyTerminator end = body->terminator(entryBlock);
+        ValueID returned = end.kind() == TerminatorKind::Return && end.operand(0) ? body->stripCasts(end.operand(0)) : ValueID();
+        KeyScope inner { *body, callee, call.argumentsOperands(), call.thisValueOperand(), &scope };
+        return returned && collectReturned(inner, returned);
+    }
+
     bool collectKey(const KeyScope& scope, ValueID key)
     {
         if (ValueID sum = sumTruncated(scope.body, key))
             key = sum;
         Opcode opcode = scope.body.opcodeOf(key);
+        if (opcode == Opcode::Call) {
+            return withReturnedNumber(scope, scope.body.value(key), [&](const KeyScope& callee, ValueID returned) {
+                return !callee.body.isParameter(returned) && collectKey(callee, returned);
+            });
+        }
         m_hasProduct |= opcode == Opcode::Mod;
         if (opcode == Opcode::Mod) {
             BodyValue remainder = scope.body.value(key);
@@ -3630,6 +3651,15 @@ private:
                 return role == KeyTermRole::Addend && !scope.caller && isIntegerInLoop(value);
             m_terms.append({ role, { }, { }, { }, variable });
             return true;
+        }
+        if (opcode == Opcode::Call) {
+            size_t kept = m_terms.size();
+            bool isCollected = withReturnedNumber(scope, made, [&](const KeyScope& callee, ValueID returned) {
+                return collect(callee, returned, role, depth + 1);
+            });
+            if (isCollected)
+                return true;
+            m_terms.shrink(kept);
         }
         if (role != KeyTermRole::Addend)
             return false;
@@ -3846,12 +3876,15 @@ void speculateOnKeyTerms(Walker& walker, BlockID inputHead, const LoopPreview& p
             });
             if (listed != notFound) {
                 TypeID both = types.intersectionOf(guesses[listed].tested, term.tested);
-                if (both && !isNeverType(both) && types.at(both).isInteger())
+                if (both && !isNeverType(both) && types.at(both).isInteger()) {
                     guesses[listed].tested = both;
+                    guesses[listed].isAskedByKey = true;
+                }
                 continue;
             }
             guesses.append(HoistedSpeculation { term.value, term.tested, { }, term.holder ? Vector<ValueID, 2>() : namesBeforeLoop.findNamesOf(term.value) });
             guesses.last().isTermOfKey = true;
+            guesses.last().isAskedByKey = true;
             if (term.holder)
                 guesses.last().fieldInPreheader = HoistedSpeculation::FieldInPreheader { walker.referenceOf(term.holder), term.field };
             walker.count(StatisticID::InvariantNumberGuardsHoisted);

@@ -2257,6 +2257,7 @@ public:
     Reference buildOnFirstArrival(ValueID site, const Draft& call, const Effects&);
     Reference buildOnFirstArrival(ValueID site, TypeID resultType, Origin, NOESCAPE const ScopedLambda<Reference()>& buildResult, std::span<const Reference> operands = { });
     static constexpr uint32_t noCounter = std::numeric_limits<uint32_t>::max();
+    static constexpr uint32_t unchangingKey = noCounter - 2;
     struct RecurringAccess {
         uint32_t loop;
         uint32_t counterPosition;
@@ -2278,6 +2279,9 @@ public:
     void carryStoredElement(const BodyValue& store, Reference array, Reference stored);
     void carryReadElement(const BodyValue& read, Reference array, Reference element);
     void carryElement(const RecurringAccess&, const BodyValue& access, Reference array, Reference element, bool mayRequest);
+    void carryViewElement(const BodyValue& store, Reference view, Reference key, uint32_t index, Reference stored);
+    Reference keyBehindNames(Reference key) const;
+    bool isUnchangingInInnermostLoop(Reference key) const;
     struct CarriedUpdate {
         Reference key;
         Reference bits;
@@ -2506,6 +2510,7 @@ public:
     bool canTestStoredSlotBeforeLoop(Reference object, PropertyKeyID, IterationPurity);
     bool isHoistedDiamondParameter(Reference) const;
     Reference buildCarriedElement(const BodyValue& read, Reference array, IterationPurity, bool mayBeInt32, NOESCAPE const ScopedLambda<Reference(Reference position, bool isInt32, bool isGuardedAtHeader)>& readInPreheader);
+    Reference buildCarriedViewElement(const BodyValue& read, Reference view, Reference key, uint32_t index, NOESCAPE const ScopedLambda<Reference(uint32_t openLoop)>& readInPreheader);
     IterationPurity arrayGuardPurity() const { return isIterationEffectFree() ? IterationPurity::EffectFree : IterationPurity::KnownEffectsOnly; }
     Reference& receiverOfLargerMethod() { return m_receiverOfLargerMethod; }
     bool wasAskedForStorageOfNumbersInVain(Reference list) const { return list && list == m_listAskedForStorageOfNumbersInVain; }
@@ -3505,6 +3510,7 @@ private:
         FunctionID copiedCallee { };
         bool isUpdatedKey { false };
         bool isUpdatedBits { false };
+        bool isViewElement { false };
         bool isField() const { return !!fieldKey; }
     };
     struct LoopSummary {
@@ -4252,6 +4258,8 @@ private:
             Reference array;
             bool isRead { false };
             bool isMissingOnBackEdge { false };
+            Reference viewKey { };
+            uint32_t viewIndex { 0 };
         };
         Vector<CarriedElement, 1> carriedElements { };
         struct CarriedField {
@@ -4421,6 +4429,7 @@ private:
     std::optional<uint32_t> openLoopOfElement(ValueID access) const;
     Reference firstCarriedParameter(const OpenLoop&) const;
     bool isCounterOfIteration(const OpenLoop&, uint32_t position) const;
+    bool isUnchangingIndex(uint32_t openLoop, Reference key) const;
     bool passesNextCounter(const OpenLoop&, uint32_t position, std::span<const Reference> arguments) const;
     ValueID findSameInFrontOfLoop(uint32_t indexOfLoop, const Draft&) const;
     Reference appendConversionAmongOpenLoops(Opcode, Representation to, Reference operand, TypeID proven, Origin);
@@ -5898,6 +5907,7 @@ struct HoistedSpeculation {
     };
     std::optional<FieldInPreheader> fieldInPreheader { };
     bool isTermOfKey { false };
+    bool isAskedByKey { false };
     bool isOnlyReckonedWith { false };
     bool isReceiverOfInnerLoop { false };
     bool isConvertedToInteger { false };

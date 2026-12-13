@@ -5730,7 +5730,8 @@ static void hoistTypedArrayBoundsCheck(const AccessOfTypedElements& access, Type
     Origin origin = walker.originOf(access.value);
     origin.isTailCall = false;
     Reference most = mostBelowWrittenBoundInTypedElements(walker, access.key, origin, WrittenMasks::AreTaken);
-    if (!most && access.key.isConstant() && access.typeOfKey.integers.minimum >= 0)
+    bool isSamePlaceOnEveryTurn = access.key.isConstant() || walker.isInvariantInSpecializedVersion(access.key, purity);
+    if (!most && isSamePlaceOnEveryTurn && access.typeOfKey.integers.minimum >= 0)
         most = access.key;
     bool isLowered = !most;
     if (isLowered)
@@ -5979,7 +5980,7 @@ static std::optional<KeyOfViewElement> keyOfViewElement(const AccessOfTypedEleme
         element.index = static_cast<uint32_t>(range.minimum);
         return element;
     }
-    if (!access.key.isValue() || !isArrayIndexInTypedElements(access.typeOfKey))
+    if (!access.key.isValue())
         return std::nullopt;
     element.key = access.key;
     return element;
@@ -6075,6 +6076,75 @@ static bool bindKnownViewElement(const AccessOfTypedElements& access, TypedArray
     return true;
 }
 
+static bool addsIntoSamePlaceOnEveryTurn(const AccessOfTypedElements& access, TypedArrayType typedArrayType)
+{
+    if (typedArrayType != TypeFloat64 || !access.key.isValue() || !isReadOfBody(access))
+        return false;
+    const BodyIndex& index = access.walker.currentBodyIndex();
+    LoopID loop = index.loopOf(index.blockOf(access.value.id()));
+    if (!loop || !access.walker.isUnchangingInInnermostLoop(access.walker.keyBehindNames(access.key)))
+        return false;
+    ValueID object = index.stripCasts(access.value.objectOperand());
+    ValueID key = index.stripCasts(access.value.propertyOperand());
+    return std::ranges::any_of(index.membersOf(loop), [&](BlockID member) {
+        return std::ranges::any_of(index.block(member).values(), [&](BodyValue operation) {
+            return operation.opcode() == Opcode::ElemSet && index.stripCasts(operation.objectOperand()) == object && index.stripCasts(operation.propertyOperand()) == key;
+        });
+    });
+}
+
+static bool bindCarriedViewElement(const AccessOfTypedElements& access, TypedArrayType typedArrayType)
+{
+    Walker& walker = access.walker;
+    if (typedArrayType != TypeFloat64 || !walker.mayCarryElements() || !walker.has(Mechanism::UnboxedNumbers) || !isReadOfBody(access))
+        return false;
+    std::optional<KeyOfViewElement> element = keyOfViewElement(access);
+    if (!element)
+        return false;
+    Origin origin = walker.originOf(access.value);
+    origin.isTailCall = false;
+    Reference key = element->key ? walker.keyBehindNames(element->key) : access.key;
+    auto draftRead = [&](const std::optional<PassedTest>& inside) {
+        Draft read = draftOfTypedElements(walker, access.value, Opcode::GetTypedArrayElement);
+        read.setViewOperand(access.base);
+        read.setPositionOperand(key);
+        read.setTypedArrayType(typedArrayType);
+        if (inside)
+            read.setIsInsideView(*inside);
+        read.setLevel(KnowledgeLevel::Proven);
+        read.setKeyIsIntegral(true);
+        return read;
+    };
+    Reference carried = walker.buildCarriedViewElement(access.value, element->view, element->key ? key : Reference(), element->index, scopedLambda<Reference(uint32_t)>([&](uint32_t openLoop) -> Reference {
+        std::optional<PassedTest> inside = walker.findWhatHoldsPositionInsideList(access.base, key);
+        if (!inside && viewMayFollowSharedMemoryThatGrows(walker, access.base))
+            return { };
+        Reference read = walker.buildInFrontOfOpenLoop(openLoop, draftRead(inside));
+        if (inside || !read || !read.isValue() || walker.hasFailed())
+            return read;
+        Draft number(Opcode::ToNumber, origin);
+        number.setValueOperand(read);
+        walker.chooseConservativeFields(number);
+        number.setForm(operatorFormFor(walker, number));
+        return walker.buildInFrontOfOpenLoop(openLoop, WTF::move(number));
+    }));
+    if (walker.isUnreachable() || walker.hasFailed())
+        return true;
+    if (!carried)
+        return false;
+    if (walker.checksProofs() && isViewOverUnsharedMemory(walker, access.base)) {
+        WalkState believed = walker.state();
+        if (std::optional<PassedTest> inside = walker.findWhatHoldsPositionInsideList(access.base, key))
+            walker.checkThatMemoryAnswersAsBelieved(carried, draftRead(inside));
+        walker.state() = WTF::move(believed);
+    }
+    noteViewElement(walker, *element, carried);
+    if (element->key && key != element->key)
+        noteViewElement(walker, { element->view, key, element->index }, carried);
+    walker.bind(access.value.id(), carried);
+    return true;
+}
+
 static bool buildViewReadOfTypedElements(const AccessOfTypedElements& access, TypedArrayType typedArrayType)
 {
     if (access.isOnlyAskedAbout)
@@ -6119,12 +6189,14 @@ static bool buildViewReadOfTypedElements(const AccessOfTypedElements& access, Ty
     }
     if (!inside)
         inside = holdPositionBelowLengthOrStopInTypedElements(access, typedArrayType, read.origin());
+    if (inside && !walker.isUnreachable() && bindCarriedViewElement(access, typedArrayType))
+        return true;
     read.setViewOperand(access.base);
     read.setPositionOperand(checkedAccess.key);
     read.setTypedArrayType(typedArrayType);
     if (inside)
         read.setIsInsideView(*inside);
-    else if (access.key.isConstant() && access.typeOfKey.isInteger() && access.typeOfKey.integers.minimum >= 0 && readsElementsInLineInTypedElements(typedArrayType))
+    else if ((access.key.isConstant() || addsIntoSamePlaceOnEveryTurn(access, typedArrayType)) && access.typeOfKey.isInteger() && access.typeOfKey.integers.minimum >= 0 && readsElementsInLineInTypedElements(typedArrayType))
         walker.noteLengthOfViewAskedForWrittenPlace(access.base);
     read.setLevel(KnowledgeLevel::Proven);
     read.setKeyIsIntegral(access.typeOfKey.isNumberWithoutFraction());
@@ -6253,8 +6325,11 @@ static bool buildViewStoreOfTypedElements(const AccessOfTypedElements& access, T
         for (uint64_t noted : kept)
             noteViewElement(walker, { element->view, { }, static_cast<uint32_t>(noted >> 32) }, Reference::fromBits(static_cast<uint32_t>(noted)));
         TypeID typeOfValue = stored ? walker.typeOf(stored) : TypeID();
-        if (typeOfValue && (isExactIntegerOfView(typedArrayType, walker.types().at(typeOfValue)) || typedArrayType == TypeFloat64) && walker.types().at(typeOfValue).isNumber())
+        if (typeOfValue && (isExactIntegerOfView(typedArrayType, walker.types().at(typeOfValue)) || typedArrayType == TypeFloat64) && walker.types().at(typeOfValue).isNumber()) {
             noteViewElement(walker, *element, stored);
+            if (typedArrayType == TypeFloat64 && isReadOfBody(access))
+                walker.carryViewElement(access.value, element->view, element->key, element->index, stored);
+        }
     }
     return true;
 }
