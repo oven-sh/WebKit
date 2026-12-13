@@ -2318,6 +2318,7 @@ private:
         bool wasRequestedDuringEvaluation { false };
         // The loader drops the error of a file that a load has come back to. Not if that can have been another thread's load.
         bool keepsErrorForOtherThread { false };
+        bool isRunByDirectLoad { false };
         bool completesExportsForImport { false };
         bool didCompleteExportsForImport { false };
         bool wasLoadedSynchronouslyDuringEvaluation { false };
@@ -4255,7 +4256,13 @@ private:
     bool wouldWaitForOtherThreads(ModuleID) const;
     bool isInLoadOfOtherThread(ModuleID file);
     bool canLoadWithoutLoader(ModuleID);
+    // The loader's promises are the main thread's.
+    bool hasOwnLoads() const;
+    bool needsDirectLoad(ModuleID);
+    void loadFileDirectly(ModuleID);
     bool canLoadUncompiledCodeDirectly(ModuleID);
+    WTF::Vector<ModuleID> importsLevelByLevel(ModuleID root);
+    WTF::Vector<ModuleID> mergeWithOrderOfLoader(ModuleID root, std::span<const ModuleID> steps);
     void evaluateFilesInPlaceOfLoader(ModuleID root);
     JS_EXPORT_PRIVATE void forgetThatThreadsHaveRequired(ModuleID);
     void didRequireOnThisThread(ModuleID);
@@ -4266,6 +4273,8 @@ public:
     bool waitForOtherThreads(ModuleID, bool mayHoldLoaderStep = true);
     WTF::Vector<ModuleID> stepsOfDirectLoad(ModuleID root);
     std::optional<AbstractModuleRecord::ModuleRequest> takeStepOfDirectLoad(ModuleID);
+    void keepErrorOfDirectLoad(ModuleID root, JSValue);
+    bool isClaimedByOtherThread(ModuleID) const;
     AbstractModuleRecord* boundUncompiledRecord(ModuleID external) const;
     void bindUncompiledRecord(ModuleID external, AbstractModuleRecord*);
     void startCommonJSForCompiledCode(ModuleID);

@@ -364,29 +364,72 @@ void Modules::forgetThatThreadsHaveRequired(ModuleID module)
 // The loader's steps advance with the event loop of the thread that began them, which may be blocked in join().
 bool Modules::canLoadWithoutLoader(ModuleID module)
 {
+    if (hasOwnLoads() && isCommonJSModuleOrFacade(module))
+        return true;
     return !data(module).isLoadedByLoader() && !data(module).reachesUncompiledCode() && !statementThatEndsLoad(module);
 }
 
-// The code of a module that is left to the loader counts on it to run the files of the graph, level by level, before the link.
+bool Modules::hasOwnLoads() const
+{
+    return threadsEnabled() && m_instance.vm->isThreadVM() && !isTestRun();
+}
+
+bool Modules::needsDirectLoad(ModuleID module)
+{
+    return hasOwnLoads() && data(module).isESModuleOfProgram() && !canLoadWithoutLoader(module);
+}
+
+// What DirectLoad::obtainRecord() does for a CommonJS file that is not compiled.
+void Modules::loadFileDirectly(ModuleID module)
+{
+    auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
+    ModuleID file = fileOf(module);
+    ModuleID exporter = moduleWithExportsOf(file);
+    waitForOtherThreads(exporter);
+    RETURN_IF_EXCEPTION(scope, void());
+    LoadedModule& loaded = ensureLoaded(file);
+    if (status(file) == ModuleStatus::Evaluating) {
+        loaded.keepsErrorForOtherThread = true;
+        loaded.completesExportsForImport = true;
+        takeExportsAnew(exporter);
+    } else if (status(exporter) != ModuleStatus::Evaluated) {
+        SetForScope isRunByDirectLoad(loaded.isRunByDirectLoad, true);
+        evaluateCommonJS(file);
+        if (scope.exception() && status(file) == ModuleStatus::Failed && status(exporter) != ModuleStatus::Failed)
+            setFailed(exporter, recordIfExists(file)->evaluationError());
+    }
+    RETURN_IF_EXCEPTION(scope, void());
+    if (exporter != file)
+        evaluateModuleInRecord(exporter);
+    RETURN_IF_EXCEPTION(scope, void());
+    if (exporter == file || data(exporter).capturesExports())
+        RELEASE_AND_RETURN(scope, captureExports(exporter));
+}
+
+WTF::Vector<ModuleID> Modules::importsLevelByLevel(ModuleID root)
+{
+    BitVector seen(m_table.size());
+    seen.quickSet(root.index());
+    WTF::Vector<ModuleID> inOrder { root };
+    for (size_t next = 0; next < inOrder.size(); ++next) {
+        ModuleID module = inOrder[next];
+        if (isCommonJSModuleOrFacade(module) || !data(module).isESModuleOfProgram() || status(module) > ModuleStatus::Linked)
+            continue;
+        for (const ModuleRequestData& request : m_table.requests(module)) {
+            if (!request.isRequire && !request.isHoisted && !seen.quickSet(request.target()))
+                inOrder.append(request.targetModule());
+        }
+    }
+    return inOrder;
+}
+
+// The code of a module that is left to the loader counts on it to run the files of the graph before the link.
 void Modules::evaluateFilesInPlaceOfLoader(ModuleID root)
 {
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
-    BitVector seen(m_table.size());
-    seen.quickSet(root.index());
-    Vector<ModuleID, 16> inOrder { root };
-    for (size_t next = 0; next < inOrder.size(); ++next) {
-        ModuleID module = inOrder[next];
-        if (isCommonJSModuleOrFacade(module)) {
-            waitForOtherThreads(module);
-            RETURN_IF_EXCEPTION(scope, void());
-            evaluateLoadedCommonJSFile(module);
-            RETURN_IF_EXCEPTION(scope, void());
-        } else if (data(module).isESModuleOfProgram() && status(module) <= ModuleStatus::Linked) {
-            for (const ModuleRequestData& request : m_table.requests(module)) {
-                if (!request.isRequire && !seen.quickSet(request.target()))
-                    inOrder.append(request.targetModule());
-            }
-        }
+    for (ModuleID module : importsLevelByLevel(root)) {
+        evaluateLoadedCommonJSFile(module);
+        RETURN_IF_EXCEPTION(scope, void());
     }
 }
 
@@ -6417,7 +6460,7 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
     };
     if (threadsEnabled()) [[unlikely]] {
         VM& vm = *m_instance.vm;
-        if (vm.isThreadVM() && text == ImportSourceState::MayArriveLater && !promiseOfCaller && !data(module).isLoadedByLoader() && canLoadUncompiledCodeDirectly(module)) {
+        if (text == ImportSourceState::MayArriveLater && !promiseOfCaller && needsDirectLoad(module)) {
             ModuleRecord* record = ensureRecord(module);
             record->retain();
             JSPromise* promise = promiseForCaller();
@@ -6908,7 +6951,7 @@ bool ModuleRecord::tryDeferForEarlierImports(JSCell* payload, bool isDeferred)
 
 bool Modules::tryDeferForEarlierImports(ModuleRecord& root, JSCell* payload, bool isDeferred)
 {
-    if (m_loadsInFlight.numberBeingLoaded() < 2) [[likely]]
+    if (m_loadsInFlight.numberBeingLoaded() < 2 || hasOwnLoads()) [[likely]]
         return false;
     LoadInFlight* load = nullptr;
     m_loadsInFlight.forEachOfRoot(root.module(), [&](LoadInFlight& ofRoot) {
@@ -6929,7 +6972,7 @@ bool Modules::tryDeferForEarlierImports(ModuleRecord& root, JSCell* payload, boo
 
 void Modules::resumeGraphsDeferredForImports()
 {
-    if (m_graphsDeferredForImports.isEmpty()) [[likely]]
+    if (m_graphsDeferredForImports.isEmpty() || hasOwnLoads()) [[likely]]
         return;
     Vector<GraphDeferredForImports, 2> letGo;
     m_graphsDeferredForImports.removeAllMatching([&](GraphDeferredForImports& held) {
@@ -7167,6 +7210,14 @@ void Modules::continueImport(JSPromise* importPromise, ModuleID module, std::opt
     if (threadsEnabled()) [[unlikely]] {
         waitForOtherThreads(module);
         RETURN_IF_EXCEPTION(scope, void());
+        if (hasOwnLoads() && isCommonJSModuleOrFacade(module) && !data(fileOf(module)).isImportedAsESModule()) {
+            loadFileDirectly(module);
+            if (scope.exception()) {
+                m_modulesOfQueuedImports.clear(module.index());
+                importPromise->rejectWithCaughtException(vm, scope);
+                return;
+            }
+        }
         if (vm.isThreadVM() && status(module) == ModuleStatus::Evaluating)
             RELEASE_AND_RETURN(scope, resolveWithNamespace(importPromise, module));
     }
@@ -7911,10 +7962,7 @@ bool Modules::canLoadUncompiledCodeDirectly(ModuleID module)
 WTF::Vector<ModuleID> Modules::stepsOfDirectLoad(ModuleID root)
 {
     WTF::Vector<ModuleID> steps;
-    if (std::optional<ModuleFailureID> failure = statementThatEndsLoad(root)) {
-        throwFailure(*failure, false);
-        return steps;
-    }
+    std::optional<ModuleFailureID> failure = statementThatEndsLoad(root);
     // Files that no uncompiled code comes between keep the order of the build, and run after the built-in modules are captured.
     Vector<ModuleID, 16> files;
     bool didCaptureLibraryModules = false;
@@ -7945,11 +7993,17 @@ WTF::Vector<ModuleID> Modules::stepsOfDirectLoad(ModuleID root)
         if (moduleData.isUncompiledCode()) {
             appendFiles();
             steps.append(module);
-        } else if (moduleData.capturesExports() && moduleData.exportRule == SyntheticExportRule::RuntimeModule && !isNativeModule(module))
+        } else if (moduleData.capturesExports() && moduleData.exportRule == SyntheticExportRule::RuntimeModule && (!isNativeModule(module) || data(root).isLoadedByLoader()))
             steps.append(module);
-        else if (isCommonJSModuleOrFacade(module) && !data(fileOf(module)).isImportedAsESModule())
-            files.append(module);
-        else if (moduleData.isESModuleOfProgram() && status(module) <= ModuleStatus::Linked) {
+        else if (isCommonJSModuleOrFacade(module) && !data(fileOf(module)).isImportedAsESModule()) {
+            if (data(root).isLoadedByLoader() || failure)
+                steps.append(module);
+            else
+                files.append(module);
+        } else if (moduleData.isESModuleOfProgram() && status(module) <= ModuleStatus::Linked) {
+            // Its requests end before the statement.
+            if (failure && m_table.failure(*failure).importerModule() == module)
+                work.clear();
             for (const ModuleRequestData& request : m_table.requests(module) | std::views::reverse) {
                 if (!request.isRequire && !request.isHoisted)
                     work.append(request.targetModule());
@@ -7957,7 +8011,52 @@ WTF::Vector<ModuleID> Modules::stepsOfDirectLoad(ModuleID root)
         }
     }
     appendFiles();
+    if (data(root).isLoadedByLoader())
+        steps = mergeWithOrderOfLoader(root, steps);
+    if (failure)
+        steps.append(ModuleID());
     return steps;
+}
+
+// Files that nothing else comes between keep the loader's order, as they do without a cycle. Cycles are entered depth first, as
+// they are from source. What comes earlier in both orders comes earlier here.
+WTF::Vector<ModuleID> Modules::mergeWithOrderOfLoader(ModuleID root, std::span<const ModuleID> steps)
+{
+    auto levelByLevel = importsLevelByLevel(root);
+    WTF::Vector<ModuleID> merged;
+    BitVector isLeft(m_table.size());
+    while (merged.size() < steps.size()) {
+        size_t next = merged.size();
+        for (size_t index = next; index < steps.size() && isCommonJSModuleOrFacade(steps[index]); ++index)
+            isLeft.quickSet(steps[index].index());
+        if (!isLeft.quickGet(steps[next].index())) {
+            merged.append(steps[next]);
+            continue;
+        }
+        for (ModuleID module : levelByLevel) {
+            while (isLeft.quickGet(module.index())) {
+                ModuleID file = data(fileOf(module)).isImportableDuringEvaluation() ? steps[next++] : module;
+                if (isLeft.quickClear(file.index()))
+                    merged.append(file);
+            }
+        }
+        for (; next < steps.size() && isCommonJSModuleOrFacade(steps[next]); ++next) {
+            if (isLeft.quickClear(steps[next].index()))
+                merged.append(steps[next]);
+        }
+    }
+    return merged;
+}
+
+bool Modules::isClaimedByOtherThread(ModuleID module) const
+{
+    return hasOwnLoads() && ModuleClaim::isOwnedByOtherThread(*m_instance.vm, nameOfClaim(module).impl());
+}
+
+void Modules::keepErrorOfDirectLoad(ModuleID root, JSValue error)
+{
+    if (status(root) <= ModuleStatus::Linked)
+        setFailed(root, error);
 }
 
 std::optional<AbstractModuleRecord::ModuleRequest> Modules::takeStepOfDirectLoad(ModuleID module)
@@ -7978,8 +8077,6 @@ std::optional<AbstractModuleRecord::ModuleRequest> Modules::takeStepOfDirectLoad
             captureExportsOfLibraryModules(module);
         return std::nullopt;
     }
-    waitForOtherThreads(module);
-    RETURN_IF_EXCEPTION(scope, std::nullopt);
     scope.release();
     evaluateLoadedCommonJSFile(module);
     return std::nullopt;
@@ -11768,7 +11865,7 @@ AbstractModuleRecord* ModuleRecord::nextRequestedRecord(JSGlobalObject*, const I
 bool ModuleRecord::canLoadDirectly(JSGlobalObject* globalObject, const Identifier& key)
 {
     auto modules = modulesOf(globalObject);
-    return modules && !modules->isTestRun() && !key.isSymbol() && !modules->table().findByPath(key.string());
+    return modules && !modules->isTestRun() && !key.isSymbol() && (globalObject->vm().isThreadVM() || !modules->table().findByPath(key.string()));
 }
 
 WTF::Vector<ModuleID> ModuleRecord::stepsOfDirectLoad()
@@ -11779,7 +11876,20 @@ WTF::Vector<ModuleID> ModuleRecord::stepsOfDirectLoad()
 
 auto ModuleRecord::takeStepOfDirectLoad(ModuleID module) -> std::optional<ModuleRequest>
 {
-    return modules().takeStepOfDirectLoad(module);
+    if (module)
+        return modules().takeStepOfDirectLoad(module);
+    modules().throwFailure(*modules().statementThatEndsLoad(m_module), false);
+    return std::nullopt;
+}
+
+bool ModuleRecord::isEvaluatingOnOtherThread()
+{
+    return status() == Status::Evaluating && modules().isClaimedByOtherThread(m_module);
+}
+
+void ModuleRecord::keepErrorOfDirectLoad(JSValue error)
+{
+    modules().keepErrorOfDirectLoad(m_module, error);
 }
 
 AbstractModuleRecord* ModuleRecord::boundUncompiledRecord(ModuleID external) const
