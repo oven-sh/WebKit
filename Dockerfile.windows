@@ -250,6 +250,10 @@ RUN mkdir -p /icu-host && cd /icu-host && \
       --enable-static --disable-shared --disable-samples --disable-tests --disable-extras && \
     make -j$(nproc) && test -x bin/pkgdata && test -x bin/icupkg
 
+ARG ICU_ZONEINFO_URL
+ARG ICU_ZONEINFO_SHA256
+ADD --checksum=sha256:${ICU_ZONEINFO_SHA256} ${ICU_ZONEINFO_URL} /icu-tz/zoneinfo64.res
+
 # ───────────────────────────────────────────────────────────────────────────
 # ICU — two-stage cross build. Host tools first (icupkg/pkgdata/genccode run
 # on the build machine), then the target build with clang's GNU driver
@@ -298,7 +302,7 @@ RUN set -eu && \
       grep -E '\.(cnv|spp|cfu)$|^cnvalias\.icu$|^translit/|^rbnf/|^unames\.icu$' | \
       grep -vE '^rbnf/(root|res_index|ja|zh|zh_Hant)\.res$' > /tmp/icu-rm.lst && \
     test -s /tmp/icu-rm.lst && \
-    /icu-host/bin/icupkg --auto_toc_prefix -r /tmp/icu-rm.lst "$DAT" "$FILTERED" && \
+    /icu-host/bin/icupkg --auto_toc_prefix -s /icu-tz -a zoneinfo64.res -r /tmp/icu-rm.lst "$DAT" "$FILTERED" && \
     mv "$FILTERED" "$DAT" && \
     ls -la "$DAT" && \
     test "$(stat -c%s "$DAT")" -lt 27000000

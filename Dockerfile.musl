@@ -129,6 +129,10 @@ RUN mkdir -p /icu-host && cd /icu-host && tar -xf /icu.tgz --strip-components=1 
     CFLAGS="-Os" CXXFLAGS="-Os" LDFLAGS="" ./configure --disable-shared --enable-static --disable-samples --disable-tests && \
     make -j$(nproc) && test -x bin/icupkg && test -f config/icucross.mk
 
+ARG ICU_ZONEINFO_URL
+ARG ICU_ZONEINFO_SHA256
+ADD --checksum=sha256:${ICU_ZONEINFO_SHA256} ${ICU_ZONEINFO_URL} /icu-tz/zoneinfo64.res
+
 # What is different about building for one architecture or the other. The lane picks one by LINUX_ARCH.
 FROM base as lane-x86_64
 
@@ -201,7 +205,7 @@ RUN --mount=type=tmpfs,target=/icu \
     ./configure $ICU_CROSS --enable-static --disable-shared --with-data-packaging=static --disable-samples --disable-debug --disable-tests && \
     make -j$(nproc) && \
     $ICUPKG -l data/in/icudt${ICU_VERSION%%.*}l.dat | grep -E '\.(cnv|spp|cfu)$|^cnvalias\.icu$|^translit/|^rbnf/|^unames\.icu$' | grep -vE '^rbnf/(root|res_index|ja|zh|zh_Hant)\.res$' > data/in/rm.lst && \
-    $ICUPKG --auto_toc_prefix -r data/in/rm.lst data/in/icudt${ICU_VERSION%%.*}l.dat data/in/icudt${ICU_VERSION%%.*}l_filtered.dat && \
+    $ICUPKG --auto_toc_prefix -s /icu-tz -a zoneinfo64.res -r data/in/rm.lst data/in/icudt${ICU_VERSION%%.*}l.dat data/in/icudt${ICU_VERSION%%.*}l_filtered.dat && \
     mv -f data/in/icudt${ICU_VERSION%%.*}l_filtered.dat data/in/icudt${ICU_VERSION%%.*}l.dat && \
     rm -rf data/out lib/libicudata.a && make -j$(nproc) && \
     make install && cp -r /icu/source/lib/* /output/lib && cp -r /icu/source/i18n/unicode/* /icu/source/common/unicode/* /output/include/unicode && \
