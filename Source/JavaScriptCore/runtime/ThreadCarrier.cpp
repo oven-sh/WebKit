@@ -818,6 +818,23 @@ NEVER_INLINE void ThreadCarrier::takeBackRegExpStatics(ThreadFiber& fiber)
     takeBackRegExpStatics(fiber);
 }
 
+#if ENABLE(AOT)
+// A Thread can load the modules of any realm, and its own may have none.
+static void setLoadsOfCompiledModulesAside(std::span<AOT::Instance* const> instances, const ScopedLambda<void()>& function)
+{
+    if (instances.empty())
+        return function();
+    auto others = [&] {
+        setLoadsOfCompiledModulesAside(instances.subspan(1), function);
+    };
+    AOT::Modules* modules = instances[0]->state ? instances[0]->state->modules.get() : nullptr;
+    if (!modules)
+        return others();
+    EnsureStillAliveScope keepsRealm { instances[0]->globalObject };
+    modules->setStateOfThreadAside(others);
+}
+#endif
+
 NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& function)
 {
     VM& vm = *m_vm;
@@ -952,8 +969,8 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
         m_client->setThreadAside(vm, keep, swapState);
     };
 #if ENABLE(AOT)
-    if (AOT::Instance* instance = isPinned ? m_member->thread->realm()->aotInstance() : nullptr; instance && instance->state->modules && modules.wasEverUsed)
-        instance->state->modules->setStateOfThreadAside(swapWithClient);
+    if (isPinned && modules.wasEverUsed)
+        setLoadsOfCompiledModulesAside(compiled.instances.span(), swapWithClient);
     else
 #endif
         swapWithClient();
