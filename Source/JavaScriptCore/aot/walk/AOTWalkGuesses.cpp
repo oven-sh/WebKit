@@ -5524,12 +5524,13 @@ static DetailedExpectation findExpectationAnewForGuesses(Walker& walker, ValueID
     else if (opcode == Opcode::Convert) {
         DeclaredType declared = definition.as<Opcode::Convert>().declared();
         expectation = { targetOfConvert(expecting, declared), !declared.isExpected() };
-        if (declared.isExpected() && !types.isUninformative(expectation.type) && types.at(expectation.type).hasObjects() && !walker.program().at(walker.currentFunction()).has(FunctionFlags::IsChecked)) {
+        if (declared.isExpected() && !types.isUninformative(expectation.type) && types.at(expectation.type).hasObjects() && (walker.isInLoop() || !walker.program().at(walker.currentFunction()).has(FunctionFlags::IsChecked))) {
             DetailedExpectation ofValue = findDetailedExpectation(walker, definition.operand(0));
             expectation.type = withoutLayoutsThatStayWithCompiledCodeForGuesses(walker, input, definition.operand(0), expectation.type, [&] { return ofValue.type; });
             if (!expectation.type)
                 return ofValue;
-            if (!types.isUninformative(ofValue.type) && types.at(ofValue.type).hasObjects()) {
+            bool isChecked = walker.program().at(walker.currentFunction()).has(FunctionFlags::IsChecked);
+            if (!isChecked && !types.isUninformative(ofValue.type) && types.at(ofValue.type).hasObjects()) {
                 TypeID come = types.withOnlyObjects(ofValue.type);
                 TypeID stated = types.withOnlyObjects(expectation.type);
                 if (haveNoObjectInCommon(walker, come, stated))
@@ -5790,7 +5791,7 @@ static DetailedExpectation findExpectationAnewForGuesses(Walker& walker, ValueID
         DetailedExpectation stated { targetOfConvert(expecting, declared), !declared.isExpected() };
         if (types.isUninformative(stated.type) || !types.at(stated.type).hasObjects() || !admitsNoNumberOrBooleanForGuesses(types, stated.type))
             continue;
-        if (declared.isExpected() && !walker.program().at(walker.currentFunction()).has(FunctionFlags::IsChecked))
+        if (declared.isExpected() && (walker.isInLoop() || !walker.program().at(walker.currentFunction()).has(FunctionFlags::IsChecked)))
             stated.type = withoutLayoutsThatStayWithCompiledCodeForGuesses(walker, input, input, stated.type, [] { return TypeID(); });
         if (!stated.type)
             continue;
