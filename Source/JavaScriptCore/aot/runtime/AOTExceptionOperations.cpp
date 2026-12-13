@@ -524,7 +524,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTPoisonCell, void, (Instance* insta
         return;
     }
     if (function & PoisonedCell::isLentForCallAhead) {
-        PoisonedCell::noteThatCellIsLent(cell, AOT_FRAME_RECORD_OF_THIS_FUNCTION()->callerFrame, function & ~PoisonedCell::isLentForCallAhead);
+        PoisonedCell::noteThatCellIsLent(cell, AOT_OPERATION_FRAME_RECORD()->callerFrame, function & ~PoisonedCell::isLentForCallAhead);
         return;
     }
     countEvent(vm, PoisonedCell::tryPoison(vm, cell, function) ? RuntimeCounterID::CellsPoisoned : RuntimeCounterID::UnpoisonableCellsSkipped);
