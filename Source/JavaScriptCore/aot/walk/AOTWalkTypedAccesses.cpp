@@ -4167,12 +4167,13 @@ static bool findAccessorDeclaredAboveObjectsOf(const Walker& walker, LayoutID me
     return false;
 }
 
-static std::optional<MemberConditionRecord> findAssignedGetterCondition(const Walker& walker, const ReceiversOfTypedAccess& receivers, PropertyKeyID key)
+static std::optional<MemberConditionRecord> findAssignedAccessorCondition(const Walker& walker, const ReceiversOfTypedAccess& receivers, PropertyKeyID key, bool isStore)
 {
     LayoutID only;
     for (LayoutID member : receivers.members) {
         LayoutID classLayout = declaredLayoutOf(walker.program(), member);
-        if ((only && classLayout != only) || !findChosenAssignedAccessor(walker, classLayout, key).getter)
+        AssignedMember accessor = findChosenAssignedAccessor(walker, classLayout, key);
+        if ((only && classLayout != only) || !(isStore ? accessor.setter : accessor.getter))
             return std::nullopt;
         only = classLayout;
     }
@@ -4198,7 +4199,7 @@ static FunctionID findHalfRunBehindLooksForTypedAccess(Walker& walker, const Bod
             return { };
         halfOfAll = half;
     }
-    if (halfOfAll && !closureTableHoldsMethodForTypedAccess(walker, halfOfAll) && (isStore || !walker.isInLoop() || !findAssignedGetterCondition(walker, receivers, key)))
+    if (halfOfAll && !closureTableHoldsMethodForTypedAccess(walker, halfOfAll) && !findAssignedAccessorCondition(walker, receivers, key, isStore))
         return { };
     return halfOfAll && accessorAdmitsDirectCall(walker, halfOfAll) && walker.facts().linked().mayBeMentionedBy(walker.unit(), halfOfAll) ? halfOfAll : FunctionID();
 }
@@ -4238,10 +4239,11 @@ static TypedForm buildAccessToAccessorBehindLooksForTypedAccess(Walker& walker, 
         return TypedForm::None;
     Reference closureOfHalf;
     if (!closureTableHoldsMethodForTypedAccess(walker, half)) {
-        std::optional<MemberConditionRecord> condition = findAssignedGetterCondition(walker, receivers, key);
+        bool isStore = value.opcode() == Opcode::PropSet;
+        std::optional<MemberConditionRecord> condition = findAssignedAccessorCondition(walker, receivers, key, isStore);
         if (!condition || !state.isMemberAssigned(condition->layout, key))
             return TypedForm::None;
-        std::optional<uint64_t> known = findKnown(walker, KnownNote::AssignedMemberClosure, state.assignedMemberTest(condition->layout, key));
+        std::optional<uint64_t> known = findKnown(walker, KnownNote::AssignedMemberClosure, state.assignedMemberTest(condition->layout, key), { }, isStore);
         closureOfHalf = known ? Reference::fromBits(static_cast<uint32_t>(*known)) : Reference();
         if (!closureOfHalf || singleFunctionOf(walker.types(), walker.types().at(walker.typeOf(closureOfHalf))) != half)
             return TypedForm::None;
@@ -6651,7 +6653,12 @@ void lookAtCellInFrontOfStores(Walker& walker, std::span<const ValueID> stores, 
     Vector<MemberConditionRecord, 8> conditions;
     WordsListedOnce conditionsListed;
     Vector<std::pair<ValueID, FunctionID>, 2> methodsReadOffHolder;
-    Vector<std::pair<PropertyKeyID, FunctionID>, 2> gettersReadOffHolder;
+    struct AccessorReadOffHolder {
+        PropertyKeyID key;
+        FunctionID function;
+        bool isSetter;
+    };
+    Vector<AccessorReadOffHolder, 2> accessorsReadOffHolder;
     bool someStoreCreates = false;
     bool asksWhatIsAboveObject = false;
     PropertyKeyID firstKeyCreated;
@@ -6671,7 +6678,7 @@ void lookAtCellInFrontOfStores(Walker& walker, std::span<const ValueID> stores, 
         if (!half)
             return false;
         if (!closureTableHoldsMethodForTypedAccess(walker, half))
-            gettersReadOffHolder.append({ key, half });
+            accessorsReadOffHolder.append({ key, half, access.opcode() == Opcode::PropSet });
         if (std::optional<OptionSet<CellFact>> askedByAccess = findAccessorCellFacts(walker, *receivers, key))
             asked.add(*askedByAccess);
         for (LayoutID member : receivers->members) {
@@ -6871,8 +6878,8 @@ void lookAtCellInFrontOfStores(Walker& walker, std::span<const ValueID> stores, 
             return;
         noteKnown(walker, KnownNote::StoresPassAbove, { }, object, 0, LocationMasks(AbstractHeapSet { AbstractHeap::ShapeWords, AbstractHeap::NamedProperties, AbstractHeap::PrototypeLinks }), 1, true);
     }
-    for (auto [key, getter] : gettersReadOffHolder) {
-        std::optional<MemberConditionRecord> condition = findAssignedGetterCondition(walker, *receivers, key);
+    for (auto [key, function, isSetter] : accessorsReadOffHolder) {
+        std::optional<MemberConditionRecord> condition = findAssignedAccessorCondition(walker, *receivers, key, isSetter);
         if (!condition || walker.isUnreachable())
             return;
         Draft member(Opcode::GetAssignedMember, origin);
@@ -6881,10 +6888,20 @@ void lookAtCellInFrontOfStores(Walker& walker, std::span<const ValueID> stores, 
         Reference found = walker.build(WTF::move(member));
         if (!found || !found.isValue())
             return;
-        Reference closure = checkClosureOf(walker, found, getter, origin, continueIfCheckPasses);
+        if (findChosenAssignedAccessor(walker, condition->layout, key).setter) {
+            Draft half(Opcode::GetGetterOfAccessorOrUndefined, origin);
+            walker.chooseConservativeFields(half);
+            half.setValueOperand(found);
+            half.setReadsSetter(isSetter);
+            Walker::SpecializedPreheaderScope preheaderScope(walker, walker.isInvariantInSpecializedVersion(found, Walker::IterationPurity::EffectFree), Walker::IterationPurity::EffectFree);
+            found = walker.build(WTF::move(half));
+            if (!found || !found.isValue())
+                return;
+        }
+        Reference closure = checkClosureOf(walker, found, function, origin, continueIfCheckPasses);
         if (!closure)
             return;
-        noteKnown(walker, KnownNote::AssignedMemberClosure, walker.state().assignedMemberTest(condition->layout, key), { }, 0, declaredBoundInTable(Opcode::AreMembersUnchanged).reads, closure.bits());
+        noteKnown(walker, KnownNote::AssignedMemberClosure, walker.state().assignedMemberTest(condition->layout, key), { }, isSetter, declaredBoundInTable(Opcode::AreMembersUnchanged).reads, closure.bits());
     }
     for (auto [id, method] : methodsReadOffHolder) {
         BodyValue read = walker.asWalked(index.value(id));

@@ -1439,7 +1439,10 @@ private:
     void noteAppliedArguments();
     void readChangesMadeByBuiltin(const BodyValue&, const SummaryCall&, uint32_t callIndex, ValueID receiver);
     void readDecoratorsOfMethod(const BodyValue&);
+    uint32_t addCallOfDecorator(ValueID site, ValueID decorator, std::optional<uint32_t> decorated);
+    void addDecoratedAccessor(ValueID site, ListInScan holder, PropertyKeyID key, uint32_t function, bool isSetter);
     Vector<std::pair<PropertyKeyID, ValueID>> m_gettersDefined;
+    Vector<std::pair<PropertyKeyID, ValueID>> m_settersDefined;
     void noteEvaluationOf(ModuleID, ValueID site, uint32_t block);
     bool answersWithResultOfBody(const BodyValue&) const;
     void noteRecordOf(ModuleID);
@@ -4938,8 +4941,9 @@ void ScanOfBody::readDefineMethod(const BodyValue& value)
     ValueID function = definition.functionOperand();
     if (function)
         noteLeaving(function);
-    if (function && member.key && member.kind == MethodKind::Getter && member.side == ClassSide::Prototype)
-        m_gettersDefined.append({ member.key, function });
+    bool isAccessor = member.kind == MethodKind::Getter || member.kind == MethodKind::Setter;
+    if (function && member.key && isAccessor && member.side == ClassSide::Prototype)
+        (member.kind == MethodKind::Getter ? m_gettersDefined : m_settersDefined).append({ member.key, function });
     addSink(SinkKindInScan::ValueOfMember, function ? listOf(function) : ListInScan(), place);
 }
 
@@ -6614,6 +6618,32 @@ void ScanOfBody::dropExclusionsInJoins()
     }
 }
 
+uint32_t ScanOfBody::addCallOfDecorator(ValueID site, ValueID decorator, std::optional<uint32_t> decorated)
+{
+    uint32_t callIndex = static_cast<uint32_t>(m_summary.calls.size());
+    SummaryCall call;
+    call.site = site;
+    call.callee = SummaryCall::Callee::Value;
+    call.isMadeByProtocol = true;
+    call.firstArgument = static_cast<uint32_t>(m_summary.arguments.size());
+    call.numberOfArguments = 2;
+    if (decorated)
+        addSink(SinkKindInScan::Argument, listOfNode(*decorated), call.firstArgument);
+    m_summary.arguments.append(0);
+    m_summary.arguments.append(0);
+    m_summary.calls.append(call);
+    m_blocksOfCalls.append(m_blocks[site.index()]);
+    addSink(SinkKindInScan::SubjectOfCall, listOf(decorator), callIndex);
+    return resultOfCall(callIndex);
+}
+
+void ScanOfBody::addDecoratedAccessor(ValueID site, ListInScan holder, PropertyKeyID key, uint32_t function, bool isSetter)
+{
+    addChange(SummaryChange::Kind::DefinesByDescriptor, site, holder, key, listOfNode(function));
+    m_summary.changes.last().laysAccessorAsWritten = true;
+    m_summary.changes.last().laysSetterOfDecorator = isSetter;
+}
+
 void ScanOfBody::readDecoratorsOfMethod(const BodyValue& value)
 {
     std::span<const ValueID> arguments = value.variadicOperands();
@@ -6631,9 +6661,26 @@ void ScanOfBody::readDecoratorsOfMethod(const BodyValue& value)
     ValueID site = value.id();
     ListInScan holder = listOf(arguments[1]);
     String kindOfElement = m_program.strings.toWTFString(kind.as<Opcode::String>().string());
+    std::span<const ValueID> listed = decorators.variadicOperands();
+    if (kindOfElement == "accessor"_s) {
+        uint32_t getter = newJoin();
+        uint32_t setter = newJoin();
+        for (size_t place = listed.size(); place--;) {
+            if (!listed[place])
+                return;
+            uint32_t answered = addCallOfDecorator(site, listed[place], std::nullopt);
+            addEdge(addRead(site, listOfNode(answered), m_program.keyOf(BuiltinNames::get)), getter);
+            addEdge(addRead(site, listOfNode(answered), m_program.keyOf(BuiltinNames::set)), setter);
+        }
+        addDecoratedAccessor(site, holder, key, getter, false);
+        addDecoratedAccessor(site, holder, key, setter, true);
+        return;
+    }
     bool isMethod = kindOfElement == "method"_s;
-    auto declared = std::ranges::find_if(m_gettersDefined.rbegin(), m_gettersDefined.rend(), [&](const auto& getter) { return getter.first == key; });
-    if (!isMethod && (kindOfElement != "getter"_s || declared == m_gettersDefined.rend())) {
+    bool isSetter = kindOfElement == "setter"_s;
+    const Vector<std::pair<PropertyKeyID, ValueID>>& defined = isSetter ? m_settersDefined : m_gettersDefined;
+    auto declared = std::ranges::find_if(defined.rbegin(), defined.rend(), [&](const auto& accessor) { return accessor.first == key; });
+    if (!isMethod && ((kindOfElement != "getter"_s && !isSetter) || declared == defined.rend())) {
         addChange(SummaryChange::Kind::DefinesByDescriptor, site, holder, key, { });
         m_summary.changes.last().laysAccessorAsWritten = true;
         return;
@@ -6641,25 +6688,12 @@ void ScanOfBody::readDecoratorsOfMethod(const BodyValue& value)
     uint32_t found = newJoin();
     addEdge(isMethod ? addRead(site, holder, key) : oneNodeFor(listOf(declared->second)), found);
     uint32_t outermost = found;
-    std::span<const ValueID> listed = decorators.variadicOperands();
     for (size_t place = listed.size(); place--;) {
         if (!listed[place])
             return;
-        uint32_t callIndex = static_cast<uint32_t>(m_summary.calls.size());
-        SummaryCall call;
-        call.site = site;
-        call.callee = SummaryCall::Callee::Value;
-        call.isMadeByProtocol = true;
-        call.firstArgument = static_cast<uint32_t>(m_summary.arguments.size());
-        call.numberOfArguments = 2;
-        addSink(SinkKindInScan::Argument, listOfNode(found), call.firstArgument);
-        m_summary.arguments.append(0);
-        m_summary.arguments.append(0);
-        m_summary.calls.append(call);
-        m_blocksOfCalls.append(m_blocks[site.index()]);
-        addSink(SinkKindInScan::SubjectOfCall, listOf(listed[place]), callIndex);
+        uint32_t result = addCallOfDecorator(site, listed[place], found);
         uint32_t answered = newJoin();
-        addEdge(resultOfCall(callIndex), answered);
+        addEdge(result, answered);
         if (isMethod) {
             uint32_t store = addAccess(SummaryAccess::Kind::Store, site, holder, key);
             m_summary.accesses[store].isByMethodDecorator = true;
@@ -6668,10 +6702,8 @@ void ScanOfBody::readDecoratorsOfMethod(const BodyValue& value)
         addEdge(answered, found);
         outermost = answered;
     }
-    if (isMethod)
-        return;
-    addChange(SummaryChange::Kind::DefinesByDescriptor, site, holder, key, listOfNode(outermost));
-    m_summary.changes.last().laysAccessorAsWritten = true;
+    if (!isMethod)
+        addDecoratedAccessor(site, holder, key, outermost, isSetter);
 }
 
 void ScanOfBody::readChangesMadeByBuiltin(const BodyValue& value, const SummaryCall& call, uint32_t callIndex, ValueID receiver)

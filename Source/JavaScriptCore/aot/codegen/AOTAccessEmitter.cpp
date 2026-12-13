@@ -1054,7 +1054,7 @@ void AccessEmitter::generateGetGetterOfAccessorOrUndefined(const ValueContext& v
     branchUnless(isCell(found), isNoAccessor);
     CellPointer cell = unboxCell(found);
     branchUnless(hasCellType(cell, GetterSetterType), isNoAccessor);
-    join.add(Boxed(loadField<Pointer>(cell, m_heaps.GetterSetter_getter).value()));
+    join.add(Boxed(loadField<Pointer>(cell, value->readsSetter() ? m_heaps.GetterSetter_setter : m_heaps.GetterSetter_getter).value()));
 
     m_out.appendTo(isNoAccessor);
     join.add(undefined());

@@ -8582,8 +8582,9 @@ void WriterOfLinkLayouts::noteAccessorAssignedToClass(FunctionID id, const ThinS
 {
     if (change.kind == SummaryChange::Kind::DefinesByDescriptor && change.laysAccessorAsWritten && change.key && change.other != noSummaryNode && m_flow.reading() == WhatUnseenCodeDoes::OnlyReadsAndCalls) {
         LayoutID decorated = findDecoratedClass(id, change.site);
-        if (FunctionID getter = decorated ? findOnlyFunctionAt(id, change.other) : FunctionID()) {
-            noteAccessorAssignedToClass(id, change.site, decorated, change.key, getter, { });
+        if (FunctionID function = decorated ? findOnlyFunctionAt(id, change.other) : FunctionID()) {
+            bool isSetter = change.laysSetterOfDecorator;
+            noteAccessorAssignedToClass(id, change.site, decorated, change.key, isSetter ? FunctionID() : function, isSetter ? function : FunctionID());
             noteAssignmentOutsideClass(id, change.site, decorated, change.key, { });
         }
     }
