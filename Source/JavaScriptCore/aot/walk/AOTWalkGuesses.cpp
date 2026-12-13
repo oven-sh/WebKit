@@ -4090,7 +4090,7 @@ static TypeID typeSeenInStaticFieldForGuesses(Walker& walker, TypeID receiver, P
 
 static bool admitsNoNumberOrBooleanForGuesses(const TypeArena& types, TypeID expected)
 {
-    return expected && !(types.at(expected).primitives & ~(cellPrimitives | Primitive::UndefinedOrNull));
+    return expected && !(types.at(expected).primitives & ~(cellPrimitives | Primitive::UndefinedOrNull | Primitive::Absent));
 }
 
 static DetailedExpectation findWhatIsProvenOrExpectedForGuesses(Walker& walker, ValueID input, ValueID user)
