@@ -284,7 +284,7 @@ void RowFollower::inspect(Node given, const BuiltinParameter& parameter, const B
     Node reached = flow.join(step, { given });
     Node objects = flow.select(step, reached, [](auto& data) { return !data.isPrimitive(); });
     // A BigInt is asked too.
-    if (protocols.contains(Protocol::ToJSON))
+    if (protocols.contains(Protocol::ToJSON) || std::ranges::contains(parameter.calledMembers, BuiltinNames::toJSON))
         flow.flow(flow.invoke(step, flow.select(step, reached, [](auto& data) { return data.kind == ObjectKind::Number; }), BuiltinNames::toJSON, { flow.m_string }), reached);
     flow.whenFilled(objects, [=, &flow, &parameter, &overload] {
         auto reach = [&](Node contents) {
@@ -1631,6 +1631,48 @@ bool Flow::callPromiseBuiltin(BuiltinID id, const Call& call)
     }
 }
 
+// `Thread.current.id`, for which a stand-in will do.
+bool Flow::isReadOnlyForID(Step step)
+{
+    FunctionID function = at(step).isOperation ? at(at(step).activation).function : FunctionID();
+    const BodyIndex* body = function ? facts.bodies().find(function) : nullptr;
+    if (!body)
+        return false;
+    auto reads = [&](ValueID id, BuiltinID member) {
+        if (!id || id.index() >= body->numberOfValues() || body->isParameter(id))
+            return false;
+        BodyValue value = body->value(id);
+        return value.opcode() == Opcode::Builtin ? value.builtin() == member : value.opcode() == Opcode::PropGet && keyOf(value.key()) == keyOf(builtins.at(member).name);
+    };
+    ValueID read(at(step).position);
+    if (!reads(read, Builtins::ThreadCurrent))
+        return false;
+    // Destructuring and `?.` test it first, and go on with a narrowed value.
+    Vector<ValueID, 4> aliases { read };
+    uint32_t otherUses = body->useCount(read);
+    spend(body->numberOfValues() - read.index());
+    for (uint32_t number = read.index() + 1; otherUses < BodyIndex::maxCountedUses && number < body->numberOfValues(); ++number) {
+        ValueID id(number);
+        if (body->isParameter(id)) {
+            if (!aliases.contains(body->valueNarrowedInto(id)))
+                continue;
+            --otherUses;
+        } else {
+            Opcode opcode = body->opcodeOf(id);
+            bool passesOn = opcode == Opcode::RequireObjectCoercible || opcode == Opcode::NarrowByTest || opcode == Opcode::ResultAt || opcode == Opcode::Upcast;
+            bool isHarmless = passesOn || opcode == Opcode::TypeTest || (opcode == Opcode::PropGet && reads(id, Builtins::ThreadPrototypeId));
+            if (!isHarmless || !aliases.contains(body->value(id).operand(0)))
+                continue;
+            --otherUses;
+            if (!passesOn)
+                continue;
+        }
+        aliases.append(id);
+        otherUses += body->useCount(id);
+    }
+    return !otherUses;
+}
+
 bool Flow::callThreadBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& call)
 {
     Step step = call.step;
@@ -1689,8 +1731,18 @@ bool Flow::callThreadBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& cal
         mayPrintLater(unknownStep, failure);
         return answer(thread);
     }
-    case Builtins::ThreadCurrent.position():
-        return answer(sideOf(step) == Side::Main ? join(step, { m_threads, m_mainThread }) : m_threads);
+    case Builtins::ThreadCurrent.position(): {
+        Node threads = sideOf(step) == Side::Main ? join(step, { m_threads, m_mainThread }) : m_threads;
+        if (!isReadOnlyForID(step))
+            raise(m_showsCurrentThread);
+        // The program may have an `id` of its own.
+        watch(threads, [this](Object thread) {
+            Node found = foundIn(thread, keyOf(builtins.at(Builtins::ThreadPrototypeId).name), Depth::Chain);
+            flow(select({ }, found, [](auto& data) { return data.builtin != Builtins::ThreadPrototypeId; }), m_showsCurrentThread);
+            flow(changesByUnknownCode(thread, Side::Main), m_showsCurrentThread);
+        });
+        return answer(threads);
+    }
     case Builtins::ThreadRestrict.position():
         touch(step, first, AccessKind::Reshape);
         restricted.append(first);

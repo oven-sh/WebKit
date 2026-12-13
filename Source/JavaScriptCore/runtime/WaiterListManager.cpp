@@ -156,8 +156,9 @@ WaiterListManager::WaitSyncResult WaiterListManager::waitSyncImpl(VM& vm, ValueT
     dataLogLnIf(WaiterListsManagerInternal::verbose, "<WaiterListManager> <Thread:", Thread::currentSingleton(), "> waitSyncImpl starts totalWaiterCount=", totalWaiterCount());
 
     if (threadsEnabled()) [[unlikely]] {
-        callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, ErrorSettings::endTurn>(vm);
-        if (WTF::atomicLoad(ptr) != expectedValue)
+        bool isExpected = WTF::atomicLoad(ptr) == expectedValue;
+        callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, ErrorSettings::willWait>(vm, isExpected && timeout);
+        if (!isExpected)
             return WaitSyncResult::NotEqual;
         if (vm.group()->hasThreads() && !vm.traps().isDeferringTermination())
             return parkInWaiterList(vm, findOrCreateList(ptr), ptr, expectedValue, timeout);

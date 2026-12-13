@@ -122,7 +122,7 @@ MonotonicTime SpaceTimeMutatorScheduler::timeToStop()
     case Resumed: {
         Snapshot snapshot(*this);
         if (bytesSinceBeginningOfCycle(snapshot) < m_bytesAllowedWithoutStops)
-            return snapshot.now() + m_period;
+            return MonotonicTime::infinity();
         if (!shouldBeResumed(snapshot))
             return snapshot.now();
         return snapshot.now() - elapsedInPeriod(snapshot) + m_period;

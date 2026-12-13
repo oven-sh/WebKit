@@ -40,7 +40,7 @@ public:
         return *this;
     }
 
-    JS_EXPORT_PRIVATE void report() const;
+    JS_EXPORT_PRIVATE void report(ASCIILiteral workaround = { }) const;
     JS_EXPORT_PRIVATE void crashInHost(JSGlobalObject*) const;
 
 private:

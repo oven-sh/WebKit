@@ -111,13 +111,17 @@ public:
     // Waits for the claims of other threads, but not for one that this thread was started in, nor for one whose thread is
     // waiting for this thread, by claims and joins, nor once all threads are blocked. Returns whether it waited, in which case
     // the locks have been let go and termination may have been thrown.
-    JS_EXPORT_PRIVATE static bool waitFor(VM&, const void* key);
+    JS_EXPORT_PRIVATE static bool waitFor(VM&, const void* key, bool mayHoldLoaderStep = true);
     static bool wouldWaitFor(VM&, const void* key);
     // Whether a thread waits for the module or for one that it is loading, or waits for another one while it evaluates this one.
+    // Only counts a wait with mayHoldLoaderStep.
     static bool involvesWaitingThread(VM&, const void* key);
     // Whether the module or the rest of its cycle is being evaluated, other than in a claim that this thread and all others were started in.
     static bool isUnfinished(VM&, const void* key);
     static bool isUnfinishedOnOtherThread(VM&, const void* key);
+    // Unlike isUnfinishedOnOtherThread(), this counts the claims that this thread was started in.
+    static bool isOwnedByOtherThread(VM&, const void* key);
+    static bool isSeenByOtherThread(VM&, const void* key);
 
     // For JSThread.
     static Record* claimForNewThread(VM&);
@@ -209,10 +213,12 @@ bool tryMoveImportJobToMainThread(JSGlobalObject*, InternalMicrotask, uint8_t pa
 
 // The loader's chains of promises advance with the event loop of the root VM, which may be blocked in join(). Other threads
 // load without them, and share only the records.
-JS_EXPORT_PRIVATE bool loadsModulesDirectly(VM&);
-void importModuleDirectly(JSGlobalObject*, JSModuleLoader*, JSPromise* result, const Identifier& key, const String& referrer, RefPtr<ScriptFetchParameters>&&, RefPtr<ScriptFetcher>&&, bool deferred, int64_t referrerAsyncOrder);
+JS_EXPORT_PRIVATE bool loadsModulesDirectly(JSGlobalObject*, const Identifier& key);
+// Not for the key of a compiled module, which can only be given as `root`.
+JS_EXPORT_PRIVATE bool canLoadModuleDirectly(JSGlobalObject*, const Identifier& key);
+void importModuleDirectly(JSGlobalObject*, JSModuleLoader*, JSPromise* result, const Identifier& key, const String& referrer, RefPtr<ScriptFetchParameters>&&, RefPtr<ScriptFetcher>&&, bool deferred, int64_t referrerAsyncOrder, AbstractModuleRecord* root = nullptr);
 void provideFetchDirectly(JSGlobalObject*, JSModuleLoader*, const Identifier& key, ScriptFetchParameters::Type, JSValue moduleData);
 // Loads, links and evaluates. Null without an exception if that cannot be done synchronously.
-JS_EXPORT_PRIVATE AbstractModuleRecord* requireModuleDirectly(JSGlobalObject*, JSModuleLoader*, const Identifier& key);
+JS_EXPORT_PRIVATE AbstractModuleRecord* requireModuleDirectly(JSGlobalObject*, JSModuleLoader*, const Identifier& key, AbstractModuleRecord* root = nullptr);
 
 } // namespace JSC

@@ -11,6 +11,8 @@
 #include "AOTBuildContext.h"
 #include "AOTBuiltinTableBindings.h"
 #include "AOTCellFormat.h"
+#include "AOTEntryEmitter.h"
+#include "AOTInstance.h"
 #include "AOTModuleEmitter.h"
 #include "AOTRelocation.h"
 #include "AOTStubCatalog.h"
@@ -1417,6 +1419,16 @@ void StraightEmitter::generate(CCallHelpers& jit, const ArgumentLocations& locat
         emitResumeDispatch(locations);
     } else
         takeParameters(locations);
+    if (checksThreadAtEntry(m_inputs, m_unit)) [[unlikely]] {
+        CCallHelpers::Jump isOnMainThread = m_jit->branchTest32(CCallHelpers::Zero, CCallHelpers::Address(instanceGPR, AOT_INSTANCE_OFFSET(thread.indexInGroup)));
+        StraightArgument function = StraightArgument::word(m_unit.function.index());
+        callOperation(Origin { }, RuntimeOperation::StopOffMainThread, singleElementSpan(function), { });
+        isOnMainThread.link(m_jit);
+    }
+    if (checksAtEntryThatNoThreadHasStarted(m_inputs, m_unit)) [[unlikely]] {
+        StraightArgument function = StraightArgument::word(m_unit.function.index());
+        callOperation(Origin { }, RuntimeOperation::StopIfThreadHasStarted, singleElementSpan(function), { });
+    }
     if (facts().isTakenToRunOnce(m_unit.function)) {
         StraightArgument function = StraightArgument::word(m_unit.function.index());
         callOperation(Origin { }, RuntimeOperation::EnterBodyThatRunsOnce, singleElementSpan(function), { });

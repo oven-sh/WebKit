@@ -105,6 +105,12 @@ public:
     // Also if only the part behind an await or a yield may.
     bool mayRunOffMainThread(FunctionID function) const { return m_tables && lookUpMayRunOffMainThread(function); }
 
+    // Where the run time enters code of the program that is taken to run on the main thread, that code makes sure of it.
+    bool checksThreadAtStart(FunctionID function) const { return m_tables && lookUpChecksThreadAtStart(function); }
+    bool checksThreadWhenResumed(FunctionID function) const { return m_tables && lookUpChecksThreadWhenResumed(function); }
+    // Likewise for the body of a module that is taken to start before any thread does.
+    bool checksThatItStartsAlone(FunctionID function) const { return m_tables && lookUpChecksThatItStartsAlone(function); }
+
     // For a function of the program. What is said of the others leaves out what it does.
     bool isTakenNeverToRun(FunctionID) const;
 
@@ -118,6 +124,8 @@ public:
 
     // The answers hold only if the executable refuses to start a thread with any other function. Null if it need not.
     const Vector<FunctionID>* onlyEntriesOfThreads() const;
+    // They also need Thread.current to be a stand-in that holds nothing. Only if there is such a list.
+    bool mustHideCurrentThread() const;
 
     // Empty unless the build asks for ReportSet::Sharing.
     std::span<const Wire::SharingRemarkRecord> remarks() const;
@@ -135,6 +143,9 @@ private:
     Sharing lookUpLayout(LayoutID) const;
     Sharing lookUpKind(SharedKind) const;
     bool lookUpMayRunOffMainThread(FunctionID) const;
+    bool lookUpChecksThatItStartsAlone(FunctionID) const;
+    bool lookUpChecksThreadAtStart(FunctionID) const;
+    bool lookUpChecksThreadWhenResumed(FunctionID) const;
 
     std::unique_ptr<SharingTables> m_tables;
 };

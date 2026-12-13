@@ -83,6 +83,8 @@ public:
     inline static JSThread* create(VM&, Structure*, const ArgList& functionAndArguments);
     // Thread.current in a realm that has not started the calling thread. On the main thread that is every realm.
     static JSThread* createStandIn(JSGlobalObject*);
+    // The program was compiled for Thread.current to be a stand-in everywhere, and one that takes no properties.
+    static bool isCurrentHidden();
     static uint64_t currentID(VM& vm) { return vm.groupMember()->threadID; }
 
     // See ErrorSettings. Also for the main thread.
@@ -105,6 +107,7 @@ public:
     }
 
     uint64_t id() const { return m_id; }
+    bool isFinished() const { return m_state.load() & isFinishedBit; }
     // That of the module whose evaluation started the thread.
     ModuleClaim::Record* moduleClaim() const { return m_moduleClaim; }
     // The thread whose join() this one is in.
@@ -140,7 +143,6 @@ private:
     inline JSThread(VM&, Structure*, uint64_t id);
     static JSCell* createListOfArguments(VM&, const ArgList&);
 
-    bool isFinished() const { return m_state.load() & isFinishedBit; }
     friend class AwaitedAnswer;
     ThreadMailbox* mailboxUnlessFinished() WTF_REQUIRES_LOCK(m_lock);
     void closeMailbox(VM&);
