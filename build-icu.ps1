@@ -262,9 +262,9 @@ if ((Test-Path $icupkg) -and $datFile) {
     $filtered = Join-Path $datFile.DirectoryName "icudt_filtered.dat"
     if ($icu.zoneinfo64.forICU -ne $ICU_VERSION) { throw "Recheck the time zone override for ICU $ICU_VERSION" }
     $zoneinfo = Join-Path $OutputDir "zoneinfo64.res"
-    if (!(Test-Path $zoneinfo) -or (Get-FileHash $zoneinfo -Algorithm SHA256).Hash -ne $icu.zoneinfo64.sha256) {
+    if (!(Test-Path $zoneinfo) -or (Get-FileHash $zoneinfo -Algorithm SHA256).Hash -ne $icu.zoneinfo64.digest) {
         Invoke-WebRequest -Uri $icu.zoneinfo64.url -OutFile $zoneinfo
-        if ((Get-FileHash $zoneinfo -Algorithm SHA256).Hash -ne $icu.zoneinfo64.sha256) {
+        if ((Get-FileHash $zoneinfo -Algorithm SHA256).Hash -ne $icu.zoneinfo64.digest) {
             throw "Unexpected SHA256 for zoneinfo64.res"
         }
     }

@@ -4,6 +4,6 @@
   "zoneinfo64": {
     "forICU": "79.1",
     "url": "https://raw.githubusercontent.com/unicode-org/icu-data/6eac2f4d349d9f4a0825103bb41845d8e5ab7add/tzdata/icunew/2026f/44/le/zoneinfo64.res",
-    "sha256": "d9382726ee8a499514310e63a9e97f1dbdd7fc2db328e1a785dde05f2afbb7e6"
+    "digest": "d9382726ee8a499514310e63a9e97f1dbdd7fc2db328e1a785dde05f2afbb7e6"
   }
 }
