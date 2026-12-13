@@ -561,7 +561,7 @@ std::optional<Integer> ElementAccessEmitter::indexBesideWholeNumber(ValueID posi
 
     Integer truncated = emitter<ConversionEmitter>().truncateUnchecked(Number(whole));
     if (isNotAnIndex && !isX86_64())
-        branchUnless(equal(toNumber(truncated), Number(whole)), isNotAnIndex);
+        branchUnless(equal(Number(whole), Number(whole)), isNotAnIndex);
     int64_t step = static_cast<int64_t>(addend);
     return add(truncated, integer(sum.opcode == Opcode::Add ? step : -step));
 }
@@ -578,6 +578,15 @@ std::optional<Boxed> ElementAccessEmitter::wordOfPosition(ValueID position)
     return in<Boxed>(unboxed.valueOperand());
 }
 
+Condition ElementAccessEmitter::isIndex(Integer truncated, Number number, bool keyIsIntegral, NaNIndexMode nanMode)
+{
+    if (keyIsIntegral)
+        return equal(number, number);
+    if (isX86_64() && nanMode == NaNIndexMode::ProduceOutOfBoundsIndex)
+        return equalOrUnordered(toNumber(truncated), number);
+    return equal(toNumber(truncated), number);
+}
+
 Integer ElementAccessEmitter::wordToIndexOrElse(Boxed word, bool keyIsIntegral, LBasicBlock isNotAnIndex, NaNIndexMode nanMode)
 {
     return either<Integer>(isInt32(word), [&] {
@@ -586,7 +595,7 @@ Integer ElementAccessEmitter::wordToIndexOrElse(Boxed word, bool keyIsIntegral, 
         Number number = unboxDouble(word);
         Integer index = emitter<ConversionEmitter>().truncateUnchecked(number);
         if (isNotAnIndex && (!keyIsIntegral || !isX86_64()))
-            branchUnless(isX86_64() && nanMode == NaNIndexMode::ProduceOutOfBoundsIndex ? equalOrUnordered(toNumber(index), number) : equal(toNumber(index), number), isNotAnIndex);
+            branchUnless(isIndex(index, number, keyIsIntegral, nanMode), isNotAnIndex);
         return index;
     });
 }
@@ -622,10 +631,8 @@ Integer ElementAccessEmitter::indexOrElse(ValueID position, bool keyIsIntegral, 
         if (std::optional<Integer> beside = keyIsIntegral ? indexBesideWholeNumber(position, number, isNotAnIndex) : std::nullopt)
             return *beside;
         Integer index = emitter<ConversionEmitter>().truncateUnchecked(number);
-        if (isNotAnIndex && (!keyIsIntegral || !isX86_64())) {
-            bool truncatesNaNOutOfBounds = isX86_64() && nanMode == NaNIndexMode::ProduceOutOfBoundsIndex;
-            branchUnless(truncatesNaNOutOfBounds ? equalOrUnordered(toNumber(index), number) : equal(toNumber(index), number), isNotAnIndex);
-        }
+        if (isNotAnIndex && (!keyIsIntegral || !isX86_64()))
+            branchUnless(isIndex(index, number, keyIsIntegral, nanMode), isNotAnIndex);
         return index;
     }
     case Representation::Unchosen:
