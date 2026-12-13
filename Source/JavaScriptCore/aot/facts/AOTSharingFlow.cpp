@@ -856,9 +856,17 @@ Vector<FunctionID> Flow::onlyEntriesOfThreads()
 // Nearly every large program has some way to Function or to the global object that it does not use for this.
 bool Flow::followUnseenStartsOfThreads()
 {
-    if (unknownCodeStartsThreads || objectsOf(m_mayFindThreadUnseen).empty())
+    if (unknownCodeStartsThreads)
         return false;
     Vector<FunctionID> entries = onlyEntriesOfThreads();
+    // The host hands out the global object too, as the target of an event. Without a list of entries, no start by way of it is refused at run time.
+    if (entries.isEmpty() && objectsOf(m_leaksWayToThreads).empty()) {
+        add(m_leaksWayToThreads, unknownObject);
+        return true;
+    }
+    // A program with no start in sight may get Thread in any way, as from an addon.
+    if (objectsOf(m_mayFindThreadUnseen).empty() && !objectsOf(m_entriesOfThreads).empty())
+        return false;
     if (entries.isEmpty() || m_spellsThread) {
         didLeakBuiltin(Builtins::Thread);
         return true;

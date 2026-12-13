@@ -1409,6 +1409,8 @@ private:
     BuiltinOperandTypes typesAndAspectsPassed() const;
     bool matchOverload();
 
+    bool isToJSONOfSharedDate() const { return m_builtin == Builtins::DatePrototypeToJSON && m_walker.accessesShared(AbstractHeap::NamedProperties); }
+    bool mayFindNameAddedByOtherThread() const;
     PristineAspectSet aspectsSeenOf(const Operand&) const;
     bool isProvenToLieIn(const Operand&, BuiltinTypeID) const;
     TypeID typeConvertedWithoutCode(TypeID, BuiltinConversion) const;
@@ -1732,6 +1734,28 @@ static bool membersAboveInstancesAreAsBuiltInWalkBuiltins(const Walker& walker, 
     return true;
 }
 
+// A native function looks up names such as `constructor` and `then` again, and another thread adds those without a stop.
+bool CallInWalkBuiltins::mayFindNameAddedByOtherThread() const
+{
+    if (!m_walker.accessesShared(AbstractHeap::NamedProperties))
+        return false;
+
+    // The code in line of toJSON() and search() looks nothing up. That of replace() does, but its row may run JavaScript and it always gives a string.
+    // Bun's test/js/bun/threads/compiled-pristine.test.ts races them and all the others.
+    bool isInLineOnString = m_builtin == Builtins::StringPrototypeSearch || ((m_builtin == Builtins::StringPrototypeReplace || m_builtin == Builtins::StringPrototypeReplaceAll) && m_passed.size() == 2);
+    if (isToJSONOfSharedDate() || (isInLineOnString && m_thisValue && m_thisValue->type && m_types.at(m_thisValue->type).isAnyString()))
+        return false;
+
+    auto reliesOnNames = [&](const BuiltinParameter& parameter) {
+        return parameter.accepted && std::ranges::any_of(m_table.at(parameter.accepted).parts, [](const BuiltinTypePart& part) { return part.pristine.contains(PristineAspects::Names); });
+    };
+    return std::ranges::any_of(m_table.overloadsOf(m_builtin), [&](const BuiltinOverload& row) {
+        const BuiltinImplementation& implementation = row.code.implementation;
+        return implementation.otherwise.value_or(implementation.kind) == BuiltinImplementationKind::HostCall
+            && ((row.receiver && reliesOnNames(*row.receiver)) || std::ranges::any_of(row.parameters, reliesOnNames));
+    });
+}
+
 PristineAspectSet CallInWalkBuiltins::aspectsSeenOf(const Operand& operand) const
 {
     PristineAspectSet seen;
@@ -1750,13 +1774,9 @@ PristineAspectSet CallInWalkBuiltins::aspectsSeenOf(const Operand& operand) cons
         return seen;
     if (operand.heirBehindLook && operand.value && findKnown(m_walker, KnownNote::ElementsOfSubclassAreSeen, operand.value))
         seen.add(PristineAspects::Storage);
-    // Their native functions look up a name of the receiver again, such as `then`, which another thread can add without a stop.
-    if (m_walker.accessesShared(AbstractHeap::NamedProperties)) {
-        for (BuiltinID builtin : { BuiltinID(Builtins::ArrayPrototypeToString), BuiltinID(Builtins::DatePrototypeToJSON), BuiltinID(Builtins::PromisePrototypeFinally), BuiltinID(Builtins::TypedArrayPrototypeSlice), BuiltinID(Builtins::TypedArrayPrototypeSubarray) }) {
-            if (m_builtin == builtin)
-                return seen;
-        }
-    }
+    auto isLiteralOfThisCall = [&](ValueID argument) { return findRegExpWrittenForCall(m_walker, m_call, argument) && m_walker.referenceOf(argument) == operand.written; };
+    if (mayFindNameAddedByOtherThread() && !(m_call.opcode() == Opcode::Call && std::ranges::any_of(m_call.argumentsOperands(), isLiteralOfThisCall)))
+        return seen;
     return seen | (isKnownPristine(m_walker, operand.written) ? aspectsOfObjectAsMade : PristineAspectSet());
 }
 
@@ -2021,7 +2041,7 @@ bool CallInWalkBuiltins::chooseForm()
         AccessContext context { m_program, WalkFacts(m_walker.facts()), m_walker.plan(), m_types, m_walker.currentFunction() };
         bool isHiddenInStackTraces = m_program.at(m_walker.currentFunction()).isHiddenInStackTraces();
         m_inlineForm = chooseInlineForm({ context, *m_overload, *implementation.inlineBuiltin, BuiltinCallForm::Whole, received, !!implementation.otherwise, isDoneInPlace(), isHiddenInStackTraces });
-        if (m_inlineForm == InlineForm::TwoWay && *implementation.inlineBuiltin != InlineBuiltin::ReflectConstruct && ((!m_walker.isInLoop() && runsAtMostOnce()) || m_walker.isOutsideLoopsOfAsyncBody()))
+        if (m_inlineForm == InlineForm::TwoWay && *implementation.inlineBuiltin != InlineBuiltin::ReflectConstruct && !isToJSONOfSharedDate() && ((!m_walker.isInLoop() && runsAtMostOnce()) || m_walker.isOutsideLoopsOfAsyncBody()))
             m_inlineForm = InlineForm::Call;
         bool stubDoesSameWork = !m_walker.isInLoop() && implementation.inlineBuiltin == InlineBuiltin::ArrayAt && !m_walker.accessesSharedState();
         bool pushesSeveralOnce = implementation.inlineBuiltin == InlineBuiltin::ArrayPush && m_arguments.size() > 1 && !m_walker.isInRepeatedCode();
@@ -3828,7 +3848,9 @@ Reference CallInWalkBuiltins::buildCodeInLineOrCall(std::span<const Reference> a
         return { };
 
     m_walker.continueIn(miss);
-    Reference called = m_inlineBuiltin == InlineBuiltin::ObjectIs ? buildComparisonByContents(arguments) : buildCall(arguments);
+    // The code of toJSON() misses only for an invalid date.
+    Reference called = isToJSONOfSharedDate() ? m_walker.constant(PrimitiveKnownToFolding::null())
+        : m_inlineBuiltin == InlineBuiltin::ObjectIs ? buildComparisonByContents(arguments) : buildCall(arguments);
     if (m_walker.hasFailed())
         return { };
     bool notesLength = readsLengthAfterPush();

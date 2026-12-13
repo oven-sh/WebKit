@@ -397,8 +397,8 @@ inline JSArray* asArray(JSValue value)
     return asArray(value.asCell());
 }
 
-// Compiled code that has found an array pristine counts, up to its next poll, on the array's methods and elements running no JavaScript.
-// While this is true, a change that lets them run some is made with the other threads stopped.
+// Compiled code that has found an array pristine counts, up to its next poll, on the array's elements running no JavaScript.
+// While this is true, a change that lets them run some is made with the other threads stopped. A name, such as `constructor`, may come at any time.
 bool otherThreadsMayTakeForPristineArray(VM&, JSObject*);
 
 inline bool isJSArray(JSCell* cell)
