@@ -17,10 +17,12 @@
 #include "AOTStringTable.h"
 #include "AOTTypeNarrowing.h"
 #include "AOTTypeRelations.h"
+#include "AOTWalkCountersOfLoops.h"
 #include "AOTWalkResultsInParts.h"
 #include "AOTWalkStringFolds.h"
 #include "AOTWalkKnown.h"
 #include "AOTWalkListReadsInLoops.h"
+#include "AOTWalkNumberForms.h"
 #include "MathCommon.h"
 #include "PureNaN.h"
 #include <algorithm>
@@ -1296,6 +1298,20 @@ static Reference shiftThatDividesInFolding(Walker& walker, const BodyValue& divi
     return walker.build(WTF::move(shift));
 }
 
+static Reference wholeQuotientInFolding(Walker& walker, const BodyValue& division)
+{
+    Reference dividend = walker.referenceOf(division.operand(0));
+    Reference divisor = walker.referenceOf(division.operand(1));
+    auto isInteger = [&](Reference value) {
+        return value && value.isRecord() && walker.types().at(walker.typeOf(value)).isInteger();
+    };
+    if (!isInteger(dividend) || !isInteger(divisor) || walker.types().at(walker.typeOf(divisor)).integers.minimum < 1 || !isTestedForNoRemainder(walker, division))
+        return { };
+    Origin origin = walker.originOf(division);
+    origin.isTailCall = false;
+    return buildDivisionOfIntegers(walker, origin, dividend, divisor, QuotientRounding::Floor);
+}
+
 static ALWAYS_INLINE Reference answerKnownToFolding(Walker& walker, const BodyValue& value)
 {
     Opcode opcode = value.opcode();
@@ -1318,6 +1334,8 @@ static ALWAYS_INLINE Reference answerKnownToFolding(Walker& walker, const BodyVa
     }
     if (opcode == Opcode::Div) {
         if (Reference quotient = shiftThatDividesInFolding(walker, value))
+            return quotient;
+        if (Reference quotient = wholeQuotientInFolding(walker, value))
             return quotient;
     }
     if (testsThatTypesDecideInFolding.contains(opcode)) {

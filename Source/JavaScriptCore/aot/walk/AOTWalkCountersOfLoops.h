@@ -115,6 +115,7 @@ struct NumberThatDivisionsBringRound {
     bool hasCarriedDivisor { false };
     Vector<ValueID, 2> remainders;
 };
+bool isTestedForNoRemainder(Walker&, const BodyValue& division);
 std::optional<NumberThatDivisionsBringRound> findNumberThatDivisionsBringRound(Walker&, BlockID inputHead, uint32_t position, std::span<const TypeID> entering, WhatEntersHead);
 bool operatorsOnBitsAloneBringRound(Walker&, BlockID inputHead, uint32_t position, std::span<const TypeID> entering);
 bool isBinarySearch(Walker&, BlockID inputHead);

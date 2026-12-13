@@ -1685,6 +1685,7 @@ LoopPreview Walker::makePreviewFromSummary(BlockID inputHead, std::span<const Ty
         bool isNew = summary.types.size() <= parameter;
         bool isEqualityCounter = false;
         bool isMeetingBound = false;
+        bool isKeptWholeByDivisions = false;
         bool comesOutOfElementsOutsideViews = hasInheritedSummary && isTypedBuildOfPurchase && parameter < 64 && (m_inheritedOverreadWidenedParameters >> parameter & 1);
         bool integerIsKeptInTypedBuild = comesOutOfElementsOutsideViews;
         if (isNew) {
@@ -1702,6 +1703,7 @@ LoopPreview Walker::makePreviewFromSummary(BlockID inputHead, std::span<const Ty
                     if (std::optional<NumberThatDivisionsBringRound> broughtRound = findNumberThatDivisionsBringRound(*this, inputHead, parameter, entryTypes, WhatEntersHead::IsInteger)) {
                         summary.types[parameter] = m_types.unionOf(m_types.integer(broughtRound->integers), entering);
                         integerIsKeptInTypedBuild = true;
+                        isKeptWholeByDivisions = true;
                         if (broughtRound->hasCarriedDivisor)
                             count(StatisticID::CarriedDivisorsKeptIntegral);
                     } else if (comesOutOfElementsOutsideViews)
@@ -1733,6 +1735,7 @@ LoopPreview Walker::makePreviewFromSummary(BlockID inputHead, std::span<const Ty
                 else if (std::optional<NumberThatDivisionsBringRound> broughtRound = record.primitives == Primitive::Integer && !record.integers.isEmpty() && record.integers.isSubsetOf(Range::exact()) ? findNumberThatDivisionsBringRound(*this, inputHead, parameter, entryTypes, WhatEntersHead::IsInteger) : std::nullopt; broughtRound && broughtRound->hasCarriedDivisor) {
                     summary.types[parameter] = m_types.unionOf(m_types.integer(broughtRound->integers), entering);
                     integerIsKeptInTypedBuild = true;
+                    isKeptWholeByDivisions = true;
                     count(StatisticID::CarriedDivisorsKeptIntegral);
                 } else {
                     TypeID widened = m_types.withLiteralStringsWidened(entering);
@@ -1757,7 +1760,7 @@ LoopPreview Walker::makePreviewFromSummary(BlockID inputHead, std::span<const Ty
                 if (expected && m_types.at(expected).isJavaScriptValue() && !m_types.at(expected).isAnything() && !(m_types.at(expected).primitives & Primitive::Number) && !(m_types.at(entering).primitives & Primitive::Number) && m_types.at(entering).isUndefinedOrNull()
                     && !(parameter < index.block(inputHead).numberOfParameters() && NullishSteps(*this, index, inputHead, entryTypes).keepNullish(parameter)))
                     summary.types[parameter] = m_types.unionOf(entering, expected);
-                if (m_versionedLoops.isEmpty() && !hasInheritedSummary && parameter < index.block(inputHead).numberOfParameters() && !(parameter < summary.enteredWhereStartWasStruck.size() && summary.enteredWhereStartWasStruck[parameter]))
+                if (m_versionedLoops.isEmpty() && !hasInheritedSummary && !isKeptWholeByDivisions && parameter < index.block(inputHead).numberOfParameters() && !(parameter < summary.enteredWhereStartWasStruck.size() && summary.enteredWhereStartWasStruck[parameter]))
                     startAtCarriedType(summary, inputHead, parameter, entryTypes);
             }
         }

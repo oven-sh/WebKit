@@ -1535,6 +1535,43 @@ static ValueID numberThatRoundedQuotientDividesInCountersOfLoops(Walker& walker,
     return divisor && walker.types().at(divisor).integers.minimum >= 1 ? index.value(quotient).operand(0) : ValueID();
 }
 
+bool isTestedForNoRemainder(Walker& walker, const BodyValue& division)
+{
+    const BodyIndex& index = walker.currentBodyIndex();
+    ValueID dividend = index.stripCasts(division.operand(0));
+    ValueID divisor = index.stripCasts(division.operand(1));
+    auto isRemainder = [&](ValueID value) {
+        value = index.stripCasts(value);
+        if (index.isParameter(value) || index.opcodeOf(value) != Opcode::Mod)
+            return false;
+        BodyValue remainder = index.value(value);
+        return index.stripCasts(remainder.operand(0)) == dividend && index.stripCasts(remainder.operand(1)) == divisor;
+    };
+    auto isWrittenZero = [&](ValueID value) {
+        value = index.stripCasts(value);
+        return !index.isParameter(value) && index.opcodeOf(value) == Opcode::Integer && !index.value(value).as<Opcode::Integer>().integer();
+    };
+    for (BlockID block = index.blockOf(division.id()); block && block != entryBlock; block = index.immediateDominator(block)) {
+        if (walker.incomingEdgesOf(index, block).size() != 1)
+            continue;
+        BodyTerminator branch = index.terminator(index.immediateDominator(block));
+        if (branch.kind() != TerminatorKind::Branch)
+            continue;
+        ValueID test = index.stripCasts(branch.operand(0));
+        if (index.isParameter(test))
+            continue;
+        BodyValue comparison = index.value(test);
+        bool isEquality = comparison.opcode() == Opcode::StrictEq || comparison.opcode() == Opcode::Eq;
+        if (!isEquality || branch.targets()[0].block() != block)
+            continue;
+        for (unsigned zero : { 0, 1 }) {
+            if (isWrittenZero(comparison.operand(zero)) && isRemainder(comparison.operand(1 - zero)))
+                return true;
+        }
+    }
+    return false;
+}
+
 static ValueID findTestedDivisor(const BodyIndex& index, BlockID inputHead, const BodyValue& remainder)
 {
     ValueID divisor = parameterOfHeadNamedInCountersOfLoops(index, remainder.operand(1), inputHead);
@@ -1614,6 +1651,11 @@ std::optional<NumberThatDivisionsBringRound> findNumberThatDivisionsBringRound(W
                 } else
                     return std::nullopt;
                 found.remainders.append(value);
+            } else if (made.opcode() == Opcode::Div) {
+                TypeID divisor = typeOfDivisorInCountersOfLoops(walker, index, firstValueOfLoop, made.operand(1));
+                if (!divisor || types.at(divisor).integers.minimum < 1 || !isTestedForNoRemainder(walker, made) || !follow(made.operand(0)))
+                    return std::nullopt;
+                found.integers = found.integers.unionWith(Range::one(0));
             } else {
                 ValueID divided = numberThatRoundedQuotientDividesInCountersOfLoops(walker, index, firstValueOfLoop, made);
                 if (!divided || !follow(divided))
