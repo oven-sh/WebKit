@@ -9,6 +9,7 @@
 #if ENABLE(AOT)
 
 #include "AOTBuiltinCells.h"
+#include "AOTBuiltinModules.h"
 #include "AOTBuiltinTable.h"
 #include "AOTEffectsNet.h"
 #include "AOTEnvironment.h"
@@ -9527,6 +9528,7 @@ String requirerPath(JSGlobalObject* realm, ModuleID required)
 
 void willLoadByName(JSGlobalObject* realm, JSValue specifier, LoadKind form)
 {
+    noteLoadByName();
     auto scope = DECLARE_THROW_SCOPE(realm->vm());
     Modules* modules = modulesOf(realm);
     if (modules ? modules->rejectsLoadsByName() && modules->rejectsUncompiledCode() : !Image::current()->loadsModulesByName()) {

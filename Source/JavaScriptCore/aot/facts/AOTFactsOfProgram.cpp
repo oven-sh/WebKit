@@ -4790,7 +4790,7 @@ private:
     void evaluate(ModuleID, const Witness&);
 
     void letGo(BuiltinID canonical, const Witness&);
-    void letGoNativeModules(const Witness&);
+    void noteReadsOffNativeModules();
     void lookThrough(BuiltinID canonicalHolder);
     void spreadBelow(BuiltinID canonicalHolder);
     void findMembersOffUnknownValues(BuiltinID canonicalHolder);
@@ -5349,7 +5349,8 @@ void BuilderOfProgramFacts::take(std::span<const Finding> findings)
             add(m_program.unseenCode, static_cast<UnseenCodeCause>(finding.detail), { }, finding.witness);
             if (static_cast<UnseenCodeCause>(finding.detail) == UnseenCodeCause::LoadsModuleByName) {
                 m_loadsOfProgramByName.append(finding.witness);
-                letGoNativeModules(finding.witness);
+                if (m_loadsOfProgramByName.size() == 1)
+                    noteReadsOffNativeModules();
             }
             break;
         case Finding::Kind::CallUnderComputedKey:
@@ -5959,13 +5960,21 @@ void BuilderOfProgramFacts::letGo(BuiltinID canonical, const Witness& witness)
     lookThrough(canonical);
 }
 
-// The loader gives a module without JavaScript source under any name, also where the program never spells it.
-void BuilderOfProgramFacts::letGoNativeModules(const Witness& witness)
+// The loader gives a module without JavaScript source under any name. Whoever lists the names of its namespace reads its members. They are there, and nothing is handed out.
+void BuilderOfProgramFacts::noteReadsOffNativeModules()
 {
+    if (m_defersRuntimeNames || m_inputs.linked.lookups.wereRuntimeNamesDeferred)
+        return;
     for (uint32_t index = 0; m_builtins.contains(RuntimeModuleID(index)); ++index) {
         const RuntimeModuleData& module = m_builtins.at(RuntimeModuleID(index));
-        if (module.namespaceObject && !module.flags.contains(RuntimeModuleFlag::HasSource))
-            letGo(m_builtins.canonicalID(module.namespaceObject), witness);
+        if (!module.namespaceObject || module.flags.contains(RuntimeModuleFlag::HasSource))
+            continue;
+        for (BuiltinID member : m_builtins.membersOf(m_builtins.canonicalID(module.namespaceObject))) {
+            BuiltinID canonical = m_builtins.canonicalID(member);
+            bool letsCodeIn = m_rows.areEvents.quickGet(canonical.index()) || isLoaderOfMachineCodeInProgramFacts(m_builtins, canonical);
+            if (!letsCodeIn)
+                m_uses[member.index()].add(BuiltinUse::Read);
+        }
     }
 }
 

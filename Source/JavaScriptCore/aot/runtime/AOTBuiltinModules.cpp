@@ -373,10 +373,24 @@ void noteGlobalObjectStoodInForReceiverOfEvents(JSGlobalObject* realm)
     CRASH();
 }
 
+static thread_local bool t_hasLoadedByName;
+
+void noteLoadByName()
+{
+    t_hasLoadedByName = true;
+}
+
+static bool isReachabilityBugIfNotCompiled()
+{
+    const Image& image = *Image::current();
+    // A load by a name that the build did not know may have given process, Bun or any other native module, whose members the program never spells.
+    return isClosedWorld(image) && !(t_hasLoadedByName && image.loadsModulesByName()) && !isReifyingForPresenceCheck();
+}
+
 void throwBuiltinNotCompiled(JSGlobalObject* realm, const String& builtin)
 {
     auto scope = DECLARE_THROW_SCOPE(realm->vm());
-    bool isReachabilityBug = isClosedWorld(*Image::current()) && !isReifyingForPresenceCheck();
+    bool isReachabilityBug = isReachabilityBugIfNotCompiled();
     if (isReachabilityBug && !t_eventMayExposeGlobalObject)
         crashOnReachabilityBug(builtin);
     JSObject* error = isReachabilityBug ? createBuiltinBehindTargetOfEventNotCompiledError(realm, builtin) : createBuiltinNotCompiledError(realm, builtin);
@@ -393,7 +407,7 @@ void throwLibraryFunctionNotCompiled(JSGlobalObject* realm, ScriptExecutable& ex
     Vector<String, 4> names = id ? globalBuiltinsThatRun(RuntimeFunctionID(*id)) : Vector<String, 4>();
     if (id && std::ranges::contains(table.moduleLoaderFunctions(), RuntimeFunctionID(*id)))
         names = { "The module loader"_str };
-    bool isReachabilityBug = isClosedWorld(*Image::current()) && !isReifyingForPresenceCheck();
+    bool isReachabilityBug = isReachabilityBugIfNotCompiled();
     String leftOut = !isReachabilityBug ? String() : names.isEmpty() ? makeString("The built-in function '"_s, function.name().string(), '\'') : makeStringByJoining(names.span(), " or "_s);
     if (isReachabilityBug && !t_eventMayExposeGlobalObject)
         crashOnReachabilityBug(leftOut);
