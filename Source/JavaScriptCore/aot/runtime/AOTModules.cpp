@@ -47,6 +47,7 @@
 #include "GlobalObjectMethodTable.h"
 #include "GetterSetter.h"
 #include "JSCInlines.h"
+#include "JSThread.h"
 #include "ThreadCarrier.h"
 #include "JSMicrotask.h"
 #include "JSModuleLoader.h"
@@ -6170,6 +6171,11 @@ void Modules::noteThatTextHasCome(ModuleID module)
     m_turnsInWhichTextsCame.set(fileOf(module), ++m_sourceArrivalCount);
 }
 
+uint64_t Modules::threadOfNewLoads() const
+{
+    return threadsEnabled() && !isTestRun() ? JSThread::currentID(*m_instance.vm) : 0;
+}
+
 void Modules::enqueueFetch(JSPromise* promise, ModuleID module, ModuleRecord* requested, std::optional<int64_t> referrerAsyncOrder, uint32_t turnOfRequest, bool isImportAwaitingSource)
 {
     VM& vm = *m_instance.vm;
@@ -6178,7 +6184,8 @@ void Modules::enqueueFetch(JSPromise* promise, ModuleID module, ModuleRecord* re
     bool readsNoText = ofThread().importDeferringMocks == module && isOriginalLoaded(module);
     bool isScheduledByHost = !readsNoText && host().scheduleFetchFulfillment && isTestRun();
     uint64_t precedingDiskReads = isScheduledByHost ? host().scheduleFetchFulfillment(m_instance.globalObject) : 0;
-    m_queuedFetches.appendAndBubble(QueuedFetch { place, Strong<JSPromise>(vm, promise), module, Strong<JSCell>(vm, requested), referrerAsyncOrder, m_loaderStepCount, vm.aotState().momentOfLoads, ofThread().importDeferringMocks == module ? Strong<Unknown>(vm, AsyncContextSwapScope::current(vm, m_instance.globalObject)) : Strong<Unknown>(), ofThread().currentImportCallerModule, ofThread().currentImportSequenceNumber, precedingDiskReads, isImportAwaitingSource }, [&](const QueuedFetch& inLine) {
+    uint64_t thread = threadOfNewLoads();
+    m_queuedFetches.appendAndBubble(QueuedFetch { place, Strong<JSPromise>(vm, promise), module, Strong<JSCell>(vm, requested), referrerAsyncOrder, m_loaderStepCount, vm.aotState().momentOfLoads, ofThread().importDeferringMocks == module ? Strong<Unknown>(vm, AsyncContextSwapScope::current(vm, m_instance.globalObject)) : Strong<Unknown>(), ofThread().currentImportCallerModule, ofThread().currentImportSequenceNumber, precedingDiskReads, isImportAwaitingSource, thread }, [&](const QueuedFetch& inLine) {
         return inLine.place > place;
     });
     if (readsNoText)
@@ -6186,10 +6193,21 @@ void Modules::enqueueFetch(JSPromise* promise, ModuleID module, ModuleRecord* re
     if (isScheduledByHost)
         return;
     auto ticket = vm.deferredWorkTimer->addPendingWork(DeferredWorkTimer::WorkType::ImminentlyScheduled, vm, promise, { });
-    vm.deferredWorkTimer->scheduleWorkSoonIfActive(ticket, [](DeferredWorkTimer::Ticket& ticket) {
+    vm.deferredWorkTimer->scheduleWorkSoonIfActive(ticket, [thread](DeferredWorkTimer::Ticket& ticket) {
         if (auto modules = modulesOf(ticket.target()->realm()))
-            modules->fulfillFirstQueuedFetch();
+            modules->fulfillFirstQueuedFetchOf(thread);
     });
+}
+
+// The loader answers on the thread that asks it, and runs a graph on the one that fulfills its last fetch. So each thread sees to its own.
+void Modules::fulfillFirstQueuedFetchOf(uint64_t thread)
+{
+    if (!threadsEnabled()) [[likely]]
+        return fulfillFirstQueuedFetch();
+    for (const QueuedFetch& fetch : m_queuedFetches) {
+        if (fetch.thread == thread)
+            return fulfillQueuedFetch(fetch.promise.get());
+    }
 }
 
 bool Modules::isOriginalLoaded(ModuleID module)
@@ -6240,7 +6258,7 @@ void Modules::fulfillFirstQueuedFetch()
         return;
     }
     Vector<QueuedFetch, 2> callsMadeWhileLoaderTookNoStep;
-    while (!m_queuedFetches.isEmpty() && !m_queuedFetches.first().requested && m_queuedFetches.first().loaderStepsAtCall == text.loaderStepsAtCall && !runsAgainAfterRefetch(fileOf(m_queuedFetches.first().module)))
+    while (!m_queuedFetches.isEmpty() && !m_queuedFetches.first().requested && m_queuedFetches.first().thread == text.thread && m_queuedFetches.first().loaderStepsAtCall == text.loaderStepsAtCall && !runsAgainAfterRefetch(fileOf(m_queuedFetches.first().module)))
         callsMadeWhileLoaderTookNoStep.append(m_queuedFetches.takeFirst());
     SetForScope loaderStepsAtCall(ofThread().resumingCallLoaderSteps, text.loaderStepsAtCall);
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
@@ -7009,7 +7027,8 @@ Modules::LoadInFlight* Modules::loadToSettleFirst(ModuleID module)
         return nullptr;
     goThroughLoadsOfEarlierJobs(m_loadsInFlight.numberBehindLast());
     LoadInFlight* earlier = m_loadsThatHoldModules.isEmpty() ? nullptr : loadBeingLoadedThatHolds(module);
-    return earlier && (earlier->root == module || (data(earlier->root).isSynchronous() && asksForLastTextBelow(*earlier, module))) ? earlier : nullptr;
+    // A call that waits behind a load can settle on the thread of that load.
+    return earlier && earlier->thread == threadOfNewLoads() && (earlier->root == module || (data(earlier->root).isSynchronous() && asksForLastTextBelow(*earlier, module))) ? earlier : nullptr;
 }
 
 void Modules::resumeDeferredImports(ModuleID file, uint8_t jobsUntilLoaded)

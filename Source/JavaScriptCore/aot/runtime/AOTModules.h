@@ -2186,6 +2186,9 @@ public:
     void startImportWhoseTextHasCome(JSPromise* importPromise, ModuleID, std::optional<int64_t> referrerAsyncOrder, JSPromise* loaderPromise = nullptr);
     bool tryDeferFetchFulfillment(JSPromise* fetched, ModuleRecord* requested, ModuleID requester);
     void fulfillFirstQueuedFetch();
+    void fulfillFirstQueuedFetchOf(uint64_t thread);
+    // Always zero in a test run, where the host fulfills the fetches.
+    uint64_t threadOfNewLoads() const;
     void fulfillQueuedFetch(JSPromise*);
     void fulfillQueuedFetchAfterJobs(JSPromise*);
     bool isOriginalLoaded(ModuleID);
@@ -3075,6 +3078,7 @@ private:
         bool isLoaded { false };
         bool isKnownToBeSettled { false };
         Strong<JSArray> callsThatSettleBehind;
+        uint64_t thread { 0 };
         uint32_t loaderStepsAtCall { 0 };
         uint64_t numberOfFilesRunAtCall { 0 };
         uint64_t number { 0 };
@@ -3948,6 +3952,7 @@ private:
         uint32_t importSequenceNumber { 0 };
         uint64_t precedingDiskReads { 0 };
         bool isImportAwaitingSource { false };
+        uint64_t thread { 0 };
     };
     Deque<QueuedFetch, 2> m_queuedFetches;
     bool m_canJobsOfFileTellWhenTextsCome { false };

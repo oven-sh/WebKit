@@ -2712,7 +2712,9 @@ void Modules::didStartLoad(JSPromise* load, ModuleID root, SettlingOfLoad settli
     m_loadsInFlight.removeSettledIf([&](const LoadInFlight& earlier) {
         return m_rootAwaitingLoader != earlier.root;
     });
-    m_loadsInFlight.append(*m_instance.vm, load, root, settling).loaderStepsAtCall = ofThread().resumingCallLoaderSteps.value_or(m_loaderStepCount);
+    LoadInFlight& added = m_loadsInFlight.append(*m_instance.vm, load, root, settling);
+    added.loaderStepsAtCall = ofThread().resumingCallLoaderSteps.value_or(m_loaderStepCount);
+    added.thread = threadOfNewLoads();
 }
 
 Modules::LoaderForRequire Modules::loaderForRequire(ModuleID module)
