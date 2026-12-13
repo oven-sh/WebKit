@@ -1433,7 +1433,7 @@ void SharedAccessScope::didBuild(Walker& walker, const Draft& draft, const Effec
         if (hasSafeFormForSharedAccess(draft) && !accessesSlotThatGoesByName(walker, draft) && (walker.m_openLoops.isEmpty() || !walker.isBuildingInPreheader()))
             return;
     } else {
-        if (effects.mayRunOtherCode() || isNeverSharedAccess(draft) || walker.m_sharing.ledger->numberOfTestsOfFirstStores)
+        if (effects.mayRunOtherCode() || isNeverSharedAccess(draft) || walker.m_sharing.ledger->numberOfTestsOfFirstStores || walker.m_sharing.readsScalarizedResult)
             return;
         // The mirror of a name on a function is stored behind its operation. The plan has none for a shared store.
         if (draft.opcode == Opcode::PutStaticField && !walker.isUndoingStores())
