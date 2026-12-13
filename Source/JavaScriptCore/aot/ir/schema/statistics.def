@@ -33,7 +33,7 @@ enum StatisticID (stage: StatisticStage) {
     VariantSets
     FlowAppendedFields NamesStoredByMethodsAppended LostInstanceFieldsExpected CharactersExpectedUnderKeys FieldsReadAsStrings CallsWithSeparateReturns
     FactNodes FactEdges FactsCarriedOverEdges FactRounds FactRuleCalls
-    HierarchiesExpectedByNames FieldsTakenForIntegers
+    HierarchiesExpectedByNames FamiliesOfProgramExpectedByNames FieldsTakenForIntegers
     CharCodesJoinedWithCodeUnits
     PrototypesLaidByHelpers
     FactNodesWidened ArrayLiteralElementReadsResolved InheritedFieldEntriesWrittenIndividually PrivateFieldsShownToComparisons BuiltinLookupAssumptionsRechecked

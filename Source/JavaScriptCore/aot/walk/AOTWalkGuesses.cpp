@@ -2745,6 +2745,91 @@ static TypeID fewInstancesWithMethod(Walker& walker, ValueID input, std::span<co
     return withoutLayoutsThatStayWithCompiledCodeForGuesses(walker, input, input, types.forLayouts(instances), [] { return TypeID(); });
 }
 
+static std::span<const uint64_t> accessesUnderNamesOf(Walker&, ValueID input);
+
+static FunctionID methodOfClassUnderName(Walker& walker, LayoutID layout, PropertyKeyID name)
+{
+    std::span<const LayoutsByNames::MethodUnderName> methods = walker.facts().layoutsByNames().methodsUnder(name);
+    size_t stepsLeft = walker.program().layouts.size();
+    for (LayoutID current = layout, parent; current && stepsLeft--; current = parent) {
+        auto found = std::ranges::find(methods, current, &LayoutsByNames::MethodUnderName::holder);
+        if (found != methods.end())
+            return found->function;
+        if (!findParentNamedByClassRecordForTypedAccess(walker, current, parent))
+            return { };
+    }
+    return { };
+}
+
+static bool callsMethodWithTooFewArguments(Walker& walker, ValueID input, LayoutID layout)
+{
+    const BodyIndex& index = walker.currentBodyIndex();
+    return std::ranges::any_of(accessesUnderNamesOf(walker, input), [&](uint64_t access) {
+        ValueID read(static_cast<uint32_t>(access));
+        if (index.opcodeOf(read) != Opcode::PropGet)
+            return false;
+        std::optional<BodyUser> user = index.firstUser(read);
+        if (!user || user->kind != BodyUseKind::Operand || index.opcodeOf(user->value) != Opcode::Call)
+            return false;
+        BodyValue call = index.value(user->value);
+        if (call.calleeOperand() != read)
+            return false;
+        FunctionID method = methodOfClassUnderName(walker, layout, index.value(read).key());
+        return method && walker.program().at(method).numberOfPositionalParameters() > call.argumentsOperands().size();
+    });
+}
+
+static TypeID onlyFamilyOfProgramWithNames(Walker& walker, ValueID input, std::span<const PropertyKeyID> names)
+{
+    static constexpr size_t fewestNames = 3;
+    static constexpr size_t mostInstances = 4;
+    static constexpr size_t mostInstancesAsked = 8;
+    if (names.size() < fewestNames || !(walker.isInLoop() || isUsedInLoop(walker.currentBodyIndex(), input)))
+        return { };
+    const LayoutsByNames& layouts = walker.facts().layoutsByNames();
+    if (std::ranges::none_of(names, [&](PropertyKeyID name) { return layouts.isInheritedByInstances(name); }))
+        return { };
+    if (std::ranges::none_of(names, [&](PropertyKeyID name) { return builtinClassesWithMember(walker.program(), name).empty(); }))
+        return { };
+    uint64_t filter = LayoutsByNames::filterOf(names);
+    Vector<LayoutID, mostInstancesAsked> found;
+    for (uint32_t holder : layouts.holdersOfRarestOf(names)) {
+        if (!layouts.mayHaveAll(holder, filter) || !layouts.hasAll(holder, names))
+            continue;
+        LayoutID layout(holder);
+        if (!layouts.isInstance(layout) || layouts.isLayoutOfInitializer(layout) || found.size() == mostInstancesAsked)
+            return { };
+        found.append(layout);
+    }
+    if (found.size() > 1) {
+        Vector<LayoutID, mostInstancesAsked> fitting;
+        for (LayoutID layout : found) {
+            if (!callsMethodWithTooFewArguments(walker, input, layout))
+                fitting.append(layout);
+        }
+        if (!fitting.isEmpty())
+            found = WTF::move(fitting);
+        if (found.size() > mostInstances)
+            return { };
+        auto topmostClassAbove = [&](LayoutID layout) {
+            size_t stepsLeft = walker.program().layouts.size();
+            for (LayoutID parent; stepsLeft-- && findParentNamedByClassRecordForTypedAccess(walker, layout, parent) && parent;)
+                layout = parent;
+            return layout;
+        };
+        LayoutID topmost = topmostClassAbove(found[0]);
+        if (!std::ranges::all_of(found, [&](LayoutID layout) { return topmostClassAbove(layout) == topmost; }))
+            return { };
+    }
+    if (found.isEmpty())
+        return { };
+    std::ranges::sort(found, { }, &LayoutID::index);
+    TypeID expected = withoutLayoutsThatStayWithCompiledCodeForGuesses(walker, input, input, walker.types().forLayouts(found.span()), [] { return TypeID(); });
+    if (expected)
+        walker.count(StatisticID::FamiliesOfProgramExpectedByNames);
+    return expected;
+}
+
 static TypeID subclassOfMixinWithMethod(Walker& walker, std::span<const PropertyKeyID> namesUsed)
 {
     const Program& program = walker.program();
@@ -3008,6 +3093,8 @@ static DetailedExpectation expectationOfClassesByNames(Walker& walker, ValueID i
         if (TypeID instances = fewInstancesWithMethod(walker, input, names))
             return { instances, false, false, true };
         if (TypeID instances = subclassOfMixinWithMethod(walker, names))
+            return { instances, false, false, true };
+        if (TypeID instances = onlyFamilyOfProgramWithNames(walker, input, names))
             return { instances, false, false, true };
     }
     auto everyNameIsPlainFieldOf = [&](LayoutID layout) {
