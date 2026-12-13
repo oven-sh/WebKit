@@ -691,6 +691,19 @@ void CompactTable::replaceStripes(VM& vm, JSObject* owner, CompactTable* table, 
     vm.writeBarrier(this);
 }
 
+// Waits for another reader that has begun to settle this table. If a write has replaced either table, the caller was wrong to count on one thread.
+uint32_t CompactTable::sizeWhenSettled()
+{
+    CompactTable* settled;
+    {
+        Locker locker { cellLock() };
+        RELEASE_ASSERT(m_status == Status::Replaced && (m_keysShiftAndFlags & keysAreInImage));
+        settled = uncheckedDowncast<CompactTable>(successor());
+    }
+    Locker locker { settled->cellLock() };
+    return settled->size();
+}
+
 void CompactTable::giveBackPagesBehind(size_t offset)
 {
 #if OS(LINUX)
@@ -1434,9 +1447,9 @@ std::optional<uint32_t> CompactTable::findInImage(JSGlobalObject* globalObject, 
 
 static constexpr unsigned maxLengthHashedAgain = 48;
 
-static bool keepsHashInsteadOfCharacters(const JSRopeString* substring, unsigned hash)
+static bool keepsHashInsteadOfCharacters(size_t length, unsigned keptHash, unsigned hash)
 {
-    return substring->length() <= maxLengthHashedAgain && !(substring->hashOfSubstring() & CompactTable::secondSubstringHit) && !canPassShapeTest(hash);
+    return length <= maxLengthHashedAgain && !(keptHash & CompactTable::secondSubstringHit) && !canPassShapeTest(hash);
 }
 
 static void recordSubstringHit(const JSRopeString* substring)
@@ -1452,7 +1465,7 @@ CompactTable::QuickLookup CompactTable::tryFindSubstringInImage(JSRopeString* ke
     ProgramStrings& strings = *stateOfTableInImage().strings;
     std::optional<uint32_t> entry = entries.find(*vm().aotState().image, characters, hash);
     JSString* equal = entry ? strings.constantIfCreated(entries.stringConstants()[*entry]) : nullptr;
-    const bool staysRope = keepsHashInsteadOfCharacters(key, hash) && (!entry || (isMembershipTest && equal));
+    const bool staysRope = keepsHashInsteadOfCharacters(key->length(), key->hashOfSubstring(), hash) && (!entry || (isMembershipTest && equal));
     if (staysRope && entry)
         recordSubstringHit(key);
     if (!staysRope && (!equal || !tryShareCharactersOfEqual(key, *const_cast<StringImpl*>(equal->tryGetValueImpl()))))
@@ -2264,7 +2277,10 @@ static ALWAYS_INLINE CompactTable::Lookup tryFindRopeOfPartsQuickly(VM& vm, Comp
 static ALWAYS_INLINE CompactTable::QuickLookup tryFindSubstringQuickly(JSObject* collection, JSValue key, bool isMembershipTest, JSValue& value)
 {
     using QuickLookup = CompactTable::QuickLookup;
-    if (!key.isString() || !asString(key)->isSubstring())
+    if (!key.isString())
+        return QuickLookup::Unknown;
+    const std::optional<unsigned> keptHash = JSRopeString::hashIfSubstring(*asString(key));
+    if (!keptHash)
         return QuickLookup::Unknown;
     CompactTable* table = CompactTable::tableOf(collection);
     if (!table)
@@ -2275,11 +2291,11 @@ static ALWAYS_INLINE CompactTable::QuickLookup tryFindSubstringQuickly(JSObject*
     const StringImpl* baseImpl = rope->substringBase()->tryGetValueImpl();
     ASSERT(baseImpl);
     auto find = [&]<typename CharacterType>(std::span<const CharacterType> text) ALWAYS_INLINE_LAMBDA {
-        unsigned hash = rope->hashOfSubstring() & CompactTable::hashMask;
+        unsigned hash = *keptHash & CompactTable::hashMask;
         const bool isHashed = hash;
         if (!isHashed)
             hash = StringHasher::computeHashAndMaskTop8Bits(text);
-        const bool keepsHash = keepsHashInsteadOfCharacters(rope, hash);
+        const bool keepsHash = keepsHashInsteadOfCharacters(length, *keptHash, hash);
         if (keepsHash && !isHashed)
             rope->setHashOfSubstring(hash);
         if (!table->isLive()) [[unlikely]]

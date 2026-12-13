@@ -1400,10 +1400,23 @@ static bool tryDescribeCopyFollowingPlan(VM& vm, State& state, const AssignmentP
     MappedCopy::FollowedPlan& followed = *copy.followedPlan;
     if (source.compiledObject && &source.compiledObject->state() != &state)
         return false;
-    uint32_t flagsAfter = plan.orderWordAfterRun & ~orderAndCountMask;
+    std::optional<uint32_t> orderWordOfTarget = plan.orderWordBeforeRun ? plan.orderWordBeforeRun : plan.orderWordBeforeFillingAll;
+    uint32_t orderWordAfter = plan.orderWordBeforeRun ? plan.orderWordAfterRun : plan.orderWordAfterFillingAll;
+    uint32_t flagsAfter = orderWordAfter & ~orderAndCountMask;
     bool makesSecondObject = !plan.extraPropertyStores.isEmpty();
-    if (plan.orderWordBeforeRun != unorderedOrderWord || plan.granuleBitsFilled || plan.readsOutOfLineFields || isOrderStoredOutOfLine(plan.orderWordAfterRun) || flagsAfter != (makesSecondObject ? orderWordHasExtraProperties : 0))
+    if (!orderWordOfTarget || *orderWordOfTarget & ~orderAndCountMask || isOrderStoredOutOfLine(*orderWordOfTarget))
         return false;
+    if (plan.granuleBitsFilled || plan.readsOutOfLineFields || isOrderStoredOutOfLine(orderWordAfter) || flagsAfter != (makesSecondObject ? orderWordHasExtraProperties : 0))
+        return false;
+    uint32_t orderWordBefore = *orderWordOfTarget;
+    BitVector isInTargetBefore;
+    if (orderWordBefore != unorderedOrderWord) {
+        for (uint16_t key : state.objects->keyOrders.entriesListedBy(target.layout(), orderWordBefore)) {
+            if (key >= target.layout().numberOfFields)
+                return false;
+            isInTargetBefore.set(key);
+        }
+    }
     static_assert(static_cast<unsigned>(MovesFrom::Cell) == static_cast<unsigned>(Place::Cell) + 1 && static_cast<unsigned>(MovesFrom::InlineProperties) == static_cast<unsigned>(Place::InlineProperties) + 1
         && static_cast<unsigned>(MovesFrom::OutsideProperties) == static_cast<unsigned>(Place::OutsideProperties) + 1);
     for (AssignmentPlan::FieldStore store : plan.fieldStores) {
@@ -1415,6 +1428,7 @@ static bool tryDescribeCopyFollowingPlan(VM& vm, State& state, const AssignmentP
         move.from = static_cast<uint32_t>(store.bytesInSource);
         move.to = store.to->slot.offset;
         move.placeInSource = static_cast<Place>(static_cast<unsigned>(store.movesFrom) - 1);
+        move.overwritesField = isInTargetBefore.get(target.layout().indexOf(*store.to));
         copy.moves.append(move);
     }
     auto bytesOf = [](PropertyOffset offset) {
@@ -1476,10 +1490,10 @@ static bool tryDescribeCopyFollowingPlan(VM& vm, State& state, const AssignmentP
     }
     copy.readsOrdinaryObject = !source.compiledObject;
     copy.excludedRunNumberPlusOne = excludedRunNumberPlusOne;
-    copy.orderWordAfter = plan.orderWordAfterRun;
+    copy.orderWordAfter = orderWordAfter;
     copy.structureOfTarget = plan.target;
     copy.structureOfSource = plan.source;
-    followed.targetWords = static_cast<uint64_t>(target.shapeWordWithMark()) << 32 | unorderedOrderWord;
+    followed.targetWords = static_cast<uint64_t>(target.shapeWordWithMark()) << 32 | orderWordBefore;
     if (source.compiledObject) {
         copy.sourceWords = source.compiledObject->orderAndShapeWordsWithMark();
         copy.targetWords = followed.targetWords;
@@ -1588,7 +1602,10 @@ static ALWAYS_INLINE bool tryCopyFollowingPlan(Instance& instance, const MappedC
     return true;
 }
 
-bool tryCopyFollowingPlanWithoutFrame(Instance& instance, JSCell* target, EncodedJSValue encodedSource, uint32_t excludedRunNumberPlusOne)
+enum class CopiedBy : uint8_t { Definitions, Assignments, LockedAssignments };
+
+template<CopiedBy copiedBy>
+static ALWAYS_INLINE bool tryCopyFollowingPlanWithoutFrame(Instance& instance, JSCell* target, EncodedJSValue encodedSource, uint32_t excludedRunNumberPlusOne)
 {
     JSValue sourceValue = JSValue::decode(encodedSource);
     if (!sourceValue.isCell())
@@ -1601,7 +1618,26 @@ bool tryCopyFollowingPlanWithoutFrame(Instance& instance, JSCell* target, Encode
         return false;
     if (copy->structureOfTarget != target->structureID() || copy->structureOfSource != source->structureID())
         return false;
+    if (copiedBy == CopiedBy::Assignments && !copy->servesAssignments)
+        return false;
+    if (copiedBy == CopiedBy::LockedAssignments && !copy->servesLockedAssignments)
+        return false;
     return tryCopyFollowingPlan(instance, *copy, target, source);
+}
+
+bool tryCopyFollowingPlanWithoutFrame(Instance& instance, JSCell* target, EncodedJSValue source, uint32_t excludedRunNumberPlusOne)
+{
+    return tryCopyFollowingPlanWithoutFrame<CopiedBy::Definitions>(instance, target, source, excludedRunNumberPlusOne);
+}
+
+bool tryAssignFollowingPlanWithoutFrame(Instance& instance, JSCell* target, EncodedJSValue source)
+{
+    return tryCopyFollowingPlanWithoutFrame<CopiedBy::Assignments>(instance, target, source, 0);
+}
+
+bool tryAssignFollowingPlanUnderLocks(Instance& instance, JSCell* target, EncodedJSValue source)
+{
+    return tryCopyFollowingPlanWithoutFrame<CopiedBy::LockedAssignments>(instance, target, source, 0);
 }
 
 static NEVER_INLINE void offerCopyWithoutFrame(VM& vm, State& state, AssignmentPlan& plan, const Object& target, const AssignmentSource& source, uint32_t excludedRunNumberPlusOne)
@@ -1617,6 +1653,9 @@ static NEVER_INLINE void offerCopyWithoutFrame(VM& vm, State& state, AssignmentP
         if (!plan.mayCopyWithoutFrame)
             return;
         copy->state = MappedCopy::State::IsServed;
+        copy->servesLockedAssignments = !plan.servesDefinitionsOnly && !plan.storesNameAfterSymbol;
+        bool needsLocks = threadsEnabled() && (target.layout().mayBeShared || !source.compiledObject || source.compiledObject->layout().mayBeShared);
+        copy->servesAssignments = copy->servesLockedAssignments && !needsLocks;
         plan.copyWithoutFrame = WTF::move(copy);
     }
     MappedCopy& copy = *plan.copyWithoutFrame;
@@ -1787,6 +1826,8 @@ bool tryAssignOrdinaryObjectAsBefore(VM& vm, State& state, Object& target, JSObj
     if (!isThePlan)
         return false;
     DeferGC deferGC(vm);
+    if (plan->hasDescribedMoves && plan->mayCopyWithoutFrame && runPlanAsBeforeAndOfferCopy(vm, state, target, *plan, { source, nullptr, source, 0, { }, false }, 0) != RepeatedCopy::IsNotDone)
+        return true;
     if (plan->fieldStores.isEmpty() && !plan->extraPropertyStores.isEmpty()) {
         if (!storeNewExtraPropertiesFromOrdinaryObject(vm, target, *plan, source))
             return false;
@@ -2043,13 +2084,18 @@ static ALWAYS_INLINE void assignByPlan(VM& vm, Object& target, State& state, Ass
 {
     AssignmentPlanCache& plans = state.objects->caches->assignmentPlans;
     uint32_t orderWordBefore = target.orderWord();
+    bool mayCopyWithoutFrame = !extra && plan.hasDescribedMoves && plan.mayCopyWithoutFrame && !plan.leavesElementsOut && plan.leavesOutRun(0);
     if (plan.orderWordBeforeFillingAll == orderWordBefore && tryFillEmptySlotsAsBefore(vm, target, state, plan, *source.compiledObject)) {
+        if (mayCopyWithoutFrame)
+            offerCopyWithoutFrame(vm, state, plan, target, source, 0);
         plans.didRunAsBefore(plan);
         didChangeOwnProperties(vm, target, VM::StructureChainIntegrityEvent::Add, nullptr);
         return;
     }
     FieldStoreRun run(vm, target, state, plan, extra);
     if (plan.orderWordBeforeRun == orderWordBefore) {
+        if (mayCopyWithoutFrame && runPlanAsBeforeAndOfferCopy(vm, state, target, plan, source, 0) != RepeatedCopy::IsNotDone)
+            return;
         if (run.tryRunAsBefore(source)) [[likely]] {
             plans.didRunAsBefore(plan);
             didChangeOwnProperties(vm, target, VM::StructureChainIntegrityEvent::Add, nullptr);

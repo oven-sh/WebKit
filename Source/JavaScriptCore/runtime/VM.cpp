@@ -230,9 +230,11 @@ MicrotaskQueue& VM::defaultMicrotaskQueue() { return m_defaultMicrotaskQueue.get
 
 bool VM::currentThreadIsHoldingAPILock() const
 {
-    if (m_apiLock->currentThreadIsHoldingLock() && !(threadsEnabled() && ActAsCollectorScope::isActive()))
-        return true;
-    return m_group && VMGroup::currentVM() && VMGroup::currentVM()->m_group == m_group;
+    return callWithCopyForThreads([](const VM* vm) ALWAYS_INLINE_LAMBDA {
+        if (vm->m_apiLock->currentThreadIsHoldingLock() && !(threadsEnabled() && ActAsCollectorScope::isActive()))
+            return true;
+        return threadsEnabled() && vm->m_group && VMGroup::currentVM() && VMGroup::currentVM()->m_group == vm->m_group;
+    }, this);
 }
 
 JSLock& VM::apiLock() { return m_apiLock.get(); }
@@ -2203,7 +2205,7 @@ void VM::setHasOwnLastIndices(bool value)
 #endif
 }
 
-void VM::drainMicrotasks()
+ALWAYS_INLINE void VM::drainMicrotasksImpl()
 {
     didSynchronizeWithOtherThreads();
     didReachSynchronizationPoint();
@@ -2245,6 +2247,11 @@ void VM::drainMicrotasks()
         }
     }
     finalizeSynchronousJSExecution();
+}
+
+void VM::drainMicrotasks()
+{
+    JSC_CALL_MEMBER_WITH_COPY_FOR_THREADS(drainMicrotasksImpl);
 }
 
 #if USE(BUN_JSC_ADDITIONS)

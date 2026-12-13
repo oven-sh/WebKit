@@ -578,6 +578,8 @@ static ALWAYS_INLINE OperationReturnType<size_t> assignSource(Instance* instance
         OPERATION_RETURN(scope, PropertyWalk::tryAssign(vm, object, from));
     CellLocker targetLocker { cellToLock(object) };
     SharedCellLocker sourceLocker { cellToLock(from) };
+    if (threadsEnabled() && tryAssignFollowingPlanUnderLocks(*instance, target, encodedSource)) [[unlikely]]
+        OPERATION_RETURN(scope, true);
     if (!mayCallGetters && isCompiledObject(from) && PropertyWalk::hasGetterToCall(from))
         OPERATION_RETURN(scope, false);
     if (Object* record = compiledObjectOrNull(object))
@@ -600,6 +602,8 @@ static ALWAYS_INLINE OperationReturnType<size_t> assignSource(Instance* instance
 
 JSC_DEFINE_JIT_OPERATION(operationAOTObjectAssignWithoutCode, size_t, (Instance* instance, JSCell* target, EncodedJSValue encodedSource))
 {
+    if (tryAssignFollowingPlanWithoutFrame(*instance, target, encodedSource))
+        return { true, nullptr };
     return assignSource<Entry::operationAOTObjectAssignWithoutCode, true>(instance, AOT_OPERATION_FRAME_RECORD(), target, encodedSource);
 }
 
@@ -613,6 +617,8 @@ JSC_DEFINE_JIT_OPERATION(operationAOTObjectAssignToUnpublished, size_t, (Instanc
 
 JSC_DEFINE_JIT_OPERATION(operationAOTObjectAssignWithoutGetters, size_t, (Instance* instance, JSCell* target, EncodedJSValue encodedSource))
 {
+    if (tryAssignFollowingPlanWithoutFrame(*instance, target, encodedSource))
+        return { true, nullptr };
     return assignSource<Entry::operationAOTObjectAssignWithoutGetters, false>(instance, AOT_OPERATION_FRAME_RECORD(), target, encodedSource);
 }
 

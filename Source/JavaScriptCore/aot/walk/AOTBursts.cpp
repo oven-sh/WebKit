@@ -8,6 +8,7 @@
 
 #if ENABLE(AOT)
 
+#include "AOTBuiltinMembers.h"
 #include "AOTBuiltinPristine.h"
 #include "AOTOwnership.h"
 #include "AOTPlan.h"
@@ -263,6 +264,7 @@ private:
     bool canLeaveRopeAlone(const Operation&) const;
     bool isGuessAtCapacity(ValueID) const;
     bool makesConstantCell(std::span<const ValueID> operands) const;
+    void noteBuiltin(ValueID use, BuiltinID);
     void noteBuiltinsAmong(std::span<const ValueID> operands);
     bool mayWaitOrLeave(const Operation&) const;
     bool readSamePlace(const Operation&, const Operation&) const;
@@ -362,11 +364,19 @@ bool BurstChecker::makesConstantCell(std::span<const ValueID> operands) const
     });
 }
 
+void BurstChecker::noteBuiltin(ValueID use, BuiltinID builtin)
+{
+    // The program can tell when that code runs, and the loop may never get to this use.
+    if (isMadeWithCodeOfLibrary(m_program.builtins(), builtin))
+        return fail(use, "needs a built-in that code of the library makes"_s);
+    partOf(m_burst.begin).usesOfBuiltins.appendIfNotContains(use);
+}
+
 void BurstChecker::noteBuiltinsAmong(std::span<const ValueID> operands)
 {
     for (ValueID operand : operands) {
         if (operand && m_code.isConstant(operand) && m_code.at(operand).opcode == Opcode::Builtin)
-            partOf(m_burst.begin).usesOfBuiltins.appendIfNotContains(operand);
+            noteBuiltin(operand, m_code.at(operand).builtin());
     }
 }
 
@@ -459,7 +469,7 @@ void BurstChecker::followHolds()
             const Operation& operation = m_code.at(id);
             noteBuiltinsAmong(operation.operands());
             if (operation.opcode == Opcode::TypeTest)
-                forEachBuiltinOf(m_types, m_types.at(operation.testedType()), [&](BuiltinID) { partOf(m_burst.begin).usesOfBuiltins.appendIfNotContains(id); });
+                forEachBuiltinOf(m_types, m_types.at(operation.testedType()), [&](BuiltinID builtin) { noteBuiltin(id, builtin); });
             if (canLeaveRopeAlone(operation)) {
                 partOf(id);
                 continue;

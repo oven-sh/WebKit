@@ -2062,7 +2062,7 @@ ALWAYS_INLINE WatchpointSet* Structure::ensurePropertyReplacementWatchpointSetIm
     ConcurrentJSLocker locker(m_lock);
     Structure* structure = this;
     StructureRareData* rareData = structure->rareData();
-    auto result = rareData->m_replacementWatchpointSets.add(offset, nullptr);
+    auto result = rareData->m_replacementWatchpointSets.fastAdd(offset, nullptr);
     if (result.isNewEntry) {
         result.iterator->value = WatchpointSet::create(IsWatched);
         rareData->incrementActiveReplacementWatchpointSet();

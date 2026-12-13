@@ -410,6 +410,9 @@ void Checker::check(Instance& instance, SharingEvent event, JSValue subject, JSV
             return std::nullopt;
         return slot.isValue();
     };
+    // A locked member of a built-in refuses the change.
+    if ((event.kind == Kind::Write || event.kind == Kind::Reshape) && uid && cell->structure()->isImmutablePropertyForReader(uid.get()))
+        return touchWith(Effect::Reads);
 
     switch (event.kind) {
     case Kind::Use:

@@ -629,8 +629,11 @@ static void appendColumnOfMap(JSGlobalObject* globalObject, JSArray* target, JSM
     }
 }
 
-bool tryAppendPairsOfMap(JSGlobalObject* globalObject, JSArray* target, JSMap* source)
+// A template, so that each copy has its own forEachEntry(), which is only inlined into a sole caller.
+template<bool withThreads>
+static NEVER_INLINE bool tryAppendPairsOfMapImpl(JSGlobalObject* globalObject, JSArray* target, JSMap* source)
 {
+    assumeThreadsEnabledIs<withThreads>();
     CellLocker targetLocker { target };
     SharedCellLocker sourceLocker { source };
     VM& vm = globalObject->vm();
@@ -671,6 +674,13 @@ bool tryAppendPairsOfMap(JSGlobalObject* globalObject, JSArray* target, JSMap* s
     vm.writeBarrier(target);
     RELEASE_ASSERT(index == newLength);
     return true;
+}
+
+bool tryAppendPairsOfMap(JSGlobalObject* globalObject, JSArray* target, JSMap* source)
+{
+    if (threadsEnabled()) [[unlikely]]
+        return tryAppendPairsOfMapImpl<true>(globalObject, target, source);
+    return tryAppendPairsOfMapImpl<false>(globalObject, target, source);
 }
 
 bool tryAppendMembersOfIteratorNobodyStepped(JSGlobalObject* globalObject, JSArray* target, JSMapIterator* members)

@@ -602,7 +602,7 @@ private:
 using FlowNodeID = ID<struct FlowNodeIDTag>;
 
 struct FlowObserver {
-    enum class Kind : uint8_t { SubjectOfCall, CalleeOfCall, ReceiverOfCall, SubjectOfAccess, KeyOfAccess, SubjectOfChange, OtherOfChange, OperandOfOperator, Inspected, MemberOfSharedCall, MemberOfSharedAccess, MemberOfAccess, SymbolOfPreparation, PassedToBeNamed, PassedToBeLinked, OperandOnlyLookedAt, KeysAreListed, FieldOfAccessorLaid, FieldIsOnlyAsked };
+    enum class Kind : uint8_t { SubjectOfCall, CalleeOfCall, ReceiverOfCall, SubjectOfAccess, KeyOfAccess, SubjectOfChange, OtherOfChange, OperandOfOperator, Inspected, MemberOfSharedCall, MemberOfSharedAccess, MemberOfAccess, SymbolOfPreparation, PassedToBeNamed, PassedToBeLinked, OperandOnlyLookedAt, KeysAreListed, TestedParameter, FieldOfAccessorLaid, FieldIsOnlyAsked };
 
     Kind kind { Kind::SubjectOfCall };
     FunctionID function;
@@ -700,6 +700,10 @@ public:
         return result(function, index);
     }
     LinkType passedByTest(const LinkType&, const SummaryParameterTest&) const;
+    void observeRecordsBehindTests(FunctionID);
+    void layObserversOfCall(FunctionID, uint32_t call);
+    void layObserversOfAccess(FunctionID, uint32_t access);
+    void layObserversOfChange(FunctionID, uint32_t change);
     FlowNodeID thrown(FunctionID) const;
     FlowNodeID capture(FunctionID, uint32_t index) const;
     FlowNodeID variable(VariableID) const;

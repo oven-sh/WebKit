@@ -38,7 +38,7 @@ class WTF_CAPABILITY_LOCK ConcurrentJSLock {
 public:
     constexpr ConcurrentJSLock() = default;
 
-    void lock() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
+    ALWAYS_INLINE void lock() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
     {
         if (threadsEnabled()) [[unlikely]]
             return ThreadLocks::lock(word(), ThreadLocks::Kind::Engine);
@@ -52,7 +52,7 @@ public:
         return m_lock.tryLock();
     }
 
-    void unlock() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
+    ALWAYS_INLINE void unlock() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
     {
         if (threadsEnabled()) [[unlikely]]
             return ThreadLocks::unlock(word());
@@ -73,8 +73,6 @@ private:
 
 inline void assertIsHeld(const ConcurrentJSLock& lock) WTF_ASSERTS_ACQUIRED_LOCK(lock) { ASSERT_UNUSED(lock, lock.isHeld()); }
 
-using ConcurrentJSLockerImpl = Locker<ConcurrentJSLock>;
-
 static_assert(sizeof(ConcurrentJSLock) == 1, "Regardless of status of concurrent JS flag, size of ConurrentJSLock is always one byte.");
 
 class ConcurrentJSLockerBase : public AbstractLocker {
@@ -82,12 +80,12 @@ class ConcurrentJSLockerBase : public AbstractLocker {
 public:
     explicit ConcurrentJSLockerBase(ConcurrentJSLock& lockable)
     {
-        m_locker.emplace(lockable);
+        lock(lockable);
     }
     explicit ConcurrentJSLockerBase(ConcurrentJSLock* lockable)
     {
         if (lockable)
-            m_locker.emplace(*lockable);
+            lock(*lockable);
     }
 
     explicit ConcurrentJSLockerBase(NoLockingNecessaryTag)
@@ -96,16 +94,26 @@ public:
 
     ~ConcurrentJSLockerBase()
     {
+        unlockEarly();
     }
     
     void unlockEarly() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
     {
-        if (m_locker)
-            m_locker->unlockEarly();
+        if (auto* heldLock = std::exchange(m_heldLock, nullptr)) {
+            TSAN_ANNOTATE_HAPPENS_BEFORE(heldLock);
+            heldLock->unlock();
+        }
     }
 
 private:
-    std::optional<ConcurrentJSLockerImpl> m_locker;
+    void lock(ConcurrentJSLock& lockable) WTF_IGNORES_THREAD_SAFETY_ANALYSIS
+    {
+        m_heldLock = &lockable;
+        lockable.lock();
+        TSAN_ANNOTATE_HAPPENS_AFTER(&lockable);
+    }
+
+    ConcurrentJSLock* m_heldLock { nullptr };
 };
 
 class GCSafeConcurrentJSLocker : public ConcurrentJSLockerBase {
