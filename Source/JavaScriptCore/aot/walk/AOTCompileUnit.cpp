@@ -472,6 +472,17 @@ static bool contradictsExpectedParameterTypes(TypeArena& types, const Code& code
     });
 }
 
+static bool argumentsNeverArriveAsExpected(TypeArena& types, std::span<const LinkedParameter> parameters, uint32_t parametersTakenAsExpected)
+{
+    for (size_t place = 0; place < parameters.size() && place < 32; ++place) {
+        TypeID expected = parameters[place].writtenOrSeenToArrive();
+        TypeID proven = parameters[place].proven;
+        if ((parametersTakenAsExpected >> place & 1) && expected && proven && !types.overlap(proven, expected))
+            return true;
+    }
+    return false;
+}
+
 static AbstractHeapSet heapsWrittenThroughTarget(const Program& program, TypeArena& types, const Code& code, std::span<const LinkedParameter> parameters, const Operation& operation)
 {
     static constexpr OpcodeSet copies { Opcode::CopyElements, Opcode::CopyElementsDown, Opcode::FillElements };
@@ -528,6 +539,8 @@ static String findOperationThatLinkHasNotCounted(const WalkInputs& inputs, TypeA
         row.cut(KindOfEffectsRow::Summary, unit.function.index(), given ? countedGivenArguments : counted);
     }
     if (inputs.options.ignoresBranchHints || inputs.options.shufflesBlockFrequencies) [[unlikely]]
+        given = nullptr;
+    if (given && argumentsNeverArriveAsExpected(types, parameters, given->parametersTakenAsExpected))
         given = nullptr;
     ClosuresThatCalledParametersHold leftToCaller;
     if (given && given->parametersCalled)
