@@ -4268,6 +4268,7 @@ public:
     AbstractModuleRecord* boundUncompiledRecord(ModuleID external) const;
     void bindUncompiledRecord(ModuleID external, AbstractModuleRecord*);
     void startCommonJSForCompiledCode(ModuleID);
+    void waitForImportsOnOtherThreads(ModuleID);
 };
 
 class HostRequestScope {

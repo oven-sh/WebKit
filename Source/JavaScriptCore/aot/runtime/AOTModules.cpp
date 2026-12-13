@@ -11792,6 +11792,11 @@ void ModuleRecord::bindUncompiledRecord(ModuleID external, AbstractModuleRecord*
     modules().bindUncompiledRecord(external, record);
 }
 
+void ModuleRecord::waitForImportsOnOtherThreads()
+{
+    modules().waitForImportsOnOtherThreads(m_module);
+}
+
 bool ModuleRecord::waitForOtherThreads()
 {
     if (!modules().waitForOtherThreads(m_module))

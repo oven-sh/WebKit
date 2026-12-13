@@ -1502,6 +1502,11 @@ AbstractModuleRecord* requireModuleDirectly(JSGlobalObject* globalObject, JSModu
         return module->hasTLA() ? nullptr : module;
     // The main thread has a load of its own under way, which evaluates the graph in its turn.
     if (!vm.isThreadVM()) {
+#if ENABLE(AOT)
+        if (auto* compiled = dynamicDowncast<AOT::ModuleRecord>(record))
+            compiled->waitForImportsOnOtherThreads();
+        RETURN_IF_EXCEPTION(scope, nullptr);
+#endif
         bool isReady = record->readyForSyncExecution();
         RETURN_IF_EXCEPTION(scope, nullptr);
         if (!isReady)

@@ -150,6 +150,49 @@ void Modules::gatherAsynchronousTransitiveDependencies(ModuleID start, OrderedHa
     });
 }
 
+// For those that readyForSyncExecution() would stop at, and that evaluating the module would wait for.
+void Modules::waitForImportsOnOtherThreads(ModuleID start)
+{
+    auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
+    auto isRunning = [&](ModuleID module) {
+        if (AbstractModuleRecord* uncompiled = boundUncompiledRecord(module))
+            return !uncompiled->readyForSyncExecution();
+        return data(module).isESModuleOfProgram() && (status(module) == ModuleStatus::Evaluating || status(module) == ModuleStatus::EvaluatingAsync);
+    };
+    BitVector seen(m_table.size());
+    Vector<ModuleID, 8> work { start };
+    while (!work.isEmpty()) {
+        ModuleID module = work.takeLast();
+        if (seen.quickSet(module.index()))
+            continue;
+        bool wasRunning = isRunning(module);
+        RETURN_IF_EXCEPTION(scope, void());
+        if (wasRunning) {
+            if (AbstractModuleRecord* uncompiled = boundUncompiledRecord(module))
+                waitForEvaluationByOtherThreads(m_instance.globalObject, uncompiled);
+            else if (CyclicModuleRecord* record = status(module) == ModuleStatus::EvaluatingAsync ? recordIfExists(module) : nullptr)
+                ModuleClaim::waitFor(*m_instance.vm, record);
+            else
+                waitForOtherThreads(module);
+            RETURN_IF_EXCEPTION(scope, void());
+            bool isStillRunning = isRunning(module);
+            RETURN_IF_EXCEPTION(scope, void());
+            if (isStillRunning)
+                return;
+            // Others may have begun meanwhile.
+            seen.clearAll();
+            work = { start };
+        } else if (data(module).isESModuleOfProgram() && status(module) <= ModuleStatus::Linked) {
+            if (data(module).hasTopLevelAwait())
+                return;
+            for (const ModuleRequestData& request : m_table.imports(module) | std::views::reverse) {
+                if (!request.isDeferred)
+                    work.append(request.targetModule());
+            }
+        }
+    }
+}
+
 bool Modules::readyForSyncExecution(ModuleID start, VisitedModuleRecords& seen)
 {
     ModulesThatWaitForCycles waiting;
@@ -4899,6 +4942,10 @@ void Modules::evaluateSynchronously(ModuleID module, SynchronousEvaluationReason
         RETURN_IF_EXCEPTION(scope, void());
     }
     if (reason == SynchronousEvaluationReason::DeferredNamespace) {
+        if (threadsEnabled() && m_instance.vm->group()->hasThreads()) [[unlikely]] {
+            waitForImportsOnOtherThreads(module);
+            RETURN_IF_EXCEPTION(scope, void());
+        }
         VisitedModuleRecords seen;
         bool isReady = readyForSyncExecution(module, seen);
         RETURN_IF_EXCEPTION(scope, void());
