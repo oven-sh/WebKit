@@ -5483,6 +5483,8 @@ static DetailedExpectation findExpectationAnewForGuesses(Walker& walker, ValueID
                 expectation.type = withoutLayoutsThatStayWithCompiledCodeForGuesses(walker, input, input, expectation.type, [&] { return typeHeldOfEntryParameterForGuesses(walker, input.index()); });
             else if (isParameterInferredFromUse(walker, input))
                 expectation.type = withoutLayoutsThatStayWithCompiledCodeForGuesses(walker, input, input, expectation.type, [&] { return typeSeenToArrive(walker, input.index()); });
+            else if (walker.depthOfCopies() && walker.isInLoop())
+                expectation.type = withoutLayoutsThatStayWithCompiledCodeForGuesses(walker, input, input, expectation.type, [&] { return typeHeldOfEntryParameterForGuesses(walker, input.index()); });
             expectation = asWrittenWhereFamilyLacksNamesForGuesses(walker, input, expectation);
             if (!isHanded)
                 expectation = unlessFamilyMissesWhoAnswersFromAboveForGuesses(walker, input, expectation);
