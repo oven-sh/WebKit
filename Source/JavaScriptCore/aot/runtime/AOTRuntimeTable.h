@@ -218,6 +218,7 @@ constexpr ArgumentBufferAccess argumentBufferAccessOf(Entry entry)
     v(GlobalBindingOperations, CheckEvaluation) \
     v(GlobalBindingOperations, DeclareGlobal) \
     v(GlobalBindingOperations, DeleteFreeName) \
+    v(GlobalBindingOperations, FileGlobalProperty) \
     v(GlobalBindingOperations, GetGlobalBinding) \
     v(GlobalBindingOperations, GetGlobalObjectBinding) \
     v(GlobalBindingOperations, ScopeHasBinding) \

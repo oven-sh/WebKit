@@ -744,7 +744,10 @@ void AccessEmitter::generateGetGlobalPropertyAddress(const ValueContext& value)
     join.add(Pointer(place.value()));
 
     m_out.appendTo(isNotFiled);
-    join.add(pointerConstant(0));
+    if (value->precedesStore() || value->seesScriptBindings())
+        join.add(pointerConstant(0));
+    else
+        join.add(Pointer(callOperation<Integer>(value, RuntimeOperation::FileGlobalProperty, { numberOf(m_mentions.globalBinding(key, flags)) }, { .isOnRarePath = true }).value()));
     define(value, join.finish());
 }
 
