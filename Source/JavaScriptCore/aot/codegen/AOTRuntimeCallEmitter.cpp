@@ -1148,6 +1148,12 @@ void RuntimeCallEmitter::beginWatchOfOperation(const ValueContext& context, Watc
     if (entersCompiledCode == EntersCompiledCode::Yes)
         digestVariablesThatUnitReads(*believed, watch);
     m_watchOfOperation = &watch;
+    if (believed == &runsNoOtherCode) {
+        watch.isHeldToRunNoOtherCode = true;
+        Origin origin = context.origin();
+        uint64_t function = m_code.inlineFrames()[origin.inlineFrame].callee.index();
+        noteOperationHeldToRunNoOtherCode(1ull << 63 | function << 32 | origin.position, watch.rows);
+    }
 }
 
 void RuntimeCallEmitter::beginWatchOfWhatMayRunAgain(const ValueContext& beginning)
@@ -1409,6 +1415,12 @@ void RuntimeCallEmitter::endWatchOfEffects(const OperationContext& context, cons
         parts.append(PartOfEffects::RunsOtherCode);
         build().statistics().count(StatisticID::CallsCheckedForReentry);
     }
+    if (watch.isHeldToRunNoOtherCode) {
+        constexpr int64_t bitsOfBool = 0xff;
+        LValue didEnterVM = m_out.bitAnd(readWordForEffectsNet(AOT_INSTANCE_OFFSET(vm), OBJECT_OFFSETOF(VM, didEnterVM), behind), m_out.constInt64(bitsOfBool));
+        stopAtFalseEffects(context, watch.rows, m_out.isZero64(didEnterVM), static_cast<uint32_t>(PartOfEffects::RunsOtherCode), builtinNamed);
+        noteOperationHeldToRunNoOtherCode(0, 0);
+    }
     if (LValue inFront = watch.deedsInFront ? watch.deedsInFront : watch.loudDeedsInFront) {
         ptrdiff_t offset = watch.deedsInFront ? AOT_INSTANCE_OFFSET(effectsNet.operationsThatDidSomething) : AOT_INSTANCE_OFFSET(effectsNet.operationsThatRanOtherCode);
         stopAtFalseEffects(context, watch.rows, m_out.equal(inFront, readWordForEffectsNet(offset, std::nullopt, behind)), static_cast<uint32_t>(PartOfEffects::RunsOtherCode), builtinNamed);
@@ -1592,6 +1604,27 @@ void RuntimeCallEmitter::noteCallHeldToThrowNothing(uint64_t call, uint32_t rows
         if (call)
             jit.store64(CCallHelpers::TrustedImm64(rows), CCallHelpers::Address(instanceGPR, AOT_INSTANCE_OFFSET(effectsNet.rowsOfCallHeldToThrowNothing)));
         jit.store64(CCallHelpers::TrustedImm64(static_cast<int64_t>(call)), CCallHelpers::Address(instanceGPR, AOT_INSTANCE_OFFSET(effectsNet.callHeldToThrowNothing)));
+    });
+}
+
+void RuntimeCallEmitter::noteOperationHeldToRunNoOtherCode(uint64_t operation, uint32_t rows)
+{
+    Machine::PatchOperation* note = m_out.patchpoint(Machine::Void);
+    note->effects = Machine::Effects::none();
+    note->effects.writesLocalState = true;
+    note->setRunsWithoutFrame(true);
+    note->clobber(RegisterSet::macroClobberedGPRs());
+    note->numGPScratchRegisters = 1;
+    note->setGenerator([operation, rows](CCallHelpers& jit, const Machine::PatchParameters& params) {
+        AllowMacroScratchRegisterUsage allowScratch(jit);
+        if (operation) {
+            GPRReg vm = params.gpScratch(0);
+            jit.load64(CCallHelpers::Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), vm);
+            jit.store8(CCallHelpers::TrustedImm32(0), CCallHelpers::Address(vm, OBJECT_OFFSETOF(VM, didEnterVM)));
+            jit.store64(CCallHelpers::TrustedImm64(rows), CCallHelpers::Address(instanceGPR, AOT_INSTANCE_OFFSET(effectsNet.rowsOfOperationHeldToRunNoOtherCode)));
+            jit.store64(CCallHelpers::TrustedImm64(0), CCallHelpers::Address(instanceGPR, AOT_INSTANCE_OFFSET(effectsNet.operationThatRanOtherCode)));
+        }
+        jit.store64(CCallHelpers::TrustedImm64(static_cast<int64_t>(operation)), CCallHelpers::Address(instanceGPR, AOT_INSTANCE_OFFSET(effectsNet.operationHeldToRunNoOtherCode)));
     });
 }
 

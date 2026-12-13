@@ -63,9 +63,17 @@ void countEntryIntoCode(Machine::PatchOperation* count)
     count->effects.writesLocalState = true;
     count->setRunsWithoutFrame(true);
     count->clobber(RegisterSet::macroClobberedGPRs());
-    count->setGenerator([](CCallHelpers& jit, const Machine::PatchParameters&) {
+    count->numGPScratchRegisters = 1;
+    count->setGenerator([](CCallHelpers& jit, const Machine::PatchParameters& params) {
         AllowMacroScratchRegisterUsage allowScratch(jit);
         jit.add64(CCallHelpers::TrustedImm32(1), CCallHelpers::Address(instanceGPR, AOT_INSTANCE_OFFSET(effectsNet.entriesIntoCode)));
+        GPRReg held = params.gpScratch(0);
+        jit.load64(CCallHelpers::Address(instanceGPR, AOT_INSTANCE_OFFSET(effectsNet.operationHeldToRunNoOtherCode)), held);
+        CCallHelpers::Jump isNotHeld = jit.branchTest64(CCallHelpers::Zero, held);
+        jit.store64(held, CCallHelpers::Address(instanceGPR, AOT_INSTANCE_OFFSET(effectsNet.operationThatRanOtherCode)));
+        jit.load64(CCallHelpers::Address(instanceGPR, AOT_INSTANCE_OFFSET(effectsNet.rowsOfOperationHeldToRunNoOtherCode)), held);
+        jit.store64(held, CCallHelpers::Address(instanceGPR, AOT_INSTANCE_OFFSET(effectsNet.rowsOfOperationThatRanOtherCode)));
+        isNotHeld.link(&jit);
     });
 }
 
