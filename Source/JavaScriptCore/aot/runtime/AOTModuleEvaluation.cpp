@@ -1091,6 +1091,8 @@ void Modules::didThrowInBody(ModuleID module, JSValue error)
         setStatus(module, ModuleStatus::Evaluated);
         return;
     }
+    if (loaderKeepsErrorsOfFetchedFiles(*m_instance.vm) && data(module).kind == ModuleKind::CommonJs && isInLoadOfOtherThread(module)) [[unlikely]]
+        ensureLoaded(module).keepsErrorForOtherThread = true;
     if (data(module).kind == ModuleKind::CommonJs && (mayBeEvicted(module) || (data(module).runsAgainAfterThrow() && !isAwaitedByImportFromBeforeItRan(module))) && status(module) == ModuleStatus::Evaluating && !loaderHasFileThatThrew(module)) [[unlikely]] {
         // The loader of the load that is under way has fetched the file, and would read it a second time.
         bool isFetched = hasSynchronousLoadFetched(module);
@@ -3359,8 +3361,10 @@ void Modules::noteLoadOfFile(ModuleID module, LoadOfFile load)
     ModuleID file = m_table.moduleBehindFacade(module).value_or(module);
     if ((status(file) != ModuleStatus::Evaluating && status(module) != ModuleStatus::Evaluating) || shouldDeferAsyncLoad(file) || file == ofThread().moduleBeingTransferred)
         return;
-    if (threadsEnabled() && wouldWaitForOtherThreads(module)) [[unlikely]]
+    if (threadsEnabled() && wouldWaitForOtherThreads(module)) [[unlikely]] {
+        ensureLoaded(file).keepsErrorForOtherThread = true;
         return;
+    }
     bool isFetchedInsideCall = load == LoadOfFile::IsRootOfImport && (hostLoadsSynchronously(file) || (host().hasSourceCache && host().hasSourceCache(m_instance.globalObject)));
     if (load == LoadOfFile::IsRootOfImport && isFileOfProgram(file) && !m_instance.vm->synchronousModuleQueue() && !isFetchedInsideCall)
         return;
@@ -3516,6 +3520,8 @@ void Modules::didDiscardModuleError(const Identifier& key)
 
 void Modules::dropErrorOfFileReachedBySecondLoad(ModuleID file)
 {
+    if (ensureLoaded(file).keepsErrorForOtherThread)
+        return;
     ensureLoaded(file).wasReachedBySecondLoad = true;
     if (std::optional<ModuleID> facade = m_table.facadeOf(file))
         dropErrorOfFile(*facade);
@@ -3552,11 +3558,31 @@ void Modules::captureNoExports(ModuleID file)
     }
 }
 
+bool Modules::isInLoadOfOtherThread(ModuleID file)
+{
+    VM& vm = *m_instance.vm;
+    if (ModuleClaim::isSeenByOtherThread(vm, nameOfClaim(file).impl()))
+        return true;
+    for (const ImportOfHeldFileData& import : m_table.importsOfHeldFile(file)) {
+        if (ModuleClaim::isUnfinishedOnOtherThread(vm, nameOfClaim(ModuleID(import.importer)).impl()))
+            return true;
+    }
+    for (auto& entry : loader()->moduleMap().values()) {
+        std::optional<ModuleID> root = entry && entry->pendingLoad(vm) == ModuleRegistryEntry::PendingLoad::OfOtherThread ? findByKey(entry->key()) : std::nullopt;
+        if (root && anyImportedModule(*root, EvaluatedModules::Skip, [&](ModuleID each) { return fileOf(each) == file; }))
+            return true;
+    }
+    return false;
+}
+
 bool Modules::wasImportedDuringEvaluation(ModuleID file) const
 {
     if (isEvicted(file))
         return false;
-    if (LoadedModule* loaded = loadedIfExists(file); loaded && (loaded->wasLoadedDuringEvaluation || loaded->wasReachedBySecondLoad))
+    LoadedModule* loaded = loadedIfExists(file);
+    if (loaded && loaded->keepsErrorForOtherThread)
+        return false;
+    if (loaded && (loaded->wasLoadedDuringEvaluation || loaded->wasReachedBySecondLoad))
         return true;
     return std::ranges::any_of(m_table.importsOfHeldFile(file), [&](const ImportOfHeldFileData& import) {
         return status(ModuleID(import.importer)) > ModuleStatus::Linked;

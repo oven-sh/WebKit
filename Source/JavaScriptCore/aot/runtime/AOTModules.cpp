@@ -4993,6 +4993,11 @@ void Modules::throwFailure(ModuleFailureID id, bool isForRequire)
     auto scope = DECLARE_THROW_SCOPE(vm);
     const ModuleFailureData& failure = m_table.failure(id);
     m_failedLoadModules.set(failure.isAbsentExport() ? failure.referrerModule().index() : failure.importerModule().index());
+    // The export is absent because its file has thrown in another load.
+    if (threadsEnabled() && vm.group()->hasThreads() && failure.isAbsentExport() && !failure.isFromExportStatement()) [[unlikely]] {
+        if (ModuleID file = fileOf(failure.importerModule()); data(file).kind == ModuleKind::CommonJs && status(file) == ModuleStatus::Failed)
+            RELEASE_AND_RETURN(scope, throwEvaluationError(file));
+    }
     if (failure.isAbsentExport())
         RELEASE_AND_RETURN(scope, throwNewFailure(id, isForRequire));
     ModuleID importer = failure.importerModule();

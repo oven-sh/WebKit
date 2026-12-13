@@ -1002,6 +1002,15 @@ bool ModuleClaim::isUnfinishedOnOtherThread(VM& vm, const void* key)
     });
 }
 
+bool ModuleClaim::isSeenByOtherThread(VM& vm, const void* key)
+{
+    auto& claims = ModuleThreadsInternal::Claims::singleton();
+    Locker locker { claims.lock };
+    return claims.unfinishedOf(vm, key).containsIf([&](Record* claim) {
+        return claim->key == key && claim->wasSeenByOtherThread.load();
+    });
+}
+
 bool ModuleClaim::isUnfinished(VM& vm, const void* key)
 {
     auto& claims = ModuleThreadsInternal::Claims::singleton();
