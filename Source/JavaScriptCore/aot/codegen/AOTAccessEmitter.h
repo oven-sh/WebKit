@@ -218,8 +218,13 @@ private:
     struct ElementKey {
         LValue value;
         bool isInteger;
+        ValueID unboxedNumber { };
     };
     std::optional<ElementKey> elementKeyOf(const ValueContext&);
+    bool isReadAsKeyAlone(ValueID);
+    ValueID unboxedNumberBehind(ValueID property);
+    Integer indexOfKeyOrElse(const ElementKey&, LBasicBlock outOfLine);
+    LValue keyOutOfLine(const ValueContext&, const ElementKey&);
     bool readsElementsRepeatedly(const ValueContext&, ValueID object);
     bool mayBeTypedArray(ValueID object) const;
     Boxed presentElementOrElse(const ValueContext&, ValueID objectOperand, const ElementKey&, LBasicBlock outOfLine);
@@ -256,6 +261,7 @@ private:
     ValueID m_baseOfSuperLeftToRead;
     BitVector m_methodsThatMayBeUnread;
     BitVector m_methodsTried;
+    std::optional<HashMap<uint32_t, uint32_t, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>>> m_usesAsKey;
     const bool m_functionComesAgain;
 };
 

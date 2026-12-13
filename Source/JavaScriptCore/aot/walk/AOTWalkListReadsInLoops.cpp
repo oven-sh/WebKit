@@ -3300,7 +3300,8 @@ static void forEachSteppedArray(Walker& walker, BlockID inputHead, const Invocab
 
 void appendCarriedNumbers(Walker& walker, BlockID inputHead, const LoopPreview& preview, std::span<const Reference> entering, std::span<const HoistedArrayGuard> arrays, std::span<const HoistedSpeculation> guesses, Vector<HoistedCounterCheck, 2>& counters)
 {
-    if (!walker.has(Mechanism::UnboxedNumbers) || std::ranges::none_of(arrays, [](const HoistedArrayGuard& array) { return isNumericStorage(array.storage); }))
+    bool readsNumericArrays = std::ranges::any_of(arrays, [](const HoistedArrayGuard& array) { return isNumericStorage(array.storage); });
+    if (!walker.has(Mechanism::UnboxedNumbers))
         return;
     static constexpr OpcodeSet elementReads { Opcode::ElemGet, Opcode::GetArrayElement, Opcode::GetTypedArrayElement };
     static constexpr OpcodeSet sums { Opcode::Add, Opcode::Sub };
@@ -3332,6 +3333,11 @@ void appendCarriedNumbers(Walker& walker, BlockID inputHead, const LoopPreview& 
                 return position < edge.target.arguments().size() && self(self, carried, edge.target.arguments()[position], depth - 1);
             });
         }
+        static constexpr OpcodeSet arithmetic { Opcode::Sub, Opcode::Mul, Opcode::Div, Opcode::Mod };
+        if (numberConstantOpcodes.contains(index.opcodeOf(value)))
+            return true;
+        if (arithmetic.contains(index.opcodeOf(value)))
+            return depth && (self(self, carried, index.value(value).operand(0), depth - 1) || self(self, carried, index.value(value).operand(1), depth - 1));
         if (index.opcodeOf(value) == Opcode::ElemGet)
             return isGuarded(nameThatEntersLoopInListReadsInLoops(walker, index, index.value(value).objectOperand(), firstValueOfLoop));
         ValueID step = index.opcodeOf(value) == Opcode::ResultAt ? index.value(value).operand(0) : ValueID();
@@ -3344,11 +3350,11 @@ void appendCarriedNumbers(Walker& walker, BlockID inputHead, const LoopPreview& 
             continue;
         const Type& type = types.at(walker.typeOf(enters));
         bool isChecked = std::ranges::find(entering.first(position), enters) != entering.first(position).end()
-            || counters.containsIf([&](const HoistedCounterCheck& counter) { return counter.position == position; })
+            || counters.containsIf([&](const HoistedCounterCheck& counter) { return counter.position == position && !counter.testMayWellFail; })
             || std::ranges::any_of(guesses, [&](const HoistedSpeculation& guess) { return guess.value == enters; });
         ValueID origin = underlyingCellOf(walker.code(), enters.id());
         bool isElement = !walker.code().isConstant(origin) && elementReads.contains(walker.code().at(origin).opcode);
-        if (isChecked || type.isNumber() || !(type.primitives & Primitive::Number) || !(isElement || type.hasOnlyPrimitives(Primitive::Number | Primitive::UndefinedOrNull)))
+        if (isChecked || type.isNumber() || !(type.primitives & Primitive::Number) || !((isElement && readsNumericArrays) || (readsNumericArrays && type.hasOnlyPrimitives(Primitive::Number | Primitive::UndefinedOrNull)) || (type.hasOnlyPrimitives(Primitive::Number | Primitive::AnyString) && (type.primitives & Primitive::AnyString))))
             continue;
         ValueID carried = head.parameter(position);
         auto isSumOfCarried = [&](ValueID value) {
@@ -3380,6 +3386,7 @@ void appendCarriedNumbers(Walker& walker, BlockID inputHead, const LoopPreview& 
         });
         if (!someNumberIsLoopCarried || !onlyNumbersComeRound)
             continue;
+        counters.removeAllMatching([&](const HoistedCounterCheck& counter) { return counter.position == position; });
         counters.append({ position, TypeTable::number });
         walker.count(StatisticID::InvariantNumberGuardsHoisted);
     }
