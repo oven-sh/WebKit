@@ -640,7 +640,7 @@ Why the protocols above hold on ARM64. An emulator on x86 cannot show a missing 
 - **A field that moves under the lock.** There is a store fence between the new order word and structure and the emptying of the slot. `GetSharedAtSite` has a load fence between
   an empty slot and its look at those two. A cached read of an extra property ends with a load fence, so a later load of the slot finds it empty.
 - **The copy that `sort()` takes** is made while others may overwrite elements, and is read as the thread's own. So there is a fence that acquires behind it.
-- **A recent `lastIndex`** is a number, stored as one word, so it publishes nothing.
+- **A recent `lastIndex`** is a number, stored as one word, so it publishes nothing. One that has become read-only gets its value first, and has a load fence behind the test of the flag.
 - **The `RegExp` of another thread** has its code of the image before it is published, and keeps it. Its atom is stored once, behind a fence, and reached by an address dependency. Its minimum size is zero or right.
 - **Weak tables.** Every load of a reader acquires. A writer fences between value and key, and behind making the version odd, and it releases the buffer, the capacity and the version in that order.
 - **A copy in line** has a load fence behind its test of the order word. A plan of `Object.assign()` for a shared target has a store fence in front of each field and of the order word.

@@ -336,9 +336,11 @@ Condition StringEmitter::holdsHeaderOf(CellPointer string, StringID literal)
     Integer header(m_out.wideNumber(m_mentions.add(NumberSpace::NameHeader, literal)));
     bool isMadeAtRunTime = m_options.recorded.form() == ImageForm::PositionIndependent;
     Pointer headers = loadImmutablePointer(isMadeAtRunTime ? AOT_INSTANCE_OFFSET(lazyStrings.headers) : AOT_INSTANCE_OFFSET(image.programIdentifiers));
-    Integer distance(m_out.sub(m_out.load64(string.value(), m_heaps.JSString_word), headers.value()));
+    LValue word = m_out.load64(string.value(), m_heaps.JSString_word);
+    Integer distance(m_out.sub(word, headers.value()));
     if (isMadeAtRunTime) {
-        Pointer offsets = loadImmutablePointer(AOT_INSTANCE_OFFSET(image.lazyStringHeaderOffsets));
+        // Another thread may have just made the header, and then given it to the string.
+        Pointer offsets(emitter<BarrierEmitter>().dependentOn(word, loadImmutablePointer(AOT_INSTANCE_OFFSET(image.lazyStringHeaderOffsets)).value()));
         m_out.forgetLoadsFrom(m_heaps.AOTImage_offsetsOfHeaders);
         header = zeroExtended(Word32(m_out.load32(m_out.address(m_heaps.AOTImage_offsetsOfHeaders, m_out.add(offsets.value(), header.value())))));
     }
