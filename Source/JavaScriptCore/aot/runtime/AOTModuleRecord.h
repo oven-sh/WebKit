@@ -56,6 +56,13 @@ public:
     WTF::Vector<AbstractModuleRecord*, 8> recordsOfImports() const;
     // Returns whether it waited. May throw termination.
     bool waitForOtherThreads();
+    // For DirectLoad in ModuleThreads.cpp. Taking a step runs a CommonJS file, captures the exports of a built-in module (of all of
+    // them, if the step is this module), or gives the request for uncompiled code.
+    static bool canLoadDirectly(JSGlobalObject*, const Identifier& key);
+    WTF::Vector<ModuleID> stepsOfDirectLoad();
+    std::optional<ModuleRequest> takeStepOfDirectLoad(ModuleID);
+    AbstractModuleRecord* boundUncompiledRecord(ModuleID external) const;
+    void bindUncompiledRecord(ModuleID external, AbstractModuleRecord*);
     bool isMocked() const;
     JSGlobalObject* instanceRealm() const;
     bool isOf(const Instance& instance) const { return &m_instance == &instance; }
