@@ -95,6 +95,7 @@ ClassTable::Caches::Caches(State& state)
     state.caches->addClearedEachCollection("prototypes of class objects"_s, asWritableBytes(std::span { prototypesOfClassObjects }));
     state.caches->addClearedEachCollection("this beside callees"_s, asWritableBytes(std::span { thisBesideCallees }));
     state.caches->addClearedEachCollection("callees constructed once"_s, asWritableBytes(std::span { calleesConstructedOnce }));
+    state.caches->addClearedEachCollection("locations of private names"_s, asWritableBytes(std::span { locationsOfPrivateNames }));
     state.caches->addClearedEachCollection("instances below Object"_s, asWritableBytes(std::span { instancesBelowObject }));
     state.caches->addClearedEachCollection("the last evaluation of a class"_s, asWritableBytes(singleElementSpan(lastEvaluation)));
     state.caches->addClearedEachCollection("structures with brands of heirs"_s, asWritableBytes(std::span { structuresWithBrandsOfHeirs }));
