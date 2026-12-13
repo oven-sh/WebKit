@@ -26,6 +26,7 @@ class JSThread;
 class ScriptFetcher;
 class ThreadWaiter;
 class VMGroup;
+enum class InternalMicrotask : uint8_t;
 
 class ModuleLocker : public EngineLocker {
 public:
@@ -190,6 +191,10 @@ void executeImportersWithThreads(JSGlobalObject*, CyclicModuleRecord*);
 
 // A promise that follows the given one, but is settled by this thread, which stays alive for it.
 JS_EXPORT_PRIVATE JSPromise* settleOnCurrentThread(JSGlobalObject*, JSPromise*, CyclicModuleRecord* evaluated = nullptr);
+// The same for an import() of the main thread, without a job more than it takes without threads. The job that settles it gets its
+// context from the first function, and begins with the second, which puts the original back.
+JS_EXPORT_PRIVATE JSValue contextOfImportJob(VM&, JSPromise* awaited, JSValue context);
+bool tryMoveImportJobToMainThread(JSGlobalObject*, InternalMicrotask, uint8_t payload, JSValue importPromise, JSValue resolution, JSValue& context);
 
 // The loader's chains of promises advance with the event loop of the root VM, which may be blocked in join(). Other threads
 // load without them, and share only the records.

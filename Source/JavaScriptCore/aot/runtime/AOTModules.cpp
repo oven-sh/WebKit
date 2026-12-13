@@ -7113,7 +7113,7 @@ void Modules::continueImport(JSPromise* importPromise, ModuleID module, std::opt
     }
     switch (evaluation->status()) {
     case JSPromise::Status::Pending:
-        evaluation->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::CompiledModuleImportSettled, importPromise, moduleForJob(module));
+        evaluation->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::CompiledModuleImportSettled, importPromise, threadsEnabled() ? contextOfImportJob(vm, evaluation, moduleForJob(module)) : moduleForJob(module));
         return;
     case JSPromise::Status::Fulfilled:
         RELEASE_AND_RETURN(scope, resolveWithNamespace(importPromise, module));

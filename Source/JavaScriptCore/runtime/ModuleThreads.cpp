@@ -14,6 +14,7 @@
 #include "ErrorInstance.h"
 #include "JSAsyncFunctionGenerator.h"
 #include "JSCInlines.h"
+#include "JSCellButterfly.h"
 #include "JSModuleLoader.h"
 #include "JSModuleRecord.h"
 #include "JSNativeStdFunction.h"
@@ -1154,6 +1155,33 @@ JSPromise* settleOnCurrentThread(JSGlobalObject* globalObject, JSPromise* promis
         });
     }, result);
     return result;
+}
+
+JSValue contextOfImportJob(VM& vm, JSPromise* awaited, JSValue context)
+{
+    if (awaited->status() != JSPromise::Status::Pending || vm.isThreadVM() || !vm.deferredWorkTimer->onAddPendingWork)
+        return context;
+    JSCellButterfly* box = JSCellButterfly::create(vm, CopyOnWriteArrayWithContiguous, 2);
+    box->setIndex(vm, 0, context);
+    return box;
+}
+
+bool tryMoveImportJobToMainThread(JSGlobalObject* globalObject, InternalMicrotask task, uint8_t payload, JSValue importPromise, JSValue resolution, JSValue& context)
+{
+    auto* box = dynamicDowncast<JSCellButterfly>(context);
+    if (!box)
+        return false;
+    context = box->get(0);
+    VM& vm = globalObject->vm();
+    if (!vm.isThreadVM())
+        return false;
+    box->setIndex(vm, 1, resolution);
+    VM& root = vm.rootVM();
+    auto ticket = root.deferredWorkTimer->addPendingWork(DeferredWorkTimer::WorkType::AtSomePoint, root, asObject(importPromise), { box });
+    root.deferredWorkTimer->scheduleWorkSoonIfActive(ticket, [&root, task, payload, importPromise, box](DeferredWorkTimer::Ticket&) {
+        asObject(importPromise)->realm()->queueMicrotask(root, task, payload, importPromise, box->get(1), box->get(0));
+    });
+    return true;
 }
 
 bool loadsModulesDirectly(VM& vm)
