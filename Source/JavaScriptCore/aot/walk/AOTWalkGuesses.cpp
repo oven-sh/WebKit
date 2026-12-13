@@ -8216,6 +8216,26 @@ static StretchOfGuess findStretchOfGuess(Walker& walker, Reference value, const 
         requestNumber(read, place);
         return true;
     };
+    auto noteObjectExpected = [&](ValueID look, const TestOfGuess& test) {
+        if (!stretch.objectsExpected) {
+            auto made = makeUniqueWithoutFastMallocCheck<ObjectsExpectedOfLooks>();
+            stretch.objectsExpected = made.get();
+            BodySpeculationCache& kept = bodySpeculationCache(index);
+            Locker locker { kept.lockOfObjectsExpected };
+            kept.listsOfObjectsExpected.append(WTF::move(made));
+        }
+        stretch.objectsExpected->append({ look, test });
+    };
+    auto expectObjectOfLook = [&](ValueID look, TypeID held) -> ObjectExpectedOfLook* {
+        TypeID objects = held ? types.withoutNullish(held) : TypeID();
+        if (!objects || isNeverType(objects) || types.isUninformative(objects) || !types.at(objects).isObject() || !types.at(objects).hasOnlyLayouts() || types.at(objects).hasOnlyClosures())
+            return nullptr;
+        std::optional<TestOfGuess> test = chooseTestOfTypeForGuesses(walker, objects);
+        if (!test || !test->layouts)
+            return nullptr;
+        noteObjectExpected(look, *test);
+        return findObjectExpected(stretch.objectsExpected, look);
+    };
     ValueID callAwaited;
     ValueID callOfMethodFound;
     uint32_t remainingUses = 0;
@@ -8403,6 +8423,8 @@ static StretchOfGuess findStretchOfGuess(Walker& walker, Reference value, const 
                 bool isOfValue = object.index() < first || namesInStretch.contains(object);
                 bool looksAtCell = form == TypedForm::BuiltBehindLookAtCell || form == TypedForm::BuiltBehindFilledSlotAndLookAtCell;
                 ObjectExpectedOfLook* objectFound = !isOfValue && holder && (opcode == Opcode::PropGet || opcode == Opcode::PropSet) ? findObjectExpected(stretch.objectsExpected, holder) : nullptr;
+                if (!objectFound && !isOfValue && holder && looksAtCell && opcode == Opcode::PropSet && slotsAreAsFound && (walker.isDoneInIterations() || walker.isInHotFunction() || walker.facts().linked().isCalledInLoops(walker.currentFunction())))
+                    objectFound = expectObjectOfLook(holder, typeInTypedRun(object, 0));
                 bool isAtHand = isOfValue ? namesValueOfGuess(object) : holder && (form == TypedForm::BuiltBehindFilledSlot || (objectFound && looksAtCell));
                 bool readsStatic = !isAtHand && chosen.knownByStructure && form == TypedForm::BuiltBehindLookAtCell && object == operation.objectOperand() && stretch.storesThatLookAtCell.contains(object)
                     && restsOnProofOfGuess(object) && readsStaticOfClass(walker, operation, typeInTypedRun(object, 0));
@@ -8487,14 +8509,7 @@ static StretchOfGuess findStretchOfGuess(Walker& walker, Reference value, const 
                             foundInFilledSlot = object->test.tested;
                         else if (std::optional<TestOfGuess> expected = objectExpectedInSlotReadForAccesses(walker, block, operation, limit)) {
                             foundInFilledSlot = expected->tested;
-                            if (!stretch.objectsExpected) {
-                                auto made = makeUniqueWithoutFastMallocCheck<ObjectsExpectedOfLooks>();
-                                stretch.objectsExpected = made.get();
-                                BodySpeculationCache& kept = bodySpeculationCache(index);
-                                Locker locker { kept.lockOfObjectsExpected };
-                                kept.listsOfObjectsExpected.append(WTF::move(made));
-                            }
-                            stretch.objectsExpected->append({ lookOfObject, *expected });
+                            noteObjectExpected(lookOfObject, *expected);
                         }
                     }
                     TypeID functions = foundInFilledSlot ? types.withoutNullish(foundInFilledSlot) : TypeID();
