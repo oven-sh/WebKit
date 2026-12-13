@@ -276,6 +276,7 @@ private:
     SiteID siteAt(FunctionID, std::span<const uint32_t> classInstancesInSummary, uint32_t classInstanceInSummary);
     void fillStateThatNoSummaryFollows(SiteID, bool isObjectOfCoroutine);
     void fillEntryParameters(FunctionID, const Function&);
+    bool isCalledByProgramAlone(FunctionID id) const { return !m_functionsCalledByHost.get(id.index()) && !m_isCodeBehindBuiltin.get(id.index()); }
     void arriveWhatIsEstablished(FlowNodeID, const DeclaredType*);
     void arriveWhatNoNodeBrings(FlowNodeID, const DeclaredType&);
     void fillFields();
@@ -2467,43 +2468,28 @@ void StateOfLinkReach::bringAlive(FunctionID id)
             m_flow.arrive(m_flow.variable(field.variable), m_flow.fromTypeID(TypeTable::absent));
     }
 
+    std::span<const SummaryRecordBehindTests> waiting = isCalledByProgramAlone(id) ? summary.waitingRecords() : std::span<const SummaryRecordBehindTests>();
+    auto waits = [&](SummaryRecordBehindTests::Kind kind, uint32_t index) {
+        if (waiting.empty() || waiting.front().kind != kind || waiting.front().index != index)
+            return false;
+        waiting = waiting.subspan(1);
+        return true;
+    };
+    bool someWait = !waiting.empty();
     for (uint32_t index = 0; index < summary.calls.size(); ++index) {
-        const SummaryCall& call = summary.calls[index];
-        switch (call.callee) {
-        case SummaryCall::Callee::Binding:
-            RELEASE_ASSERT(call.function);
-            m_flow.enter(id, index, call.function);
-            break;
-        case SummaryCall::Callee::Name:
-            watch(call.subject, FlowObserver::Kind::SubjectOfCall, index);
-            watch(call.receiver, FlowObserver::Kind::ReceiverOfCall, index);
-            break;
-        case SummaryCall::Callee::Value:
-            watch(call.subject, FlowObserver::Kind::CalleeOfCall, index);
-            break;
-        case SummaryCall::Callee::Builtin:
-            watch(call.receiver, FlowObserver::Kind::ReceiverOfCall, index);
-            m_flow.observe(m_flow.unseen(), FlowObserver { FlowObserver::Kind::SubjectOfCall, id, index });
-            break;
-        }
+        if (!waits(SummaryRecordBehindTests::Kind::Call, index))
+            m_flow.layObserversOfCall(id, index);
     }
-
     for (uint32_t index = 0; index < summary.accesses.size(); ++index) {
-        const SummaryAccess& access = summary.accesses[index];
-        watch(access.subject, FlowObserver::Kind::SubjectOfAccess, index);
-        watch(access.keyNode, FlowObserver::Kind::KeyOfAccess, index);
+        if (!waits(SummaryRecordBehindTests::Kind::Access, index))
+            m_flow.layObserversOfAccess(id, index);
     }
-
     for (uint32_t index = 0; index < summary.changes.size(); ++index) {
-        const SummaryChange& change = summary.changes[index];
-        watch(change.subject, FlowObserver::Kind::SubjectOfChange, index);
-        watch(change.other, FlowObserver::Kind::OtherOfChange, index);
-        if (FlowNodeID laid = m_flow.findWhatConstructorLaysAbove(id, change))
-            m_flow.observe(laid, FlowObserver { FlowObserver::Kind::SubjectOfChange, id, index });
-        watch(change.getterInSight, FlowObserver::Kind::OtherOfChange, index);
-        watch(change.setterInSight, FlowObserver::Kind::OtherOfChange, index);
-        watch(change.keyNode, FlowObserver::Kind::OtherOfChange, index);
+        if (!waits(SummaryRecordBehindTests::Kind::Change, index))
+            m_flow.layObserversOfChange(id, index);
     }
+    if (someWait)
+        m_flow.observeRecordsBehindTests(id);
 
     for (uint32_t index = 0; index < summary.operators.size(); ++index) {
         const SummaryOperator& operation = summary.operators[index];
@@ -2677,6 +2663,8 @@ void StateOfLinkReach::tieLostFunction(FunctionID id)
 {
     m_flow.tieNamesOnLostClosuresOf(id);
     m_flow.loseFunctionsLinkedAbove(id);
+    if (m_flow.reached.get(id.index()) && isCalledByProgramAlone(id))
+        m_flow.observeRecordsBehindTests(id);
     if (m_lostFunctionsHaveEscaped || (m_program.at(id).constructedClass && !m_flow.layoutOfConstructorFunction(id)))
         escapeFunction(id);
 }
@@ -2800,6 +2788,118 @@ void StateOfLinkReach::shareMembers(LayoutID classLayout, ClassSide side)
 void DeleterOfStateOfLinkReach::operator()(StateOfLinkReach* state) const
 {
     delete state;
+}
+
+void LinkFlow::layObserversOfCall(FunctionID id, uint32_t index)
+{
+    const SummaryCall& call = summaries.at(id).calls[index];
+    auto watch = [&](uint32_t node, FlowObserver::Kind kind) {
+        if (node != noSummaryNode)
+            observe(nodeOf(id, node), FlowObserver { kind, id, index });
+    };
+    switch (call.callee) {
+    case SummaryCall::Callee::Binding:
+        RELEASE_ASSERT(call.function);
+        enter(id, index, call.function);
+        break;
+    case SummaryCall::Callee::Name:
+        watch(call.subject, FlowObserver::Kind::SubjectOfCall);
+        watch(call.receiver, FlowObserver::Kind::ReceiverOfCall);
+        break;
+    case SummaryCall::Callee::Value:
+        watch(call.subject, FlowObserver::Kind::CalleeOfCall);
+        break;
+    case SummaryCall::Callee::Builtin:
+        watch(call.receiver, FlowObserver::Kind::ReceiverOfCall);
+        observe(unseen(), FlowObserver { FlowObserver::Kind::SubjectOfCall, id, index });
+        break;
+    }
+}
+
+void LinkFlow::layObserversOfAccess(FunctionID id, uint32_t index)
+{
+    const SummaryAccess& access = summaries.at(id).accesses[index];
+    if (access.subject != noSummaryNode)
+        observe(nodeOf(id, access.subject), FlowObserver { FlowObserver::Kind::SubjectOfAccess, id, index });
+    if (access.keyNode != noSummaryNode)
+        observe(nodeOf(id, access.keyNode), FlowObserver { FlowObserver::Kind::KeyOfAccess, id, index });
+}
+
+void LinkFlow::layObserversOfChange(FunctionID id, uint32_t index)
+{
+    const SummaryChange& change = summaries.at(id).changes[index];
+    auto watch = [&](uint32_t node, FlowObserver::Kind kind) {
+        if (node != noSummaryNode)
+            observe(nodeOf(id, node), FlowObserver { kind, id, index });
+    };
+    watch(change.subject, FlowObserver::Kind::SubjectOfChange);
+    watch(change.other, FlowObserver::Kind::OtherOfChange);
+    if (FlowNodeID laid = findWhatConstructorLaysAbove(id, change))
+        observe(laid, FlowObserver { FlowObserver::Kind::SubjectOfChange, id, index });
+    watch(change.getterInSight, FlowObserver::Kind::OtherOfChange);
+    watch(change.setterInSight, FlowObserver::Kind::OtherOfChange);
+    watch(change.keyNode, FlowObserver::Kind::OtherOfChange);
+}
+
+static bool mayPassTest(const LinkFlow& flow, const LinkType& arrived, const SummaryParameterTest& test)
+{
+    LinkType objects = arrived;
+    objects.primitives = 0;
+    objects.escapeOnlyPrimitives = 0;
+    objects.counts = LinkType::Counts::Unknown;
+    bool asksIfTrue = test.tested == SummaryParameterTest::truthiness;
+    bool onlyPrimitivesPass = test.holds ? !asksIfTrue && holdsOnlyPrimitives(test.tested) : asksIfTrue;
+    if (!objects.isNever() && !onlyPrimitivesPass)
+        return true;
+    LinkType primitives;
+    primitives.primitives = arrived.primitives;
+    for (uint16_t kind : { LinkType::closed(Primitive::Number), LinkType::closed(Primitive::AnyString) }) {
+        if (primitives.primitives & kind)
+            primitives.primitives |= kind;
+    }
+    return !flow.passedByTest(primitives, test).isNever();
+}
+
+void LinkFlow::observeRecordsBehindTests(FunctionID id)
+{
+    const ThinSummary& summary = summaries.at(id);
+    std::span<const SummaryParameterTest> tests = summary.parameterTests.span();
+    auto mayBeReached = [&](uint32_t test) {
+        if (lostFunctions.get(id.index()))
+            return true;
+        for (; test != UINT32_MAX; test = tests[test].enclosingTest) {
+            FlowNodeID tested = parameter(id, tests[test].parameter);
+            FlowObserver again { FlowObserver::Kind::TestedParameter, id, 0 };
+            if (isWatchedForFirstTime(tested, again))
+                observe(tested, again);
+            if (!mayPassTest(*this, typeAt(tested), tests[test]))
+                return false;
+        }
+        return true;
+    };
+    uint32_t lastTest = UINT32_MAX;
+    bool lastMayBeReached = false;
+    uint32_t place = 0;
+    for (const SummaryRecordBehindTests& record : summary.waitingRecords()) {
+        ++place;
+        if (std::exchange(lastTest, record.firstTest) != record.firstTest)
+            lastMayBeReached = mayBeReached(record.firstTest);
+        if (!lastMayBeReached || !isWatchedForFirstTime(parameter(id, tests[record.firstTest].parameter), FlowObserver { FlowObserver::Kind::TestedParameter, id, place }))
+            continue;
+        switch (record.kind) {
+        case SummaryRecordBehindTests::Kind::Return:
+            RELEASE_ASSERT_NOT_REACHED();
+        case SummaryRecordBehindTests::Kind::Call:
+            layObserversOfCall(id, record.index);
+            break;
+        case SummaryRecordBehindTests::Kind::Access:
+            layObserversOfAccess(id, record.index);
+            break;
+        case SummaryRecordBehindTests::Kind::Change:
+            layObserversOfChange(id, record.index);
+            break;
+        }
+    }
 }
 
 StateOfLinkReach& LinkFlow::stateOfLinkReach()
