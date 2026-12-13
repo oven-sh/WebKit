@@ -241,8 +241,7 @@ static void checkTypedArrayAccess(StubAssembler& jit, const ElementRegisters& re
     slow.append(jit.branchTest8(CCallHelpers::NonZero, Address(registers.base, JSArrayBufferView::offsetOfMode()), TrustedImm32(isResizableOrGrowableSharedMode)));
     // A length may exceed 31 bits, so a negative key must not look like an index.
     jit.signExtend32ToPtr(registers.key, registers.index);
-    jit.loadPtr(Address(registers.base, JSArrayBufferView::offsetOfLength()), registers.storage);
-    (isOutside ? *isOutside : slow).append(jit.branchPtr(CCallHelpers::AboveOrEqual, registers.index, registers.storage));
+    (isOutside ? *isOutside : slow).append(jit.branchPtr(CCallHelpers::AboveOrEqual, registers.index, Address(registers.base, JSArrayBufferView::offsetOfLength())));
     jit.loadPtr(Address(registers.base, JSArrayBufferView::offsetOfVector()), registers.storage);
 }
 
@@ -987,23 +986,22 @@ static void storeTypedArrayElementAndReturn(StubAssembler& jit, const ElementReg
         jit.convertDoubleToFloat(number, number);
         jit.storeFloat(number, BaseIndex(storage, index, CCallHelpers::TimesFour));
     };
-    jit.sub32(type, TrustedImm32(Int32ArrayType), doubleBits);
-    Jump hasNoWords = jit.branch32(CCallHelpers::Above, doubleBits, TrustedImm32(Uint32ArrayType - Int32ArrayType));
-    store32();
-    jit.returnToCaller();
-
-    hasNoWords.link(&jit);
     Jump hasNoBytes = jit.branch32(CCallHelpers::Above, type, TrustedImm32(Uint8ArrayType));
     store8();
     jit.returnToCaller();
 
     hasNoBytes.link(&jit);
-    Jump clampsInt32 = jit.branch32(CCallHelpers::Equal, type, TrustedImm32(Uint8ClampedArrayType));
     Jump hasNoHalfWords = jit.branch32(CCallHelpers::Above, type, TrustedImm32(Uint16ArrayType));
+    Jump clampsInt32 = jit.branch32(CCallHelpers::Equal, type, TrustedImm32(Uint8ClampedArrayType));
     store16();
     jit.returnToCaller();
 
     hasNoHalfWords.link(&jit);
+    Jump hasNoWords = jit.branch32(CCallHelpers::Above, type, TrustedImm32(Uint32ArrayType));
+    store32();
+    jit.returnToCaller();
+
+    hasNoWords.link(&jit);
     jit.convertInt32ToDouble(value, number);
     forJSType(Float64ArrayType, storeDouble);
     forJSType(Float32ArrayType, storeFloat);

@@ -2322,6 +2322,60 @@ LValue AccessEmitter::tryUnboxConstantIndex(Boxed key)
     return m_out.constInt64(constant.asInt32());
 }
 
+bool AccessEmitter::isReadAsKeyAlone(ValueID value)
+{
+    uint32_t uses = m_code.useCountOf(value);
+    if (uses <= 1)
+        return true;
+    if (!m_usesAsKey) {
+        m_usesAsKey.emplace();
+        for (BlockID block : m_generator.order()) {
+            for (ValueID id : m_code.valuesOf(block)) {
+                const Operation& operation = operationAt(id);
+                if (operation.opcode == Opcode::ElemGet || operation.opcode == Opcode::ElemSet)
+                    ++m_usesAsKey->add(operation.propertyOperand().index(), 0).iterator->value;
+            }
+        }
+    }
+    return m_usesAsKey->get(value.index()) == uses;
+}
+
+ValueID AccessEmitter::unboxedNumberBehind(ValueID property)
+{
+    if (m_code.isConstant(property) || m_generator.keepsValuesInHeapFrame())
+        return { };
+    const Operation& boxing = operationAt(property);
+    if (boxing.opcode != Opcode::Box || m_code.isConstant(boxing.valueOperand()) || !isReadAsKeyAlone(property))
+        return { };
+    ValueID number = boxing.valueOperand();
+    if (!m_generator.wordOf(number) || m_generator.findBoxed(number) || m_generator.isCarriedBoxed(number))
+        return { };
+    Representation held = representationOf(number);
+    bool mayBeRead = held == Representation::Double || (held == Representation::OptionalDouble && !m_generator.holdsAnyNaN(number));
+    return mayBeRead ? number : ValueID();
+}
+
+Integer AccessEmitter::indexOfKeyOrElse(const ElementKey& key, LBasicBlock outOfLine)
+{
+    if (key.isInteger)
+        return Integer(key.value);
+    if (key.unboxedNumber)
+        return emitter<ElementAccessEmitter>().indexOrElse(key.unboxedNumber, false, outOfLine);
+    Boxed boxedKey(key.value);
+    branchUnless(isInt32(boxedKey), outOfLine);
+    return signExtended(unboxInt32(boxedKey));
+}
+
+LValue AccessEmitter::keyOutOfLine(const ValueContext& value, const ElementKey& key)
+{
+    if (!key.unboxedNumber)
+        return key.value;
+    Operand number = get(key.unboxedNumber);
+    if (number.representation == Representation::Double)
+        return emitter<ConversionEmitter>().boxNumberByStub(number.as<Number>()).value();
+    return emitter<ConversionEmitter>().box(value, number, typeOf(key.unboxedNumber)).value();
+}
+
 std::optional<AccessEmitter::ElementKey> AccessEmitter::elementKeyOf(const ValueContext& value)
 {
     ValueID property = value->propertyOperand();
@@ -2330,7 +2384,7 @@ std::optional<AccessEmitter::ElementKey> AccessEmitter::elementKeyOf(const Value
     case Representation::Int64:
         return ElementKey { integerOf(property).value(), true };
     case Representation::JSValue:
-        return ElementKey { in<Boxed>(property).value(), false };
+        return ElementKey { in<Boxed>(property).value(), false, unboxedNumberBehind(property) };
     case Representation::Unchosen:
     case Representation::Void:
     case Representation::Boolean:
@@ -2403,14 +2457,7 @@ Boxed AccessEmitter::presentElementOrElse(const ValueContext& value, ValueID obj
 {
     ElementAccessEmitter& elements = emitter<ElementAccessEmitter>();
     Boxed object = in<Boxed>(objectOperand);
-    Integer index;
-    if (key.isInteger)
-        index = Integer(key.value);
-    else {
-        Boxed boxedKey(key.value);
-        branchUnless(isInt32(boxedKey), outOfLine);
-        index = signExtended(unboxInt32(boxedKey));
-    }
+    Integer index = indexOfKeyOrElse(key, outOfLine);
     Type known = typeOf(objectOperand);
     if (known.primitives) {
         Condition isPresentCell = isCell(object);
@@ -2453,14 +2500,7 @@ Boxed AccessEmitter::elementOfExpectedViewOrElse(const ValueContext& value, Stub
 {
     LBasicBlock outOfLine = newBlock();
     Join<Boxed> join(m_out);
-    Integer index;
-    if (key.isInteger)
-        index = Integer(key.value);
-    else {
-        Boxed boxedKey(key.value);
-        branchUnless(isInt32(boxedKey), outOfLine);
-        index = signExtended(unboxInt32(boxedKey));
-    }
+    Integer index = indexOfKeyOrElse(key, outOfLine);
     Type known = typeOf(value->objectOperand());
     if (known.primitives) {
         Condition isPresentCell = isCell(object);
@@ -2480,7 +2520,7 @@ Boxed AccessEmitter::elementOfExpectedViewOrElse(const ValueContext& value, Stub
     }
 
     m_out.appendTo(outOfLine);
-    join.add(Boxed(callStub(value, stub, { object.value(), key.value }, { .isOnRarePath = true }).first));
+    join.add(Boxed(callStub(value, stub, { object.value(), keyOutOfLine(value, key) }, { .isOnRarePath = true }).first));
     return join.finish();
 }
 
@@ -2488,14 +2528,7 @@ void AccessEmitter::overwriteElementOfExpectedViewOrElse(const ValueContext& val
 {
     LBasicBlock outOfLine = newBlock();
     LBasicBlock isStored = newBlock();
-    Integer index;
-    if (key.isInteger)
-        index = Integer(key.value);
-    else {
-        Boxed boxedKey(key.value);
-        branchUnless(isInt32(boxedKey), outOfLine);
-        index = signExtended(unboxInt32(boxedKey));
-    }
+    Integer index = indexOfKeyOrElse(key, outOfLine);
     Type known = typeOf(value->objectOperand());
     if (known.primitives) {
         Condition isPresentCell = isCell(object);
@@ -2525,7 +2558,7 @@ void AccessEmitter::overwriteElementOfExpectedViewOrElse(const ValueContext& val
     m_out.jump(isStored);
 
     m_out.appendTo(outOfLine);
-    callStub(value, stub, { object.value(), key.value, stored.value() }, { .isOnRarePath = true });
+    callStub(value, stub, { object.value(), keyOutOfLine(value, key), stored.value() }, { .isOnRarePath = true });
     m_out.jump(isStored);
 
     m_out.appendTo(isStored);
@@ -2646,7 +2679,7 @@ void AccessEmitter::generateElemGet(const ValueContext& value)
         join.add(presentElementOrElse(value, value->objectOperand(), *key, outOfLine));
 
         m_out.appendTo(outOfLine);
-        join.add(Boxed(callStub(value, stub, { object.value(), key->value }, { .isOnRarePath = true }).first));
+        join.add(Boxed(callStub(value, stub, { object.value(), keyOutOfLine(value, *key) }, { .isOnRarePath = true }).first));
         define(value, join.finish());
         return;
     }
@@ -2697,14 +2730,7 @@ void AccessEmitter::overwriteElementOrElse(const ValueContext& value, StubKey st
         branchUnless(isCell(object), outOfLine);
     if (typeOf(value->objectOperand()).primitives & Primitive::Absent)
         branchUnless(isNotEmpty(object), outOfLine);
-    Integer index;
-    if (key.isInteger)
-        index = Integer(key.value);
-    else {
-        Boxed boxedKey(key.value);
-        branchUnless(isInt32(boxedKey), outOfLine);
-        index = signExtended(unboxInt32(boxedKey));
-    }
+    Integer index = indexOfKeyOrElse(key, outOfLine);
     bool writesBytes = mayBeTypedArray(value->objectOperand()) && typeOf(value->valueOperand()).primitives & Primitive::Integer;
     LBasicBlock isNoOrdinaryObject = writesBytes ? newBlock() : outOfLine;
     {
@@ -2726,7 +2752,7 @@ void AccessEmitter::overwriteElementOrElse(const ValueContext& value, StubKey st
     m_out.jump(isStored);
 
     m_out.appendTo(outOfLine);
-    callStub(value, stub, { object.value(), key.value, stored.value() }, { .isOnRarePath = true });
+    callStub(value, stub, { object.value(), keyOutOfLine(value, key), stored.value() }, { .isOnRarePath = true });
     m_out.jump(isStored);
 
     m_out.appendTo(isStored);

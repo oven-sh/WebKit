@@ -17,20 +17,27 @@ function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anythi
     v0 = Integer integer=1
     v1 = NewObject -, v0 layout=L0 fields=[0]
     v2 = FinishObject v1
-    v3 = String string="s"
-    PropSet v2, v3 key="b"
-    v5 = Integer integer=2
-    PropSet v2, v5 key="c"
-    v7 = Null
-    PropSet v2, v7 key="b"
-    v9 = NewObject -, v0 layout=L1 fields=[0]
-    v10 = FinishObject v9
-    v11 = PropGet v2 key="b"
-    v12 = PropGet v10 key="b"
-    v13 = NewClosure function=f1
-    v14 = Call v13, -, v11, v12 calleeName="use"
-    v15 = Undefined
-    Return v15
+    v3 = Builtin builtin=GlobalThis
+    v4 = PropGet v3 key="isStored" [isFreeName]
+    v5 = StrictEq v4, v0
+    Branch v5 -> taken b1(), notTaken b2()
+  b1():
+    v6 = String string="s"
+    PropSet v2, v6 key="b"
+    v8 = Integer integer=2
+    PropSet v2, v8 key="c"
+    v10 = Null
+    PropSet v2, v10 key="b"
+    Jump -> next b2()
+  b2():
+    v12 = NewObject -, v0 layout=L1 fields=[0]
+    v13 = FinishObject v12
+    v14 = PropGet v2 key="b"
+    v15 = PropGet v13 key="b"
+    v16 = NewClosure function=f1
+    v17 = Call v16, -, v14, v15 calleeName="use"
+    v18 = Undefined
+    Return v18
 }
 function f1 name="use" module=m0 length=2 thisType={type=anything} parameters=[{type=anything}, {type=anything}] results=[{type=anything}] {
   b0(v0: anything, v1: anything):
