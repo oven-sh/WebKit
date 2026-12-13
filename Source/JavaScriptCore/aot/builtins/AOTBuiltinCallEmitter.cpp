@@ -348,6 +348,11 @@ void BuiltinCallEmitter::generateCallBuiltin(const ValueContext& value)
             defineResult(boxCell(callOperation<CellPointer>(value, RuntimeOperation::JSONStringifyPrimitive, { boxedArguments[0] }, { .calledBuiltin = builtin })));
             return;
         }
+        // This row runs no code. Its stub is for one thread, and the function itself is JavaScript, which polls.
+        if (builtin == Builtins::ArrayPrototypeAt && value->isShared() && overload.effects.capability != BuiltinCapability::JS && value->builtinCallForm() == BuiltinCallForm::Whole) {
+            defineResult(callOperation<Boxed>(value, RuntimeOperation::ArrayAtGeneric, { cellOperand(receiver), argumentOrUndefined(0) }, { .calledBuiltin = builtin }));
+            return;
+        }
         if (builtin == Builtins::ArrayPrototypeJoin && isCall && receiver && arguments.size() <= 1) {
             expected.isCheckedByCallee = expected.result == HostResult::String;
             defineResult(callOperation<Boxed>(value, RuntimeOperation::ArrayJoinOfAnyReceiver, { *boxedReceiver, argumentOrUndefined(0), calleeOf(value, overload) }));
