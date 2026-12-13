@@ -462,7 +462,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_negate)
 }
 
 #if ENABLE(DFG_JIT)
-static void updateArithProfileForBinaryArithOp(JSGlobalObject*, CodeBlock* codeBlock, const JSInstruction* pc, JSValue result, JSValue left, JSValue right)
+static ALWAYS_INLINE void updateArithProfileForBinaryArithOp(JSGlobalObject*, CodeBlock* codeBlock, const JSInstruction* pc, JSValue result, JSValue left, JSValue right)
 {
     BinaryArithProfile& profile = *codeBlock->binaryArithProfileForPC(pc);
 
@@ -499,7 +499,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_to_number)
     JSValue result = jsNumber(argument.toNumber(globalObject));
     CHECK_EXCEPTION();
     RETURN_WITH_PROFILING(result, {
-        profile.observeArg(argument);
+        profile.observeArgOfSlowPath(argument);
         profile.observeResult(result);
     });
 }
@@ -513,7 +513,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_to_numeric)
     JSValue result = argument.toNumeric(globalObject);
     CHECK_EXCEPTION();
     RETURN_WITH_PROFILING(result, {
-        profile.observeArg(argument);
+        profile.observeArgOfSlowPath(argument);
         profile.observeResult(result);
     });
 }
@@ -532,7 +532,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_to_object)
     RETURN_PROFILED(result);
 }
 
-JSC_DEFINE_COMMON_SLOW_PATH(slow_path_add)
+JSC_DEFINE_COMMON_SLOW_PATH_WITH_COPY_FOR_THREADS(slow_path_add)
 {
     BEGIN();
     auto bytecode = pc->as<OpAdd>();
@@ -1128,7 +1128,7 @@ ALWAYS_INLINE UGPRPair iteratorNextTryFastImpl(VM& vm, JSGlobalObject* globalObj
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-JSC_DEFINE_COMMON_SLOW_PATH(iterator_next_try_fast_narrow)
+JSC_DEFINE_COMMON_SLOW_PATH_WITH_COPY_FOR_THREADS(iterator_next_try_fast_narrow)
 {
     BEGIN();
     return iteratorNextTryFastImpl<Narrow>(vm, globalObject, codeBlock, callFrame, throwScope, pc);
@@ -1542,7 +1542,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_get_by_val_with_this)
     if (subscript.isUInt32()) {
         uint32_t i = subscript.asUInt32();
         if (isJSString(baseValue) && asString(baseValue)->canGetIndex(i))
-            RETURN_PROFILED(asString(baseValue)->getIndex(globalObject, i));
+            RETURN_PROFILED(asString(baseValue)->getIndex(vm, globalObject, i));
         
         RETURN_PROFILED(baseValue.get(globalObject, i, slot));
     }
