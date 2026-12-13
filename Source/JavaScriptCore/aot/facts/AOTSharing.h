@@ -108,6 +108,8 @@ public:
     // Where the run time enters code of the program that is taken to run on the main thread, that code makes sure of it.
     bool checksThreadAtStart(FunctionID function) const { return m_tables && lookUpChecksThreadAtStart(function); }
     bool checksThreadWhenResumed(FunctionID function) const { return m_tables && lookUpChecksThreadWhenResumed(function); }
+    // Likewise for the body of a module that is taken to start before any thread does.
+    bool checksThatItStartsAlone(FunctionID function) const { return m_tables && lookUpChecksThatItStartsAlone(function); }
 
     // For a function of the program. What is said of the others leaves out what it does.
     bool isTakenNeverToRun(FunctionID) const;
@@ -139,6 +141,7 @@ private:
     Sharing lookUpLayout(LayoutID) const;
     Sharing lookUpKind(SharedKind) const;
     bool lookUpMayRunOffMainThread(FunctionID) const;
+    bool lookUpChecksThatItStartsAlone(FunctionID) const;
     bool lookUpChecksThreadAtStart(FunctionID) const;
     bool lookUpChecksThreadWhenResumed(FunctionID) const;
 
