@@ -1032,9 +1032,20 @@ bool Walker::recordLoopSlots(LoopSummary& summary, TrialVisit& visit)
     auto callsOnUsualWay = [&] {
         if (!calls) {
             calls = false;
+            BitVector used;
+            for (uint32_t record = visit.firstRecord; record < m_code.numberOfValues(); ++record) {
+                for (ValueID operand : m_code.at(ValueID(record)).operands()) {
+                    if (operand)
+                        used.set(operand.index());
+                }
+            }
+            auto isPlainRead = [&](uint32_t record) {
+                Opcode opcode = m_code.at(ValueID(record)).opcode;
+                return opcode == Opcode::GetModuleVariable || (opcode == Opcode::PropGet && !used.get(record));
+            };
             for (uint32_t record = visit.firstRecord; !*calls && record < m_code.numberOfValues(); ++record) {
                 const Operation& operation = m_code.at(ValueID(record));
-                calls = operation.block() && operation.traits().mayCollect() && operation.opcode != Opcode::LoopHint && resultRuleOf(operation.opcode) != ResultRule::Allocation && m_code.at(operation.block()).frequency == BlockFrequency::Normal;
+                calls = operation.block() && operation.traits().mayCollect() && operation.opcode != Opcode::LoopHint && !isPlainRead(record) && resultRuleOf(operation.opcode) != ResultRule::Allocation && m_code.at(operation.block()).frequency == BlockFrequency::Normal;
             }
         }
         return *calls;
@@ -1103,7 +1114,7 @@ bool Walker::recordLoopSlots(LoopSummary& summary, TrialVisit& visit)
             continue;
         }
         Reference object = holderVariable ? nameOfObject : m_frames[visit.frameIndex].references[holder.index()];
-        bool isReadByItsStores = isSteppedByOne || (isInnermost && isComputedFromItself && specializesLoop(visit.frameIndex, visit.inputHead));
+        bool isReadByItsStores = isSteppedByOne || (isInnermost && isComputedFromItself);
         bool mayComeRound = isRead || (isSteppedByOne && !holderVariable) || (isReadByItsStores && !callsOnUsualWay());
         if (!mayComeRound || !object || !object.isRecord() || !findFilledSlotOf(*this, object, access.key))
             continue;

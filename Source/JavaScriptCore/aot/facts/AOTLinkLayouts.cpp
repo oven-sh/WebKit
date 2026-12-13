@@ -10430,7 +10430,7 @@ void WriterOfLinkLayouts::writeFields()
             liesBesideAccessors |= cell.liesBesideWhatDescriptorsDefine && everyConstructionIsSeen && !m_tables.layouts[index].possibleChanges.contains(LayoutChange::LosesProperty);
             cell.isDeletedByName = m_flow.fieldsDeletedByName.get(cellOf(reference)) || m_flow.fieldsDeletedByName.get(declaration);
             cell.isFilled = ((keepsWhatConstructionsFill && !cell.isDeletedByName) || liesBesideAccessors || (everyConstructionIsSeen && isPrivateNameInLink(m_program, record.key))) && !m_flow.fieldsGivenAccessorsByDescriptorsInSight.get(cellOf(reference)) && record.key && record.form.isEmpty() && !m_flow.fieldsThatMayBeEmpty.get(cellOf(reference))
-                && (arrivesAtDeclaration[declaration] & somethingArrives) && !(m_flow.typeAt(m_flow.field(reference)).primitives & Primitive::Absent);
+                && (arrivesAtDeclaration[declaration] & somethingArrives) && (record.flags.contains(FieldFlags::IsBrand) || !(m_flow.typeAt(m_flow.field(reference)).primitives & Primitive::Absent));
             bool parsersMayLeaveItOut = m_isMadeByParsers.quickGet(index) && !record.flags.contains(FieldFlags::IsRequired);
             cell.isOfBirth = constructionsAreFollowed && isAllocated && record.key && record.form.isEmpty() && !parsersMayLeaveItOut && !record.flags.contains(FieldFlags::MayBeDefinedAbove) && !m_flow.fieldsNotOfBirth.get(cellOf(reference));
             cell.isKeptFromComparisons = isPrivateNameInLink(m_program, record.key) && !m_flow.isInspectedByComparisonOfPrivateFields(m_flow.field(declarationOf(m_program, reference)));

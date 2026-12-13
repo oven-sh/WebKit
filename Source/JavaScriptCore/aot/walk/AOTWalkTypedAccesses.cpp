@@ -1622,6 +1622,19 @@ void noteFilledSlot(Walker& walker, Reference object, PropertyKeyID key)
         noteKnown(walker, KnownNote::FilledSlot, object, { }, key.bits(), LocationMasks(), 1);
 }
 
+static bool isNewCellItselfForTypedAccess(const Code& code, Reference object)
+{
+    return object.isValue() && !code.isConstant(object.id()) && underlyingCellOf(code, object.id()) == object.id() && allocatesNewCell(code.at(object.id()));
+}
+
+static bool storeMayChangeSlotOfForTypedAccess(Walker& walker, Reference object, Reference other)
+{
+    TypeID typeOfOther = walker.typeOf(other);
+    if (typeOfOther && !walker.types().mayBeSameObject(walker.typeOf(object), typeOfOther))
+        return false;
+    return !walker.isInvariantInInnermostLoop(other) || mayBeSameObject(walker, object, other);
+}
+
 static bool updatesOwnValueForTypedAccess(const Code& code, Reference stored, Reference held)
 {
     static constexpr OpcodeSet updates = allBitwiseOperators | OpcodeSet { Opcode::Increment, Opcode::Decrement, Opcode::Add, Opcode::Sub };
@@ -5662,10 +5675,8 @@ static TypedForm buildStoreForTypedAccess(Walker& walker, const BodyValue& value
     if (storesByNameIntoSlots.contains(value.opcode()))
         walker.bind(value.id(), built);
 
-    TypeID typeOfObject = walker.typeOf(object);
-    walker.state().invalidateAliasedSlots(object, field.place, scopedLambda<bool(Reference)>([&](Reference other) {
-        TypeID typeOfOther = walker.typeOf(other);
-        return !typeOfOther || walker.types().mayBeSameObject(typeOfObject, typeOfOther);
+    walker.state().invalidateAliasedSlots(object, field.place, isNewCellItselfForTypedAccess(walker.code(), object), scopedLambda<bool(Reference)>([&](Reference other) {
+        return storeMayChangeSlotOfForTypedAccess(walker, object, other);
     }), scopedLambda<bool(Reference, LayoutID)>([&](Reference named, LayoutID layout) {
         return isOfLayoutAlone(walker, named, layout);
     }));
@@ -5943,10 +5954,8 @@ static TypedForm buildAccessUnderPrivateNameForTypedAccess(Walker& walker, const
         walker.bind(value.id(), walker.build(WTF::move(draft)));
         stored = slotValueAfterStep(walker, firstBuilt, store, key, stored);
 
-        TypeID typeOfObject = walker.typeOf(object);
-        walker.state().invalidateAliasedSlots(object, field.place, scopedLambda<bool(Reference)>([&](Reference other) {
-            TypeID typeOfOther = walker.typeOf(other);
-            return !typeOfOther || walker.types().mayBeSameObject(typeOfObject, typeOfOther);
+        walker.state().invalidateAliasedSlots(object, field.place, isNewCellItselfForTypedAccess(walker.code(), object), scopedLambda<bool(Reference)>([&](Reference other) {
+            return storeMayChangeSlotOfForTypedAccess(walker, object, other);
         }), scopedLambda<bool(Reference, LayoutID)>([&](Reference named, LayoutID layout) {
             return isOfLayoutAlone(walker, named, layout);
         }));

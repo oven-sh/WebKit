@@ -1214,6 +1214,15 @@ static bool hasSingleCallInLoops(const BodyIndex& body)
     return number == 1;
 }
 
+static bool isInBlockThatThrows(const Walker& walker)
+{
+    BlockID block = walker.inputBlockBeingWalked();
+    if (!block)
+        return false;
+    TerminatorKind end = walker.currentBodyIndex().terminator(block).kind();
+    return end == TerminatorKind::Throw || end == TerminatorKind::Rethrow;
+}
+
 static bool copyPaysAtInlining(const Walker& walker, FunctionID callee, size_t numberOfOperands, const PlaceOfCall& place, const std::span<const Reference>* passedOperands)
 {
     if (copyIsDrawnAwayAtInlining(walker, callee, place))
@@ -1305,7 +1314,8 @@ static bool copyPaysAtInlining(const Walker& walker, FunctionID callee, size_t n
     }
     if (place.caller != walker.unit().function && passedOperands && summary.numberOfOperations <= inlineLimitInLoopsWithoutObjects && operationsFitWindowOfCallWrittenInLoop(walker, summary.numberOfOperations) && passedTypesDecideOperations(walker, callee, *passedOperands))
         return true;
-    if (place.caller != walker.unit().function && (place.caller != walker.currentFunction() || (!walker.isInLoopOfBodyAtWork() && !walker.program().at(callee).has(FunctionFlags::HasRestParameter)) || walker.operationsCopiedAtWrittenCall() + summary.numberOfOperations > window))
+    bool fitsCopyAroundIt = walker.operationsCopiedAtWrittenCall() + operations <= inlineLimitInLoopsWithoutObjects && !isInBlockThatThrows(walker);
+    if (place.caller != walker.unit().function && !fitsCopyAroundIt && (place.caller != walker.currentFunction() || (!walker.isInLoopOfBodyAtWork() && !walker.program().at(callee).has(FunctionFlags::HasRestParameter)) || walker.operationsCopiedAtWrittenCall() + summary.numberOfOperations > window))
         return false;
     if (summary.numberOfOperations > inlineLimitInLoopsWithoutObjects && summary.numberOfOperations <= inlineLimitInLoopsWithoutObjects + maxThrowingOperations) {
         if (const BodyIndex* body = walker.facts().bodies().find(callee); body && summary.numberOfOperations <= inlineLimitInLoopsWithoutObjects + failingPrivateNameCheckOperations(*body))
