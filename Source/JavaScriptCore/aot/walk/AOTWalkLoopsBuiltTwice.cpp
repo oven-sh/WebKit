@@ -1830,6 +1830,8 @@ void Walker::proveWhatLooksCountOnAt(const BodyValue& operation)
             count(StatisticID::NamesReadOutsideFields);
             return;
         }
+        if (operation.opcode() == Opcode::PropGet && operand == operation.objectOperand() && !mayLeaveCopyForCall() && isExpectedOfParsers(*this, expected))
+            return;
         if (operators.contains(operation.opcode()) && m_types.at(expected).isNumber() && !m_types.at(expected).isInteger() && (readsNameSteppedInLoop(operand) || usesSpeakForInt32(*this, operand, TruncatedSum::SaysNothing)))
             expected = TypeTable::int32;
         if (!guessAtCalleeAsksForBuiltinWhereItFails(*this, operation, operand) && (operand != operation.operand(0) || !rowIsToldApartFromViewsInTurn(*this, operation, expected)))

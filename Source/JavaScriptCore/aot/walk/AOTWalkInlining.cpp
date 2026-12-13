@@ -3581,6 +3581,17 @@ static bool guardsAskForUndefinedAlone(Walker& walker, FunctionID callee, std::s
     return someGuardAsks;
 }
 
+static bool someGuardAsksForObjectsThatNeverCome(Walker& walker, FunctionID callee, std::span<const Reference> entryArguments)
+{
+    const CallingConventions& conventions = walker.plan().conventions();
+    for (uint32_t index = 0; index < entryArguments.size(); ++index) {
+        TypeID tested = conventions.typeBehindGuard(callee, index);
+        if (tested && valueIsNoneOfObjects(walker, entryArguments[index], tested))
+            return true;
+    }
+    return false;
+}
+
 static bool usesSignOfParameter(const Program& program, const BodyIndex& body, uint32_t parameter)
 {
     static constexpr OpcodeSet signless = allSums | allRelations | allEqualities | OpcodeSet { Opcode::BitAnd, Opcode::BitOr, Opcode::BitXor, Opcode::BitNot, Opcode::LShift, Opcode::RShift };
@@ -4245,7 +4256,7 @@ bool Walker::walkInline(const BodyValue& call, FunctionID callee, std::span<cons
         m_state.forbidRestart();
     callsBack |= isInCallbackCopy();
 
-    if (isInLoop() && !canRestartIteration() && !inlinedHeadBlocks && !site.isTailCall && !site.resultIsReturnedAtOnce && guardsAskForUndefinedAlone(*this, callee, entryArguments.span()))
+    if (isInLoop() && !inlinedHeadBlocks && !site.isTailCall && !site.resultIsReturnedAtOnce && ((!canRestartIteration() && guardsAskForUndefinedAlone(*this, callee, entryArguments.span())) || someGuardAsksForObjectsThatNeverCome(*this, callee, entryArguments.span())))
         m_walksCopyWhereItsGuardFailed = true;
     auto endWalkWhereGuardFailed = makeScopeExit([&] {
         m_walksCopyWhereItsGuardFailed = false;

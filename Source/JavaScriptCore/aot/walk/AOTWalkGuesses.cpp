@@ -2686,10 +2686,24 @@ static TypeID typeOfPoppedElementForGuesses(Walker& walker, const BodyValue& cal
     return layouts;
 }
 
-static TypeID withoutLayoutsThatStayWithCompiledCodeForGuesses(Walker& walker, ValueID expecting, ValueID value, TypeID expected, NOESCAPE const Invocable<TypeID()> auto& seenToArrive)
+static bool comesFromUnseenCode(const Type& known)
 {
     static constexpr UnknownSeeds seedsOfUnseenCode { UnknownSeed::UndescribedNativeResult, UnknownSeed::ContentsOfEscapedObject, UnknownSeed::UnseenCode, UnknownSeed::DataFromOutside, UnknownSeed::ObjectWithoutLayout };
     static constexpr UnknownSeeds seedsAdmittedBesideThem { UnknownSeed::UndescribedNativeResult, UnknownSeed::ContentsOfEscapedObject, UnknownSeed::UnseenCode, UnknownSeed::DataFromOutside, UnknownSeed::ObjectWithoutLayout, UnknownSeed::ResultOfUnknownCallee };
+    return known.hasUnboundedUnknown() && known.seeds.containsOnly(seedsAdmittedBesideThem) && (known.seeds.isEmpty() || known.seeds.containsAny(seedsOfUnseenCode));
+}
+
+bool valueIsNoneOfObjects(Walker& walker, Reference value, TypeID tested)
+{
+    TypeArena& types = walker.types();
+    if (!value || !value.isValue() || !types.at(tested).hasObjects() || !comesFromUnseenCode(types.at(walker.typeOf(value))))
+        return false;
+    TypeID staying = layoutsThatStayWithCompiledCodeForGuesses(walker, tested);
+    return staying && types.isSubset(types.withOnlyObjects(tested), staying);
+}
+
+static TypeID withoutLayoutsThatStayWithCompiledCodeForGuesses(Walker& walker, ValueID expecting, ValueID value, TypeID expected, NOESCAPE const Invocable<TypeID()> auto& seenToArrive)
+{
     if (!expected || holdsOnlyPrimitives(expected))
         return expected;
     TypeID staying = layoutsThatStayWithCompiledCodeForGuesses(walker, expected);
@@ -2699,8 +2713,7 @@ static TypeID withoutLayoutsThatStayWithCompiledCodeForGuesses(Walker& walker, V
     TypeID proven = provenTypeOfInputForGuesses(walker, value);
     if (!proven)
         return expected;
-    const Type& known = types.at(proven);
-    if (!known.hasUnboundedUnknown() || !known.seeds.containsOnly(seedsAdmittedBesideThem) || (!known.seeds.isEmpty() && !known.seeds.containsAny(seedsOfUnseenCode)))
+    if (!comesFromUnseenCode(types.at(proven)))
         return expected;
     TypeID shapedLike = staying;
     if (TypeID arrives = seenToArrive(); arrives && types.overlap(arrives, staying))
@@ -4170,6 +4183,12 @@ static bool areExpectedOfParsers(Walker& walker, LayoutSetID layouts)
             return expected.flags.contains(ExpectedResultFlags::IsMadeByParser) && std::ranges::contains(expected.layouts, layout);
         });
     });
+}
+
+bool isExpectedOfParsers(Walker& walker, TypeID expected)
+{
+    const Type& type = walker.types().at(walker.types().withoutNullish(expected));
+    return type.hasObjects() && type.hasOnlyLayouts() && !type.hasOnlyClosures() && areExpectedOfParsers(walker, type.layouts);
 }
 
 static bool isUnionDistinguishedInLoop(Walker&, TypeID);
