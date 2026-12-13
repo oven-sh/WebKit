@@ -1107,13 +1107,14 @@ void AccessEmitter::readGroupOffOneValue(const ValueContext& value, Boxed receiv
     {
         BlockID block = value.block();
         Vector<BlockID, 8> passed { block };
+        Vector<BlockID, 4> open;
         std::span<const ValueID> behind = m_code.valuesOf(block);
         behind = behind.subspan(std::ranges::find(behind, value.id()) - behind.begin() + 1);
         for (bool goesOn = true; goesOn;) {
             for (ValueID id : behind) {
                 const Operation& operation = m_code.at(id);
                 if (operation.opcode == Opcode::GetValueAtSiteOrAbsent && !operation.mayHoldLength() && !operation.asksNewestAnswer() && operation.objectOperand() == value->objectOperand()) {
-                    if (std::optional<NumberedImmediate> answers = answersOfReadOutOfRow(block, operation))
+                    if (std::optional<NumberedImmediate> answers = open.isEmpty() ? answersOfReadOutOfRow(block, operation) : std::nullopt)
                         reads.append({ id, operation.key(), *answers });
                     if (reads.size() == ReadGroupCache::numberOfPlaces) {
                         goesOn = false;
@@ -1122,7 +1123,7 @@ void AccessEmitter::readGroupOffOneValue(const ValueContext& value, Boxed receiv
                     continue;
                 }
                 EffectTraits traits = operation.traits();
-                if (traits.mayWriteObservableState() || traits.mayRunOtherCode() || traits.mayCollect()) {
+                if (traits.mayWriteObservableState() || traits.mayRunOtherCode()) {
                     goesOn = false;
                     break;
                 }
@@ -1130,20 +1131,19 @@ void AccessEmitter::readGroupOffOneValue(const ValueContext& value, Boxed receiv
             if (!goesOn)
                 break;
             const Terminator& terminator = m_code.at(block).terminator;
-            BlockID next;
             for (uint32_t index = 0; index < terminator.numberOfEdges; ++index) {
                 BlockID to = m_code.at(terminator.edge(index)).to;
-                if (m_code.at(to).frequency != BlockFrequency::Normal)
-                    continue;
-                if (next || (m_generator.onlyPredecessorOf(to) != block && !joinsPureRareWays(m_generator, m_code, to, passed))) {
-                    goesOn = false;
-                    break;
-                }
-                next = to;
+                if (m_code.at(to).frequency == BlockFrequency::Normal)
+                    open.appendIfNotContains(to);
             }
-            if (!goesOn || !next)
+            size_t next = open.findIf([&](BlockID to) {
+                BlockID from = m_generator.onlyPredecessorOf(to);
+                return !passed.contains(to) && ((from && passed.contains(from)) || joinsPureRareWays(m_generator, m_code, to, passed));
+            });
+            if (next == notFound)
                 break;
-            block = next;
+            block = open[next];
+            open.removeAt(next);
             passed.append(block);
             behind = m_code.valuesOf(block);
         }
@@ -1191,15 +1191,18 @@ void AccessEmitter::readGroupOffOneValue(const ValueContext& value, Boxed receiv
         const bool isInLoop = m_generator.paysForCodeInLine(value.block());
         m_out.branch(equal(structureThatHoldsAll, structure).value(), isInLoop ? unlikelyEdge(allLieInCell) : normalEdge(allLieInCell), isInLoop ? normalEdge(someMayBeElsewhere) : unlikelyEdge(someMayBeElsewhere));
 
-        m_out.appendTo(allLieInCell);
         auto undefinedIfAbsent = [&](unsigned index, LValue isZero, LValue loaded) {
             return m_code.at(reads[index].id).mayLackProperty() ? m_out.select(isZero, undefined().value(), loaded) : loaded;
         };
-        for (unsigned index = 0; index < reads.size(); ++index) {
-            LValue place = m_out.load16SignExt32(m_out.address(m_heaps.root, group, offsetOfFirstRow + OBJECT_OFFSETOF(ReadGroupCache::Row, places) + index * sizeof(int16_t)));
-            results[index].append(m_out.anchor(undefinedIfAbsent(index, m_out.isZero32(place), m_out.load64(m_out.baseIndex(m_heaps.root, record.value(), m_out.zeroExtPtr(place), ScaleEight)))));
-        }
-        m_out.jump(done);
+        auto loadAllOutOfCell = [&](ptrdiff_t offsetOfRow) {
+            for (unsigned index = 0; index < reads.size(); ++index) {
+                LValue place = m_out.load16SignExt32(m_out.address(m_heaps.root, group, offsetOfRow + OBJECT_OFFSETOF(ReadGroupCache::Row, places) + index * sizeof(int16_t)));
+                results[index].append(m_out.anchor(undefinedIfAbsent(index, m_out.isZero32(place), m_out.load64(m_out.baseIndex(m_heaps.root, record.value(), m_out.zeroExtPtr(place), ScaleEight)))));
+            }
+            m_out.jump(done);
+        };
+        m_out.appendTo(allLieInCell);
+        loadAllOutOfCell(offsetOfFirstRow);
 
         m_out.appendTo(someMayBeElsewhere);
         LBasicBlock hasNotGivenUp = newBlock();
@@ -1258,12 +1261,21 @@ void AccessEmitter::readGroupOffOneValue(const ValueContext& value, Boxed receiv
         m_out.jump(asksRows);
 
         m_out.appendTo(asksRows);
-        for (unsigned index = 0; index < ReadGroupCache::numberOfRows; ++index) {
+        for (unsigned step = 1; step <= ReadGroupCache::numberOfRows; ++step) {
+            unsigned index = step % ReadGroupCache::numberOfRows;
             ptrdiff_t offset = OBJECT_OFFSETOF(ReadGroupCache, rows) + index * sizeof(ReadGroupCache::Row);
             LBasicBlock isRow = newBlock();
-            LBasicBlock isOther = index + 1 < ReadGroupCache::numberOfRows ? newBlock() : hasNoRow;
+            LBasicBlock isOther = step < ReadGroupCache::numberOfRows ? newBlock() : hasNoRow;
             m_out.branch(equal(Word32(m_out.load32(m_out.address(m_heaps.root, group, offset + OBJECT_OFFSETOF(ReadGroupCache::Row, structure)))), structure).value(), normalEdge(isRow), unlikelyEdge(isOther));
             m_out.appendTo(isRow);
+            if (index && reads.size() > 1) {
+                LBasicBlock rowLiesInCell = newBlock();
+                LBasicBlock mayLieElsewhere = newBlock();
+                m_out.branch(equal(Word32(m_out.load32(m_out.address(m_heaps.root, group, offset + OBJECT_OFFSETOF(ReadGroupCache::Row, structureThatHoldsAll)))), structure).value(), normalEdge(rowLiesInCell), normalEdge(mayLieElsewhere));
+                m_out.appendTo(rowLiesInCell);
+                loadAllOutOfCell(offset);
+                m_out.appendTo(mayLieElsewhere);
+            }
             rows.append(m_out.anchor(m_out.add(group, m_out.constIntPtr(offset))));
             m_out.jump(found);
             m_out.appendTo(isOther);
