@@ -6618,6 +6618,25 @@ static FunctionID methodStoredUnderKeyForGuesses(Walker& walker, ValueID callee)
     return method && walker.facts().linked().mayBeMentionedBy(walker.unit(), method) ? method : FunctionID();
 }
 
+// A function whose prototype was changed answers the names of the function above it.
+static FunctionID onlyFunctionStoredUnderNameOnFunctions(Walker& walker, TypeID holder, PropertyKeyID name)
+{
+    TypeArena& types = walker.types();
+    const LinkTables& held = walker.facts().held();
+    FunctionID function = types.at(holder).isObject() && types.at(holder).hasOnlyClosures() ? singleFunctionOf(types, types.at(holder)) : FunctionID();
+    if (!function || isClassConstructorOf(walker.program().at(function).kind) || walker.facts().linked().function(function).closuresGetOnlyNamesThatAreListed)
+        return { };
+    FunctionID only;
+    for (const LinkedNameOnFunction& stored : held.namesOnFunctions) {
+        if (stored.key != name)
+            continue;
+        if (!stored.expected || (only && only != stored.expected))
+            return { };
+        only = stored.expected;
+    }
+    return only;
+}
+
 static FunctionID functionNamedOnFunction(Walker& walker, ValueID callee)
 {
     if (FunctionID method = methodStoredUnderKeyForGuesses(walker, callee))
@@ -6636,6 +6655,8 @@ static FunctionID functionNamedOnFunction(Walker& walker, ValueID callee)
     TypeID laid = typeSeenInStaticFieldForGuesses(walker, typeOfHolder, name);
     Type function = laid ? types.at(laid) : Type();
     FunctionID named = laid && function.isObject() && function.hasOnlyClosures() ? singleFunctionOf(types, function) : FunctionID();
+    if (!laid)
+        named = onlyFunctionStoredUnderNameOnFunctions(walker, typeOfHolder, name);
     return named && walker.facts().linked().mayBeMentionedBy(walker.unit(), named) ? named : FunctionID();
 }
 
