@@ -14796,6 +14796,29 @@ static bool readsLengthOfErrorMessage(Walker& walker, const BodyValue& read)
     return read.opcode() == Opcode::PropGet && !read.isFreeName() && isOnlyReadAsListForGuesses(walker, read.id()) && isErrorMessageExpected(walker, read.objectOperand(), read.key());
 }
 
+static bool isFieldOfElementComparedOrMeasured(const Walker& walker, ValueID read)
+{
+    const BodyIndex& index = walker.currentBodyIndex();
+    if (index.isParameter(read) || index.opcodeOf(read) != Opcode::PropGet)
+        return false;
+    ValueID element = index.stripCasts(index.value(read).objectOperand());
+    if (!element || index.isParameter(element) || (index.opcodeOf(element) != Opcode::ElemGet && index.opcodeOf(element) != Opcode::ResultAt))
+        return false;
+    while (std::optional<BodyUser> user = index.firstUser(read)) {
+        if (user->kind != BodyUseKind::Operand)
+            return false;
+        BodyValue operation = index.value(user->value);
+        if (allEqualities.contains(operation.opcode()))
+            return true;
+        if (operation.opcode() == Opcode::PropGet)
+            return !operation.isFreeName() && operation.key() == walker.program().keyOf(BuiltinNames::length);
+        if (!opcodesThatStateTypes.contains(operation.opcode()))
+            return false;
+        read = user->value;
+    }
+    return false;
+}
+
 bool someReadThatAsksItsSiteIsReckonedWith(Walker& walker, std::span<const ValueID> reads, const TypesOfInputs& types)
 {
     const BodyIndex& index = walker.currentBodyIndex();
@@ -14804,7 +14827,7 @@ bool someReadThatAsksItsSiteIsReckonedWith(Walker& walker, std::span<const Value
             return true;
         if (read && canTestPresenceBeforeLoop(walker, index.value(read)))
             return true;
-        return read && siteMayAnswerReadWithoutOtherCode(walker, index.value(read)) && (isOnlyReckonedWithAsNumber(walker, read, types) || findWrittenDefault(walker, read, types) || isTakenByMathAlone(walker, read) || isFoundFromInFrontOfItsLoopForGuesses(index, read) || readsLengthOfErrorMessage(walker, index.value(read)));
+        return read && siteMayAnswerReadWithoutOtherCode(walker, index.value(read)) && (isOnlyReckonedWithAsNumber(walker, read, types) || isFieldOfElementComparedOrMeasured(walker, read) || findWrittenDefault(walker, read, types) || isTakenByMathAlone(walker, read) || isFoundFromInFrontOfItsLoopForGuesses(index, read) || readsLengthOfErrorMessage(walker, index.value(read)));
     });
 }
 
