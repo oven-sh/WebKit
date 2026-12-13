@@ -1325,6 +1325,27 @@ void didBecomePrototype(VM& vm, JSObject* object)
     typed->setVariantOfStructure(vm, typed->state().objects->structures.asPrototype(vm, typed->compiledStructure()));
 }
 
+uint64_t ownKeyListID(JSObject* object)
+{
+    if (!fieldsInKeyOrder(object))
+        return 0;
+    return static_cast<uint64_t>(object->structureID().bits()) << 32 | orderWordWithoutIntegrity(object);
+}
+
+bool tryReadOwnValues(JSObject* object, uint64_t keyListID, std::span<EncodedJSValue> values)
+{
+    auto fields = fieldsInKeyOrder(object);
+    if (!fields || ownKeyListID(object) != keyListID || fields->size() != values.size())
+        return false;
+    for (size_t index = 0; index < values.size(); ++index) {
+        JSValue value = readListedField(object, (*fields)[index]);
+        if (!value || value.isGetterSetter() || value.isCustomGetterSetter())
+            return false;
+        values[index] = JSValue::encode(value);
+    }
+    return true;
+}
+
 bool hasIndexedProperties(JSObject* object)
 {
     JSObject* holder = objectHoldingIndexedProperties(object);

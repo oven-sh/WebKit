@@ -91,6 +91,8 @@ JS_EXPORT_PRIVATE Presence tryGetOwnValue(JSObject* compiledObject, UniquedStrin
 using DescriptorMembers = std::array<JSValue, 6>;
 JS_EXPORT_PRIVATE bool tryReadDescriptorMembers(JSObject* compiledObject, DescriptorMembers&);
 JS_EXPORT_PRIVATE void putDirect(VM&, JSObject*, PropertyName, JSValue, unsigned attributes);
+JS_EXPORT_PRIVATE uint64_t ownKeyListID(JSObject* compiledObject);
+JS_EXPORT_PRIVATE bool tryReadOwnValues(JSObject* compiledObject, uint64_t keyListID, std::span<EncodedJSValue> values);
 struct ObjectsOnChain {
     MarkedArgumentBuffer objects;
     size_t numberBelowProxies { 0 };
