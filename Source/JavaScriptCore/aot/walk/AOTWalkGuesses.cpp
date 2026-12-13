@@ -2983,6 +2983,28 @@ std::span<const LayoutID> Walker::hierarchyWithNames(std::span<const PropertyKey
 
 static DetailedExpectation expectationByNamesOfTextsForGuesses(Walker&, ValueID input, PropertyKeyID firstUsed);
 
+static bool isMethodCalledOff(Walker& walker, ValueID input, PropertyKeyID name)
+{
+    const BodyIndex& index = walker.currentBodyIndex();
+    return std::ranges::any_of(accessesUnderNamesOf(walker, input), [&](uint64_t access) {
+        ValueID read(static_cast<uint32_t>(access));
+        if (index.opcodeOf(read) != Opcode::PropGet || index.value(read).key() != name)
+            return false;
+        std::optional<BodyUser> user = index.firstUser(read);
+        return user && user->kind == BodyUseKind::Operand && index.opcodeOf(user->value) == Opcode::Call && index.value(user->value).calleeOperand() == read;
+    });
+}
+
+static bool areNamesOfAnyObject(Walker& walker, ValueID input, std::span<const PropertyKeyID> names)
+{
+    const Program& program = walker.program();
+    return std::ranges::all_of(names, [&](PropertyKeyID name) {
+        if (liesInThread(name))
+            return false;
+        return name == program.keyOf(BuiltinNames::constructor) || (program.nameClassOf(name) == NameClass::Length && !isMethodCalledOff(walker, input, name));
+    });
+}
+
 static TypeID hierarchyWithNamesUsedFirst(Walker& walker, ValueID input, LayoutID only)
 {
     constexpr uint32_t fewestUses = 3;
@@ -2994,6 +3016,8 @@ static TypeID hierarchyWithNamesUsedFirst(Walker& walker, ValueID input, LayoutI
         return { };
     NamesUsedFirst used = namesUsedFirst(walker, input);
     if (used.names.isEmpty() || (used.numberOfUses < fewestUses && !mayLookInProgram))
+        return { };
+    if (areNamesOfAnyObject(walker, input, used.names.span()))
         return { };
     if (only && (!used.isCompared || used.numberOfUses < fewestUses || used.names.size() == names.size()))
         return { };
