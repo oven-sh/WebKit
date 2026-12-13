@@ -2654,6 +2654,11 @@ JSValue RehearsalOfRegExpTexts::execute(Activation& activation, const BodyValue&
         std::optional<bool> answer = isOfType(of, test.testedType());
         return answer ? jsBoolean(*answer) : unknown();
     }
+    case Opcode::IsClosureOf: {
+        auto test = value.as<Opcode::IsClosureOf>();
+        JSValue of = operand(test.valueOperand());
+        return isKnown(of) ? jsBoolean(closureIn(of).function == test.function()) : unknown();
+    }
     case Opcode::InstanceOf: {
         JSValue of = operand(value.operand(0));
         JSValue constructor = operand(value.operand(1));
