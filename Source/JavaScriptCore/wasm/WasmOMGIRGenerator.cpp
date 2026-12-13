@@ -1248,6 +1248,8 @@ private:
     bool m_makesTailCalls { false };
     IndexSet<BasicBlock*> m_coldCallBlocks;
     IndexSet<BasicBlock*> m_blocksWithCalls;
+    // Bun: the headers of the state machines that a branch enters at one of their cases (targetBlockForBranch()).
+    IndexSet<BasicBlock*> m_threadedLoopHeaders;
 
     // This tracks the maximum stack offset for a tail call, to be used in the stack overflow check.
     Checked<int32_t> m_tailCallStackOffsetFromFP { 0 };
@@ -2134,10 +2136,16 @@ void OMGIRGenerator::estimateBlockFrequencies()
     if (markColdCallBlocks) {
         auto& dominators = m_proc.dominators();
         IndexSet<BasicBlock*> loopDominators;
-        for (unsigned i = 0; i < loops.numLoops(); ++i) {
-            for (BasicBlock* block = loops.loop(i).header(); block && loopDominators.add(block); block = dominators.idom(block))
+        auto leaveDominatorsAlone = [&](BasicBlock* header) {
+            for (BasicBlock* block = header; block && loopDominators.add(block); block = dominators.idom(block))
                 m_coldCallBlocks.remove(block);
-        }
+        };
+        for (unsigned i = 0; i < loops.numLoops(); ++i)
+            leaveDominatorsAlone(loops.loop(i).header());
+        // Bun: a state machine whose branches all go straight to their cases has cycles that no block of them
+        // dominates, so NaturalLoops finds no loop there. What dominates its header is set-up for it all the same.
+        for (BasicBlock* header : m_threadedLoopHeaders.values(m_proc))
+            leaveDominatorsAlone(header);
         markColdCallBlocks = !m_coldCallBlocks.isEmpty();
     }
 
@@ -6413,6 +6421,7 @@ BasicBlock* OMGIRGenerator::targetBlockForBranch(ControlData& data)
         uint32_t selected = store->child(0)->asInt32();
         if (auto* code = m_context.codeForImage)
             ++code->threadedJumps;
+        m_inlineRoot->m_threadedLoopHeaders.add(data.special);
         return data.special->successorBlock(std::min<uint32_t>(selected, dispatch->numCaseValues()));
     }
     return data.targetBlockForBranch();
