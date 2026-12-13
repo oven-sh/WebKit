@@ -85,6 +85,25 @@ public:
     static JSThread* createStandIn(JSGlobalObject*);
     static uint64_t currentID(VM& vm) { return vm.groupMember()->threadID; }
 
+    // See ErrorSettings. Also for the main thread.
+    static JSCell* errorSettingsOfTurn(VM& vm)
+    {
+        JSThread* thread = vm.groupMember()->thread;
+        if (!thread)
+            return vm.groupMember()->errorSettingsOfTurn;
+        JSValue value = thread->errorSettings().get();
+        // Only this thread sets the flag.
+        return value && thread->m_isRunning.load(std::memory_order_relaxed) ? value.asCell() : nullptr;
+    }
+    static void setErrorSettingsOfTurn(VM& vm, JSCell* first)
+    {
+        if (JSThread* thread = vm.groupMember()->thread) {
+            ASSERT(thread->m_isRunning.load());
+            thread->errorSettings().set(vm, thread, first ? JSValue(first) : JSValue());
+        } else
+            vm.groupMember()->errorSettingsOfTurn = first;
+    }
+
     uint64_t id() const { return m_id; }
     // That of the module whose evaluation started the thread.
     ModuleClaim::Record* moduleClaim() const { return m_moduleClaim; }
@@ -140,6 +159,7 @@ private:
     WriteBarrier<Unknown>& result() { return m_values[0]; }
     WriteBarrier<Unknown>& exception() { return m_values[1]; }
     WriteBarrier<Unknown>& mapOfLocals() { return m_values[2]; }
+    WriteBarrier<Unknown>& errorSettings() { return m_values[4]; }
 
     void forgetStarter()
     {

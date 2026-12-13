@@ -88,6 +88,7 @@
 #include "ErrorConstructorInlines.h"
 #include "ErrorInstanceInlines.h"
 #include "ErrorPrototypeInlines.h"
+#include "ErrorSettings.h"
 #include "FinalizationRegistryConstructorInlines.h"
 #include "FinalizationRegistryPrototypeInlines.h"
 #include "FunctionConstructorInlines.h"
@@ -3568,6 +3569,7 @@ void JSGlobalObject::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     thisObject->m_regExpGlobalDataOfThreads.visitAggregate(visitor);
     for (auto& structure : thisObject->m_threadClassStructures)
         visitor.append(structure);
+    visitor.append(thisObject->m_errorSettings);
 
     {
         if (thisObject->m_weakTickets) {
@@ -4379,14 +4381,8 @@ WatchpointSet& JSGlobalObject::ensureReferencedPropertyWatchpointSet(UniquedStri
 }
 #endif
 
-std::optional<unsigned> JSGlobalObject::stackTraceLimit() const
+static ALWAYS_INLINE std::optional<unsigned> toStackTraceLimit(JSValue value)
 {
-    JSObject* errorConstructor = m_errorStructure.constructorConcurrently();
-    if (!errorConstructor)
-        return Options::defaultErrorStackTraceLimit();
-
-    VM& vm = this->vm();
-    JSValue value = errorConstructor->getDirect(vm, vm.propertyNames->stackTraceLimit);
     if (!value.isNumber())
         return std::nullopt;
 
@@ -4394,6 +4390,30 @@ std::optional<unsigned> JSGlobalObject::stackTraceLimit() const
     if (std::isnan(limit))
         return std::nullopt;
     return clampToUnsigned(limit);
+}
+
+static NEVER_INLINE std::optional<unsigned> stackTraceLimitWithThreads(const JSGlobalObject* realm, JSObject* errorConstructor)
+{
+    VM& vm = realm->vm();
+    JSValue value = errorConstructor->getDirect(vm, vm.propertyNames->stackTraceLimit);
+    if (value && value.isCustomGetterSetter()) {
+        // Another thread may just have made the constructor, and the settings before it.
+        subscriptionFence();
+        value = callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, ErrorSettings::peek>(realm, ErrorSettings::StackTraceLimit);
+    }
+    return toStackTraceLimit(value);
+}
+
+std::optional<unsigned> JSGlobalObject::stackTraceLimit() const
+{
+    JSObject* errorConstructor = m_errorStructure.constructorConcurrently();
+    if (!errorConstructor)
+        return Options::defaultErrorStackTraceLimit();
+    if (threadsEnabled()) [[unlikely]]
+        return stackTraceLimitWithThreads(this, errorConstructor);
+
+    VM& vm = this->vm();
+    return toStackTraceLimit(errorConstructor->getDirect(vm, vm.propertyNames->stackTraceLimit));
 }
 
 JSGlobalObject* JSGlobalObject::create(VM& vm, Structure* structure)

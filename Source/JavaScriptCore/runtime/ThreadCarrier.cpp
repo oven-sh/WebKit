@@ -13,6 +13,7 @@
 #include "AOTState.h"
 #include "AOTStubEntrypoints.h"
 #include "CodeBlockSetInlines.h"
+#include "ErrorSettings.h"
 #include "FunctionPrototype.h"
 #include "InternalFieldTuple.h"
 #include "JSCInlines.h"
@@ -2121,6 +2122,8 @@ ALWAYS_INLINE void ThreadCarrier::finish(JSThread* thread)
         setRegExpStaticsAside(nullptr);
     state.asyncContextData->putInternalField(vm, 0, jsUndefined());
     state.asyncContextData->putInternalField(vm, 1, jsUndefined());
+    if (JSThread::errorSettingsOfTurn(vm)) [[unlikely]]
+        ErrorSettings::endTurn(vm);
     vm.finalizeSynchronousJSExecution();
     vm.clearLastException();
     if (!m_member->keptWeakRefTargets.isEmpty()) [[unlikely]]
@@ -2202,7 +2205,8 @@ ALWAYS_INLINE bool ThreadCarrier::runFunction(JSThread* thread)
     thread->m_indexOfQueue.store(JSThread::notQueued, std::memory_order_relaxed);
     setCurrentThread(thread);
     if (m_pool.isTerminating()) [[unlikely]] {
-        thread->result().clear();
+        // Its event loop may still run.
+        thread->takeValues();
         return false;
     }
     JSGlobalObject* realm = thread->realm();

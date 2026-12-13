@@ -16,6 +16,7 @@
 #include "AOTSlotAccess.h"
 #include "ErrorInstanceInlines.h"
 #include "ErrorPrototype.h"
+#include "ErrorSettings.h"
 #include "GetterSetter.h"
 #include "InternalFieldTuple.h"
 #include "InternalFunctionInlines.h"
@@ -142,6 +143,8 @@ DEFINE_THREAD_FUNCTION(constructThread)
     if (auto* check = AOT::SharingCheck::ifRunning()) [[unlikely]]
         check->willStartThread(vm, ArgList(callFrame));
 #endif
+    if (JSThread::errorSettingsOfTurn(vm)) [[unlikely]]
+        ErrorSettings::endTurn(vm);
     vm.didReachSynchronizationPoint();
     bool didStart = ThreadCarrier::of(vm).tryStart(thread);
     RETURN_IF_EXCEPTION(scope, { });

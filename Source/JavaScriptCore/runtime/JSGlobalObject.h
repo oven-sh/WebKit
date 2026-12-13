@@ -1420,6 +1420,8 @@ public:
 #endif
     Structure* threadClassStructure(ThreadClass which) const { return m_threadClassStructures[static_cast<unsigned>(which)].get(); }
     std::array<WriteBarrierStructureID, numberOfThreadClasses> m_threadClassStructures;
+    // With threads, once there is an Error constructor.
+    WriteBarrier<ErrorSettings> m_errorSettings;
     JSObject* globalThis() const;
     WriteBarrier<JSObject>* addressOfGlobalThis() LIFETIME_BOUND { return &m_globalThis; }
     OptionSet<CodeGenerationMode> defaultCodeGenerationMode() const;
