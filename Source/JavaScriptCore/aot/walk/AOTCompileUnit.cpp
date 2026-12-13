@@ -534,14 +534,14 @@ static String findOperationThatLinkHasNotCounted(const WalkInputs& inputs, TypeA
     Effects countedGivenArguments = given ? given->onReturn : Effects::none();
     if (given)
         countedGivenArguments.merge(given->onThrow);
-    if (inputs.options.understatedEffects) [[unlikely]] {
-        UnderstatedEffects row = UnderstatedEffects::decode(inputs.options.understatedEffects);
-        row.cut(KindOfEffectsRow::Summary, unit.function.index(), given ? countedGivenArguments : counted);
-    }
     if (inputs.options.ignoresBranchHints || inputs.options.shufflesBlockFrequencies) [[unlikely]]
         given = nullptr;
     if (given && argumentsNeverArriveAsExpected(types, parameters, given->parametersTakenAsExpected))
         given = nullptr;
+    if (inputs.options.understatedEffects) [[unlikely]] {
+        UnderstatedEffects row = UnderstatedEffects::decode(inputs.options.understatedEffects);
+        row.cut(KindOfEffectsRow::Summary, unit.function.index(), given ? countedGivenArguments : counted);
+    }
     ClosuresThatCalledParametersHold leftToCaller;
     if (given && given->parametersCalled)
         leftToCaller = findClosuresThatCalledParametersHold(inputs, types, code, given->parametersCalled);
