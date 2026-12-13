@@ -1314,6 +1314,12 @@ JSPropertyNameEnumerator* Object::propertyNameEnumerator(JSGlobalObject* globalO
 
     // Another thread can add to a dictionary during the listing, and neither that nor the flattening below changes its StructureID.
     bool chainShowsChanges = !isCacheable || !threadsEnabled() || !hasDictionary(prototypeChainBefore);
+    uintptr_t versionOfPolyProtos = 0;
+    if (isCacheable && threadsEnabled()) [[unlikely]] {
+        // The count goes up after the store, so the version is read before one look at the chain and after another.
+        versionOfPolyProtos = versionOfPolyProtosAbove(this);
+        chainShowsChanges &= structureBefore->prototypeChain(vm, globalObject, this) == prototypeChainBefore;
+    }
     subscriptionFence();
 
     uint32_t indexedLength = 0;
@@ -1343,7 +1349,8 @@ JSPropertyNameEnumerator* Object::propertyNameEnumerator(JSGlobalObject* globalO
     bool isCachedByChain = false;
     bool sawPolyProto;
     if (isCacheable && isUnchanged && normalizePrototypeChain(globalObject, this, sawPolyProto) != InvalidPrototypeChain) {
-        if (chainShowsChanges && structureBefore->prototypeChain(vm, globalObject, this) == prototypeChainBefore && canCacheEnumeratorFor(prototypeChainBefore)) {
+        if (chainShowsChanges && structureBefore->prototypeChain(vm, globalObject, this) == prototypeChainBefore && canCacheEnumeratorFor(prototypeChainBefore)
+            && (!threadsEnabled() || versionOfPolyProtosAbove(this) == versionOfPolyProtos)) {
             if (!hasExtraProperties)
                 keyOrders.setEnumerator(vm, layout, orderWordBefore, enumerator, prototypeChainBefore);
             else

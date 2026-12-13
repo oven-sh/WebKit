@@ -799,6 +799,15 @@ void VMGroup::resumeOtherThreads() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
     m_stopperLock.unlock();
 }
 
+std::atomic<unsigned>& VMGroup::polyProtoChanges(const JSCell* object)
+{
+    struct alignas(64) Stripe {
+        std::atomic<unsigned> count;
+    };
+    static constinit std::array<Stripe, 256> stripes { };
+    return stripes[PtrHash<const JSCell*>::hash(object) % stripes.size()].count;
+}
+
 StopOtherThreadsScope::StopOtherThreadsScope(VM& vm)
     : m_group(vm.group())
 {
