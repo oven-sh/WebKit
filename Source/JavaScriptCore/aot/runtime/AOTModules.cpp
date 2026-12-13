@@ -291,23 +291,58 @@ void Modules::setStateOfThreadAside(const ScopedLambda<void()>& function)
     swap();
 }
 
-std::unique_ptr<ModuleClaim> Modules::claimEvaluation(ModuleID module)
+// A claim on a name lasts, for other threads, until the whole cycle of the module has run. The host takes the same one around a loader of the program.
+Identifier Modules::nameOfClaim(ModuleID module) const
 {
-    // A claim on a name lasts, for other threads, until the whole cycle of the module has run. The host takes the same one around a loader of the program.
-    VM& vm = *m_instance.vm;
-    return makeUniqueWithoutFastMallocCheck<ModuleClaim>(vm, Identifier::from(vm, module.index()));
+    return Identifier::from(*m_instance.vm, module.index());
 }
 
-void Modules::waitForOtherThreads(ModuleID module)
+std::unique_ptr<ModuleClaim> Modules::claimEvaluation(ModuleID module)
+{
+    auto claim = makeUniqueWithoutFastMallocCheck<ModuleClaim>(*m_instance.vm, nameOfClaim(module));
+    // A module that requires one of these becomes a member of its cycle, which only the slow path of require() finds out.
+    if (status(module) <= ModuleStatus::Linked) {
+        for (ModuleID required : std::exchange(m_requiredWhileUnfinished, { }))
+            forgetThatThreadsHaveRequired(required);
+    }
+    return claim;
+}
+
+// The members of a cycle of imports share their error and the end of their top-level awaits only if one walk evaluates them all.
+// No claim is needed before the first thread, because that one is started in all the claims there are.
+const void* Modules::keyOfCycle(ModuleID module) const
+{
+    if (data(module).isSimple() || !data(module).hasExportTable() || !m_instance.vm->group()->hasThreads())
+        return nullptr;
+    const CyclesOfImports& cycles = cyclesOfImports();
+    const CyclesOfImports::Member* member = cycles.find(module);
+    return member ? &data(ModuleID(cycles.membersOf(member->cycle).front())) : nullptr;
+}
+
+bool Modules::waitForOtherThreads(ModuleID module)
 {
     VM& vm = *m_instance.vm;
     auto scope = DECLARE_THROW_SCOPE(vm);
-    for (bool didWait = vm.group()->hasThreads(); std::exchange(didWait, false);) {
+    bool hasEverWaited = false;
+    for (bool didWait = vm.group()->hasThreads(); std::exchange(didWait, false); hasEverWaited |= didWait) {
+        if (const void* cycle = status(module) <= ModuleStatus::Linked ? keyOfCycle(module) : nullptr) {
+            didWait = ModuleClaim::waitFor(vm, cycle);
+            RETURN_IF_EXCEPTION(scope, true);
+        }
         for (ModuleID each : { fileOf(module), module }) {
-            didWait |= ModuleClaim::waitFor(vm, Identifier::from(vm, each.index()).impl());
-            RETURN_IF_EXCEPTION(scope, void());
+            didWait |= ModuleClaim::waitFor(vm, nameOfClaim(each).impl());
+            RETURN_IF_EXCEPTION(scope, true);
+            if (each == module)
+                break;
         }
     }
+    return hasEverWaited;
+}
+
+bool Modules::wouldWaitForOtherThreads(ModuleID module) const
+{
+    VM& vm = *m_instance.vm;
+    return ModuleClaim::wouldWaitFor(vm, nameOfClaim(fileOf(module)).impl()) || ModuleClaim::wouldWaitFor(vm, nameOfClaim(module).impl());
 }
 
 void Modules::forgetThatThreadsHaveRequired(ModuleID module)
@@ -7113,7 +7148,7 @@ void Modules::continueImport(JSPromise* importPromise, ModuleID module, std::opt
     }
     switch (evaluation->status()) {
     case JSPromise::Status::Pending:
-        evaluation->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::CompiledModuleImportSettled, importPromise, moduleForJob(module));
+        evaluation->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::CompiledModuleImportSettled, importPromise, threadsEnabled() ? contextOfImportJob(vm, evaluation, moduleForJob(module)) : moduleForJob(module));
         return;
     case JSPromise::Status::Fulfilled:
         RELEASE_AND_RETURN(scope, resolveWithNamespace(importPromise, module));
@@ -11538,6 +11573,14 @@ AbstractModuleRecord* ModuleRecord::nextRequestedRecord(JSGlobalObject*, const I
         return modules().recordForRequestedModule(m_compiledRequests[index].second);
     }
     return nullptr;
+}
+
+bool ModuleRecord::waitForOtherThreads()
+{
+    if (!modules().waitForOtherThreads(m_module))
+        return false;
+    adoptStatusIfNeeded();
+    return true;
 }
 
 WTF::Vector<AbstractModuleRecord*, 8> ModuleRecord::recordsOfImports() const
