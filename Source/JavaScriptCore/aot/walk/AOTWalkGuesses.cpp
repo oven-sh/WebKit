@@ -2516,7 +2516,7 @@ LayoutID Walker::onlyLayoutInSightWithAllNames(std::span<const PropertyKeyID> na
     return only;
 }
 
-std::span<const LayoutID> Walker::fewInstancesInSightWithAllNames(std::span<const PropertyKeyID> names)
+std::span<const LayoutID> Walker::fewInstancesWithAllNames(std::span<const PropertyKeyID> names, LooksInProgram looksInProgram)
 {
     static constexpr size_t maxInstances = 4;
     const LayoutsByNames& layouts = facts().layoutsByNames();
@@ -2525,7 +2525,7 @@ std::span<const LayoutID> Walker::fewInstancesInSightWithAllNames(std::span<cons
     if (!own || holders.size() < 2)
         return { };
     ListOfNames& list = m_listsOfNames[numberOfListOfNames(names)];
-    auto added = list.fewInstances.add(own.index(), Vector<LayoutID, 4>());
+    auto added = list.fewInstances.add(own.index() * 2 + (looksInProgram == LooksInProgram::Yes), Vector<LayoutID, 4>());
     Vector<LayoutID, 4>& found = added.iterator->value;
     if (!added.isNewEntry)
         return found;
@@ -2557,8 +2557,17 @@ std::span<const LayoutID> Walker::fewInstancesInSightWithAllNames(std::span<cons
         return areFew;
     };
     uint32_t ownAlone[] = { own.index() };
-    bool mayLookFurther = collectFrom(ownAlone, layouts.layoutsWrittenIn(own).size());
-    if (mayLookFurther && found.isEmpty())
+    if (looksInProgram == LooksInProgram::Yes) {
+        for (uint32_t layout : holders) {
+            if (!layouts.mayHaveAll(layout, filter) || !layouts.hasAll(layout, names) || !layouts.isWrittenInSomeModule(layout))
+                continue;
+            if (!layouts.isInstance(LayoutID(layout)) || found.size() == maxInstances) {
+                found.clear();
+                break;
+            }
+            found.append(LayoutID(layout));
+        }
+    } else if (collectFrom(ownAlone, layouts.layoutsWrittenIn(own).size()) && found.isEmpty())
         collectFrom(layouts.modulesSeenBy(own), layouts.numberWrittenInSightOf(own));
     if (found.size() < 2)
         found.clear();
@@ -2723,14 +2732,14 @@ static bool isUsedInLoop(const BodyIndex& index, ValueID value)
     return user && user->kind == BodyUseKind::Operand && index.loopOf(index.blockOf(user->value));
 }
 
-static TypeID fewInstancesWithMethod(Walker& walker, ValueID input, std::span<const PropertyKeyID> names)
+static TypeID fewInstancesWithMethod(Walker& walker, ValueID input, std::span<const PropertyKeyID> names, Walker::LooksInProgram looksInProgram)
 {
     if (names.empty() || !(walker.isInLoop() || isUsedInLoop(walker.currentBodyIndex(), input)))
         return { };
     const LayoutsByNames& layouts = walker.facts().layoutsByNames();
     if (std::ranges::none_of(names, [&](PropertyKeyID name) { return layouts.isInheritedByInstances(name); }))
         return { };
-    std::span<const LayoutID> instances = walker.fewInstancesInSightWithAllNames(names);
+    std::span<const LayoutID> instances = walker.fewInstancesWithAllNames(names, looksInProgram);
     if (instances.empty())
         return { };
     const LinkTables& linked = walker.facts().linked();
@@ -2937,21 +2946,24 @@ static NamesUsedFirst namesUsedFirst(Walker& walker, ValueID input)
     return result;
 }
 
-std::span<const LayoutID> Walker::hierarchyWithNames(std::span<const PropertyKeyID> names)
+std::span<const LayoutID> Walker::hierarchyWithNames(std::span<const PropertyKeyID> names, LooksInProgram looksInProgram)
 {
     static constexpr size_t mostClasses = 64;
     ModuleID own = program().at(currentFunction()).module;
     if (names.empty() || !own)
         return { };
     const LayoutsByNames& layouts = facts().layoutsByNames();
-    auto added = m_listsOfNames[numberOfListOfNames(names)].hierarchies.add(own.index(), Vector<LayoutID, 8>());
+    auto added = m_listsOfNames[numberOfListOfNames(names)].hierarchies.add(own.index() * 2 + (looksInProgram == LooksInProgram::Yes), Vector<LayoutID, 8>());
     if (!added.isNewEntry)
         return added.iterator->value;
     uint32_t ownAlone[] = { own.index() };
     Vector<LayoutID, mostClasses> classes;
     for (uint32_t holder : layouts.holdersOfRarestOf(names)) {
-        if (!layouts.isWrittenInOneOf(ownAlone, holder) || !layouts.hasAll(holder, names))
+        bool isInOwnFile = layouts.isWrittenInOneOf(ownAlone, holder);
+        if (!(isInOwnFile || (looksInProgram == LooksInProgram::Yes && layouts.isWrittenInSomeModule(holder))) || !layouts.hasAll(holder, names))
             continue;
+        if (looksInProgram == LooksInProgram::Yes && isInOwnFile)
+            return { };
         if (!layouts.isInstance(LayoutID(holder)) || classes.size() == mostClasses)
             return { };
         classes.append(LayoutID(holder));
@@ -2977,14 +2989,17 @@ static TypeID hierarchyWithNamesUsedFirst(Walker& walker, ValueID input, LayoutI
     const LayoutsByNames& layouts = walker.facts().layoutsByNames();
     std::span<const PropertyKeyID> names = walker.namesUsedOff(input);
     ModuleID own = walker.program().at(walker.currentFunction()).module;
-    if (!own || (only && names.size() < 2) || std::ranges::none_of(names, [&](PropertyKeyID name) { return layouts.isNameOfHierarchyIn(own, name); }))
+    bool mayLookInProgram = walker.isInLoop() || isReachedByLoops(walker);
+    if (!own || (only && names.size() < 2) || std::ranges::none_of(names, [&](PropertyKeyID name) { return mayLookInProgram ? layouts.isNameOfSomeHierarchy(name) : layouts.isNameOfHierarchyIn(own, name); }))
         return { };
     NamesUsedFirst used = namesUsedFirst(walker, input);
-    if (used.names.isEmpty() || (used.numberOfUses < fewestUses && !walker.isInLoop() && !isReachedByLoops(walker)))
+    if (used.names.isEmpty() || (used.numberOfUses < fewestUses && !mayLookInProgram))
         return { };
     if (only && (!used.isCompared || used.numberOfUses < fewestUses || used.names.size() == names.size()))
         return { };
-    std::span<const LayoutID> found = walker.hierarchyWithNames(used.names.span());
+    std::span<const LayoutID> found = walker.hierarchyWithNames(used.names.span(), Walker::LooksInProgram::No);
+    if (found.empty() && mayLookInProgram)
+        found = walker.hierarchyWithNames(used.names.span(), Walker::LooksInProgram::Yes);
     if (found.empty())
         return { };
     bool someClassAnswersEveryName = std::ranges::any_of(found, [&](LayoutID layout) { return layouts.hasAll(layout, names); });
@@ -3075,7 +3090,7 @@ static DetailedExpectation expectationOfClassesByNames(Walker& walker, ValueID i
     bool lacksSomeName = !only && isLongList;
     if (lacksSomeName) {
         ModuleID own = walker.program().at(walker.currentFunction()).module;
-        only = own ? layouts.layoutWithMostOf(names, own) : LayoutID();
+        only = own ? layouts.layoutWithMostOf(names) : LayoutID();
         if (only && walker.program().at(only).kind != LayoutKind::Record)
             only = { };
     }
@@ -3090,11 +3105,13 @@ static DetailedExpectation expectationOfClassesByNames(Walker& walker, ValueID i
         return { };
     }
     if (!only) {
-        if (TypeID instances = fewInstancesWithMethod(walker, input, names))
+        if (TypeID instances = fewInstancesWithMethod(walker, input, names, Walker::LooksInProgram::No))
             return { instances, false, false, true };
         if (TypeID instances = subclassOfMixinWithMethod(walker, names))
             return { instances, false, false, true };
         if (TypeID instances = onlyFamilyOfProgramWithNames(walker, input, names))
+            return { instances, false, false, true };
+        if (TypeID instances = fewInstancesWithMethod(walker, input, names, Walker::LooksInProgram::Yes))
             return { instances, false, false, true };
     }
     auto everyNameIsPlainFieldOf = [&](LayoutID layout) {

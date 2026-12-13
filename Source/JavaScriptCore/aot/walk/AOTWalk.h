@@ -1890,7 +1890,8 @@ public:
     bool lookHasAskedAboutUnbuiltValue() const { return m_lookHasAskedAboutUnbuiltValue; }
     void setLookHasAskedAboutUnbuiltValue(bool has) const { m_lookHasAskedAboutUnbuiltValue = has; }
     std::span<const PropertyKeyID> namesUsedOff(ValueID);
-    std::span<const LayoutID> hierarchyWithNames(std::span<const PropertyKeyID>);
+    enum class LooksInProgram : bool { No, Yes };
+    std::span<const LayoutID> hierarchyWithNames(std::span<const PropertyKeyID>, LooksInProgram);
     using NamesGatheredForRoots = HashMap<std::pair<const KeptWithBodyIndex*, uint32_t>, Vector<PropertyKeyID>>;
     NamesGatheredForRoots& namesGatheredForRoots() { return m_namesGatheredForRoots; }
     using RootsWhoseNamesOthersHave = HashMap<std::pair<const KeptWithBodyIndex*, uint64_t>, bool>;
@@ -1912,7 +1913,7 @@ public:
     std::optional<uint32_t> numberOfLongListOfNames(uint32_t key, std::span<const PropertyKeyID>);
     std::optional<uint32_t> numberOfLongListOfNamesUsedOff(ValueID, std::span<const PropertyKeyID>);
     bool everyNameOfLongListIsPlainFieldOf(uint32_t numberOfList, LayoutID, NOESCAPE const ScopedLambda<bool()>& ask);
-    std::span<const LayoutID> fewInstancesInSightWithAllNames(std::span<const PropertyKeyID>);
+    std::span<const LayoutID> fewInstancesWithAllNames(std::span<const PropertyKeyID>, LooksInProgram);
     LayoutID onlyLayoutInSightWithAllNames(std::span<const PropertyKeyID>, bool recordsAnswer, LayoutID beside = { }, std::optional<uint32_t> numberOfLongList = std::nullopt, bool asksInstancesAlone = false);
     std::span<const BodyIncomingEdge> incomingEdgesOf(const BodyIndex&, BlockID);
     struct KeptForInt32Promises;
