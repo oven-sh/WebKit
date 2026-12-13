@@ -408,15 +408,14 @@ bool Modules::isHostRequestStale() const
     VM& vm = *m_instance.vm;
     if (!vm.topCallFrame)
         return false;
-    bool isInterpreted = false;
-    bool isCompiledCodeEnteredSince = false;
+    bool isCodeEnteredSince = false;
     StackVisitor::visit(vm.topCallFrame, vm, [&](auto& visitor) {
         if constexpr (std::remove_cvref_t<decltype(visitor)>::visitsCompiledFrames) {
             if (visitor->isCompiledFrame()) {
                 const CompiledFrame& frame = visitor->compiledFrame();
                 if (frame.visibility != TraceVisibility::Visible)
                     return IterationStatus::Continue;
-                isCompiledCodeEnteredSince = m_currentHostRequest.wasMadeBeforeEntering(frame.callFrame);
+                isCodeEnteredSince = m_currentHostRequest.wasMadeBeforeEntering(frame.callFrame);
                 return IterationStatus::Done;
             }
         }
@@ -428,7 +427,7 @@ bool Modules::isHostRequestStale() const
         case StackVisitor::Frame::CodeType::Eval:
         case StackVisitor::Frame::CodeType::Module:
         case StackVisitor::Frame::CodeType::Global:
-            isInterpreted = true;
+            isCodeEnteredSince = m_currentHostRequest.wasMadeBeforeEntering(visitor->callFrame());
             return IterationStatus::Done;
         case StackVisitor::Frame::CodeType::Native:
         case StackVisitor::Frame::CodeType::Wasm:
@@ -436,7 +435,7 @@ bool Modules::isHostRequestStale() const
         }
         RELEASE_ASSERT_NOT_REACHED();
     });
-    return isInterpreted || isCompiledCodeEnteredSince;
+    return isCodeEnteredSince;
 }
 
 CompiledFrameIterator::CompiledFrameIterator(VM& vm, const Cursor& cursor, bool calleeWasEntered)
