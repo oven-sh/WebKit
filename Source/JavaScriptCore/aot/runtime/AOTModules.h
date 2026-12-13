@@ -2202,6 +2202,7 @@ public:
     }
     bool hostHasProgramSources() const;
     bool isTestRun() const;
+    bool threadsShareLoader() const;
     void holdTextOfCall(JSPromise*, ModuleID, ModuleRecord* requested, std::optional<int64_t> referrerAsyncOrder, ImportCaller);
     void willFulfillDeferredFetches() { ++m_currentBatchNumber; }
     bool hasDeferredFetches() const { return !m_batchedFetches.isEmpty() || !m_queuedFetches.isEmpty(); }
@@ -3470,6 +3471,7 @@ private:
     mutable HashMap<uint64_t, GotOriginal, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_importersLinkedToOriginal;
     mutable HashMap<uint64_t, uint32_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_importersLinkedToMock;
     HashMap<ModuleID, uint32_t> m_timesMocked;
+    bool m_testRunMayMock { false };
     struct ReexportersOfMocks {
         uint32_t activeMocksVersion { 0 };
         uint32_t numberOfModulesMocked { 0 };
@@ -4258,6 +4260,7 @@ private:
     bool canLoadWithoutLoader(ModuleID);
     // The loader's promises are the main thread's.
     bool hasOwnLoads() const;
+    bool isInOwnLoad(ModuleID file) const;
     bool needsDirectLoad(ModuleID);
     void loadFileDirectly(ModuleID);
     bool canLoadUncompiledCodeDirectly(ModuleID);
