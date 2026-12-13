@@ -502,7 +502,7 @@ template<typename CharacterType>
 NEVER_INLINE void JSRopeString::resolveToBufferSlow(JSString* fiber0, JSString* fiber1, JSString* fiber2, std::span<CharacterType> buffer, uint8_t*)
 {
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
-    // Keep in mind that resolveToBufferSlow signature must be the same to resolveToBuffer to encourage tail-calls by clang, that's the reason why
+    // Keep in mind that resolveToBufferSlow signature must be the same to resolveToBufferImpl to encourage tail-calls by clang, that's the reason why
     // it takes the last stackLimit parameter still while it is not used here.
 
     CharacterType* end = std::to_address(buffer.end()); // We will be working backwards over the rope.
@@ -547,14 +547,15 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 }
 
-template<typename CharacterType>
-inline void JSRopeString::resolveToBuffer(JSString* fiber0, JSString* fiber1, JSString* fiber2, std::span<CharacterType> buffer, uint8_t* stackLimit)
+template<typename CharacterType, bool withThreads>
+inline void JSRopeString::resolveToBufferImpl(JSString* fiber0, JSString* fiber1, JSString* fiber2, std::span<CharacterType> buffer, uint8_t* stackLimit)
 {
 #if HAVE(MUST_TAIL_CALL)
     ASSERT(fiber0);
+    assumeThreadsEnabledIs<withThreads>();
 
-    // We must ensure that all JSRopeString::resolveToBufferSlow and JSRopeString::resolveToBuffer calls must be done directly from this function, and it has
-    // exact same signature to JSRopeString::resolveToBuffer, which will be esured by clang via MUST_TAIL_CALL attribute.
+    // We must ensure that all JSRopeString::resolveToBufferSlow and JSRopeString::resolveToBufferImpl calls must be done directly from this function, and it has
+    // exact same signature to JSRopeString::resolveToBufferImpl, which will be esured by clang via MUST_TAIL_CALL attribute.
     // This allows clang to make these calls tail-calls, constructing significantly efficient rope resolution here.
     static_assert(3 == JSRopeString::s_maxInternalRopeLength);
 
@@ -570,8 +571,8 @@ inline void JSRopeString::resolveToBuffer(JSString* fiber0, JSString* fiber1, JS
             } else {
                 if (std::bit_cast<uint8_t*>(currentStackPointer()) < stackLimit) [[unlikely]]
                     MUST_TAIL_CALL return JSRopeString::resolveToBufferSlow(fiber0, fiber1, fiber2, buffer, stackLimit);
-                auto rope0Fibers = rope0->fibers();
-                resolveToBuffer(rope0Fibers[0], rope0Fibers[1], rope0Fibers[2], buffer.first(rope0Length), stackLimit);
+                auto rope0Fibers = rope0->fibersWithoutAllocationSinceTest<withThreads>();
+                resolveToBufferImpl<CharacterType, withThreads>(rope0Fibers[0], rope0Fibers[1], rope0Fibers[2], buffer.first(rope0Length), stackLimit);
             }
             skip(buffer, rope0Length);
         } else {
@@ -623,13 +624,13 @@ inline void JSRopeString::resolveToBuffer(JSString* fiber0, JSString* fiber1, JS
                     }
                     if (rope0Resolved)
                         return;
-                    auto rope0Fibers = rope0->fibers();
-                    MUST_TAIL_CALL return resolveToBuffer(rope0Fibers[0], rope0Fibers[1], rope0Fibers[2], rope0Buffer, stackLimit);
+                    auto rope0Fibers = rope0->fibersWithoutAllocationSinceTest<withThreads>();
+                    MUST_TAIL_CALL return resolveToBufferImpl<CharacterType, withThreads>(rope0Fibers[0], rope0Fibers[1], rope0Fibers[2], rope0Buffer, stackLimit);
                 }
 
                 if (rope0Resolved) {
-                    auto rope1Fibers = rope1->fibers();
-                    MUST_TAIL_CALL return resolveToBuffer(rope1Fibers[0], rope1Fibers[1], rope1Fibers[2], rope1Buffer, stackLimit);
+                    auto rope1Fibers = rope1->fibersWithoutAllocationSinceTest<withThreads>();
+                    MUST_TAIL_CALL return resolveToBufferImpl<CharacterType, withThreads>(rope1Fibers[0], rope1Fibers[1], rope1Fibers[2], rope1Buffer, stackLimit);
                 }
 
                 // We resolve short rope first. Our heuristic is that longer rope can potentially have deeper nestings.
@@ -651,14 +652,14 @@ inline void JSRopeString::resolveToBuffer(JSString* fiber0, JSString* fiber1, JS
                     longBuffer = rope0Buffer;
                 }
 
-                auto shortRopeFibers = shortRope->fibers();
-                resolveToBuffer(shortRopeFibers[0], shortRopeFibers[1], shortRopeFibers[2], shortBuffer, stackLimit);
+                auto shortRopeFibers = shortRope->fibersWithoutAllocationSinceTest<withThreads>();
+                resolveToBufferImpl<CharacterType, withThreads>(shortRopeFibers[0], shortRopeFibers[1], shortRopeFibers[2], shortBuffer, stackLimit);
                 if (rope0 == rope1) {
                     memcpySpan(longBuffer, shortBuffer);
                     return;
                 }
-                auto longRopeFibers = longRope->fibers();
-                MUST_TAIL_CALL return resolveToBuffer(longRopeFibers[0], longRopeFibers[1], longRopeFibers[2], longBuffer, stackLimit);
+                auto longRopeFibers = longRope->fibersWithoutAllocationSinceTest<withThreads>();
+                MUST_TAIL_CALL return resolveToBufferImpl<CharacterType, withThreads>(longRopeFibers[0], longRopeFibers[1], longRopeFibers[2], longBuffer, stackLimit);
             }
 
             auto* rope0 = static_cast<const JSRopeString*>(fiber0);
@@ -674,8 +675,8 @@ inline void JSRopeString::resolveToBuffer(JSString* fiber0, JSString* fiber1, JS
                 view0.substring(offset, rope0Length).getCharacters(buffer);
                 return;
             }
-            auto rope0Fibers = rope0->fibers();
-            MUST_TAIL_CALL return resolveToBuffer(rope0Fibers[0], rope0Fibers[1], rope0Fibers[2], buffer.first(rope0Length), stackLimit);
+            auto rope0Fibers = rope0->fibersWithoutAllocationSinceTest<withThreads>();
+            MUST_TAIL_CALL return resolveToBufferImpl<CharacterType, withThreads>(rope0Fibers[0], rope0Fibers[1], rope0Fibers[2], buffer.first(rope0Length), stackLimit);
         }
 
         if (fiber1->isRope()) {
@@ -692,8 +693,8 @@ inline void JSRopeString::resolveToBuffer(JSString* fiber0, JSString* fiber1, JS
                 view1.substring(offset, rope1Length).getCharacters(buffer);
                 return;
             }
-            auto rope1Fibers = rope1->fibers();
-            MUST_TAIL_CALL return resolveToBuffer(rope1Fibers[0], rope1Fibers[1], rope1Fibers[2], buffer.first(rope1Length), stackLimit);
+            auto rope1Fibers = rope1->fibersWithoutAllocationSinceTest<withThreads>();
+            MUST_TAIL_CALL return resolveToBufferImpl<CharacterType, withThreads>(rope1Fibers[0], rope1Fibers[1], rope1Fibers[2], buffer.first(rope1Length), stackLimit);
         }
 
         StringView view0 = fiber0->valueInternal().impl();
@@ -718,11 +719,19 @@ inline void JSRopeString::resolveToBuffer(JSString* fiber0, JSString* fiber1, JS
         view0.substring(offset, rope0Length).getCharacters(buffer);
         return;
     }
-    auto rope0Fibers = rope0->fibers();
-    MUST_TAIL_CALL return resolveToBuffer(rope0Fibers[0], rope0Fibers[1], rope0Fibers[2], buffer.first(rope0Length), stackLimit);
+    auto rope0Fibers = rope0->fibersWithoutAllocationSinceTest<withThreads>();
+    MUST_TAIL_CALL return resolveToBufferImpl<CharacterType, withThreads>(rope0Fibers[0], rope0Fibers[1], rope0Fibers[2], buffer.first(rope0Length), stackLimit);
 #else
     return JSRopeString::resolveToBufferSlow(fiber0, fiber1, fiber2, buffer, stackLimit);
 #endif
+}
+
+template<typename CharacterType>
+ALWAYS_INLINE void JSRopeString::resolveToBuffer(JSString* fiber0, JSString* fiber1, JSString* fiber2, std::span<CharacterType> buffer, uint8_t* stackLimit)
+{
+    if (threadsEnabled()) [[unlikely]]
+        return resolveToBufferImpl<CharacterType, true>(fiber0, fiber1, fiber2, buffer, stackLimit);
+    resolveToBufferImpl<CharacterType, false>(fiber0, fiber1, fiber2, buffer, stackLimit);
 }
 
 inline JSString* jsAtomString(JSGlobalObject* globalObject, VM& vm, JSString* string)
