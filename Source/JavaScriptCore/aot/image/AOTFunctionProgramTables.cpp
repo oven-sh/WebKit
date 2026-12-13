@@ -643,7 +643,7 @@ void encodeFunctionProgramTables(TableEncoder& encoder)
                 entriesOfThreads.append(index);
         }
         // There may be none with code, and an empty table admits everything.
-        entriesOfThreads.append(std::numeric_limits<uint32_t>::max());
+        entriesOfThreads.append(static_cast<uint32_t>(encoder.facts.sharing().mustHideCurrentThread() ? EndOfThreadEntries::HidesCurrentThread : EndOfThreadEntries::ShowsCurrentThread));
     }
     encoder.part.setTable(ProgramTableIndex::onlyEntriesOfThreads, entriesOfThreads);
     times.didFinish("append the tables"_s);

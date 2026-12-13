@@ -1077,7 +1077,10 @@ AbstractModuleRecord* DirectLoad::run(JSGlobalObject* globalObject, [[maybe_unus
                 });
             }).iterator->value;
             RETURN_IF_EXCEPTION(scope, nullptr);
-            if (index == steps.size()) {
+            // A load inside one of the steps can have finished this one.
+            if (vm.isThreadVM() && compiled->status() > Status::Linked)
+                steps.clear();
+            if (index >= steps.size()) {
                 stack.removeLast();
                 continue;
             }
@@ -1123,6 +1126,14 @@ AbstractModuleRecord* DirectLoad::run(JSGlobalObject* globalObject, [[maybe_unus
             if (key != m_request.m_specifier && isCycleOfMainThread(vm, key))
                 return nullptr;
             AbstractModuleRecord* imported = obtainRecord(globalObject, key, request, module->moduleKey().isSymbol() ? emptyString() : String(module->moduleKey().string()));
+#if ENABLE(AOT)
+            // A file that threw has loaded its own importer, so no later load comes to the error.
+            if (auto* compiled = dynamicDowncast<AOT::ModuleRecord>(root); compiled && scope.exception() && !vm.hasPendingTerminationException() && findImported()) {
+                ModuleRegistryEntry* entry = m_loader->getRegisteredMayBeNull(key, request.type());
+                if (entry && !entry->recordOfAnyThread())
+                    compiled->keepErrorOfDirectLoad(scope.exception()->value());
+            }
+#endif
             RETURN_IF_EXCEPTION(scope, nullptr);
             if (!imported)
                 return nullptr;
@@ -1139,7 +1150,7 @@ AbstractModuleRecord* DirectLoad::run(JSGlobalObject* globalObject, [[maybe_unus
             module->setStatus(Status::Unlinked);
     }
 #if ENABLE(AOT)
-    // Threads still use the loader for some compiled modules. It needs no steps for these.
+    // The loader needs no steps for these.
     for (AbstractModuleRecord* record : reachedInCompiledProgram) {
         ModuleRegistryEntry* entry = record->inherits<AOT::ModuleRecord>() ? nullptr : m_loader->registryEntry(record->moduleKey());
         if (entry && entry->record() == record && !entry->loadPromise())
@@ -1313,6 +1324,16 @@ bool ModuleClaim::isUnfinishedOnOtherThread(VM& vm, const void* key)
     Locker locker { claims.lock };
     return claims.unfinishedOf(vm, key).containsIf([&](Record* claim) {
         return claim->owner != ownerFor(vm) && !wasStartedIn(vm, claim);
+    });
+}
+
+bool ModuleClaim::isOwnedByOtherThread(VM& vm, const void* key)
+{
+    using namespace ModuleThreadsInternal;
+    Claims& claims = Claims::singleton();
+    Locker locker { claims.lock };
+    return claims.unfinishedOf(vm, key).containsIf([&](Record* claim) {
+        return claim->owner != ownerFor(vm);
     });
 }
 
@@ -1615,6 +1636,11 @@ static bool isHeldUpByOtherThread(VM& vm, CyclicModuleRecord* start, ModuleThrea
 
 bool isCyclicAcrossThreads(VM& vm, CyclicModuleRecord* start)
 {
+#if ENABLE(AOT)
+    // Only the asynchronous ones of the compiled modules are claimed by their records.
+    if (auto* compiled = dynamicDowncast<AOT::ModuleRecord>(start); compiled && compiled->isEvaluatingOnOtherThread())
+        return true;
+#endif
     // Other claims may have been made since this thread last waited.
     return isHeldUpByOtherThread(vm, start, ModuleThreadsInternal::WhichClaims::CannotBeWaitedFor);
 }

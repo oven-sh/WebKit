@@ -16,6 +16,7 @@
 #include "AOTCallEmitter.h"
 #include "AOTCellAllocationEmitter.h"
 #include "AOTConstantEmitter.h"
+#include "AOTEntryEmitter.h"
 #include "AOTEnvironmentEmitter.h"
 #include "AOTFrameMapEmitter.h"
 #include "AOTGenerator.h"
@@ -232,6 +233,7 @@ StubCallResult SavedFrameEmitter::suspend(const ValueContext& value, StubKey key
         if (readBackOutOfHeapFrame(value.block(), value.id()))
             fail(value, InternalErrorKind::InvalidSuspension);
     }
+    emitter<EntryEmitter>().checkThreadBehindSuspension();
     return result;
 }
 
@@ -2654,6 +2656,7 @@ void SavedFrameEmitter::yieldOutOfHeapFrame(const ValueContext& value)
     beginStretchOfHeapFrame(value.block(), frame);
     if (readBackOutOfHeapFrame(value.block(), value.id()))
         fail(value, InternalErrorKind::InvalidSuspension);
+    emitter<EntryEmitter>().checkThreadBehindSuspension();
 }
 
 GeneratorFunctionOrigin SavedFrameEmitter::originOfGeneratorFunction(FunctionID function) const

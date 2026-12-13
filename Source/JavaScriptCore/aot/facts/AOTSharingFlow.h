@@ -302,6 +302,7 @@ public:
     bool letThreadsRunAnywhere();
     // The executable has to refuse to start a thread with any other function. Nothing if it need not.
     std::optional<Vector<FunctionID>> onlyEntriesOfThreads();
+    bool mustHideCurrentThread() { return objectsOf(m_showsCurrentThread).empty(); }
 
     ObjectData& at(Object id) { return objects[id.index()]; }
     NodeData& at(Node id) { return nodes[id.index()]; }
@@ -320,6 +321,7 @@ public:
     bool mayBeHeldAsUnknown(Object object) { return !objectsOf(at(object).passesForUnknown).empty() || !objectsOf(m_takesAnyNameFromUnknown).empty(); }
     bool hasListeners() { return !objectsOf(m_hasListeners).empty(); }
     bool holdsObjectOfLibrary() { return !objectsOf(m_holdsObjectOfLibrary).empty(); }
+    bool mayBeEvaluatedAtAnyTime(ModuleID id) const { return id && id != m_entryThatBeginsFirst && m_modulesEvaluatedAtAnyTime.get(id.index()); }
     bool runsCodeWhenRead(Object);
     bool libraryMayAddToFunction(Key);
     bool mayOverlap(Key, Key); // No key stands for all.
@@ -372,6 +374,8 @@ public:
     bool threadsMayMeetInLocalCode { false };
     bool unknownCodeStartsThreads { false };
     bool importsModulesLater { false };
+    // Code from disk, the script or preload of a Worker, or what `import defer` does not defer. No step calls those.
+    bool mayRunUnknownCodeAtStartUp { false };
     bool threadsSeeEveryEscape { false };
     bool mayListenForUncaught { false };
     bool mayHookModulesForThreads { false };
@@ -471,10 +475,12 @@ private:
     void didRaiseReach(Object, Reach, Object world);
     void leakContents(Object, const Place&, Object world);
     bool isSeenWritten(BuiltinID) const;
+    void mayBeInheritedByUnknown(BuiltinID);
     void didLeakBuiltin(BuiltinID);
     void didSpell(Key);
     Vector<Object> withoutBindings(std::span<const Object>);
     bool followUnseenStartsOfThreads();
+    bool isReadOnlyForID(Step);
     void whenInheritsFromUnknown(Node receiver, WTF::Function<void()>&&);
     void willReadByName(Node receiver, Key, Node result);
     void willTakeByName(Node receiver, Key);
@@ -641,6 +647,7 @@ private:
     BitVector m_modulesThatNameThread;
     BitVector m_exposedModules;
     BitVector m_modulesEvaluatedAtAnyTime;
+    ModuleID m_entryThatBeginsFirst; // The only entry, if it is being evaluated before any code runs, so that no load can start it.
     std::array<StringID, 4> m_namesOfOddPrimitives;
     Key m_keyOfStackTraceHook;
 
@@ -679,6 +686,8 @@ private:
     Node m_hooksStackTraces;
     Node m_threadsChangeErrorsOfEngine; // Or read what is added to them when they are printed.
     Node m_mayFindThreadUnseen;
+    Node m_showsCurrentThread;
+    Node m_inheritedByUnknown;
     Node m_threadsRunAnywhere;
     Node m_runsLocalCode;
     Node m_hooksLibrary; // Local code may run unknown code.

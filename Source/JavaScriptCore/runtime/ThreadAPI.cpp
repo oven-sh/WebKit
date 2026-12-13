@@ -171,15 +171,31 @@ static JSObject* threadPrototypeOf(JSGlobalObject* globalObject)
     return globalObject->threadClassStructure(ThreadClass::Thread)->storedPrototypeObject();
 }
 
+bool JSThread::isCurrentHidden()
+{
+#if ENABLE(AOT)
+    if (const AOT::Image* image = AOT::Image::current()) {
+        auto entries = image->programTables().onlyEntriesOfThreads();
+        return !entries.empty() && entries.back() == static_cast<uint32_t>(AOT::EndOfThreadEntries::HidesCurrentThread);
+    }
+#endif
+    return false;
+}
+
 DEFINE_THREAD_FUNCTION(threadConstructorGetterCurrent)
 {
     VM& vm = globalObject->vm();
-    if (JSThread* thread = vm.groupMember()->thread; thread && thread->realm() == globalObject)
+    bool isHidden = JSThread::isCurrentHidden();
+    if (JSThread* thread = vm.groupMember()->thread; thread && thread->realm() == globalObject && !isHidden)
         return JSValue::encode(thread);
     auto* standIn = uncheckedDowncast<JSThreadLocal>(threadPrototypeOf(globalObject)->getDirect(vm, threadStandInsName()));
-    if (standIn->value(vm).isUndefined())
-        standIn->setValue(vm, JSThread::createStandIn(globalObject));
-    return JSValue::encode(standIn->value(vm));
+    if (JSValue existing = standIn->value(vm); !existing.isUndefined())
+        return JSValue::encode(existing);
+    JSThread* made = JSThread::createStandIn(globalObject);
+    if (isHidden)
+        made->setStructure(vm, Structure::preventExtensionsTransition(vm, made->structure()));
+    standIn->setValue(vm, made);
+    return JSValue::encode(made);
 }
 
 DEFINE_THREAD_FUNCTION(threadConstructorFuncRestrict)

@@ -33,6 +33,9 @@ struct SharingTables {
         Sharing call { Sharing::Confined };
         Sharing closures { Sharing::Confined };
         bool mayRunOffMainThread { false };
+        bool checksThatItStartsAlone { false };
+        bool checksThreadAtStart { false };
+        bool checksThreadWhenResumed { false };
         bool standsForBuiltin { false };
         bool isNeverCalled { false };
     };
@@ -50,9 +53,11 @@ struct SharingTables {
     Vector<Sharing> variables;
     Vector<Sharing> kinds;
     std::optional<Vector<FunctionID>> onlyEntriesOfThreads;
+    bool mustHideCurrentThread { false };
     bool mayChangeStorageOfSharedViews { true };
     Vector<Wire::SharingRemarkRecord> remarks;
     bool namesRestrict { false };
+    Wire::FaultInjection injectedFaults { };
     bool tellsLibraryApart { false };
     BitVector layoutsFrozen;
     BitVector layoutsLosingAnyKey;
@@ -196,6 +201,7 @@ private:
     void findWhatRunsBesideThreads();
     void threadRunsUnknownCode(Step);
     void findWhatRunsOffMainThread();
+    void letThreadsRunStartUp(Activation except = { });
     void findMigrations();
     void findWhetherLocalCodeIsShared();
     void publishResultsLeftWithLibrary();
@@ -221,6 +227,7 @@ private:
     Sharing sharingOfObject(Object);
     BitVector shareModulesForThreads(SharingTables&);
     void fillLibrary(SharingTables&, Sharing most);
+    void fillChecksOfThread(SharingTables&);
     void fillLayouts(SharingTables&, Sharing SharingTables::OfLayout::*, Sharing ofLibrary, Sharing ofUnknown, Sharing ofLocal, const ScopedLambda<Sharing(Object)>&);
     Wire::SourceLocation locationOf(Step);
 
@@ -367,6 +374,8 @@ BitVector Classifier::modulesEvaluatedBefore(ModuleID id) const
 // Those for which every other module waits that may start a thread, or that lets the event loop start one.
 void Classifier::findModulesThatStartAlone(const BitVector& maySpawn)
 {
+    if (maySpawn.get(m_flow.unknownCode.index()) && m_flow.mayRunUnknownCodeAtStartUp)
+        return;
     BitVector alone = m_flow.modulesOfStartUp;
     for (size_t index : m_flow.modulesOfStartUp) {
         Activation body = m_flow.bodiesOfModules[index];
@@ -380,9 +389,11 @@ void Classifier::findModulesThatStartAlone(const BitVector& maySpawn)
         earlier.set(index);
         alone.filter(earlier);
     }
-    if (m_program.entries.size() > 1 && maySpawn.get(m_flow.unknownCode.index()))
-        return;
     for (size_t index : alone) {
+        // What prints the error of an earlier module can load it. Of a CommonJS file that is found by name, the facade is not marked.
+        bool mayRunOutOfTurn = m_flow.mayBeEvaluatedAtAnyTime(ModuleID(index)) || m_flow.mayBeEvaluatedAtAnyTime(commonJsModuleCapturedBy(m_program, m_program.modules[index]));
+        if (mayRunOutOfTurn && maySpawn.get(m_flow.unknownCode.index()))
+            continue;
         if (Activation body = m_flow.bodiesOfModules[index]; body && !mayRunAgain(m_program.modules[index]))
             m_startsAlone.set(body.index());
     }
@@ -448,6 +459,16 @@ void Classifier::threadRunsUnknownCode(Step step)
         m_callersOfUnknownCode.append(step);
 }
 
+// The loader has many ways to leave the rest of start-up to a thread that enters it, so none of them is followed.
+void Classifier::letThreadsRunStartUp(Activation except)
+{
+    for (size_t module : m_flow.modulesOfStartUp) {
+        Activation body = m_flow.bodiesOfModules[module];
+        if (body && body != except && !m_startsAlone.get(body.index()))
+            include(m_offMainThread, body);
+    }
+}
+
 void Classifier::findWhatRunsOffMainThread()
 {
     close(m_offMainThread);
@@ -474,6 +495,7 @@ void Classifier::findWhatRunsOffMainThread()
         }
         if (!m_callersOfUnknownCode.isEmpty() || m_flow.unknownCodeStartsThreads) {
             include(m_offMainThread, m_flow.unknownCode);
+            letThreadsRunStartUp();
             close(m_offMainThread);
             publish(unknownObject, eventOfUnknownCode, { });
         }
@@ -662,11 +684,7 @@ void Classifier::findMigrations()
             threadRunsUnknownCode(step);
         if (m_program.entries.size() == 1 && m_flow.bodiesOfModules[m_program.entries[0].module.index()] == continuation)
             continue;
-        for (size_t module : m_flow.modulesOfStartUp) {
-            Activation body = m_flow.bodiesOfModules[module];
-            if (body && body != continuation && !m_startsAlone.get(body.index()))
-                include(m_offMainThread, body);
-        }
+        letThreadsRunStartUp(continuation);
     }
 }
 
@@ -1579,12 +1597,44 @@ void Classifier::fillLayouts(SharingTables& tables, Sharing SharingTables::OfLay
     }
 }
 
+void Classifier::fillChecksOfThread(SharingTables& tables)
+{
+    auto isOffMainThread = [&](Step step) { return m_offMainThread.contains(step) && !(hasFlag(tables.injectedFaults, Wire::FaultInjection::AssumeMainSideStaysOnMainThread) && m_flow.sideOf(step) == Side::Main); };
+    auto isFromRunTime = [&](uint32_t edge) { return !m_flow.at(m_flow.at(m_flow.edges[edge].from).activation).function; };
+    BitVector startsOffMainThread;
+    BitVector runsOffMainThread;
+    for (uint32_t index = 0; index < m_flow.activations.size(); ++index) {
+        const ActivationData& activation = m_flow.activations[index];
+        if (!activation.function || activation.steps.isEmpty() || m_flow.isOfLibrary(activation.function))
+            continue;
+        const Function& function = m_program.at(activation.function);
+        SharingTables::OfFunction& row = tables.functions[activation.function.index()];
+        if (function.isModuleBody() && hasFlag(tables.injectedFaults, Wire::FaultInjection::AssumeModulesStartAlone))
+            m_startsAlone.set(index);
+        if (m_startsAlone.get(index))
+            row.checksThatItStartsAlone = true;
+        else
+            row.checksThreadAtStart |= function.isModuleBody() || std::ranges::any_of(m_edgesTo[index], isFromRunTime);
+        row.checksThreadWhenResumed = function.has(FunctionFlags::IsAsync);
+        if (isOffMainThread(activation.steps[0]))
+            startsOffMainThread.set(activation.function.index());
+        if (std::ranges::any_of(activation.steps, isOffMainThread))
+            runsOffMainThread.set(activation.function.index());
+    }
+    for (size_t index : startsOffMainThread)
+        tables.functions[index].checksThreadAtStart = false;
+    for (size_t index : runsOffMainThread)
+        tables.functions[index].checksThreadWhenResumed = false;
+}
+
 void Classifier::fill(SharingTables& tables)
 {
     tables.mayChangeStorageOfSharedViews = m_mayChangeStorage;
     tables.onlyEntriesOfThreads = m_flow.onlyEntriesOfThreads();
+    tables.mustHideCurrentThread = m_flow.mustHideCurrentThread();
     tables.tellsLibraryApart = m_flow.tellsLibraryApart();
     tables.functions.grow(m_program.functions.size());
+    fillChecksOfThread(tables);
     tables.layouts.grow(m_program.layouts.size());
     tables.kinds.fill(m_library, numberOfSharedKinds);
     for (uint32_t index = 0; index < m_program.variables.size(); ++index) {
@@ -1872,6 +1922,24 @@ bool SharingFacts::lookUpMayRunOffMainThread(FunctionID function) const
     return !row || row->mayRunOffMainThread;
 }
 
+bool SharingFacts::lookUpChecksThatItStartsAlone(FunctionID function) const
+{
+    auto* row = m_tables->find(function);
+    return row && row->checksThatItStartsAlone;
+}
+
+bool SharingFacts::lookUpChecksThreadAtStart(FunctionID function) const
+{
+    auto* row = m_tables->find(function);
+    return row && row->checksThreadAtStart;
+}
+
+bool SharingFacts::lookUpChecksThreadWhenResumed(FunctionID function) const
+{
+    auto* row = m_tables->find(function);
+    return row && row->checksThreadWhenResumed;
+}
+
 Sharing SharingFacts::lookUpVariable(VariableID variable) const
 {
     return variable.index() < m_tables->variables.size() ? m_tables->variables[variable.index()] : Sharing::Shared;
@@ -1933,6 +2001,11 @@ bool SharingFacts::sharesEverything() const
 const Vector<FunctionID>* SharingFacts::onlyEntriesOfThreads() const
 {
     return m_tables && m_tables->onlyEntriesOfThreads ? &*m_tables->onlyEntriesOfThreads : nullptr;
+}
+
+bool SharingFacts::mustHideCurrentThread() const
+{
+    return m_tables && m_tables->mustHideCurrentThread;
 }
 
 std::span<const Wire::SharingRemarkRecord> SharingFacts::remarks() const
@@ -2246,6 +2319,7 @@ SharingFacts analyzeSharing(const Facts& facts, BuildContext& build)
 {
     auto tables = makeUnique<SharingTables>();
     tables->namesRestrict = someBodyNamesForSharing(facts, Builtins::ThreadRestrict, BodiesForSharing::All);
+    tables->injectedFaults = build.options().injectedFaults;
     bool explains = hasFlag(build.options().reports, Wire::ReportSet::Sharing);
     // A program that names nothing of threads has them because the build asks for them, so it finds them in some other way.
     bool namesThreads = std::ranges::any_of(facts.program().builtins().marked(BuiltinMark::NeedsThreads), [&](const BuiltinMarkedEntry& entry) { return facts.isUsedByOperation(entry.builtin); })
