@@ -9,6 +9,7 @@
 
 #include "AOTArrayStorageForms.h"
 #include "AOTMemoryLocation.h"
+#include "AOTMemorySafetyEmitter.h"
 #include "AOTOperationEmitter.h"
 #include "TypedArrayType.h"
 #include <optional>
@@ -83,6 +84,7 @@ public:
     void generateGetStringLength(const ValueContext&);
     void generateGetStringCodeUnit(const ValueContext&);
 
+    TypedPointer elementOfView(CellPointer view, Pointer vector, Integer index, TypedArrayType);
     bool checksBounds();
     std::optional<ArrayStorage> kindOfListFoundInFrontOfTurns(const ValueContext& access, ValueID list, bool isStoredInto = false);
     std::optional<TypedArrayType> kindOfViewFoundInFrontOfTurns(const ValueContext& access, ValueID view);
@@ -108,6 +110,7 @@ public:
     Condition isRangeInsideView(const ValueContext& access, Integer least, Integer greatest);
     Pointer storageOfList(CellPointer list) { return elementsOf(list).butterfly; }
     Condition areInt32Elements(LValue boxedWordsMet) { return isInt32(Boxed(boxedWordsMet)); }
+    Condition hasBoxedShapeWithout(Word32 mode, IndexingType bits);
     Word32 indexingMode(CellPointer array, IndexingType mask);
     Condition hasShape(Word32 maskedMode, const ArrayStorageForm& form) { return equal(maskedMode, word32(form.shape)); }
     Condition holdsBoxedElements(Word32 maskedMode);
@@ -280,6 +283,8 @@ inline TypedPointer ElementAccessEmitter::elementOfUnknownForm(const ArrayElemen
 {
     static_assert(sizeof(EncodedJSValue) == sizeof(double));
     const Machine::AbstractHeap& elementsOfEveryForm = m_heaps.at(m_program, MemoryLocation::elements(ElementBase::Array));
+    if (MemorySafetyEmitter* safety = generator().memorySafety()) [[unlikely]]
+        safety->hintOwnerOfStorage(elements.butterfly.value(), elements.array.value());
     return m_out.baseIndex(elementsOfEveryForm, elements.butterfly.value(), index.value(), ScaleEight);
 }
 

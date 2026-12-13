@@ -16,6 +16,7 @@
 #include "AOTExceptionEmitter.h"
 #include "AOTHeaps.h"
 #include "AOTInliningAcrossFiles.h"
+#include "AOTMemorySafetyEmitter.h"
 #include "AOTPureOperations.h"
 #include "AOTRelocation.h"
 #include "AOTSavedFrameEmitter.h"
@@ -898,6 +899,10 @@ ALWAYS_INLINE_INTO_OTHER_FILES void RuntimeCallEmitter::fillRequest(CallRequest&
 
 StubCallResult RuntimeCallEmitter::emitCall(const OperationContext* context, const CallRequest& request)
 {
+    if (MemorySafetyEmitter* safety = generator().memorySafety()) [[unlikely]] {
+        for (const auto& operand : request.operands)
+            safety->guardArgumentOfRuntimeCall(operand.value);
+    }
     StubKey key = request.key;
     const CallOptions& options = *request.options;
     RELEASE_ASSERT(!options.immediate || !options.numberedImmediate);
@@ -1002,6 +1007,8 @@ StubCallResult RuntimeCallEmitter::emitCall(const OperationContext* context, con
     bool runsWithoutFrame = !hasSite && !neverReturns && shape->leavesCallerWithoutFrame;
     RELEASE_ASSERT(!runsWithoutFrame || !calleeMayCollect);
     patchpoint->describeNewCall(shape->needsFrameRecord, runsWithoutFrame, effectsOfCallee.mayCallUnknownCode, calleeMayStopFunction);
+    if (generator().memorySafety()) [[unlikely]]
+        patchpoint->writesAreInferred = AOTHeaps::mayReplaceStorageOfArrays(*request.effectsOfCallee) || request.effectsOfCallee->writes.contains(AbstractHeap::TypedArrayStorage);
 
     bool receiverIsInAnyRegister = shape->receiverIsInAnyRegister;
     bool resultIsInAnyRegister = shape->resultIsInAnyRegister;
@@ -1676,6 +1683,7 @@ Machine::PatchOperation* RuntimeCallEmitter::createCallPatchpoint(const Operatio
         }
     }
     patchpoint->describeNewCallOfCompiledCode(request.runsWithoutFrame, !request.neverReturns && (request.effects.mayCollect || request.effects.mayExitSideways()));
+    patchpoint->writesAreInferred = true;
     patchpoint->effects.terminal = request.neverReturns;
     return patchpoint;
 }

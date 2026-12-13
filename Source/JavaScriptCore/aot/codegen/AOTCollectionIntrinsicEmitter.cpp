@@ -624,7 +624,7 @@ void CollectionIntrinsicEmitter::generateGetValueAtPlaceInMap(const ValueContext
     }, [&] {
         LValue table = reader.storageOf(map);
         LValue slot = m_out.add(table, place.value());
-        if (checksBoundsUnder(build().options().testing) || emittersCheckProofs()) {
+        if (checksBoundsUnder(build().options().testing) || emittersCheckProofs() || generator().memorySafety()) {
             emitter<ThrowEmitter>().requireOrCrash(value, Condition(m_out.notNull(table)), std::nullopt, ProofSource::RememberedFact);
             Condition placeIsOfNarrowValue = hasBits(place, placeInMapHoldsNarrowValue);
             Condition isLive(m_out.equal(m_out.load8ZeroExt32(reader.tableField(table, CompactTable::offsetOfStatus())), m_out.constInt32(static_cast<int32_t>(CompactTable::Status::Live))));
@@ -1300,7 +1300,7 @@ void CollectionIntrinsicEmitter::generateTryPutValueAtPlaceInMap(const ValueCont
 
         m_out.appendTo(liesWhereItWasFound);
         LValue table = reader.storageOf(map);
-        if (checksBoundsUnder(build().options().testing) || emittersCheckProofs()) {
+        if (checksBoundsUnder(build().options().testing) || emittersCheckProofs() || generator().memorySafety()) {
             emitter<ThrowEmitter>().requireOrCrash(value, Condition(m_out.notNull(table)), std::nullopt, ProofSource::RememberedFact);
             Condition isLive(m_out.equal(m_out.load8ZeroExt32(reader.tableField(table, CompactTable::offsetOfStatus())), m_out.constInt32(static_cast<int32_t>(CompactTable::Status::Live))));
             Condition holdsWideValues(m_out.equal(m_out.load8ZeroExt32(reader.tableField(table, CompactTable::offsetOfValueWidth())), m_out.constInt32(static_cast<int32_t>(CompactTable::Width::Wide))));

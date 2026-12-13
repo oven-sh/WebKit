@@ -318,6 +318,8 @@ public:
     void nameAgain(ValueID id, LValue lowered) { m_values[id.index()] = lowered; }
     bool keepsValuesInHeapFrame() const { return m_keepsValuesInHeapFrame; }
     bool checksEffects() const { return m_checksEffects; }
+    // Null unless the build guards its accesses to memory.
+    MemorySafetyEmitter* memorySafety() const { return m_memorySafety; }
     bool callsEndVectors() const;
     void noteCopiesOfBigInts()
     {
@@ -1457,6 +1459,7 @@ private:
     Output m_out;
     const bool m_checksAllocation;
     const bool m_checksEffects;
+    MemorySafetyEmitter* m_memorySafety { nullptr };
     const uint32_t m_understatedEffects;
     bool m_watchesOperations { false };
     bool m_notesForms { false };

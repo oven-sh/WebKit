@@ -578,6 +578,7 @@ void ElementAccessEmitter::widenStorageOfIntegers(CellPointer array, const Array
 
 void ElementAccessEmitter::turnIntegersIntoFractions(CellPointer array, const ArrayElements& elements, LBasicBlock isLeftToOthers)
 {
+    MemorySafetyEmitter::ElementScope scope(generator(), MemorySafetyEmitter::ElementUse::RawNumbers);
     const ArrayStorageForm& forFractions = arrayStorageFormOf(ArrayStorage::Double);
     widenStorageOfIntegers(array, forFractions, isLeftToOthers);
     LBasicBlock loop = newBlock();

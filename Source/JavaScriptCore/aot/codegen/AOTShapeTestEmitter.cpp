@@ -173,7 +173,7 @@ Condition ShapeTestEmitter::hasShapeIn(CellPointer cell, LayoutSetID tested, con
     WordOfTest word = (m_lastTestRejectsMarks && !shouldIgnoreMark) || !mayBearMark(tested) ? WordOfTest::AsItLies : WordOfTest::WithoutMark;
     if (isX86_64() && marked == MarkedObjects::PassAlone && word == WordOfTest::WithoutMark && !shouldIgnoreMark)
         word = WordOfTest::WithMark;
-    if (marked == MarkedObjects::AreRefused || marked == MarkedObjects::AreAskedAgain || marked == MarkedObjects::PassAlone || !known.hasOnlyLayouts() || known.traitsOfNamed.contains(ObjectTrait::MayHaveLayoutBelow))
+    if (generator().memorySafety() || marked == MarkedObjects::AreRefused || marked == MarkedObjects::AreAskedAgain || marked == MarkedObjects::PassAlone || !known.hasOnlyLayouts() || known.traitsOfNamed.contains(ObjectTrait::MayHaveLayoutBelow))
         return passes(cell, tested, testOf(tested), word);
     const ShapeTable& shapes = m_plan.shapes();
     if (m_setKnownLast != known.layouts) {
@@ -222,6 +222,15 @@ Condition ShapeTestEmitter::hasShapeIn(CellPointer cell, LayoutSetID tested, con
     else if (tested)
         m_testsAmongKnownShapes.add(testedAndKnown, test);
     return passes(cell, tested, test, mayBearMark(known.layouts) ? WordOfTest::WithoutMark : WordOfTest::AsItLies);
+}
+
+Condition ShapeTestEmitter::isWordOfShapeIn(Word32 shapeWord, LayoutSetID tested)
+{
+    ShapeTest test = testOf(tested);
+    if (test.form != ShapeTestForm::Block && test.form != ShapeTestForm::BlockOrEarlier)
+        return passes(shapeWord, tested, test);
+    auto [first, last] = std::ranges::minmax(shapesOf(tested));
+    return passesRange(shapeWord, ShapeTest { .form = ShapeTestForm::Range, .first = first, .count = last - first + 1 });
 }
 
 Condition ShapeTestEmitter::isShapeOf(Word32 shapeWord, LayoutID layout)

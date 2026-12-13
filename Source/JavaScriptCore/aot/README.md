@@ -61,6 +61,45 @@ Whole programs need the front end, so they are in oven-sh/bun, under `test/aot`.
 
 No lane is built with `-DENABLE_AOT=0`, and Bun does not build against it. For a build that is, what the rest of JavaScriptCore calls outside `ENABLE(AOT)` has to be in `JavaScriptCore_AOT_SOURCES_WITHOUT_AOT` (`AOT.cmake`).
 
+## Memory safety
+
+By default a check is gone once Link, the walk or an emitter believes that it is not needed, so a mistake in any of them can be a type confusion or an access out of bounds. `--aot-harden=memory-safety` (`testing=GuardMemoryAccesses`) takes that decision away from them.
+
+1. `codegen/AOTMemorySafetyEmitter.cpp` sees every load and store that goes through `Machine::Builder`, and puts the guards of the table below in front. An element whose array it cannot find fails the build.
+2. `machine/AOTMachineGuardProver.cpp` alone may remove a guard. It reads the machine operations of one function, with arithmetic that wraps. It knows no type or range of the optimizer, and takes every call of compiled code to change every array.
+3. A guard that it cannot prove stays. One that fails ends the process.
+
+| Access | Guards |
+| --- | --- |
+| element of a typed array, `DataView` or `Buffer` | the type of the cell, that the vector is its current one, the index |
+| element of an array | the kind of its storage, no store into copy-on-write storage, that the butterfly is its current one, the index: against the length where a cell may be stored, else against the capacity |
+| length of an array | that the cell has elements, a stored length against the capacity |
+| slot of a compiled object | its shape |
+| code unit or range of a string | the type of the cell, the positions |
+| field of a `Map`, `Set`, `Promise`, `RegExp`, `Date` or `ArrayBuffer`, length of a `BigInt` | the type of the cell |
+| a box taken as a pointer or a double, a double that is boxed | its tag |
+| operand of a stub or of the runtime | that it is the string, the object or the one built-in class that the emitter took it for |
+
+The guards of slots, positions in strings, boxes and operands are placed by emitters, so a new emitter can forget them. A wrong proof can still give a wrong answer, or a read at a null reference from a hole or an empty slot.
+
+Still trusted:
+
+- what stubs, patches (`Atomics` among them) and the runtime do inside, with the integers that they are handed too, and the effects that they declare
+- the straight emitter, which does not go through `Machine::Builder`
+- which function a closure belongs to, the layout of environments, internal fields, the words of a suspended frame
+- copies of whole objects, that an extension holds a slot, the tables of collections, that a string is flat and its width
+- lifetimes: cells in frames, write barriers that are left out, and the stores that initialize a cell
+- that code which lowers the length of an array has cleared what lay behind it, and that an element is put back into the kind of storage that it came from
+- the folding of `Machine::Builder`, the back end behind the prover, and each `assume()` of the emitter
+
+Row loops, sum nests, element moves and interleaved loops are off: they keep storage or elements where no guard can follow them.
+
+| To check | Run |
+| --- | --- |
+| the prover against Z3 | `Tools/Scripts/aot/check-guard-prover.py <testaot>` |
+| the prover and the axioms on real programs | `--aot-check=ProvenGuards`, which keeps the proven guards. One that fails says `proven memory safety check failed` |
+| that no guard stops a right program | in oven-sh/bun, `test/aot/run-parallel.ts --more-flags=--aot-harden=memory-safety` |
+
 ## Signed return addresses
 
 With `ENABLE(RETURN_ADDRESS_SIGNING)` (ARM64 Linux, on with `BUN_HARDENED`) an image signs the addresses that its code returns to or resumes at. There is no option: such an engine writes no other images, and the description of the run time makes it refuse them. Every instruction is a hint, so an image still runs on a processor without pointer authentication, unprotected.

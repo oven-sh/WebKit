@@ -140,7 +140,7 @@ void ExpandedIterationEmitter::generateEnumeratorGetByVal(const ValueContext& va
     Integer position = integerOf(value->positionOperand());
     ForInEmitter::EnumeratorFields fields = forIn.loadFields(enumerator);
     Integer index = forIn.nameIndexOf(fields, position);
-    if (emitter<ElementAccessEmitter>().checksBounds()) {
+    if (emitter<ElementAccessEmitter>().checksBounds() || generator().memorySafety()) {
         emitter<ElementAccessEmitter>().stopUnlessInside(value, isCell(boxedObject));
         emitter<ElementAccessEmitter>().stopUnlessInside(value, forIn.hasCachedKeys(enumerator, fields, object));
     }

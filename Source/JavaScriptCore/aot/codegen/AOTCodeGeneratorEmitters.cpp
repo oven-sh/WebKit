@@ -48,6 +48,7 @@
 #include "AOTIntlBuiltinEmitter.h"
 #include "AOTMapSetBuiltinEmitter.h"
 #include "AOTMathBuiltinEmitter.h"
+#include "AOTMemorySafetyEmitter.h"
 #include "AOTModuleEmitter.h"
 #include "AOTObjectBuiltinEmitter.h"
 #include "AOTObjectCreationEmitter.h"
@@ -100,7 +101,7 @@ CodeGenerator::CodeGenerator(const FunctionInputs& inputs, Machine::Procedure& p
         m_out.noteFormsIn(records.formsSaid);
     }
     m_notesForms = records.formsSaid.areNoted();
-    m_watchesOperations = m_notesForms || m_checksAllocation || m_checksEffects;
+    m_watchesOperations = m_notesForms || m_checksAllocation || m_checksEffects || AOT::hasFlag(build().options().testing, Wire::TestingSwitch::GuardMemoryAccesses);
     if (build().options().recorded.validates) [[unlikely]] {
         m_out.verifyReusedLoads({ heaps().collectorState.index(), heaps().entire(AbstractHeap::TypedArrayElements).index() }, [this](LValue readSameBits) {
             static constexpr OperationCall stop { .returns = OperationCall::Returns::Void, .saves = OperationCall::Saves::CallerSavedRegisters };

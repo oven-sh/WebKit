@@ -74,6 +74,7 @@ aot/codegen/AOTGuardEmitter.cpp
 aot/codegen/AOTGuessedAccessEmitter.cpp
 aot/codegen/AOTHintEmitter.cpp
 aot/codegen/AOTInlineBuiltinEmitter.cpp
+aot/codegen/AOTMemorySafetyEmitter.cpp
 aot/codegen/AOTModuleEmitter.cpp
 aot/codegen/AOTObjectCreationEmitter.cpp
 aot/codegen/AOTOperationEmitter.cpp
@@ -285,6 +286,7 @@ aot/machine/AOTMachineFrameForms.cpp
 aot/machine/AOTMachineFrameFormsX86_64.cpp
 aot/machine/AOTMachineFusion.cpp
 aot/machine/AOTMachineGenerate.cpp
+aot/machine/AOTMachineGuardProver.cpp
 aot/machine/AOTMachineMergeBlocks.cpp
 aot/machine/AOTMachineNumbering.cpp
 aot/machine/AOTMachineOrder.cpp

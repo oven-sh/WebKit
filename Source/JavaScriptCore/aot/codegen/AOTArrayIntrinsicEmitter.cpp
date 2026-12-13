@@ -13,6 +13,7 @@
 #include "AOTConversionEmitter.h"
 #include "AOTElementAccessEmitter.h"
 #include "AOTElementEmitterAllocation.h"
+#include "AOTMemorySafetyEmitter.h"
 #include "AOTSweep.h"
 #include "AOTThrowEmitter.h"
 #include "AOTVectorOutput.h"
@@ -624,6 +625,7 @@ Condition ArrayIntrinsicEmitter::isOneOfBoxedForms(Word32 mode, IndexingType ofI
 // No barrier: nothing has run since `array` was allocated, so the collector has not marked it. The barrier would have fenced: so a fence keeps these stores in front of the store that hands `array` on.
 void ArrayIntrinsicEmitter::generateTryCopyFilledElements(const ValueContext& value)
 {
+    MemorySafetyEmitter::ElementScope appends(generator(), MemorySafetyEmitter::ElementUse::Appended);
     CellPointer array = in<CellPointer>(value->arrayOperand());
     CellPointer source = in<CellPointer>(value->sourceOperand());
     Integer count = integerOperand(value->countOperand());

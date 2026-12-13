@@ -22,6 +22,7 @@
 #include "AOTMachinePrinter.h"
 #include "AOTMachineBuilder.h"
 #include "AOTMachineChecker.h"
+#include "AOTMemorySafetyEmitter.h"
 #include "AOTStraightEmitter.h"
 #include "AOTStubAssembler.h"
 #include "CPU.h"
@@ -109,6 +110,7 @@ static InternalErrorKind internalErrorKindOfMachineFailure(Machine::FailureKind 
 {
     switch (kind) {
     case Machine::FailureKind::MalformedProcedure:
+    case Machine::FailureKind::UnguardedAccess:
         return InternalErrorKind::MalformedMachineProcedure;
     case Machine::FailureKind::OutOfRegisters:
         return InternalErrorKind::OutOfRegisters;
@@ -185,6 +187,8 @@ GenerationResult FunctionCodeGenerator::appendOperations(bool mayLeaveBarriersTo
     CodeGenerator generator(FunctionInputs { build, m_worker.types, m_inputs, m_code, mayLeaveBarriersToLaterOnes }, m_procedure, m_records);
     if (GenerationResult result = generator.run(); result != GenerationResult::Generated)
         return result;
+    if (MemorySafetyEmitter* safety = generator.memorySafety(); safety && !m_procedure.failure()) [[unlikely]]
+        safety->finish();
     if (m_procedure.failure() || (generator.keepsValuesInHeapFrame() && !runsMachineChecks(build) && !Machine::checkThatDefinitionsDominateUses(m_procedure))) {
         reportFailureOfMachineProcedure(m_worker.build, m_inputs.program, m_code, m_procedure);
         return GenerationResult::Failed;

@@ -22,6 +22,7 @@
 #include "AOTIRProgram.h"
 #include "AOTInliningAcrossFiles.h"
 #include "AOTMemoryLocation.h"
+#include "AOTMemorySafetyEmitter.h"
 #include "AOTObjectWords.h"
 #include "AOTShapeTestEmitter.h"
 #include "AOTSlotEmitter.h"
@@ -305,6 +306,8 @@ Word32 SlotAccessEmitter::distanceBehindLowestOffset(CellPointer cell, const Fie
 
 CellPointer SlotAccessEmitter::baseOfSlot(CellPointer cell, const FieldAccess& access)
 {
+    if (MemorySafetyEmitter* safety = generator().memorySafety()) [[unlikely]]
+        safety->guardShape(cell, setOfMembersWithField(access));
     if (!access.findsOffsetByShape)
         return cell;
     return CellPointer(m_out.add(cell.value(), zeroExtended(distanceBehindLowestOffset(cell, access)).value()));
@@ -312,6 +315,8 @@ CellPointer SlotAccessEmitter::baseOfSlot(CellPointer cell, const FieldAccess& a
 
 CellPointer SlotAccessEmitter::baseOfSlot(CellPointer cell, const FieldAccess& access, LayoutSetID receivers)
 {
+    if (MemorySafetyEmitter* safety = generator().memorySafety()) [[unlikely]]
+        safety->guardShape(cell, setOfMembersWithField(access));
     if (!access.findsOffsetByShape)
         return cell;
     return CellPointer(m_out.add(cell.value(), zeroExtended(distanceBehindLowestOffset(cell, access, membersWithFieldAmong(access, receivers))).value()));

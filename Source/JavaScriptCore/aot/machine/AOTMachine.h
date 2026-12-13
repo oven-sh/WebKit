@@ -598,6 +598,8 @@ public:
     uint8_t numGPScratchRegisters { 0 };
     uint8_t numFPScratchRegisters { 0 };
     bool onlyKeepsChildrenAlive { false };
+    // It may change the storage of arrays and views, unless the optimizer is right about `effects`.
+    bool writesAreInferred { false };
 
 private:
     uint16_t m_bits { 0 };
@@ -1052,6 +1054,7 @@ enum class FailureKind : uint8_t {
     InnerPointerWithoutOwner,
     MissingFrameSetup,
     UpperHalfIsNotClear,
+    UnguardedAccess,
 };
 
 struct PlaceOfCheck {

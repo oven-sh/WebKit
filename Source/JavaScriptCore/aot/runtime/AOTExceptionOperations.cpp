@@ -605,6 +605,27 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTStopAtFalseProof, void, (Instance*
     stopAtFalseProof(*instance, failure, encodedFound, source, FalseProofWord::expectedTypeOf(falseProofWord));
 }
 
+// The caller may have no frame, so this does not look at the stack. `description` is the kind of guard, above a bit that says it was proven.
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTStopAtMemoryGuard, void, (Instance* instance, uint32_t function, uint32_t description))
+{
+    static constexpr std::array details {
+        "a value is not of the type that it is used as"_s,
+        "an object is not of the type that it is accessed as"_s,
+        "an object does not have the layout that it is accessed with"_s,
+        "an array does not hold the kind of elements that it is accessed for"_s,
+        "an access does not go to the current storage of its array"_s,
+        "an index is outside its array"_s,
+        "an index is outside its typed array"_s,
+        "an index is outside its string"_s,
+    };
+    static_assert(details.size() == numberOfEnumerators<Typed::MemoryGuardKind>);
+    RuntimeCheckFailure failure(description & 1 ? "proven memory safety check failed"_s : "memory safety check failed"_s);
+    failure.inFunction(FunctionID(function)).detail(details[description >> 1]);
+    failure.report();
+    failure.crashInHost(instance->globalObject);
+    CRASH();
+}
+
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTStopAtStaleLoad, void, (Instance* instance, uint32_t function, uint32_t))
 {
     RuntimeCheckFailure failure("load elimination check failed"_s);

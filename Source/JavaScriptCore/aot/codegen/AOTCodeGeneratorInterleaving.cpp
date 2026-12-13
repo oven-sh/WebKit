@@ -496,7 +496,7 @@ std::optional<CodeGenerator::Interleaving> CodeGenerator::findInterleaving(const
         return std::nullopt;
     if (!loop.viewsAskedForKind.isEmpty() || !loop.boundsAskedInFront.isEmpty())
         return std::nullopt;
-    if (checksBoundsUnder(build().options().testing) || AOT::hasFlag(build().options().testing, Wire::TestingSwitch::CheckBoundsInEmittersOnly))
+    if (m_memorySafety || checksBoundsUnder(build().options().testing) || AOT::hasFlag(build().options().testing, Wire::TestingSwitch::CheckBoundsInEmittersOnly))
         return std::nullopt;
     return InterleavingFinder(*this, loop).find();
 }

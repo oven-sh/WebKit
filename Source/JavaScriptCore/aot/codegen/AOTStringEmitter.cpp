@@ -11,6 +11,7 @@
 #include "AOTConstantEmitter.h"
 #include "AOTConversionEmitter.h"
 #include "AOTElementAccessEmitter.h"
+#include "AOTMemorySafetyEmitter.h"
 #include "AOTPropertyCachesStringKeys.h"
 #include "AOTRepresentationRules.h"
 #include "AOTResolvedCallEmitter.h"
@@ -292,7 +293,7 @@ OwnedCharacters StringEmitter::loadCharacters(const OperationContext& context, C
     join(loadField<Pointer>(base, m_heaps.JSString_value), base, Integer(offset), bounds ? bounds->length : loadField<Word32>(string, m_heaps.JSRopeString_length));
 
     m_out.appendTo(unresolved);
-    CellPointer resolved(callStub(context, flattenString(), { string.value() }).first);
+    CellPointer resolved = callFlattenString(context, string);
     Pointer implOfResolved = loadField<Pointer>(resolved, m_heaps.JSString_value);
     join(implOfResolved, resolved, std::nullopt, lengthInImpl(implOfResolved));
 
@@ -339,6 +340,21 @@ CharacterView StringEmitter::viewOfPossibleRope(ValueID string, BlockID block, C
     return view;
 }
 
+CellPointer StringEmitter::callFlattenString(const OperationContext& context, CellPointer string)
+{
+    CellPointer flat(callStub(context, flattenString(), { string.value() }).first);
+    if (MemorySafetyEmitter* safety = generator().memorySafety()) [[unlikely]]
+        safety->didFlattenString(string.value(), flat.value());
+    return flat;
+}
+
+Word32 StringEmitter::notedAsLengthOf(CellPointer string, Word32 length)
+{
+    if (MemorySafetyEmitter* safety = generator().memorySafety()) [[unlikely]]
+        safety->didComputeLengthOfString(string, length);
+    return length;
+}
+
 Word32 StringEmitter::lengthOf(CellPointer string)
 {
     LBasicBlock flat = newBlock();
@@ -358,7 +374,7 @@ Word32 StringEmitter::lengthOf(CellPointer string)
     m_out.appendToArm(rope, fork);
     join.add(loadField<Word32>(string, m_heaps.JSRopeString_length));
 
-    return join.finishBehind(fork);
+    return notedAsLengthOf(string, join.finishBehind(fork));
 }
 
 Word32 StringEmitter::lengthOf(ValueID string)
@@ -370,10 +386,10 @@ Word32 StringEmitter::lengthOf(ValueID string)
         return lengthOf(in<CellPointer>(string));
     CellPointer cell = flat->cell();
     if (auto opened = m_openedStrings.find(cell.value()); opened != m_openedStrings.end())
-        return opened->value.source.length;
+        return notedAsLengthOf(cell, opened->value.source.length);
     Word32 length = loadField<Word32>(implOfFlatString(*flat), m_heaps.StringImpl_length);
     ensureStillAliveHere(cell);
-    return length;
+    return notedAsLengthOf(cell, length);
 }
 
 Word32 StringEmitter::loadCodeUnit(Pointer characters, Word32 index, bool is8Bit, std::optional<Integer> indexInWholeNumber)
@@ -703,6 +719,8 @@ void StringEmitter::generateSubstring(const ValueContext& value)
         elements.stopUnlessInside(value, belowOrEqual(start, end));
         elements.stopUnlessInside(value, belowOrEqual(end, carried ? Word32(carried->length) : lengthOf(string)));
     }
+    if (MemorySafetyEmitter* safety = generator().memorySafety()) [[unlikely]]
+        safety->guardRangeInString(start, end, carried ? Word32(carried->length) : lengthOf(string));
     if (carried) [[unlikely]] {
         OwnedCharacters characters = emitter<ResolvedCallEmitter>().loadCarriedSubstring(value, *carried);
         Word32 startInOwner = add(characters.start, start);
@@ -722,6 +740,8 @@ void StringEmitter::generateSubstringOrUndefined(const ValueContext& value)
             elements.stopUnlessInside(value, belowOrEqual(start, end));
             elements.stopUnlessInside(value, belowOrEqual(end, lengthOf(string)));
         }
+        if (MemorySafetyEmitter* safety = generator().memorySafety()) [[unlikely]]
+            safety->guardRangeInString(start, end, lengthOf(string));
         return boxCell(substring(value, string, { start, end }));
     }, [&] {
         return undefined();
@@ -835,7 +855,7 @@ void StringEmitter::generateFlattenString(const ValueContext& value)
         m_out.branch(in<Condition>(isRead).value(), normalEdge(mayBeRead), normalEdge(isNotRead));
         m_out.appendTo(mayBeRead);
     }
-    join(CellPointer(callStub(value, flattenString(), { string.value() }).first));
+    join(callFlattenString(value, string));
     if (isNotRead) {
         m_out.appendTo(isNotRead);
         join(emptyString());

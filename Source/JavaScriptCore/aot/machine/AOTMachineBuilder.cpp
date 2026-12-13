@@ -705,7 +705,8 @@ Operation* Builder::unary(Opcode opcode, Operation* value)
 Operation* Builder::extendWordThatIsNotNegative(Operation* word)
 {
     ASSERT(word->type() == Int32);
-    if (rangeOf(word).min >= 0)
+    // Folding believes the flag, and could fold a guard by it.
+    if (m_accessObserver || rangeOf(word).min >= 0)
         return unary(ZExt32, word);
     sealPendingPatch();
 
@@ -1040,6 +1041,12 @@ Operation* Builder::load(Opcode opcode, Type type, Operation* base, ptrdiff_t of
     ASSERT(isLoad(opcode) && heap.isInitialized());
     ASSERT(opcode == Load ? type.isNumeric() : type == Int32);
     ASSERT(base->type() == pointerType());
+    if (AccessObserver* observer = m_accessObserver) [[unlikely]] {
+        SetForScope unobserved(m_accessObserver, nullptr);
+        Operation* trapped = trapping == Trapping::Yes ? load(opcode, type, base, offset, heap, trapping) : nullptr;
+        observer->observe({ base, offset, bytesForWidth(accessWidthOf(opcode, type)), heap.index(), nullptr });
+        return trapped ? trapped : load(opcode, type, base, offset, heap, trapping);
+    }
     sealPendingPatch();
     checkAccess(heap, false);
 
@@ -1157,6 +1164,8 @@ Operation* Builder::store(Opcode opcode, Operation* value, Operation* base, ptrd
     ASSERT(isStore(opcode) && heap.isInitialized());
     ASSERT(opcode == Store ? value->type().isNumeric() : value->type() == Int32);
     ASSERT(base->type() == pointerType());
+    if (m_accessObserver) [[unlikely]]
+        m_accessObserver->observe({ base, offset, bytesForWidth(accessWidthOf(opcode, value->type())), heap.index(), value });
     sealPendingPatch();
     checkAccess(heap, true);
 
@@ -1176,6 +1185,31 @@ Operation* Builder::store(Opcode opcode, Operation* value, Operation* base, ptrd
     if (m_verifierOfReusedLoads) [[unlikely]]
         stopIfLoadOfStoredWordStands(result);
     return result;
+}
+
+Operation* Builder::loadForGuard(Opcode opcode, Type type, Operation* base, const AbstractHeap& heap)
+{
+    sealPendingPatch();
+    MachineBuilderAddress address = machineBuilderAddressOf(*this, base, heap.offset(), true);
+    Operation* result = appendNewMemoryAccess(opcode, type, address.base);
+    result->m_payload.memory.offset = address.offset;
+    result->m_payload.memory.heap = heap.index();
+    return result;
+}
+
+void Builder::discard(Operation* operation)
+{
+    sealPendingPatch();
+    RELEASE_ASSERT(!operation->useCount() && !operation->endsBlock());
+    for (Operation* child : operation->children())
+        child->loseUse();
+    if (operation->type() == Void)
+        operation->m_type = Int32;
+    operation->m_opcode = Neg;
+    operation->m_flags = 0;
+    operation->m_payload.bits = 0;
+    operation->m_auxiliary = 1;
+    operation->m_children[0] = constantOfType(operation->type(), 0);
 }
 
 Operation* Builder::reload(Operation* load)

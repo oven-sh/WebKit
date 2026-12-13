@@ -10,6 +10,7 @@
 
 #include "AOTConstantEmitter.h"
 #include "AOTMachineFolding.h"
+#include "AOTMemorySafetyEmitter.h"
 #include "AOTPureOperations.h"
 #include "AOTRepresentation.h"
 #include "AOTRepresentationRules.h"
@@ -213,10 +214,21 @@ Boxed ConversionEmitter::box(const OperationContext& context, Operand operand, c
     return undefined();
 }
 
+Boxed ConversionEmitter::boxDouble(Number value)
+{
+    Boxed box(m_out.sub(m_out.bitCast(value.value(), Machine::Int64), m_numberTag));
+    if (MemorySafetyEmitter* safety = generator().memorySafety(); safety && value.value()->opcode() != Machine::IToD) [[unlikely]]
+        safety->guardBoxedDouble(box, false);
+    return box;
+}
+
 Boxed ConversionEmitter::boxByStub(BoxedNumberForm form, LValue number)
 {
     CallOptions options { .pureFunction = pureFunction(PureOperation::BoxNumber, static_cast<uint32_t>(form), true) };
-    return Boxed(emitter<RuntimeCallEmitter>().callStubWithoutSite(AOT::boxNumber(form), singleElementSpan(number), options).first);
+    Boxed box(emitter<RuntimeCallEmitter>().callStubWithoutSite(AOT::boxNumber(form), singleElementSpan(number), options).first);
+    if (MemorySafetyEmitter* safety = generator().memorySafety(); safety && (form == BoxedNumberForm::Double || form == BoxedNumberForm::OptionalDouble)) [[unlikely]]
+        safety->guardBoxedDouble(box, form == BoxedNumberForm::OptionalDouble);
+    return box;
 }
 
 Boxed ConversionEmitter::boxOptional(Operand operand, const Type& type)
@@ -289,6 +301,8 @@ Integer ConversionEmitter::integerKnownNotMarker(OptionalInteger optional)
 
 Number ConversionEmitter::unboxDoubleThatIsAsked(Boxed value)
 {
+    if (MemorySafetyEmitter* safety = generator().memorySafety()) [[unlikely]]
+        safety->guardUnboxing(value, Representation::Double);
     stopUnlessBoxHolds(value, TypeTable::number);
     return unboxDouble(value);
 }
@@ -333,7 +347,9 @@ Operand ConversionEmitter::unbox(Boxed value, const Type& type, Representation t
     case Representation::OptionalDouble:
         return unboxOptional(value, type, to);
     case Representation::Cell:
-        return unboxCell(value);
+        if (MemorySafetyEmitter* safety = generator().memorySafety()) [[unlikely]]
+            safety->guardUnboxing(value, Representation::Cell);
+        return CellPointer(value.value());
     case Representation::Cell32:
         return compress(value, type);
     case Representation::JSValue:
@@ -1320,6 +1336,8 @@ NarrowReference ConversionEmitter::compress(Operand operand, const Type& type)
         return operand.as<NarrowReference>();
     case Representation::JSValue: {
         Boxed value = operand.as<Boxed>();
+        if (MemorySafetyEmitter* safety = generator().memorySafety()) [[unlikely]]
+            safety->guardUnboxing(value, !(type.primitives & markerPrimitives) ? Representation::Cell : type.hasCells() ? Representation::Cell32 : Representation::Void);
         if (!(type.primitives & markerPrimitives))
             return compress(unboxCell(value));
         if (!type.hasCells())

@@ -24,7 +24,10 @@ namespace JSC { namespace AOT {
 
 using HeapList = Vector<const Machine::AbstractHeap*, 16>;
 
+// A ghost is a quantity that proofs of guards speak of. No code reads it.
 #define FOR_EACH_AOT_HEAP_OUTSIDE_IR(v) \
+    v(ghostExtentOfView, Mutable) \
+    v(ghostLengthOfString, Immutable) \
     v(collectorState, OutsideDeclaredEffects) \
     v(argumentBuffer, OutsideDeclaredEffects) \
     v(frameSlots, OutsideDeclaredEffects) \

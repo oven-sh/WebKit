@@ -175,6 +175,7 @@ struct TestCommand {
     v(planTestCommands) \
     v(walkTestCommands) \
     v(machineTestCommands) \
+    v(guardProverTestCommands) \
     v(programTestCommands)
 
 #define AOT_DECLARE_TEST_COMMAND_PROVIDER(name) std::span<const TestCommand> name();

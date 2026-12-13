@@ -68,6 +68,7 @@
     v(RuntimeCallEmitter) \
     v(ThrowEmitter) \
     v(TypeTestEmitter) \
+    v(MemorySafetyEmitter) \
     v(ShapeTestEmitter) \
     v(ClosureTestEmitter) \
     v(TruthinessEmitter) \

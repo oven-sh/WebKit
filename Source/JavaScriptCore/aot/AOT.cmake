@@ -253,6 +253,7 @@ set(JavaScriptCore_AOT_TEST_SOURCES
     aot/tests/AOTGlobalBindingProgramTests.cpp
     aot/tests/AOTGlobalProxyReadProgramTests.cpp
     aot/tests/AOTGrowthOfWorkTests.cpp
+    aot/tests/AOTGuardProverTestCommands.cpp
     aot/tests/AOTGuessesGrowthTests.cpp
     aot/tests/AOTHashedSlotTableTests.cpp
     aot/tests/AOTHeapCageTests.cpp

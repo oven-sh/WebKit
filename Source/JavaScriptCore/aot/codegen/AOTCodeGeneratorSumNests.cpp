@@ -2346,7 +2346,7 @@ void SumNestEmitter::emit()
 
 void CodeGenerator::tryEmitSumNest(BlockID head)
 {
-    if (m_keepsValuesInHeapFrame || m_interleaving || m_headOfTurnsLaidOut)
+    if (m_memorySafety || m_keepsValuesInHeapFrame || m_interleaving || m_headOfTurnsLaidOut)
         return;
     if (std::optional<SumNest> nest = SumNestFinder(*this, head).find()) [[unlikely]]
         SumNestEmitter(*this, *nest, [](const CodeGenerator& generator, BlockID block) { return TerminatorContext(block, generator.code().at(block).terminator, nullptr); }).emit();

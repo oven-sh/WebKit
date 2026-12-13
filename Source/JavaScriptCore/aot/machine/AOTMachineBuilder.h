@@ -31,6 +31,24 @@ enum class KindOfAppendedOperation : uint8_t {
     Any,
 };
 
+struct Access {
+    Operation* base;
+    ptrdiff_t offset;
+    unsigned bytes;
+    HeapIndex heap;
+    Operation* stored;
+};
+
+// Is told of every load and store, and may append operations in front of it. Of a load that traps it is told right behind it.
+class AccessObserver {
+public:
+    virtual void observe(const Access&) = 0;
+    virtual void didTakeBoxAsPointer(Operation*) = 0;
+
+protected:
+    ~AccessObserver() = default;
+};
+
 class Builder {
     WTF_MAKE_NONCOPYABLE(Builder);
 public:
@@ -174,6 +192,12 @@ public:
     JS_EXPORT_PRIVATE Operation* load(Opcode, Type, Operation* base, ptrdiff_t offset, const AbstractHeap&, Trapping = Trapping::No);
     JS_EXPORT_PRIVATE Operation* store(Opcode, Operation* value, Operation* base, ptrdiff_t offset, const AbstractHeap&);
     JS_EXPORT_PRIVATE Operation* reload(Operation* load);
+    AccessObserver* accessObserver() const { return m_accessObserver; }
+    void setAccessObserver(AccessObserver* observer) { m_accessObserver = observer; }
+    // Always reads memory, is never found again, and is not observed.
+    JS_EXPORT_PRIVATE Operation* loadForGuard(Opcode, Type, Operation* base, const AbstractHeap&);
+    // Turns a check or an unused load into a computation that nothing uses.
+    JS_EXPORT_PRIVATE void discard(Operation*);
     JS_EXPORT_PRIVATE void forgetLoadsFrom(const AbstractHeap&);
     JS_EXPORT_PRIVATE void noteIntegerAddedTo(Operation* load);
     JS_EXPORT_PRIVATE void fence();
@@ -332,6 +356,7 @@ private:
     Vector<HeapIndex, 2> m_heapsWrittenByOtherThreads;
     HashMap<uint64_t, Vector<Operation*, 2>, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_numberedLoadsByPlace;
     Function<void(Operation*)> m_verifierOfReusedLoads;
+    AccessObserver* m_accessObserver { nullptr };
     LowWords m_lowWords;
     Origin m_origin;
     PatchOperation* m_pendingPatch { nullptr };

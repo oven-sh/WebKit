@@ -12,6 +12,7 @@
 #include "AOTConstantEmitter.h"
 #include "AOTConversionEmitter.h"
 #include "AOTElementEmitterAllocation.h"
+#include "AOTMemorySafetyEmitter.h"
 #include "AOTTypeArena.h"
 #include "IndexingType.h"
 #include "JSType.h"
@@ -50,6 +51,7 @@ void ArrayStorageBuiltinEmitter::generateArrayPush(const InlineCall& call)
 
 void ArrayStorageBuiltinEmitter::pushSeveral(const InlineCall& call, CellPointer array)
 {
+    MemorySafetyEmitter::ElementScope appends(generator(), MemorySafetyEmitter::ElementUse::Appended);
     LBasicBlock miss = missBlockOf(call);
     auto values = call.arguments();
     ArrayStorage expected = elements().expectedFormOf(call.receiver()).kind;
@@ -153,6 +155,7 @@ bool ArrayStorageBuiltinEmitter::isTestedAgain(ValueID array)
 
 void ArrayStorageBuiltinEmitter::pushOne(const InlineCall& call, CellPointer array)
 {
+    MemorySafetyEmitter::ElementScope appends(generator(), MemorySafetyEmitter::ElementUse::Appended);
     ValueID pushed = call.argument(0);
     Representation representation = call.canMiss() && !resultIsRead(call) ? Representation::Void : resultRepresentationOf(call);
     BlockID block = call.context().block();
@@ -229,6 +232,8 @@ void ArrayStorageBuiltinEmitter::pushOne(const InlineCall& call, CellPointer arr
         if (form.holdsCells && mayPushCell)
             branchUnless(emitter<BarrierEmitter>().isBeyondBarrierThreshold(array), slowPath);
         elements().stopWhereHoleWouldBeStored(call.context(), form, rawElement);
+        if (MemorySafetyEmitter* safety = generator().memorySafety()) [[unlikely]]
+            safety->guardLengthOfArrayIs(storage.butterfly, known ? Integer(known->length) : zeroExtended(length));
         elements().storeRawElement(form, storage, known ? Integer(known->length) : zeroExtended(length), rawElement);
         if (joinsForms)
             m_out.jump(isStored);

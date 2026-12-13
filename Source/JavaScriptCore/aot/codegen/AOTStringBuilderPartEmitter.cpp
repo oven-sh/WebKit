@@ -11,6 +11,7 @@
 #include "AOTConstantEmitter.h"
 #include "AOTConversionEmitter.h"
 #include "AOTElementAccessEmitter.h"
+#include "AOTMemorySafetyEmitter.h"
 #include "AOTStringBuilderStorage.h"
 #include "AOTStringEmitter.h"
 #include "AOTStubsStrings.h"
@@ -150,6 +151,8 @@ void StringBuilderPartEmitter::generateStringBuilderAppendConstant(const ValueCo
 
 void StringBuilderPartEmitter::holdIntegerToldToHaveFewDigits(const ValueContext& value, Integer appended)
 {
+    if (MemorySafetyEmitter* safety = generator().memorySafety()) [[unlikely]]
+        safety->require(MemoryGuardKind::StringBounds, below(appended, StringBuilderEmitter::firstIntegerWrittenByCall).value());
     if (ElementAccessEmitter& elements = emitter<ElementAccessEmitter>(); elements.checksBounds())
         elements.stopUnlessInside(value, below(appended, StringBuilderEmitter::firstIntegerWrittenByCall));
 }

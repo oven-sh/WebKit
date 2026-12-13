@@ -49,6 +49,7 @@ public:
     Word32 shapeWordWithMarkOf(CellPointer);
     Word32 shapeWordOf(CellPointer, LayoutSetID possible);
     bool mayBearMark(LayoutSetID);
+    Condition isWordOfShapeIn(Word32 shapeWord, LayoutSetID);
     struct IndexByShape {
         Integer index;
         int32_t offset { 0 };

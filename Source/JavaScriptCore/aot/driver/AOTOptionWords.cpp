@@ -143,6 +143,7 @@ static bool engineHonorsTestingSwitch(Wire::TestingSwitch testingSwitch)
     case Wire::TestingSwitch::DelayOtherFlowRules:
     case Wire::TestingSwitch::DisableFrameCells:
     case Wire::TestingSwitch::CheckBoundsAtRunTime:
+    case Wire::TestingSwitch::GuardMemoryAccesses:
     case Wire::TestingSwitch::CheckBoundsInEmittersOnly:
     case Wire::TestingSwitch::SkipUnrollEntryChecks:
     case Wire::TestingSwitch::SkipUnrollTripCountCheck:
@@ -438,6 +439,7 @@ static bool engineHonorsCheck(Wire::CheckSet check)
     case Wire::CheckSet::ReplayFinalLoopVisits:
     case Wire::CheckSet::RepeatFittingLoopVisits:
     case Wire::CheckSet::FlowMonotonicity:
+    case Wire::CheckSet::ProvenGuards:
         return true;
     case Wire::CheckSet::KeepGoing:
     case Wire::CheckSet::VerifyEachPass:

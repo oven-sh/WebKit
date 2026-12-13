@@ -1,0 +1,39 @@
+# The type of a cell is known behind a join only if every way to it has tested it.
+# RUN: prove-guards
+# CHECK: both g proven
+# CHECK: one g kept
+
+# -- code
+# Procedure both
+# Block entry
+#   a = Any 64
+#   t = Load type a
+#   Switch t 4 join other
+# Block other
+#   Switch t 5 join done
+# Block join
+#   Call
+#   u = Load type a
+#   d = Sub u 4
+#   g = Below d 2
+#   Guard g
+#   Return
+# Block done
+#   Return
+# Procedure one
+# Block entry
+#   a = Any 64
+#   t = Load type a
+#   Switch t 4 join other
+# Block other
+#   Switch t 6 join done
+# Block join
+#   Call
+#   u = Load type a
+#   d = Sub u 4
+#   g = Below d 2
+#   Guard g
+#   Return
+# Block done
+#   Return
+# -- end of code

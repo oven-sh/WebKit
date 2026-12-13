@@ -131,7 +131,7 @@ Condition ElementAccessEmitter::hasArrayStorage(CellPointer array, ArrayStorage 
 {
     if (isWritable)
         return hasWritableShape(indexingMode(array, AllArrayTypesAndHistory), arrayStorageFormOf(kind));
-    if (IndexingType otherShapes = bitsThatOtherShapesHave(kind))
+    if (IndexingType otherShapes = bitsThatOtherShapesHave(kind); otherShapes && !generator().memorySafety())
         return hasNoBits(loadByte(array, m_heaps.JSArray_indexingTypeAndMisc), otherShapes);
     return hasShape(indexingMode(array, arrayStorageTestMask), arrayStorageFormOf(kind));
 }
@@ -145,6 +145,11 @@ void ArrayHeaderTest::addStorage(ArrayStorage kind, bool isWritable)
 
 Condition ElementAccessEmitter::passesHeaderTest(CellPointer array, const ArrayHeaderTest& test)
 {
+    // The prover of guards follows the byte, not the word around it.
+    if (generator().memorySafety()) [[unlikely]] {
+        Condition passes = equal(bitAnd(loadField<Word32>(array, m_heaps.JSCell_usefulBytes), word32(test.mask)), word32(test.header));
+        return logicalAnd(passes, equal(bitAnd(loadByte(array, m_heaps.JSArray_indexingTypeAndMisc), word32(test.mask & 0xff)), word32(test.header & 0xff)));
+    }
     return equal(bitAnd(loadField<Word32>(array, m_heaps.JSCell_usefulBytes), word32(test.mask)), word32(test.header));
 }
 
@@ -178,14 +183,22 @@ static_assert(std::ranges::all_of(shapesOfArrays, [](IndexingType shape) {
 }));
 static_assert(!arrayStorageFormOf(ArrayStorage::Int32).hole && !arrayStorageFormOf(ArrayStorage::Contiguous).hole);
 
+// Every array has some shape. A guard does not take the cell for an array, so under guards the test asks that too, and the guards behind it follow from it.
+Condition ElementAccessEmitter::hasBoxedShapeWithout(Word32 mode, IndexingType bits)
+{
+    if (!generator().memorySafety()) [[likely]]
+        return hasNoBits(mode, bits);
+    return hasNoBits(sub(mode, word32(Int32Shape)), bits | (IndexingShapeMask & ~(ContiguousShape - Int32Shape)));
+}
+
 Condition ElementAccessEmitter::holdsBoxedElements(Word32 maskedMode)
 {
-    return hasNoBits(maskedMode, UndecidedShape);
+    return hasBoxedShapeWithout(maskedMode, UndecidedShape);
 }
 
 Condition ElementAccessEmitter::holdsBoxedElements(CellPointer array)
 {
-    return hasNoBits(loadByte(array, m_heaps.JSArray_indexingTypeAndMisc), UndecidedShape);
+    return hasBoxedShapeWithout(loadByte(array, m_heaps.JSArray_indexingTypeAndMisc), UndecidedShape);
 }
 
 static constexpr uint32_t bitsOfShapeOutsideBoxedShapes = IndexingShapeMask & ~static_cast<uint32_t>(ContiguousShape - Int32Shape);
@@ -213,7 +226,7 @@ static_assert(std::ranges::all_of(shapesOfArrays, [](IndexingType shape) {
 
 Condition ElementAccessEmitter::holdsWritableBoxedElements(CellPointer array)
 {
-    return hasNoBits(indexingMode(array, AllArrayTypesAndHistory), bitsOfByteOutsideWritableBoxedShapes);
+    return hasBoxedShapeWithout(indexingMode(array, AllArrayTypesAndHistory), bitsOfByteOutsideWritableBoxedShapes);
 }
 
 static constexpr uint32_t bitsOutsideDoubleAndContiguousShapes = ~static_cast<uint32_t>(ContiguousShape - DoubleShape);
@@ -279,6 +292,8 @@ TypedPointer ElementAccessEmitter::elementAt(const ArrayStorageForm& form, const
 {
     const Machine::IndexedAbstractHeap* heap = m_heaps.forIndexingType(form.indexingType);
     RELEASE_ASSERT(heap);
+    if (MemorySafetyEmitter* safety = generator().memorySafety()) [[unlikely]]
+        safety->hintOwnerOfStorage(elements.butterfly.value(), elements.array.value());
     return m_out.baseIndex(*heap, elements.butterfly.value(), index.value(), constantIndexOf(index));
 }
 
@@ -723,6 +738,8 @@ void ElementAccessEmitter::generateExtendArrayLength(const ValueContext& value)
         stopUnlessInside(value, equal(position, publicLength(elements)));
         stopUnlessInside(value, below(position, vectorLength(elements)));
     }
+    if (MemorySafetyEmitter* safety = generator().memorySafety()) [[unlikely]]
+        safety->guardLengthOfArrayIs(elements.butterfly, position);
     setPublicLength(elements, add(position, integer(1)));
 }
 
@@ -733,6 +750,8 @@ void ElementAccessEmitter::generateShortenArray(const ValueContext& value)
     Integer position = indexInsideLength(value->positionOperand());
     if (checksBounds())
         stopUnlessInside(value, equal(add(position, integer(1)), publicLength(elements)));
+    if (MemorySafetyEmitter* safety = generator().memorySafety()) [[unlikely]]
+        safety->guardLengthOfArrayIs(elements.butterfly, add(position, integer(1)));
     storeRawElement(form, elements, position, rawHole(form));
     setPublicLength(elements, position);
 }
@@ -775,6 +794,7 @@ Integer ElementAccessEmitter::positionOfElementWord(const ValueContext& value, c
 
 void ElementAccessEmitter::generateGetElementWord(const ValueContext& value)
 {
+    MemorySafetyEmitter::ElementScope scope(generator(), value->isOfAnyStorage() ? MemorySafetyEmitter::ElementUse::RawWords : MemorySafetyEmitter::ElementUse::RawNumbers);
     CellPointer array = in<CellPointer>(value->arrayOperand());
     ArrayElements storage = elementsOf(value, array);
     define(value, Pointer(m_out.load64(elementOfUnknownForm(storage, positionOfElementWord(value, storage, StorageIsWritten::No)))));
@@ -782,6 +802,7 @@ void ElementAccessEmitter::generateGetElementWord(const ValueContext& value)
 
 void ElementAccessEmitter::generateRestoreElementWord(const ValueContext& value)
 {
+    MemorySafetyEmitter::ElementScope scope(generator(), value->isOfAnyStorage() ? MemorySafetyEmitter::ElementUse::RawWords : MemorySafetyEmitter::ElementUse::RawNumbers);
     CellPointer array = in<CellPointer>(value->arrayOperand());
     ArrayElements storage = elementsOf(value, array);
     m_out.store64(in<Pointer>(value->valueOperand()).value(), elementOfUnknownForm(storage, positionOfElementWord(value, storage, StorageIsWritten::Yes)));
@@ -1536,6 +1557,7 @@ static bool isTruncatedByOnlyUser(const Code& code, ValueID read)
 
 void ElementAccessEmitter::readTruncatedNumber(const ValueContext& value, const ArrayElements& elements, std::optional<Integer> index)
 {
+    MemorySafetyEmitter::ElementScope scope(generator(), MemorySafetyEmitter::ElementUse::RawNumbers);
     ConversionEmitter& conversions = emitter<ConversionEmitter>();
     LBasicBlock isOutside = index ? nullptr : newBlock();
     if (!index) {
@@ -2044,6 +2066,7 @@ void ElementAccessEmitter::generateIsElementInStorage(const ValueContext& value)
         LengthTest test = testLength(position, elements);
         branchUnless(test.isInside, fails);
         Integer hole = select(equal(shape, word32(DoubleShape)), integer(arrayStorageFormOf(ArrayStorage::Double).hole), integer(arrayStorageFormOf(ArrayStorage::Contiguous).hole));
+        MemorySafetyEmitter::ElementScope scope(generator(), MemorySafetyEmitter::ElementUse::RawWords);
         branch(notEqual(Integer(loadBoxedElement(elements, test.indexInside).value()), hole), targets);
     });
 }
@@ -2112,7 +2135,7 @@ void ElementAccessEmitter::generateGetStringCodeUnit(const ValueContext& value)
     StringEmitter& strings = emitter<StringEmitter>();
     CharacterView view = strings.viewForReadOfCodeUnit(value, value->stringOperand());
     Word32 position = strings.word32Of(value->positionOperand());
-    if (checksBounds() && view.possibleRope)
+    if ((checksBounds() || generator().memorySafety()) && view.possibleRope)
         view.length = strings.lengthOf(view.owner);
     if (checksBounds())
         stopUnlessInside(value, below(position, view.length));
@@ -2126,6 +2149,8 @@ void ElementAccessEmitter::generateGetStringCodeUnit(const ValueContext& value)
         stopUnlessInside(value, below(in<Integer>(wholeNumber), zeroExtended(view.length)));
     if (isAddressedByWholeNumber)
         build().statistics().count(StatisticID::CodeUnitIndexExtensionsRemoved);
+    if (MemorySafetyEmitter* safety = generator().memorySafety()) [[unlikely]]
+        safety->guardPositionInString(value->stringOperand(), isAddressedByWholeNumber ? in<Integer>(wholeNumber) : zeroExtended(position), view.length);
     define(value, strings.codeUnitAt(view, position, isAddressedByWholeNumber ? std::optional(in<Integer>(wholeNumber)) : std::nullopt));
 }
 

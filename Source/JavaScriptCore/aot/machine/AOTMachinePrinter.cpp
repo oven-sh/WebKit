@@ -223,6 +223,8 @@ ASCIILiteral MachinePrinter::nameOf(FailureKind kind)
         return "MissingFrameSetup"_s;
     case FailureKind::UpperHalfIsNotClear:
         return "UpperHalfIsNotClear"_s;
+    case FailureKind::UnguardedAccess:
+        return "UnguardedAccess"_s;
     }
     RELEASE_ASSERT_NOT_REACHED();
 }

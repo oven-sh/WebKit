@@ -1,0 +1,85 @@
+# A counter lies inside a length only if it starts inside, is tested against it and cannot wrap.
+# RUN: prove-guards
+# CHECK: counts g proven
+# CHECK: starts-below g kept
+# CHECK: one-too-far g kept
+# CHECK: may-wrap g kept
+
+# -- code
+# Procedure counts
+# Block entry
+#   a = Any 64
+#   n = Load length a
+#   Upsilon 0 i
+#   Jump head
+# Block head
+#   i = Phi 32
+#   c = LessThan i n
+#   Branch c body done
+# Block body
+#   now = Load length a
+#   g = Below i now
+#   Guard g
+#   next = Add i 1
+#   Upsilon next i
+#   Jump head
+# Block done
+#   Return
+# Procedure starts-below
+# Block entry
+#   a = Any 64
+#   n = Load length a
+#   Upsilon -1 i
+#   Jump head
+# Block head
+#   i = Phi 32
+#   c = LessThan i n
+#   Branch c body done
+# Block body
+#   now = Load length a
+#   g = Below i now
+#   Guard g
+#   next = Add i 1
+#   Upsilon next i
+#   Jump head
+# Block done
+#   Return
+# Procedure one-too-far
+# Block entry
+#   a = Any 64
+#   n = Load length a
+#   Upsilon 0 i
+#   Jump head
+# Block head
+#   i = Phi 32
+#   c = LessEqual i n
+#   Branch c body done
+# Block body
+#   now = Load length a
+#   g = Below i now
+#   Guard g
+#   next = Add i 1
+#   Upsilon next i
+#   Jump head
+# Block done
+#   Return
+# Procedure may-wrap
+# Block entry
+#   a = Any 64
+#   n = Load length a
+#   Upsilon 0 i
+#   Jump head
+# Block head
+#   i = Phi 32
+#   c = LessThan i n
+#   Branch c body done
+# Block body
+#   now = Load length a
+#   g = Below i now
+#   Guard g
+#   next = Add i 2
+#   Upsilon next i
+#   Jump head
+# Block done
+#   Return
+# -- end of code

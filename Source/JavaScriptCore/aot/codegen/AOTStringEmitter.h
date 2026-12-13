@@ -147,6 +147,8 @@ public:
     CellPointer makeCarriedSubstring(const ValueContext& cut, const CodeGenerator::CarriedSubstring&);
 
     Word32 codeUnitAt(const CharacterView&, Word32 index, std::optional<Integer> indexInWholeNumber = std::nullopt);
+    CellPointer callFlattenString(const OperationContext&, CellPointer string);
+    Word32 notedAsLengthOf(CellPointer string, Word32 length);
     Word32 codeUnitOfPossibleRope(const CharacterView&, Word32 index);
     CharacterView viewForReadOfCodeUnit(const OperationContext&, ValueID string);
     void passOpenedRope(ValueID string, BlockID from, LValue characters, LValue implFlags);

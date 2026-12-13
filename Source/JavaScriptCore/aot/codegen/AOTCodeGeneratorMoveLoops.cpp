@@ -1441,7 +1441,7 @@ void MoveLoopEmitter::emit(std::span<const LValue> firsts, LBasicBlock written, 
 
 bool CodeGenerator::mayMoveElements(BlockID id)
 {
-    return code().at(id).frequency != BlockFrequency::Rare && runsRepeatedly(id) && !m_keepsValuesInHeapFrame && !m_interleaving && !m_headOfTurnsLaidOut && !m_checksEffects && !m_rows;
+    return code().at(id).frequency != BlockFrequency::Rare && runsRepeatedly(id) && !m_keepsValuesInHeapFrame && !m_interleaving && !m_headOfTurnsLaidOut && !m_checksEffects && !m_memorySafety && !m_rows;
 }
 
 std::optional<CodeGenerator::ElementMoves> CodeGenerator::findElementMoves(std::span<const ValueID> values, size_t first)
@@ -1778,7 +1778,7 @@ static bool hasInt32Version(const Code& code, BlockID head)
 
 void CodeGenerator::tryEmitMoveLoop(BlockID head)
 {
-    if (carriesBesideParameters(head))
+    if (m_memorySafety || carriesBesideParameters(head))
         return;
     static constexpr OpcodeSet reads { Opcode::ElemGet, Opcode::GetArrayElement };
     if (m_keepsValuesInHeapFrame || m_interleaving || m_headOfTurnsLaidOut || m_checksEffects)

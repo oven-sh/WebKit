@@ -1712,6 +1712,8 @@ TypedPointer CodeGenerator::elementOfWideLoop(const WideLoop& wide, const ValueC
     LValue index = get(access->positionOperand()).value;
     if (index->type() == Machine::Int32)
         index = m_out.extendWordThatIsNotNegative(index);
+    if (m_memorySafety) [[unlikely]]
+        m_memorySafety->hintOwnerOfStorage(get(access->storageOperand()).value, get(access->arrayOperand()).value);
     return elements.elementOfStorage(wide.storageOfLists, get(access->storageOperand()).value, index);
 }
 

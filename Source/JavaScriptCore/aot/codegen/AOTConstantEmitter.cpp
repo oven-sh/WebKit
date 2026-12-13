@@ -283,6 +283,7 @@ CellPointer ConstantEmitter::makeConstantAtSite(const OperationContext* context,
     Machine::PatchOperation* patch = m_out.patchpoint(Machine::Int64);
     patch->clobberEarly(RegisterSet::macroClobberedGPRs());
     patch->clobberLate(registersLostAtSiteOf(request.constant));
+    patch->writesAreInferred = request.runsCodeOfHost;
     calls.applyEffects(patch, effects, ArgumentBufferAccess::None, false, request.runsCodeOfHost ? RuntimeCallEmitter::CellConversions::WhateverEffectsSay : RuntimeCallEmitter::CellConversions::None);
     addHeapWrittenByMakerOfCell(m_proc, patch, heapOfWord);
     patch->setGenerator([records = &m_records, stub, number = request.number](CCallHelpers& jit, const Machine::PatchParameters& params) {

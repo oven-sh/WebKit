@@ -13,6 +13,7 @@
 #include "AOTCellAllocationEmitter.h"
 #include "AOTConversionEmitter.h"
 #include "AOTElementEmitterAllocation.h"
+#include "AOTMemorySafetyEmitter.h"
 #include <algorithm>
 #include <optional>
 
@@ -290,6 +291,7 @@ std::optional<ArrayBuiltinEmitter::RawItems> ArrayBuiltinEmitter::rawItemsToInse
 
 void ArrayBuiltinEmitter::replaceElements(const InlineCall& call, const InlineSplice& splice, const ArrayStorageForm& form, std::span<const Operand> inserted)
 {
+    MemorySafetyEmitter::ElementScope appends(generator(), MemorySafetyEmitter::ElementUse::Appended);
     CellPointer array = splice.elements.array;
     Integer from = splice.from;
     int64_t added = inserted.size();

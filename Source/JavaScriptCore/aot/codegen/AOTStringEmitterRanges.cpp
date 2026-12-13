@@ -10,6 +10,7 @@
 
 #include "AOTConversionEmitter.h"
 #include "AOTElementAccessEmitter.h"
+#include "AOTMemorySafetyEmitter.h"
 #include "AOTStubsCollections.h"
 #include "JSString.h"
 
@@ -17,6 +18,8 @@ namespace JSC { namespace AOT { namespace Typed {
 
 void StringEmitter::holdRangeInside(const ValueContext& value, Word32 start, Word32 end)
 {
+    if (MemorySafetyEmitter* safety = generator().memorySafety()) [[unlikely]]
+        safety->guardRangeInString(start, end, lengthOf(value->stringOperand()));
     ElementAccessEmitter& elements = emitter<ElementAccessEmitter>();
     if (!elements.checksBounds())
         return;

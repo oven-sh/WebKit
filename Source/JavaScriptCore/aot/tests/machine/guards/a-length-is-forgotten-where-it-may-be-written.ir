@@ -1,0 +1,69 @@
+# A length read in front of a loop counts only if no turn may write it, whatever effects were inferred for a call.
+# RUN: prove-guards
+# CHECK: other-field g proven
+# CHECK: inferred g kept
+# CHECK: alias g kept
+
+# -- code
+# Procedure other-field
+# Block entry
+#   a = Any 64
+#   n = Load length a
+#   Upsilon 0 i
+#   Jump head
+# Block head
+#   i = Phi 32
+#   c = LessThan i n
+#   Branch c body done
+# Block body
+#   now = Load length a
+#   g = Below i now
+#   Guard g
+#   Call vector
+#   next = Add i 1
+#   Upsilon next i
+#   Jump head
+# Block done
+#   Return
+# Procedure inferred
+# Block entry
+#   a = Any 64
+#   n = Load length a
+#   Upsilon 0 i
+#   Jump head
+# Block head
+#   i = Phi 32
+#   c = LessThan i n
+#   Branch c body done
+# Block body
+#   now = Load length a
+#   g = Below i now
+#   Guard g
+#   Call
+#   next = Add i 1
+#   Upsilon next i
+#   Jump head
+# Block done
+#   Return
+# Procedure alias
+# Block entry
+#   a = Any 64
+#   n = Load length a
+#   Upsilon 0 i
+#   Jump head
+# Block head
+#   i = Phi 32
+#   c = LessThan i n
+#   Branch c body done
+# Block body
+#   now = Load length a
+#   g = Below i now
+#   Guard g
+#   b = Any 64
+#   Store length b 0
+#   next = Add i 1
+#   Upsilon next i
+#   Jump head
+# Block done
+#   Return
+# -- end of code

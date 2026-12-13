@@ -12,6 +12,7 @@
 #include "AOTBuiltinTypes.h"
 #include "AOTConversionEmitter.h"
 #include "AOTGuessedAccessEmitter.h"
+#include "AOTMemorySafetyEmitter.h"
 #include "AOTPureOperations.h"
 #include "AOTResultRules.h"
 #include "AOTSlotEmitter.h"
@@ -44,11 +45,17 @@ public:
 
 Integer TypedArraySupport::lengthOf(CellPointer view)
 {
-    return either<Integer>(hasNoBits(loadByte(view, m_heaps.JSArrayBufferView_mode), resizabilityAndAutoLengthMask), [&] {
+    // Guards believe this length, so it must not be one that was read ahead of a call.
+    if (generator().memorySafety()) [[unlikely]]
+        m_out.forgetLoadsFrom(m_heaps.entire(AbstractHeap::TypedArrayStorage));
+    Integer length = either<Integer>(hasNoBits(loadByte(view, m_heaps.JSArrayBufferView_mode), resizabilityAndAutoLengthMask), [&] {
         return loadField<Integer>(view, m_heaps.JSArrayBufferView_length);
     }, [&] {
         return callLeaf<Integer>(RuntimeOperation::TypedArrayLength, { view });
     });
+    if (MemorySafetyEmitter* safety = generator().memorySafety()) [[unlikely]]
+        safety->didComputeLengthOfView(view, length);
+    return length;
 }
 
 } // anonymous namespace
@@ -80,20 +87,27 @@ TypedArrayElements ElementAccessEmitter::typedArrayElementsInsideView(const Valu
     return { view, TypedArraySupport(generator()).lengthOf(asked), vector ? *vector : inCell };
 }
 
+TypedPointer ElementAccessEmitter::elementOfView(CellPointer view, Pointer vector, Integer index, TypedArrayType type)
+{
+    if (MemorySafetyEmitter* safety = generator().memorySafety()) [[unlikely]]
+        safety->hintOwnerOfStorage(vector.value(), view.value(), type);
+    return TypedPointer(m_heaps.TypedArrayProperties, offsetBy(vector, index, logElementSize(type)).value());
+}
+
 TypedPointer ElementAccessEmitter::elementInsideView(const ValueContext& access)
 {
     RELEASE_ASSERT(access->isInsideView());
     Integer index = indexInsideLength(access->positionOperand(), PositionUses::OneOrSharedIndex);
     TypedArrayElements elements = typedArrayElementsInsideView(access, in<CellPointer>(access->viewOperand()));
     holdPositionInsideView(access, index, elements);
-    return TypedPointer(m_heaps.TypedArrayProperties, offsetBy(elements.vector, index, logElementSize(access->typedArrayType())).value());
+    return elementOfView(elements.view, elements.vector, index, access->typedArrayType());
 }
 
 TypedPointer ElementAccessEmitter::elementBelowNamedLength(const ValueContext& access)
 {
     Integer index = indexInsideLength(access->positionOperand());
     Pointer vector = in<Pointer>(access->vectorOperand());
-    return TypedPointer(m_heaps.TypedArrayProperties, offsetBy(vector, index, logElementSize(access->typedArrayType())).value());
+    return elementOfView(generator().memorySafety() ? in<CellPointer>(access->viewOperand()) : CellPointer(), vector, index, access->typedArrayType());
 }
 
 std::optional<TypedArrayElements> ElementAccessEmitter::typedArrayElementsNamedBy(const ValueContext& value, CellPointer view)
@@ -151,7 +165,7 @@ void ElementAccessEmitter::holdPositionInsideView(const ValueContext& access, In
 Operand ElementAccessEmitter::loadBytesOfTypedArrayElement(const TypedArrayElements& elements, Integer index, TypedArrayType type)
 {
     RELEASE_ASSERT(hasInlineElementAccess(type));
-    TypedPointer element(m_heaps.TypedArrayProperties, offsetBy(elements.vector, index, logElementSize(type)).value());
+    TypedPointer element = elementOfView(elements.view, elements.vector, index, type);
     return emitter<SlotEmitter>().load(element, elementStore(type));
 }
 
@@ -270,7 +284,7 @@ void ElementAccessEmitter::storeTypedArrayElement(const TypedArrayElements& elem
     } else if (isClamped(type))
         stored = stored.is<Number>() ? clampedToUint8(stored.as<Number>()) : stored.is<Word32>() ? clampedToUint8(stored.as<Word32>()) : clampedToUint8(stored.as<Integer>());
 
-    TypedPointer element(m_heaps.TypedArrayProperties, offsetBy(elements.vector, index, logElementSize(type)).value());
+    TypedPointer element = elementOfView(elements.view, elements.vector, index, type);
     emitter<SlotEmitter>().store(element, slot, stored);
 }
 
@@ -356,6 +370,8 @@ Pointer ElementAccessEmitter::bytesInsideDataView(const ValueContext& access)
         stopUnlessInside(access, below(add(offset, integer(elementSize(access->typedArrayType()) - 1)), loadField<Integer>(asked, m_heaps.JSArrayBufferView_length)));
     } else
         build().statistics().count(StatisticID::RangeChecksRemoved);
+    if (MemorySafetyEmitter* safety = generator().memorySafety()) [[unlikely]]
+        safety->hintOwnerOfStorage(vector.value(), in<CellPointer>(access->viewOperand()).value());
     return offsetBy(vector, offset, 0);
 }
 
@@ -499,7 +515,7 @@ TypedPointer ElementAccessEmitter::wordOfElementPair(const ValueContext& access,
     TypedArrayElements elements = typedArrayElementsInsideView(access, in<CellPointer>(access->viewOperand()));
     holdPositionInsideView(access, index, elements);
     Integer lower = isUpper ? Integer(m_out.add(index.value(), m_out.constInt64(-1))) : index;
-    return TypedPointer(m_heaps.TypedArrayProperties, offsetBy(elements.vector, lower, logElementSize(access->typedArrayType())).value());
+    return elementOfView(elements.view, elements.vector, lower, access->typedArrayType());
 }
 
 std::optional<Operand> ElementAccessEmitter::readElementOfPair(const ValueContext& value)

@@ -3257,7 +3257,7 @@ void RowLoopEmitter::emit(LValue first, const Exit& front, const Exit& written)
 
 void CodeGenerator::tryEmitRowLoop(BlockID head)
 {
-    if (m_keepsValuesInHeapFrame || (m_followsNumbersOutOfBytes && !m_followsMarkers) || m_interleaving || m_headOfTurnsLaidOut || code().at(head).parameters().size() != 1)
+    if (m_memorySafety || m_keepsValuesInHeapFrame || (m_followsNumbersOutOfBytes && !m_followsMarkers) || m_interleaving || m_headOfTurnsLaidOut || code().at(head).parameters().size() != 1)
         return;
     static constexpr size_t mostLoops = 6;
     Vector<RowLoop, 2> loops;

@@ -112,6 +112,7 @@ struct CompileOptions {
     bool replaysFinalLoopVisits { false };
     bool repeatsFittingLoopVisits { false };
     bool checksFlowMonotonicity { false };
+    bool keepsProvenGuards { false };
     ReportSet reports { };
     TestingSwitch testing { };
     FaultInjection injectedFaults { };

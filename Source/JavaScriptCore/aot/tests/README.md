@@ -181,7 +181,7 @@ Add it to one provider of `FOR_EACH_AOT_TEST_COMMAND_PROVIDER` in `AOTTestHarnes
 
 `# OPTIONS:` takes option words. `ir/schema/compile-call.def` declares them, and `testaot list options` prints them. Every test file runs with `check=VerifyEachStage`.
 
-The `testing=<name>` options are for tests only, except the three that [`--aot-harden`](#run-time-checks) stands for. `bun build` takes them as `--aot-testing=<name>`. There are three kinds:
+The `testing=<name>` options are for tests only, except those that [`--aot-harden`](#run-time-checks) stands for. `bun build` takes them as `--aot-testing=<name>`. There are three kinds:
 
 - **A cost choice made differently** (`IgnoreBranchHints`, `ShuffleBlockFrequencies:<seed>`, `FailSpeculations:<n>`, `ShuffleChoices:<seed>`, `WidenFlowNodes:<seed>`). The program must print what it prints without the option.
 - **A check at run time** (`Check..AtRunTime`). The process ends with a message that names the function and the position where something the compiler assumed does not hold.
@@ -197,6 +197,7 @@ A default build checks a proven type where a value enters the location that has 
 |---|---|---|
 | `testing=CheckProofsAtRunTime` with `testing=DisableFrameCells` | `--aot-harden=proof-checks` | a proven type again at each read, what a branch has narrowed, and what the walk remembers across other code. Every cell stays in the heap |
 | `testing=CheckBoundsAtRunTime` | `--aot-harden=ignore-told-ranges` | every index against the length, at the access |
+| `testing=GuardMemoryAccesses` | `--aot-harden=memory-safety` | what an access needs, unless a second prover shows that it holds. See "Memory safety" in [`../README.md`](../README.md) |
 | `testing=CheckWalkAtRunTime` | none | what the walk assumes about its own work: a guard that an access relies on, the range of an unboxed counter, the parameters of a loop header |
 
 The walk builds a `CheckProof` operation on the value. `testaot walk main.bin testing=CheckProofsAtRunTime` shows each one with its types and its source. A check that fails prints `internal AOT error`, the name of the check and the position in the source, and aborts the process.

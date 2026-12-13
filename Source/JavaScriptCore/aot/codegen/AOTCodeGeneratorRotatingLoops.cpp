@@ -923,7 +923,7 @@ void CodeGenerator::unrollRotatingLoop(RotatingLoop& loop)
         auto addressOf = [&](ValueID access, int64_t iteration) -> std::optional<RotatingIteration::Address> {
             const Operation& operation = code().at(access);
             static constexpr OpcodeSet accesses { Opcode::GetArrayElement, Opcode::IsElementPresent, Opcode::PutContiguousIndex };
-            if (isOneRow || checksBounds || !accesses.contains(operation.opcode) || !operation.isInBounds() || (operation.opcode == Opcode::GetArrayElement && (operation.level() != KnowledgeLevel::Proven || operation.asksCellWhereNothingIsFound())))
+            if (isOneRow || checksBounds || m_memorySafety || !accesses.contains(operation.opcode) || !operation.isInBounds() || (operation.opcode == Opcode::GetArrayElement && (operation.level() != KnowledgeLevel::Proven || operation.asksCellWhereNothingIsFound())))
                 return std::nullopt;
             ValueID storage = operation.storageOperand();
             ValueID position = operation.positionOperand();

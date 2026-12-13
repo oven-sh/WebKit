@@ -28,6 +28,7 @@
 #include "AOTHintEmitter.h"
 #include "AOTIRProgram.h"
 #include "AOTInliningAcrossFiles.h"
+#include "AOTMemorySafetyEmitter.h"
 #include "AOTOperatorEmitter.h"
 #include "AOTPrimitiveEmitter.h"
 #include "AOTRepresentationRules.h"
@@ -157,6 +158,10 @@ GenerationResult CodeGenerator::run()
 
     m_generatesWatched = m_watchesOperations || m_looksBehindEachOperation;
     definePinnedValues(m_out, m_pinned);
+    if (AOT::hasFlag(build().options().testing, Wire::TestingSwitch::GuardMemoryAccesses)) [[unlikely]] {
+        m_memorySafety = &emitter<MemorySafetyEmitter>();
+        m_out.setAccessObserver(m_memorySafety);
+    }
     if (!m_checksEffects && code().opcodesOfValues().contains(Opcode::TakeGeneratorLeftInPlace))
         emitter<OperatorEmitter>().bigIntValues();
     if (!m_checksEffects && BigIntValues::mayGoAroundLoops(code(), order()))
@@ -3312,6 +3317,8 @@ NEVER_INLINE void CodeGenerator::dispatchWatched(const ValueContext& context)
     if (m_notesForms)
         siteOfUser = m_records.formsSaid.enter(context.id(), context.opcode(), context.block(), m_proc.numberOfOperations());
     declareAccessesOf(context);
+    if (m_memorySafety)
+        m_memorySafety->beginOperation(context);
 
     if (m_checksEffects) {
         RuntimeCallEmitter::WatchOfEffects watch;
@@ -3328,6 +3335,8 @@ NEVER_INLINE void CodeGenerator::dispatchWatched(const ValueContext& context)
             emitter<RuntimeCallEmitter>().abandonWatchOfOperation(watch);
     } else
         dispatch(context);
+    if (m_memorySafety)
+        m_memorySafety->endOperation(!m_hasFailed && currentBlockIsOpen());
 
     if (m_notesForms)
         m_records.formsSaid.leave(siteOfUser, m_proc.numberOfOperations());

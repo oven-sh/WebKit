@@ -12,6 +12,7 @@
 #include "AOTConstantEmitter.h"
 #include "AOTConversionEmitter.h"
 #include "AOTElementEmitterAllocation.h"
+#include "AOTMemorySafetyEmitter.h"
 #include "AOTRepresentation.h"
 #include "AOTResultRules.h"
 #include "AOTStubsArrays.h"
@@ -232,6 +233,8 @@ void ArrayBuiltinEmitter::removeElementAtEnd(const InlineCall& call, bool remove
         }
         Operand raw = elements().loadRawElement(form, storage, last);
         missUnless(call, logicalNot(elements().isHole(form, raw)));
+        if (MemorySafetyEmitter* safety = generator().memorySafety()) [[unlikely]]
+            safety->guardLengthOfArrayIs(storage.butterfly, length);
         elements().storeRawElement(form, storage, last, elements().rawHole(form));
         elements().setPublicLength(storage, last);
         Operand result = resultFromRawElement(call, form, raw);

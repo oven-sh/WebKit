@@ -219,7 +219,12 @@ protected:
     }
     Number unboxDouble(Boxed value) { return Number(m_out.bitCast(m_out.add(value.value(), m_numberTag), Machine::Double)); }
     Condition unboxBoolean(Boxed value) { return Condition(m_out.bitAnd(m_out.castToInt32(value.value()), 1)); }
-    CellPointer unboxCell(Boxed value) { return CellPointer(value.value()); }
+    CellPointer unboxCell(Boxed value)
+    {
+        if (Machine::AccessObserver* observer = m_out.accessObserver()) [[unlikely]]
+            observer->didTakeBoxAsPointer(value.value());
+        return CellPointer(value.value());
+    }
     Number numberToDouble(Boxed number);
 
     CellPointer decode(NarrowReference);
