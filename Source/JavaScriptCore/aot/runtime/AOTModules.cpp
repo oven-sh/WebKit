@@ -6716,8 +6716,12 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
         LoadInFlight* earlierLoad = isCalledByProgram && isFile && !ofThread().innermostEagerLoad && m_queuedFetches.isEmpty() ? loadToSettleFirst(module) : nullptr;
         bool isFetchedByCall = isCalledByProgram && text == ImportSourceState::MayArriveLater && isNotLoaded(module) && isTestRun() && !loader()->registryEntry(moduleKey(module));
         std::optional<ModuleID> refetchedFile = isRefetchedByImport(module) ? std::optional(fileOf(module)) : std::nullopt;
+        uint64_t numberOfEarlierLoad = earlierLoad ? earlierLoad->number : 0;
         JSPromise* loaded = askLoaderForImport(module, referrerAsyncOrder, isCalledByProgram || refetchedFile ? nullptr : promiseOfCaller);
         RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
+        // Loads that have settled meanwhile are gone.
+        if (earlierLoad)
+            earlierLoad = m_loadsInFlight.withNumber(numberOfEarlierLoad);
         if (ModuleRecord* record = isFetchedByCall ? recordIfExists(module) : nullptr)
             record->setMomentFetched(vm.aotState().momentOfLoads);
         if (refetchedFile && !earlierLoad) [[unlikely]] {
@@ -6734,7 +6738,9 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
             if (!line) {
                 line = createLineBehindCall(earlierLoad->promise.get());
                 RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
-                earlierLoad->callsThatSettleBehind.set(vm, line);
+                // Waiting for the promise's lock can lend the lock of the modules.
+                if ((earlierLoad = m_loadsInFlight.withNumber(numberOfEarlierLoad)))
+                    earlierLoad->callsThatSettleBehind.set(vm, line);
             }
             settleInLine(line, promise, loaded, refetchedFile);
             RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
