@@ -3782,6 +3782,30 @@ static bool lacksNameUsed(Walker& walker, ValueID input, TypeID expected)
     });
 }
 
+static bool lacksCalledMethod(Walker& walker, ValueID input, TypeID expected)
+{
+    if (!lacksNameUsed(walker, input, expected))
+        return false;
+    const Program& program = walker.program();
+    const BodyIndex& index = walker.currentBodyIndex();
+    TypeArena& types = walker.types();
+    std::span<const LayoutID> layouts = types.listOf(types.at(expected).layouts);
+    if (std::ranges::any_of(layouts, [&](LayoutID layout) { return program.at(layout).has(LayoutFlags::HasHeritage) && !program.at(layout).base; }))
+        return false;
+    return std::ranges::any_of(accessesUnderNamesOf(walker, input), [&](uint64_t access) {
+        ValueID read(static_cast<uint32_t>(access));
+        if (index.opcodeOf(read) != Opcode::PropGet)
+            return false;
+        PropertyKeyID name = index.value(read).key();
+        std::optional<BodyUser> user = index.firstUser(read);
+        bool isCalled = user && user->kind == BodyUseKind::Operand && index.opcodeOf(user->value) == Opcode::Call && index.value(user->value).calleeOperand() == read;
+        if (!isCalled || liesInThread(name) || walker.facts().layoutsByNames().hasHolderAmong(name, layouts))
+            return false;
+        BuiltinName builtinName = program.builtinNameOf(name);
+        return !builtinName || !program.builtins().findMember(Builtins::ObjectPrototype, builtinName).member;
+    });
+}
+
 static bool ownLiteralArrivesAtJoin(Walker& walker, ValueID asked)
 {
     const BodyIndex& index = walker.currentBodyIndex();
@@ -5591,6 +5615,8 @@ static DetailedExpectation findExpectationAnewForGuesses(Walker& walker, ValueID
         expectation.type = walker.facts().layoutsByNames().withoutFewSparseRecords(expectation.type);
     bool mayLackName = !expectation.isHeld && !expectation.isDeclared && !walker.program().at(walker.currentFunction()).has(FunctionFlags::IsChecked);
     if (expectation.type && mayLackName && !types.isUninformative(expectation.type) && lacksNameUsed(walker, input, expectation.type) && !ownLiteralArrivesAtJoin(walker, input) && !callersHandOverSuchObjects(walker, input, expectation.type))
+        expectation = { };
+    if (expectation.type && expectation.isHeld && !types.isUninformative(expectation.type) && lacksCalledMethod(walker, input, expectation.type))
         expectation = { };
     if (!types.isUninformative(expectation.type)) {
         TypeID told = keepsPrimitivesBesideObjects ? expectation.type : kindRequestedByNames(walker, input, expectation.type);
