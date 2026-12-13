@@ -68,6 +68,7 @@ public:
     static constexpr bool isMostlyDeleted(uint32_t alive, uint32_t used) { return used >= minUsedToShrink && alive * 4 < used; }
     static constexpr uint32_t maxCapacityEmptiedByClear = 32;
     static constexpr uint32_t minLargeTableEntries = 512;
+    static constexpr size_t minBytesToGiveBack = 4 * MB;
     static constexpr uint32_t maxCapacityWithShortSlots = 254;
     static constexpr uint32_t maxCapacityWithLongSlots = 3 << 22;
     static constexpr uint32_t maxCapacity = 3 << 26;

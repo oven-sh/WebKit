@@ -622,7 +622,7 @@ void CompactTable::giveBackPagesBehind(size_t offset)
         return;
     uintptr_t start = roundUpToMultipleOf(pageSize(), std::bit_cast<uintptr_t>(this) + offset);
     uintptr_t end = (std::bit_cast<uintptr_t>(this) + cellSize()) & ~(pageSize() - 1);
-    if (start >= end)
+    if (start >= end || end - start < minBytesToGiveBack)
         return;
     while (madvise(std::bit_cast<void*>(start), end - start, MADV_DONTNEED) == -1 && errno == EAGAIN) { }
 #else
