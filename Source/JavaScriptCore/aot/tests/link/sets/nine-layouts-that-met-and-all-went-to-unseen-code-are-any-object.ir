@@ -1,6 +1,6 @@
 # What met is named by its members as long as one of them has stayed with compiled code. Where all have gone to code that nobody sees, the set says no more than "an object that has escaped", and in a large program it is one bag of tens of thousands: a type that names it is dear to make and proves nothing.
 # function take(o) { return o.x; }  function same(o) { return o; }  take({ x: 1, p: 1 });  take({ x: "a", q: 1 });  take({ x: true, r: 1 });  take({ x: null, s: 1 });  take(same({ x: "a", t: 1 }));   with   function take(o) { sink(o); return o.x; }
-# One value of the five at unseen code takes all five.
+# One value of the nine at unseen code takes all nine.
 # RUN: link functions layouts mechanisms=all
 # CHECK: function f1 callers-known
 # CHECK-NEXT: parameter 0 {{*}}proven=object
@@ -12,6 +12,10 @@ layout L1 module=m0 fields=[{key="x" declared={type=anything} flags=[IsRequired]
 layout L2 module=m0 fields=[{key="x" declared={type=anything} flags=[IsRequired]}, {key="r" declared={type=anything} flags=[IsRequired]}]
 layout L3 module=m0 fields=[{key="x" declared={type=anything} flags=[IsRequired]}, {key="s" declared={type=anything} flags=[IsRequired]}]
 layout L4 module=m0 fields=[{key="x" declared={type=anything} flags=[IsRequired]}, {key="t" declared={type=anything} flags=[IsRequired]}]
+layout L5 module=m0 fields=[{key="x" declared={type=anything} flags=[IsRequired]}, {key="u" declared={type=anything} flags=[IsRequired]}]
+layout L6 module=m0 fields=[{key="x" declared={type=anything} flags=[IsRequired]}, {key="v" declared={type=anything} flags=[IsRequired]}]
+layout L7 module=m0 fields=[{key="x" declared={type=anything} flags=[IsRequired]}, {key="w" declared={type=anything} flags=[IsRequired]}]
+layout L8 module=m0 fields=[{key="x" declared={type=anything} flags=[IsRequired]}, {key="y" declared={type=anything} flags=[IsRequired]}]
 module m0 path="main.js" displayPath="main.js" body=f0
 entry module=m0
 function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] {
@@ -38,8 +42,20 @@ function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anythi
     v19 = NewClosure function=f2
     v20 = Call v19, -, v13 calleeName="same"
     v21 = Call v14, -, v20 calleeName="take"
-    v22 = Undefined
-    Return v22
+    v22 = NewObject -, v3, v0 layout=L5 fields=[0, 1]
+    v23 = FinishObject v22
+    v24 = NewObject -, v3, v0 layout=L6 fields=[0, 1]
+    v25 = FinishObject v24
+    v26 = NewObject -, v3, v0 layout=L7 fields=[0, 1]
+    v27 = FinishObject v26
+    v28 = NewObject -, v3, v0 layout=L8 fields=[0, 1]
+    v29 = FinishObject v28
+    v30 = Call v14, -, v23 calleeName="take"
+    v31 = Call v14, -, v25 calleeName="take"
+    v32 = Call v14, -, v27 calleeName="take"
+    v33 = Call v14, -, v29 calleeName="take"
+    v34 = Undefined
+    Return v34
 }
 function f1 name="take" module=m0 length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] {
   b0(v0: anything):

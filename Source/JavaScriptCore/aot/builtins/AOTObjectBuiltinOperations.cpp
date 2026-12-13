@@ -600,6 +600,8 @@ static ALWAYS_INLINE OperationReturnType<size_t> assignSource(Instance* instance
 
 JSC_DEFINE_JIT_OPERATION(operationAOTObjectAssignWithoutCode, size_t, (Instance* instance, JSCell* target, EncodedJSValue encodedSource))
 {
+    if (tryAssignFollowingPlanWithoutFrame(*instance, target, encodedSource))
+        return { true, nullptr };
     return assignSource<Entry::operationAOTObjectAssignWithoutCode, true>(instance, AOT_OPERATION_FRAME_RECORD(), target, encodedSource);
 }
 
@@ -613,6 +615,8 @@ JSC_DEFINE_JIT_OPERATION(operationAOTObjectAssignToUnpublished, size_t, (Instanc
 
 JSC_DEFINE_JIT_OPERATION(operationAOTObjectAssignWithoutGetters, size_t, (Instance* instance, JSCell* target, EncodedJSValue encodedSource))
 {
+    if (tryAssignFollowingPlanWithoutFrame(*instance, target, encodedSource))
+        return { true, nullptr };
     return assignSource<Entry::operationAOTObjectAssignWithoutGetters, false>(instance, AOT_OPERATION_FRAME_RECORD(), target, encodedSource);
 }
 

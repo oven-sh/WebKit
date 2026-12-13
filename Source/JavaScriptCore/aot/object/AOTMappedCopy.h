@@ -119,6 +119,7 @@ struct MappedCopy {
     bool extensionWordOfTargetIsWide { false };
     bool extensionWordOfSourceIsWide { false };
     bool readsOrdinaryObject { false };
+    bool servesAssignments { false };
     StructureID structureOfTarget;
     StructureID structureOfSource;
     StructureID structureOfSourceForStub;
