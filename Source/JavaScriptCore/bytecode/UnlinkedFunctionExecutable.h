@@ -258,6 +258,13 @@ public:
             m_members.live().rareData = nullptr;
         return result;
     }
+    // Read and left here by every code block generated for the body of a generator or an async function where that
+    // code can go and be generated again: see generateUnlinkedFunctionCodeBlock().
+    RefPtr<DeclaredNamesLink> parentDeclaredNames() const
+    {
+        materializeDeferredMembersIfNeeded();
+        return m_members.live().rareData ? m_members.live().rareData->m_parentDeclaredNames : nullptr;
+    }
 
     const FixedVector<Identifier>* generatorOrAsyncWrapperFunctionParameterNames() const
     {
@@ -336,7 +343,8 @@ public:
         FixedVector<ClassElementDefinition> m_classElementDefinitions;
         PrivateNameEnvironment m_parentPrivateNameEnvironment;
         // Only while generating with OptimizeBytecode::Yes and only until this executable's code is generated: the
-        // enclosing scopes at the creation site. Never encoded into a bytecode cache.
+        // enclosing scopes at the creation site. Never encoded into a bytecode cache. (With
+        // Options::useBytecodeOptimizer() the body of a generator or an async function keeps them: parentDeclaredNames().)
         RefPtr<DeclaredNamesLink> m_parentDeclaredNames;
 
         bool isEmpty() const

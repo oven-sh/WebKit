@@ -76,7 +76,12 @@ static UnlinkedFunctionCodeBlock* generateUnlinkedFunctionCodeBlock(
     UnlinkedFunctionCodeBlock* result = UnlinkedFunctionCodeBlock::create(vm, FunctionCode, ExecutableInfo(kind == CodeSpecializationKind::CodeForConstruct, executable->privateBrandRequirement(), functionKind == UnlinkedBuiltinFunction, executable->constructorKind(), scriptMode, executable->superBinding(), parseMode, executable->derivedContextType(), executable->needsClassFieldInitializer(), false, isClassContext, executable->evalContextType(), executable->isBuiltinDefaultClassConstructor()), codeGenerationMode);
 
     auto parentScopeTDZVariables = executable->parentScopeTDZVariables();
-    RefPtr<DeclaredNamesLink> parentDeclaredNames = executable->takeParentDeclaredNames();
+    // A generator has the frame slots that its wrapper counted in the first code of this body
+    // (BytecodeGenerator::emitNewGeneratorBodyFunction()), and it keeps them while that code goes and is generated
+    // again. With Options::useBytecodeOptimizer() the code that runs is optimized code, so the body keeps the names:
+    // every code block of it resolves the same scopes statically and keeps the same locals across a suspension.
+    bool keepsParentDeclaredNames = Options::useBytecodeOptimizer() && isGeneratorOrAsyncFunctionBodyParseMode(executable->parseMode());
+    RefPtr<DeclaredNamesLink> parentDeclaredNames = keepsParentDeclaredNames ? executable->parentDeclaredNames() : executable->takeParentDeclaredNames();
     const FixedVector<Identifier>* generatorOrAsyncWrapperFunctionParameterNames = executable->generatorOrAsyncWrapperFunctionParameterNames();
     const PrivateNameEnvironment* parentPrivateNameEnvironment = executable->parentPrivateNameEnvironment();
     error = BytecodeGenerator::generate(vm, function.get(), source, result, codeGenerationMode, parentScopeTDZVariables, generatorOrAsyncWrapperFunctionParameterNames, parentPrivateNameEnvironment, optimize, WTF::move(parentDeclaredNames));
