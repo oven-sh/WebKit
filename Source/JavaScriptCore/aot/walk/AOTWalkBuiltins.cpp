@@ -1774,7 +1774,8 @@ PristineAspectSet CallInWalkBuiltins::aspectsSeenOf(const Operand& operand) cons
         return seen;
     if (operand.heirBehindLook && operand.value && findKnown(m_walker, KnownNote::ElementsOfSubclassAreSeen, operand.value))
         seen.add(PristineAspects::Storage);
-    if (mayFindNameAddedByOtherThread())
+    auto isLiteralOfThisCall = [&](ValueID argument) { return findRegExpWrittenForCall(m_walker, m_call, argument) && m_walker.referenceOf(argument) == operand.written; };
+    if (mayFindNameAddedByOtherThread() && !(m_call.opcode() == Opcode::Call && std::ranges::any_of(m_call.argumentsOperands(), isLiteralOfThisCall)))
         return seen;
     return seen | (isKnownPristine(m_walker, operand.written) ? aspectsOfObjectAsMade : PristineAspectSet());
 }
