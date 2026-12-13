@@ -1040,6 +1040,29 @@ static void finishSlotOfExtraProperty(Object* object, PropertySlot& slot, bool f
 bool Object::getOwnPropertySlot(JSObject* cell, JSGlobalObject* globalObject, PropertyName name, PropertySlot& slot)
 {
     Object* object = uncheckedDowncast<Object>(cell);
+    if (name.isSymbol() || object->hasExtraProperties()) [[unlikely]]
+        return getOwnPropertySlotSlow(cell, globalObject, name, slot);
+    return getOwnPropertySlotWithoutExtraProperties(cell, globalObject, name, slot);
+}
+
+NEVER_INLINE bool Object::getOwnPropertySlotWithoutExtraProperties(JSObject* cell, JSGlobalObject* globalObject, PropertyName name, PropertySlot& slot)
+{
+    Object* object = uncheckedDowncast<Object>(cell);
+    const FieldData* field = object->fieldNamed(object->state(), name);
+    if (!field)
+        return false;
+    if (!field->isPrivate() && !field->isAccessor()) [[likely]] {
+        if (JSValue value = object->readInline(*field)) [[likely]] {
+            slot.setValue(object, object->attributesOf(*field), value);
+            return true;
+        }
+    }
+    return getOwnPropertySlotSlow(cell, globalObject, name, slot);
+}
+
+NEVER_INLINE bool Object::getOwnPropertySlotSlow(JSObject* cell, JSGlobalObject* globalObject, PropertyName name, PropertySlot& slot)
+{
+    Object* object = uncheckedDowncast<Object>(cell);
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     if (name.isSymbol() && slot.internalMethodType() != PropertySlot::InternalMethodType::VMInquiry) [[unlikely]] {

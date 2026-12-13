@@ -208,18 +208,14 @@ RuntimeLayoutTable::~RuntimeLayoutTable()
     }
 }
 
-const FieldData* RuntimeLayoutTable::field(VM& vm, const LayoutData& layout, UniquedStringImpl* name)
+const FieldData* RuntimeLayoutTable::findAndCacheField(VM& vm, const LayoutData& layout, UniquedStringImpl* name)
 {
-    if (name->isSymbol() && !layout.hasFieldsWithSymbolKeys && !static_cast<SymbolImpl*>(name)->isPrivate())
-        return nullptr;
-    CachedField& cached = placeOfCachedField(layout.shape, name);
-    if (cached.shape == layout.shape && cached.name == name) [[likely]]
-        return cached.field;
     if (!name->isSymbol() && !identifiersOf(m_state.instance).numberOf(name))
         return nullptr;
     const FieldData* found = findField(vm, layout, name);
     ASSERT(!found || !parseIndex(PropertyName(name)));
     name->ref();
+    CachedField& cached = placeOfCachedField(layout.shape, name);
     if (cached.name)
         cached.name->deref();
     cached = { layout.shape, name, found };
