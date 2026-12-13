@@ -2249,6 +2249,14 @@ static ALWAYS_INLINE void willBecomePrototypeOfLockedObject(VM& vm, JSValue prot
         asObject(prototype)->didBecomePrototype(vm);
 }
 
+// A compiled prototype intercepts before its thread has stopped the others to convert its heirs. Any other does both in one stop.
+bool JSObject::heirsAreConvertedIfChainIntercepts(VM& vm) const
+{
+    if (!vm.group()->hasThreads() || realm()->isHavingABadTime() || JSGlobalObject::isTakenToInterceptIndexedAccesses(this))
+        return true;
+    return !structure()->isCompiledStructure() && structure()->mayInterceptIndexedAccesses();
+}
+
 // A thread that sees a chain which intercepts indexed accesses takes it that the objects below it have been converted.
 static bool mustStopOtherThreadsToSetPrototype(VM& vm, JSObject* object, JSValue prototype)
 {
@@ -2274,16 +2282,15 @@ void JSObject::setPrototypeDirect(VM& vm, JSValue prototype)
     else if (!prototype.isNull()) [[unlikely]] // Conservative hardening.
         return;
 
-    if (threadsEnabled() && mustStopOtherThreadsToSetPrototype(vm, this, prototype)) [[unlikely]] {
+    // setPrototypeWithCycleCheck() holds that lock and has asked already. The answer may have changed, but a stop here would void its checks.
+    if (threadsEnabled() && mustStopOtherThreadsToSetPrototype(vm, this, prototype) && !EngineLocker::isHeld(EngineLock::Watchpoints)) [[unlikely]] {
         vm.group()->runWithOtherThreadsStopped(vm, [=, this, &vm] {
             setPrototypeDirect(vm, prototype);
         });
         return;
     }
 
-    // A compiled prototype intercepts before its thread has stopped the others to convert its heirs. That walk will no longer find those of this object.
-    bool chainAlreadyMayInterceptIndexedAccesses = mayBePrototype() && anyObjectInChainMayInterceptIndexedAccesses()
-        && (!threadsEnabled() || !vm.group()->hasThreads() || JSGlobalObject::isTakenToInterceptIndexedAccesses(this));
+    bool chainAlreadyMayInterceptIndexedAccesses = mayBePrototype() && anyObjectInChainMayInterceptIndexedAccesses() && (!threadsEnabled() || heirsAreConvertedIfChainIntercepts(vm));
 
     if (structure()->hasMonoProto()) {
         DeferredStructureTransitionWatchpointFire deferred(vm, structure());
