@@ -47,11 +47,15 @@ namespace Call {
 
 } // namespace JSC
 
+#include "TargetCPUEnd.h"
+
 #endif // ENABLE(CODE_GENERATION)
 
 #if ENABLE(JIT)
 
 #include "JITOperations.h"
+
+#include "TargetCPUBegin.h"
 
 namespace JSC {
 
