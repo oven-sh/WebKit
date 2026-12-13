@@ -3622,6 +3622,15 @@ void Modules::settleImportsOfModulesThatHaveRun(ModuleID rootOfEvaluation)
     });
 }
 
+// The records on the stack of a walk that throws only fail after that walk has called the function above.
+void Modules::rejectImportsOfFailedRecord(ModuleRecord& record)
+{
+    VM& vm = *m_instance.vm;
+    JSPromise* capability = record.topLevelCapability();
+    if (capability && vm.group()->hasThreads() && !vm.hasPendingTerminationException() && m_modulesAskedForWhileTheyRan.removeFirst(record.module()))
+        capability->reject(vm, record.evaluationError());
+}
+
 void Modules::evaluateWithOwnStack(ModuleID root)
 {
     VM& vm = *m_instance.vm;
@@ -5027,9 +5036,15 @@ void Modules::evaluateSynchronously(ModuleID module, SynchronousEvaluationReason
         RETURN_IF_EXCEPTION(scope, void());
         // The load only waits for a step of another one. In a cycle the refusal stands, unless that can be the step of a thread that waits.
         auto isCycleOfThisThreadAlone = [&] {
-            return !ThreadCarrier::numberOfWaitsForModules.load() && anyImportedModule(module, EvaluatedModules::Skip, [&](ModuleID each) {
-                return isCommonJSModuleOrFacade(each) && status(fileOf(each)) == ModuleStatus::Evaluating && !wouldWaitForOtherThreads(each);
+            bool isCycle = false;
+            bool involvesWaitingThread = anyImportedModule(module, EvaluatedModules::Skip, [&](ModuleID each) {
+                isCycle |= isCommonJSModuleOrFacade(each) && status(fileOf(each)) == ModuleStatus::Evaluating && !wouldWaitForOtherThreads(each);
+                auto involves = [&](const void* key) {
+                    return key && ModuleClaim::involvesWaitingThread(*m_instance.vm, key);
+                };
+                return involves(nameOfClaim(fileOf(each)).impl()) || involves(nameOfClaim(each).impl()) || involves(loadedIfExists(each)) || involves(keyOfCycle(each));
             });
+            return isCycle && !involvesWaitingThread;
         };
         if (status(module) <= ModuleStatus::Linked && moduleData.isSynchronous() && !moduleData.reachesUncompiledCode() && !statementThatEndsLoad(module) && !isTestRun() && !isCycleOfThisThreadAlone()) {
             if (moduleData.isLoadedByLoader()) {
@@ -5329,9 +5344,17 @@ void Modules::didRequireOnThisThread(ModuleID module)
     RETURN_IF_EXCEPTION(scope, void());
     if (storedStatus(module) != StoredModuleStatus::Evaluated)
         return;
-    if (m_instance.vm->group()->hasThreads() && ModuleClaim::isUnfinished(*m_instance.vm, nameOfClaim(module).impl()))
-        m_requiredWhileUnfinished.appendIfNotContains(module);
-    unsafeMakeSpan(instance().modules.status, m_table.size())[module.index()] = static_cast<uint8_t>(StoredModuleStatus::Evaluated);
+    uint8_t& mark = unsafeMakeSpan(instance().modules.status, m_table.size())[module.index()];
+    if (m_instance.vm->group()->hasThreads() && ModuleClaim::isUnfinished(*m_instance.vm, nameOfClaim(module).impl())) {
+        // This thread may have to wait for it the next time.
+        if (ModuleClaim::isUnfinishedOnOtherThread(*m_instance.vm, nameOfClaim(module).impl()))
+            return;
+        ofThread().requiredWhileUnfinished.appendIfNotContains(module);
+        static_assert(!static_cast<uint8_t>(StoredModuleStatus::Unlinked));
+        if (m_instance.vm->isThreadVM() && !mark)
+            ThreadCarrier::of(*m_instance.vm).modules.marksOfThread.append(&mark);
+    }
+    mark = static_cast<uint8_t>(StoredModuleStatus::Evaluated);
 }
 
 // In place of the start that the file has without threads. The code behind it reads `module.exports`, which may be a getter.

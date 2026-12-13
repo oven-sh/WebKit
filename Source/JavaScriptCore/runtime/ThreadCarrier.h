@@ -320,7 +320,10 @@ public:
         JSCell* resumedModule { nullptr };
         ModuleClaim::Record* claimForNewThread { nullptr };
         Published<JSThread*> joinedByRoot;
+        // Bytes that let the current Thread require() a module which the next one may have to wait for.
+        Vector<uint8_t*> marksOfThread;
     } modules;
+    void clearModuleMarksOfThread();
 
 private:
     friend void enterThreadWait();
