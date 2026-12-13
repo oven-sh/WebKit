@@ -27,6 +27,7 @@
 #include "AOTSweep.h"
 #include "AOTTypeArena.h"
 #include "AOTTypeRelations.h"
+#include "AOTWalkBlocksThatEveryTurnPasses.h"
 #include "AOTWalkLoopsOverGeneratorsBuilder.h"
 #include "AOTWalkTextBuilderRows.h"
 #include "AOTWalkNumberForms.h"
@@ -3496,6 +3497,12 @@ Reference CallInWalkBuiltins::buildSearchInModuleArray(std::span<const Reference
     return m_walker.joinArms(arms.span(), m_walker.addBlock(), std::span<Reference>(&met, 1)) ? met : Reference();
 }
 
+static bool isReachedInEveryTurn(const BodyIndex& index, BlockID block)
+{
+    LoopID loop = index.loopOf(block);
+    return loop ? BackEdgeDominators(index, loop).contains(block) : block == entryBlock;
+}
+
 Reference CallInWalkBuiltins::buildLookupByTag(Reference key)
 {
     Reference collection = m_receiver->value;
@@ -3505,6 +3512,8 @@ Reference CallInWalkBuiltins::buildLookupByTag(Reference key)
     bool keyIsString = typeOfKey.isAnyStringOrNullish();
     bool keysAreCells = keyIsString || (typeOfKey.hasObjects() && !(typeOfKey.primitives & ~Primitive::UndefinedOrNull));
     if (!keysAreCells && !typeOfKey.isNumberOrNullish())
+        return { };
+    if (!keysAreCells && !typeOfKey.isNumber() && !isReachedInEveryTurn(m_walker.currentBodyIndex(), m_walker.currentBodyIndex().blockOf(m_call.id())))
         return { };
     Effects ofTableRead = Effects::none();
     ofTableRead.reads = LocationMasks(AbstractHeapSet { AbstractHeap::CollectionStorage });
