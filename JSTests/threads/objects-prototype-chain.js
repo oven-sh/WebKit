@@ -27,6 +27,30 @@ for (const count of [2, 3]) {
     });
 }
 
+// Only the object itself changes, and it has or inherits the property at every moment.
+for (const read of [o => o.x, (o, key) => o[key], o => Reflect.get(o, "x"), o => +Reflect.has(o, "x")]) {
+    const holder = { x: 1 };
+    const shared = { object: { x: 1 }, readers: 2 };
+    inParallel(3, thread => {
+        if (thread) {
+            try {
+                for (let i = 0; i < testLoopCount * 50; ++i)
+                    shouldBe(read(shared.object, "x"), 1);
+            } finally {
+                Atomics.sub(shared, "readers", 1);
+            }
+            return;
+        }
+        while (Atomics.load(shared, "readers")) {
+            const object = shared.object = { x: 1 };
+            Object.setPrototypeOf(object, holder);
+            delete object.x;
+            object.x = 1;
+            Object.setPrototypeOf(object, null);
+        }
+    });
+}
+
 // A cache that is filled while another thread changes the prototype does not outlive the change.
 function testCache(source, makePrototype, change, expected)
 {

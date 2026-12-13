@@ -20,7 +20,7 @@ struct UnlockedLookup {
     ALWAYS_INLINE bool run(VM& vm, const JSObject* object, PropertyName name)
     {
         // Who holds the lock may have marked a lazy property as made, and not stored it yet.
-        structure = structureIfUnlocked(object);
+        structure = WTF::opaque(structureIfUnlocked(object));
         if (!structure || structure->isDictionary() || structure->isCompiledStructure())
             return false;
         WTF::loadLoadFence();
