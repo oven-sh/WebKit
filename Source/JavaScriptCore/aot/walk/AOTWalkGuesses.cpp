@@ -20905,42 +20905,59 @@ Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker& walker, 
         return !index.isParameter(key) && primitiveConstants.contains(index.opcodeOf(key));
     };
     HashMap<BlockID, bool> blocksEnteredAfterEffect;
-    auto standsBehindEffect = [&](BlockID member, const BodyValue& access) {
-        static constexpr OpcodeSet effects = callsOfValuesForGuesses | OpcodeSet { Opcode::PropSet, Opcode::ElemSet, Opcode::PutModuleVariable, Opcode::PutEnvironmentField };
-        for (BodyValue operation : index.block(member).values()) {
-            if (operation.id() == access.id())
-                break;
-            if (effects.contains(operation.opcode()))
-                return true;
-        }
+    static constexpr OpcodeSet effects = callsOfValuesForGuesses | OpcodeSet { Opcode::PropSet, Opcode::ElemSet, Opcode::PutModuleVariable, Opcode::PutEnvironmentField };
+    auto isEnteredAfterEffect = [&](BlockID member) {
         Vector<BlockID, 8> above;
-        bool isBehindEffect = false;
+        bool isAfterEffect = false;
         for (BlockID block = member; block != inputHead; block = index.immediateDominator(block)) {
             if (auto known = blocksEnteredAfterEffect.find(block); known != blocksEnteredAfterEffect.end()) {
-                isBehindEffect = known->value;
+                isAfterEffect = known->value;
                 break;
             }
             above.append(block);
         }
         for (BlockID block : above | std::views::reverse) {
-            isBehindEffect = isBehindEffect || std::ranges::any_of(index.block(index.immediateDominator(block)).values(), [](BodyValue operation) { return effects.contains(operation.opcode()); });
-            blocksEnteredAfterEffect.add(block, isBehindEffect);
+            isAfterEffect = isAfterEffect || std::ranges::any_of(index.block(index.immediateDominator(block)).values(), [](BodyValue operation) { return effects.contains(operation.opcode()); });
+            blocksEnteredAfterEffect.add(block, isAfterEffect);
         }
-        return isBehindEffect;
+        return isAfterEffect;
     };
-    std::optional<BackEdgeDominators> everyIteration;
-    HashMap<VariableID, bool> variablesTestedInFront;
-    auto isVariableTestedInFront = [&](BlockID member, const BodyValue& access, VariableID variable) {
-        return variablesTestedInFront.ensure(variable, [&] {
+    struct ReadsOfVariable {
+        ValueID speculatedInFront;
+        bool isSpeculatedInIteration { false };
+    };
+    bool readsOfVariablesAreFound = false;
+    HashMap<VariableID, ReadsOfVariable> readsOfVariables;
+    auto findReadsOfVariables = [&] {
+        if (std::exchange(readsOfVariablesAreFound, true))
+            return;
+        BackEdgeDominators backEdgeDominators(index, loop);
+        for (BlockID member : index.membersOf(loop)) {
             if (index.loopOf(member) != loop)
-                return false;
-            if (!everyIteration)
-                everyIteration.emplace(index, loop);
-            bool isOperand = operatorThatElementGoesThroughForGuesses(walker, access).has_value();
-            if (text.hasCallInIteration() && everyIteration->contains(member))
-                return isOperand && standsBehindEffect(member, access);
-            return isOperand || elementIsMovedOrComparedForGuesses(index, access);
-        }).iterator->value;
+                continue;
+            bool isConditional = !backEdgeDominators.contains(member);
+            bool isAfterEffect = isEnteredAfterEffect(member);
+            for (BodyValue access : index.block(member).values()) {
+                isAfterEffect |= effects.contains(access.opcode());
+                if (access.opcode() != Opcode::ElemGet || !keySpeaksForIndexForGuesses(index, access) || hasConstantKey(access) || valueInFront(access.objectOperand()))
+                    continue;
+                ValueID read = moduleVariableToSpeculateOn(access);
+                if (!read)
+                    continue;
+                ReadsOfVariable& reads = readsOfVariables.add(index.value(read).variable(), ReadsOfVariable { }).iterator->value;
+                bool isOperand = operatorThatElementGoesThroughForGuesses(walker, access).has_value();
+                bool mayBeTestedInIteration = text.hasCallInIteration() && !isConditional;
+                if (mayBeTestedInIteration && !isAfterEffect)
+                    reads.isSpeculatedInIteration = true;
+                if (!reads.speculatedInFront && (isOperand || (!mayBeTestedInIteration && elementIsMovedOrComparedForGuesses(index, access))))
+                    reads.speculatedInFront = access.id();
+            }
+        }
+    };
+    auto isReadToSpeculateOn = [&](const BodyValue& access, VariableID variable) {
+        findReadsOfVariables();
+        auto reads = readsOfVariables.find(variable);
+        return reads != readsOfVariables.end() && !reads->value.isSpeculatedInIteration && reads->value.speculatedInFront == access.id();
     };
     Vector<HoistedSpeculation, 4> variableSpeculations;
     for (BlockID member : index.membersOf(loop)) {
@@ -20953,7 +20970,7 @@ Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker& walker, 
             if (!value && !field && !readOfVariable)
                 continue;
             bool readsCharacters = readOfVariable && access.opcode() == Opcode::ElemGet && text.comparesElementsWithCharacters(walker, valueBehindCastsAndTestsForGuesses(index, access.objectOperand()));
-            bool isLeftWithoutGuess = readOfVariable && access.opcode() == Opcode::ElemGet && !readsCharacters && (hasNonArrayPropertyUse(usesOfValues(walker, index), access.objectOperand()) || hasConstantKey(access) || !isVariableTestedInFront(member, access, index.value(readOfVariable).variable()));
+            bool isLeftWithoutGuess = readOfVariable && access.opcode() == Opcode::ElemGet && !readsCharacters && (hasNonArrayPropertyUse(usesOfValues(walker, index), access.objectOperand()) || !isReadToSpeculateOn(access, index.value(readOfVariable).variable()));
             if (readOfVariable && !readsCharacters && (isLeftWithoutGuess || !variableSpeculations.isEmpty()))
                 continue;
             Vector<HoistedSpeculation, 4> members;
