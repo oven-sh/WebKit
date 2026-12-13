@@ -518,7 +518,7 @@ static bool buildCopyThatMakesObject(Walker& walker, const BodyValue& value, std
     AccessorsAmongOwnKeys accessors = leavesNamesOut ? AccessorsAmongOwnKeys::AreCalled : AccessorsAmongOwnKeys::AreRefused;
     if (std::optional<OwnKeyOrder> listed = ownKeysInSight(walker, source, accessors)) {
         CopiedOrderInWalkCopies order;
-        if (fillCopiedOrderInWalkCopies(copy, *listed, true, order) && (layoutsOfCopy.empty() || std::ranges::contains(layoutsOfCopy, order.keys.layout))) {
+        if (fillCopiedOrderInWalkCopies(copy, *listed, true, order) && (layoutsOfCopy.empty() || (std::ranges::contains(layoutsOfCopy, order.keys.layout) && !order.fields.isEmpty()))) {
             Draft written = walker.draftOf(value);
             if (Reference made = walker.hasFailed() ? Reference() : buildObjectMadeByCopyInWalkCopies(walker, written, value, order, source))
                 walker.bind(value.id(), made);

@@ -1866,7 +1866,7 @@ static bool isOfPlainRecordsInLinkLayouts(const LinkFlow& flow, const LinkType& 
     bool arePlain = true;
     flow.forEachLayoutOf(type, [&](LayoutID layout) {
         const Layout& record = flow.program.at(layout);
-        arePlain = arePlain && record.kind == LayoutKind::Record && !record.writtenBuiltinBase && !record.computedKeyCount && !record.has(LayoutFlags::HasMembersWithoutLayout) && !record.has(LayoutFlags::IsOfCreatedObject)
+        arePlain = arePlain && record.kind == LayoutKind::Record && !record.fields.isEmpty() && !record.writtenBuiltinBase && !record.computedKeyCount && !record.has(LayoutFlags::HasMembersWithoutLayout) && !record.has(LayoutFlags::IsOfCreatedObject)
             && std::ranges::all_of(record.fields, [](const Field& field) { return field.form.isEmpty(); });
     });
     return arePlain;
