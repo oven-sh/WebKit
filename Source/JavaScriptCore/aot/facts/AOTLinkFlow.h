@@ -1155,6 +1155,7 @@ public:
         LinkType type = typeOfNode(id.index());
         return m_flowIsAtRest ? typeAtRest(type) : type;
     }
+    bool unseenObjectsArriveAt(FlowNodeID id) const { return id.index() < m_nodes.size() && typeOfNode(id.index()).hasUnknownObjects; }
     ALWAYS_INLINE bool holdsNothingAt(FlowNodeID id) const
     {
         if (id.index() >= m_nodes.size())
