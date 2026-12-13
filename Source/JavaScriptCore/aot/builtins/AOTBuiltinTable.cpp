@@ -443,6 +443,15 @@ bool BuiltinTable::mayDefineOnNewInstances(BuiltinClassID builtinClass, BuiltinN
     return false;
 }
 
+bool BuiltinTable::newInstancesHaveNoOwnNames(BuiltinClassID builtinClass) const
+{
+    for (BuiltinClassID current = builtinClass; current; current = at(current).parent) {
+        if (!at(current).listsNamesDefinedOnNewInstances || !at(current).namesDefinedOnNewInstances.empty())
+            return false;
+    }
+    return builtinClass && mayHavePristineInstances(builtinClass);
+}
+
 bool BuiltinTable::definesCharactersOnNewInstances(BuiltinClassID builtinClass) const
 {
     for (BuiltinClassID current = builtinClass; current; current = at(current).parent) {

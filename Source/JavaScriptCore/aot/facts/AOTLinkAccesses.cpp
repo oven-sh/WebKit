@@ -337,7 +337,7 @@ private:
     LookupInLinkAccesses lookUpInTableFrom(BuiltinID start, PropertyKeyID, BuiltinID& member) const;
     enum class EngineMayDefineInheritedNames : bool { No, Yes };
     bool giveWhatIsFoundFrom(BuiltinID start, EngineMayDefineInheritedNames = EngineMayDefineInheritedNames::No);
-    bool areListsThatOnlyProgramNames(const LinkType& instances);
+    bool engineDefinesNoNamesOn(const LinkType& instances);
     const BuiltinHostObject* findHostObjectThatSubjectIsReadAs() const;
     bool giveWhatOtherNamesHold(const BuiltinHostObject&);
     bool tellsWhatMayAnswerFrom(BuiltinID start);
@@ -5594,7 +5594,7 @@ void AccessInLinkAccesses::resolveUnderNameOnClass(const LinkType& instances)
             m_flow.note(LinkFlow::Note::NameReadOffInstance, m_access.key.bits(), builtinClass.index());
         giveFrom(m_flow.contentsOf(instances, SlotOfContents::underUnknownNames()));
         BuiltinID member;
-        bool onlyProgramLaysName = lookUpFrom(prototype, member) == LookupInLinkAccesses::Unknown && isKeyAbsentFromChain(prototype) && areListsThatOnlyProgramNames(instances);
+        bool onlyProgramLaysName = lookUpFrom(prototype, member) == LookupInLinkAccesses::Unknown && isKeyAbsentFromChain(prototype) && engineDefinesNoNamesOn(instances);
         if (!giveWhatIsFoundFrom(prototype, onlyProgramLaysName ? EngineMayDefineInheritedNames::No : EngineMayDefineInheritedNames::Yes))
             m_flow.escapeAllOf(instances);
         return;
@@ -5629,7 +5629,7 @@ void AccessInLinkAccesses::resolveUnderNameOnClass(const LinkType& instances)
     if (m_access.kind == Kind::Store && tableSpeaksOfObject && nativeSetterFoundFromKeepsReceiver(prototype))
         return;
     auto onlyProgramLaysName = [&] {
-        return tableSpeaksOfObject && areListsThatOnlyProgramNames(instances) && isNameUndefinedFrom(prototype);
+        return tableSpeaksOfObject && engineDefinesNoNamesOn(instances) && isNameUndefinedFrom(prototype);
     };
     if (m_access.kind != Kind::Define && (!prototype || (mayRunCodeFoundFrom(prototype) && !onlyProgramLaysName()))) {
         m_flow.escapeAllOf(instances);
@@ -6267,17 +6267,17 @@ bool AccessInLinkAccesses::tellsWhatMayAnswerUnderAnyNameBelow(BuiltinClassID bu
     return true;
 }
 
-bool AccessInLinkAccesses::areListsThatOnlyProgramNames(const LinkType& instances)
+bool AccessInLinkAccesses::engineDefinesNoNamesOn(const LinkType& instances)
 {
-    if (instances.classes != LinkType::Classes::Site || instances.builtinClass != BuiltinClasses::Array || !m_flow.isOfClassItself(instances.site) || !m_flow.isCreatedWithoutEngineNames(instances.site))
+    if (instances.classes != LinkType::Classes::Site || !m_table.newInstancesHaveNoOwnNames(instances.builtinClass) || !m_flow.isCreatedWithoutEngineNames(instances.site))
         return false;
-    for (SlotOfContents slot : { SlotOfContents::mayBeOfClassBelow(), SlotOfContents::mayHaveNamesOfEngine() }) {
+    auto isUnmarked = [&](SlotOfContents slot) {
         FlowNodeID mark = m_flow.contentsOf(instances, slot);
         tellAgainOnceClimbsWhoeverTells(mark);
-        if (!m_flow.typeAt(mark).isNever())
-            return false;
-    }
-    return true;
+        return m_flow.typeAt(mark).isNever();
+    };
+    bool isOfClassItself = !m_table.hasClassBelow(instances.builtinClass) || (m_flow.isOfClassItself(instances.site) && isUnmarked(SlotOfContents::mayBeOfClassBelow()));
+    return isOfClassItself && isUnmarked(SlotOfContents::mayHaveNamesOfEngine());
 }
 
 bool AccessInLinkAccesses::isNameUndefinedFrom(BuiltinID start, BuiltinID followed)

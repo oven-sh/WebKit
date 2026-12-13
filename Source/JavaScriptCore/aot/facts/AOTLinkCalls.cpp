@@ -1089,7 +1089,7 @@ private:
     bool listsAloneHaveMemberCalledThatMakesList(bool& holdsWhatCanBeRead);
     MemberOfTable findOnObjectsOfClassItself(BuiltinClassID, PropertyKeyID);
     bool isOfClassItself(const LinkType& instances, uint8_t distance);
-    bool areListsThatOnlyProgramNames(const LinkType& instances);
+    bool engineDefinesNoNamesOn(const LinkType& instances);
     MemberOfTable findAbove(BuiltinID firstHolder, PropertyKeyID, const MembersUnderKey&, std::span<const LinkFlow::StillNothing> forEachHolderPassed = { });
     MemberOfTable findOnInstancesOf(BuiltinClassID, PropertyKeyID, const MembersUnderKey&);
     MemberOfTable findOnce(uint64_t question, const Invocable<MemberOfTable()> auto& find);
@@ -3117,7 +3117,7 @@ void CallInLinkCalls::callMemberOfClass(const LinkType& instances)
     callContentsAt(m_flow.contentsOf(instances, SlotOfContents::underUnknownNames()));
     callContentsAt(m_flow.contentsOf(instances, SlotOfContents::under(m_call.key)));
     MemberOfTable found = findOnObjectsOfClassItself(builtinClass);
-    if (found.outcome == Lookup::Unknown && areListsThatOnlyProgramNames(instances) && isNameUndefinedAbove(builtinClass))
+    if (found.outcome == Lookup::Unknown && engineDefinesNoNamesOn(instances) && isNameUndefinedAbove(builtinClass))
         found.outcome = Lookup::Absent;
     auto passesFunction = [&] {
         return std::ranges::any_of(passed.arguments, [&](const Values& argument) {
@@ -3379,9 +3379,9 @@ bool CallInLinkCalls::isOfClassItself(const LinkType& instances, uint8_t distanc
     return mark && watch(mark, distance) && heldAt(mark).isNever();
 }
 
-bool CallInLinkCalls::areListsThatOnlyProgramNames(const LinkType& instances)
+bool CallInLinkCalls::engineDefinesNoNamesOn(const LinkType& instances)
 {
-    if (instances.classes != LinkType::Classes::Site || instances.builtinClass != BuiltinClasses::Array || !isOfClassItself(instances, 1))
+    if (instances.classes != LinkType::Classes::Site || !m_builtins.newInstancesHaveNoOwnNames(instances.builtinClass) || (m_builtins.hasClassBelow(instances.builtinClass) && !isOfClassItself(instances, 1)))
         return false;
     FlowNodeID mark = m_flow.contentsOf(instances, SlotOfContents::mayHaveNamesOfEngine());
     return mark && watch(mark, 1) && heldAt(mark).isNever() && m_flow.isCreatedWithoutEngineNames(instances.site);
@@ -6910,11 +6910,15 @@ void CallInLinkCalls::addValuesOfPart(RowCall& call, const BuiltinTypePart& part
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-static bool createsArrayWithoutOwnNames(const BuiltinTable& builtins, BuiltinID creator)
+static bool createsInstanceWithoutOwnNames(const BuiltinTable& builtins, BuiltinClassID made, BuiltinID creator)
 {
     if (!creator)
         return false;
     BuiltinID canonical = builtins.canonicalID(creator);
+    if (made != BuiltinClasses::Array) {
+        BuiltinID constructor = builtins.at(made).constructor;
+        return constructor && builtins.canonicalID(constructor) == canonical && builtins.at(canonical).origin == BuiltinOrigin::Engine && builtins.newInstancesHaveNoOwnNames(made);
+    }
     for (BuiltinID listed : { Builtins::Array, Builtins::ObjectKeys, Builtins::ObjectValues, Builtins::ObjectEntries, Builtins::ObjectGetOwnPropertyNames, Builtins::ReflectOwnKeys, Builtins::StringPrototypeSplit }) {
         if (builtins.canonicalID(listed) == canonical)
             return true;
@@ -6928,9 +6932,9 @@ SiteID CallInLinkCalls::siteOf(const BuiltinTypePart& part, BuiltinClassID made,
     bool isCreatedWithoutHoles = made != BuiltinClasses::Array || part.kind == BuiltinTypePartKind::Layout || part.pristine.contains(PristineAspects::Dense);
     if (m_makesWhatRowsMakeAtOneSiteOfProgram)
         return m_flow.siteOf(LinkFlow::MakerOfSite::PartOfRow, UINT32_MAX, static_cast<uint32_t>(numberOfPart), made, false, part.isOfClassItself, isCreatedWithoutHoles);
-    bool isCreatedWithoutNames = made == BuiltinClasses::Array && part.kind == BuiltinTypePartKind::Instance && createsArrayWithoutOwnNames(m_builtins, creator);
+    bool isCreatedWithoutNames = part.kind == BuiltinTypePartKind::Instance && createsInstanceWithoutOwnNames(m_builtins, made, creator);
     SiteID site = m_flow.siteOf(LinkFlow::MakerOfSite::PartOfRow, m_number, static_cast<uint32_t>(numberOfPart), made, isResultOfCall && onlyWaitRightBehindSeesResult(), part.isOfClassItself, isCreatedWithoutHoles, isCreatedWithoutNames);
-    if (made == BuiltinClasses::Array && !isCreatedWithoutNames && m_flow.isCreatedWithoutEngineNames(site))
+    if (!isCreatedWithoutNames && m_flow.isCreatedWithoutEngineNames(site))
         m_flow.markSite(site, SlotOfContents::mayHaveNamesOfEngine());
     return site;
 }

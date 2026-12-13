@@ -1002,6 +1002,7 @@ public:
     BuiltinID findOwnPropertyOfInstances(BuiltinClassID, BuiltinName) const;
     bool listsOwnPropertiesOfNewInstances(BuiltinClassID) const;
     bool mayDefineOnNewInstances(BuiltinClassID, BuiltinName) const;
+    bool newInstancesHaveNoOwnNames(BuiltinClassID) const;
     JS_EXPORT_PRIVATE bool ignoresReceiver(BuiltinID) const;
     bool ignoresArgument(BuiltinID, unsigned argument) const;
     bool definesCharactersOnNewInstances(BuiltinClassID) const;
