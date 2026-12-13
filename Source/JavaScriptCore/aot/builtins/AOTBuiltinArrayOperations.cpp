@@ -803,7 +803,10 @@ NEVER_INLINE JSArray* copyIfOtherThreadsRead(JSGlobalObject* globalObject, JSArr
     SharedCellLocker locker { array };
     if (!array->isPristine() || array->structure()->realm() != globalObject || hasAnyArrayStorage(array->indexingType()))
         return array;
-    JSArray* copy = JSArray::fastSlice(globalObject, array, 0, array->length());
+    // fastSlice() can throw for such an array, and for no other.
+    JSArray* copy = hasUndecided(array->indexingType()) && !array->length()
+        ? JSArray::tryCreate(globalObject->vm(), globalObject->arrayStructureForIndexingTypeDuringAllocation(ArrayWithUndecided))
+        : JSArray::fastSlice(globalObject, array, 0, array->length());
     return copy ? copy : array;
 }
 
