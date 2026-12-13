@@ -28,6 +28,7 @@
 
 #include "ConsoleClient.h"
 #include "JSCInlines.h"
+#include "PyHooks.h"
 #include "ScriptArguments.h"
 #include "ScriptCallStackFactory.h"
 
@@ -220,7 +221,7 @@ JSC_DEFINE_HOST_FUNCTION(consoleProtoFuncAssert, (JSGlobalObject* globalObject, 
     if (!client)
         return JSValue::encode(jsUndefined());
 
-    bool condition = callFrame->argument(0).toBoolean(globalObject);
+    bool condition = Py::isTruthy(globalObject, callFrame->argument(0));
     RETURN_IF_EXCEPTION(scope, encodedJSValue());
 
     if (condition)

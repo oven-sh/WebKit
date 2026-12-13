@@ -272,6 +272,7 @@ public:
 
     unsigned pythonCount { 1 };
     RegisteredStructure fixedStructure; // Of a Python object with internal fields.
+    unsigned fieldCount { 0 };
     uint64_t fieldsThatMayCount { 0 };
     bool hasToBeClosed { false };
 
@@ -1026,6 +1027,12 @@ private:
         return allocation && !allocation->isEscapedAllocation() ? allocation : nullptr;
     }
 
+    // Branches that are meant for other objects have not been removed yet.
+    static bool hasInternalField(Allocation* target, Edge edge, unsigned index)
+    {
+        return target && target->isInternalFieldObjectAllocation() && (!target->fixedStructure || (index < target->fieldCount && (edge.willNotHaveCheck() || alreadyChecked(edge.useKind(), speculationFromStructure(target->fixedStructure.get())))));
+    }
+
     bool closesPythonCycle(Node* identifier, Allocation* target)
     {
         return m_graph.isPython() && identifier && (identifier == target->identifier() || std::ranges::any_of(m_heap.getAllocation(identifier).fields().values(), [&](Node* field) { return closesPythonCycle(field, target); }));
@@ -1041,6 +1048,8 @@ private:
     void releaseInPython(Node* identifier, Node* where, Py::Counting counting, Edge ownership, Vector<Node*>* result, size_t& room, NOESCAPE const ScopedLambda<Node*()>& value, NOESCAPE const auto& heapResolve)
     {
         Allocation* allocation = identifier && m_heap.isUnescapedAllocation(identifier) ? &m_heap.getAllocation(identifier) : nullptr;
+        if (allocation && allocation->fixedStructure && allocation->fixedStructure->typeInfo().type() == PyRangeType)
+            return;
         std::optional<Vector<PromotedLocationDescriptor>> references;
         if (allocation && allocation->pythonCount <= 1) {
             if (RegisteredStructure structure = allocation->isObjectAllocation() ? allocation->structures().onlyStructure() : allocation->fixedStructure; structure && allocation->pythonCount && !allocation->hasToBeClosed)
@@ -1323,6 +1332,7 @@ private:
                 for (unsigned index = 0; index < node->pyFieldCount(); ++index)
                     writes.add(PromotedLocationDescriptor(InternalFieldObjectPLoc, index), LazyNode(m_graph.freeze(JSValue())));
                 target->fixedStructure = node->structure();
+                target->fieldCount = node->pyFieldCount();
                 target->hasToBeClosed = Py::hasToBeClosed(m_graph, node);
                 hintPythonCount(*target, node);
             }
@@ -1517,7 +1527,7 @@ private:
             target = m_heap.onlyLocalAllocation(node->child1().node());
             if (target && target->isFunctionAllocation())
                 exactRead = FunctionExecutablePLoc;
-            else if (target && target->isInternalFieldObjectAllocation() && target->fixedStructure)
+            else if (hasInternalField(target, node->child1(), 1) && target->fixedStructure)
                 exactRead = PromotedLocationDescriptor(InternalFieldObjectPLoc, 1);
             else
                 m_heap.escape(node->child1().node());
@@ -1554,7 +1564,7 @@ private:
 
         case GetInternalField: {
             target = m_heap.onlyLocalAllocation(node->child1().node());
-            if (target && target->isInternalFieldObjectAllocation())
+            if (hasInternalField(target, node->child1(), node->internalFieldIndex()))
                 exactRead = PromotedLocationDescriptor(InternalFieldObjectPLoc, node->internalFieldIndex());
             else
                 m_heap.escape(node->child1().node());
@@ -1563,7 +1573,7 @@ private:
 
         case PutInternalField: {
             target = m_heap.onlyLocalAllocation(node->child1().node());
-            if (target && target->isInternalFieldObjectAllocation() && !closesPythonCycle(m_heap.follow(node->child2().node()), target)) {
+            if (hasInternalField(target, node->child1(), node->internalFieldIndex()) && !closesPythonCycle(m_heap.follow(node->child2().node()), target)) {
                 writes.add(PromotedLocationDescriptor(InternalFieldObjectPLoc, node->internalFieldIndex()), LazyNode(node->child2().node()));
                 if (uint64_t bit = 1ULL << node->internalFieldIndex(); target->fixedStructure) {
                     target->fieldsThatMayCount = m_storesOfPythonAtoms.contains(node) ? target->fieldsThatMayCount & ~bit : target->fieldsThatMayCount | bit;

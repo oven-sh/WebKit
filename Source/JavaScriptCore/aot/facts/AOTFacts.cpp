@@ -1092,24 +1092,40 @@ std::unique_ptr<Facts> computeFacts(Program& program, BuildContext& build, const
     return computeFacts(program, build, request, nullptr);
 }
 
-void printBreachesOfClosureOfLink(PrintStream& out, Program& program, BuildContext& build, Mechanisms mechanisms)
+static void scanForLinkAlone(Program& program, BuildContext& build, Mechanisms mechanisms, std::unique_ptr<BodyIndexTable>&& indexesOfVerifier, NOESCAPE const Invocable<void(const ThinSummaries&, const Families&, const LooksAtBodies&)> auto& link)
 {
     const ParallelLoops& loops = build.parallelLoops();
     endStableNumbersOfKeysForFacts(program, loops);
     program.types.keepAddressesOfPropertyKeys();
     program.types.keepAddressesOfTypes();
-    std::unique_ptr<BodyIndexTable> bodies = indexBodiesForFacts(program, loops, { });
+    std::unique_ptr<BodyIndexTable> bodies = indexBodiesForFacts(program, loops, WTF::move(indexesOfVerifier));
     if (build.diagnostics().hasErrors())
         return;
     updateProgramBehindIndexesForFacts(program, *bodies);
-    mechanisms = withoutMechanismsMissingDependencies(mechanisms);
     ThinSummaries summaries = scanBodies(program, build.diagnostics(), loops, mechanisms);
     if (build.diagnostics().hasErrors())
         return;
     Families families(program, Families::ClassesAlone, loops);
     OwnedLooksAtBodies looks = makeEmptyLooksAtBodies(*bodies);
     lookAtBodies(*looks, program, summaries, build);
-    printBreachesOfClosureOfLink(out, program, summaries, families, *looks, mechanisms, build);
+    link(summaries, families, *looks);
+}
+
+void printBreachesOfClosureOfLink(PrintStream& out, Program& program, BuildContext& build, Mechanisms mechanisms)
+{
+    mechanisms = withoutMechanismsMissingDependencies(mechanisms);
+    scanForLinkAlone(program, build, mechanisms, { }, [&](const ThinSummaries& summaries, const Families& families, const LooksAtBodies& looks) {
+        printBreachesOfClosureOfLink(out, program, summaries, families, looks, mechanisms, build);
+    });
+}
+
+Vector<Wire::OverloadRecord> findOverloads(Program& program, BuildContext& build, const FactsRequest& request, std::unique_ptr<BodyIndexTable>&& indexesOfVerifier)
+{
+    Vector<Wire::OverloadRecord> found;
+    scanForLinkAlone(program, build, request.mechanisms, WTF::move(indexesOfVerifier), [&](const ThinSummaries& summaries, const Families& families, const LooksAtBodies& looks) {
+        found = findOverloads(program, summaries, families, looks, request.mechanisms, build, request.orderOfWorklist);
+    });
+    return found;
 }
 
 FunctionID Facts::functionThatCallEntersByBinding(const BodyIndex& index, const BodyValue& call, ValueID* checkThatPasses) const

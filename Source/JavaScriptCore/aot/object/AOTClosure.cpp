@@ -144,6 +144,19 @@ bool hasScopeInHeapSnapshots(JSCell* cell)
     return finder.found;
 }
 
+JSValue onlyCaptureOfBuiltin(JSCell* cell)
+{
+    if (!CompiledCallee::isCompiledCallee(cell) || CompiledCallee::kind(static_cast<JSObject*>(cell)) != CompiledCallee::FunctionKind::Builtin)
+        return { };
+    struct {
+        void appendUnbarriered(JSValue value) { found = count++ ? JSValue() : value; }
+        JSValue found;
+        unsigned count { 0 };
+    } finder;
+    visitReferencesOfClosure(cell, finder);
+    return finder.found;
+}
+
 static JSCell* scopeInHeapSnapshotOf(JSCell* closure)
 {
     Instance* instance = closure->structure()->realm()->aotInstance();
@@ -712,7 +725,7 @@ bool Closure::getOwnPropertySlot(JSObject* object, JSGlobalObject* globalObject,
     VM& vm = globalObject->vm();
     Closure* closure = uncheckedDowncast<Closure>(object);
     if (JSObject::getOwnPropertySlot(object, globalObject, propertyName, slot))
-        return true;
+        return !slot.isAccessor() || !object->structure()->typeInfo().isBelowPython() || Py::describeAccessorOfClass(object, propertyName, slot);
     const LayoutData* classLayout = closure->classData();
     bool isLazyClassObject = classLayout && closure->isLazyClassObjectOf(*classLayout);
     if (classLayout && !classLayout->staticFields().empty()) {
@@ -820,14 +833,21 @@ static bool tryReplaceStaticFieldOfClassObject(VM& vm, Closure& closure, Propert
     PropertyOffset offset = structure->get(vm, name, attributes);
     if (!isValidOffset(offset) || (attributes & PropertyAttribute::ReadOnlyOrAccessorOrCustomAccessorOrValue))
         return false;
+    JSValue old = closure.getDirect(offset);
     structure->didReplaceProperty(offset);
     closure.putDirectOffset(vm, offset, value);
     slot.setExistingProperty(&closure, offset);
+    if (Py::didReplaceMember(vm, &closure, name, old, value)) [[unlikely]]
+        slot.disableCaching();
     return true;
 }
 
 bool Closure::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName name, JSValue value, PutPropertySlot& slot)
 {
+    if (cell->structure()->typeInfo().isBelowPython() && slot.thisValue() == cell && Py::isUpToMetaclass(asObject(cell), name, value)) [[unlikely]] {
+        slot.disableCaching();
+        return Py::changeClass(asObject(cell), name, value, slot.isStrictMode());
+    }
     VM& vm = globalObject->vm();
     Closure* closure = uncheckedDowncast<Closure>(cell);
     if (slot.thisValue() == JSValue(closure) && closure->refusesOwnProperty(vm, name) && !closure->structure()->isImmutablePropertyForReader(name.uid())) [[unlikely]] {
@@ -836,6 +856,8 @@ bool Closure::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName name,
         bool isTold = slot.isStrictMode() || (slot.context() != PutPropertySlot::ReflectSet && name != vm.propertyNames->hasInstanceSymbol);
         return typeError(globalObject, scope, isTold, assignmentToNameThatBuiltinFunctionInheritsMessage(name.uid()));
     }
+    if (vm.pythonRuntime && name == vm.propertyNames->prototype) [[unlikely]]
+        Py::willSetPrototypeOfInstances(vm, closure, value);
     if (name == vm.propertyNames->prototype && slot.thisValue() == JSValue(closure) && closure->tryCreatePrototypeProperty(vm, value)) {
         slot.disableCaching();
         return true;
@@ -904,6 +926,10 @@ static bool tryDefineStaticFieldInVariable(Closure& classObject, PropertyName na
 
 bool Closure::defineOwnProperty(JSObject* object, JSGlobalObject* globalObject, PropertyName name, const PropertyDescriptor& descriptor, bool shouldThrow)
 {
+    if (object->structure()->typeInfo().isBelowPython()) [[unlikely]] {
+        if (auto result = Py::defineInClass(object, name, descriptor, shouldThrow))
+            return *result;
+    }
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     Closure* closure = uncheckedDowncast<Closure>(object);
@@ -936,6 +962,10 @@ bool Closure::defineOwnProperty(JSObject* object, JSGlobalObject* globalObject, 
 
 bool Closure::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, PropertyName name, DeletePropertySlot& slot)
 {
+    if (cell->structure()->typeInfo().isBelowPython() && Py::isUpToMetaclass(asObject(cell), name, { })) [[unlikely]] {
+        slot.disableCaching();
+        return Py::changeClass(asObject(cell), name, { }, false);
+    }
     VM& vm = globalObject->vm();
     Closure* closure = uncheckedDowncast<Closure>(cell);
     const LayoutData* classLayout = closure->classData();

@@ -41,6 +41,7 @@
 #include "NumberPrototype.h"
 #include "NumericStrings.h"
 #include "Operations.h"
+#include "PyHooks.h"
 #include "StringObject.h"
 #include "TypeofType.h"
 
@@ -1146,7 +1147,13 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTCopyBigIntToHeap, EncodedJSValue, 
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTToBoolean, size_t, (Instance* instance, EncodedJSValue encodedOperand))
 {
-    return JSValue::decode(encodedOperand).toBoolean(instance->globalObject);
+    JSValue operand = JSValue::decode(encodedOperand);
+    return (operand.isObject() && operand.asCell()->structure()->typeInfo().isPythonObject()) || operand.toBoolean(instance->globalObject);
+}
+
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTMayOverload, size_t, (Instance* instance, EncodedJSValue left, EncodedJSValue right, uint32_t bits))
+{
+    return instance->globalObject->vm().pythonRuntime && left && right && Py::isUpToOverloader(Py::Operator::from(bits), JSValue::decode(left), JSValue::decode(right));
 }
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTTypeOf, JSCell*, (Instance* instance, EncodedJSValue operand))

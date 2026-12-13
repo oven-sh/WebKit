@@ -531,6 +531,9 @@ String makeStringBySimplifyingNewLinesSlowCase(const String& string, unsigned fi
     return makeStringBySimplifyingNewLinesSlowCase<char16_t>(string, firstCarriageReturn);
 }
 
+static Lock underlyingStringsLock;
+Lock& StringView::lockOfUnderlyingStrings() { return underlyingStringsLock; }
+
 #if CHECK_STRINGVIEW_LIFETIME
 
 // Manage reference count manually so UnderlyingString does not need to be defined in the header.
@@ -548,7 +551,6 @@ StringView::UnderlyingString::UnderlyingString(const StringImpl& string)
 {
 }
 
-static Lock underlyingStringsLock;
 
 static HashMap<const StringImpl*, StringView::UnderlyingString*>& underlyingStrings() WTF_REQUIRES_LOCK(underlyingStringsLock)
 {

@@ -749,6 +749,7 @@ void JIT::emit_op_in_by_id(const JSInstruction* currentInstruction)
     loadPropertyInlineCache(propertyCacheIndex, propertyCacheGPR);
 
     emitJumpSlowCaseIfNotJSCell(baseGPR, baseVReg);
+    addSlowCase(branchIfInvolvesPython(baseGPR, BaselineJITRegisters::InById::scratch1GPR));
 
     JITInByIdGenerator gen(
         nullptr, propertyCache, JITType::BaselineJIT, CodeOrigin(m_bytecodeIndex), CallSiteIndex(m_bytecodeIndex), RegisterSet::stubUnavailableRegisters(),
@@ -795,6 +796,7 @@ void JIT::emit_op_in_by_val(const JSInstruction* currentInstruction)
 
     emitJumpSlowCaseIfNotJSCell(baseGPR, base);
     emitArrayProfilingSiteWithCellAndProfile(baseGPR, profileGPR, scratch1GPR);
+    addSlowCase(branchIfInvolvesPython(baseGPR, scratch1GPR));
 
     JITInByValGenerator gen(
         nullptr, propertyCache, JITType::BaselineJIT, CodeOrigin(m_bytecodeIndex), CallSiteIndex(m_bytecodeIndex), AccessType::InByVal, RegisterSet::stubUnavailableRegisters(),
@@ -1962,6 +1964,7 @@ void JIT::emit_enumerator_has_propertyImpl(const Bytecode& bytecode, SlowPathFun
     emitGetVirtualRegister(base, regT0);
 
     slowCases.append(branchIfNotCell(regT0));
+    slowCases.append(branchTest8(NonZero, Address(regT0, JSCell::typeInfoFlagsOffset()), TrustedImm32(MayOverrideGetPrototype)));
 
     emitGetVirtualRegister(enumerator, regT1);
     load32(Address(regT0, JSCell::structureIDOffset()), regT0);
@@ -2126,7 +2129,7 @@ void JIT::emit_op_enumerator_put_by_val(const JSInstruction* currentInstruction)
     load32(Address(baseGPR, JSCell::structureIDOffset()), scratch2GPR);
     structureMismatch.append(branch32(NotEqual, scratch2GPR, Address(scratch1GPR, JSPropertyNameEnumerator::cachedStructureIDOffset())));
     emitNonNullDecodeZeroExtendedStructureID(scratch2GPR, scratch2GPR);
-    structureMismatch.append(branchTest32(NonZero, Address(scratch2GPR, Structure::bitFieldOffset()), TrustedImm32(Structure::s_hasReadOnlyOrGetterSetterPropertiesExcludingProtoBits | Structure::s_isWatchingReplacementBits | Structure::s_anyImmutablePropertiesBits)));
+    structureMismatch.append(branchTest32(NonZero, Address(scratch2GPR, Structure::bitFieldOffset()), TrustedImm32(Structure::s_hasReadOnlyOrGetterSetterPropertiesExcludingProtoBits | Structure::s_isWatchingReplacementBits | Structure::s_mayBePrototypeBits | Structure::s_anyImmutablePropertiesBits)));
 
     // Compute the offset.
     emitGetVirtualRegister(index, scratch2GPR);

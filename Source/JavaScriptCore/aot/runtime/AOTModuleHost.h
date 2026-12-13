@@ -250,6 +250,7 @@ JS_EXPORT_PRIVATE bool hasUncompiledRequester(JSGlobalObject*);
 JS_EXPORT_PRIVATE void throwCompiledModuleAccessError(JSGlobalObject*, ModuleID, LoadKind);
 
 JS_EXPORT_PRIVATE AbstractModuleRecord* moduleRecord(JSGlobalObject*, ModuleID);
+JS_EXPORT_PRIVATE AbstractModuleRecord* moduleRecordIfRunning(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE bool isCompiledModuleRecord(AbstractModuleRecord*);
 JS_EXPORT_PRIVATE bool isReleasedModuleRecord(AbstractModuleRecord*);
 JS_EXPORT_PRIVATE std::optional<ModuleID> compiledModuleForRecord(JSGlobalObject*, AbstractModuleRecord*);

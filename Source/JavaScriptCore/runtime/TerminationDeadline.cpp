@@ -67,6 +67,13 @@ void TerminationDeadlineSet::willDestroyVM()
     m_deadlines.clear();
 }
 
+void TerminationDeadlineSet::didFork()
+{
+    Locker locker { m_lock };
+    m_timerArmedFor = MonotonicTime::infinity();
+    armTimerIfNeeded();
+}
+
 void TerminationDeadlineSet::armTimerIfNeeded()
 {
     if (m_deadlines.isEmpty())

@@ -197,7 +197,7 @@ PY_TYPE(arrayType, "_ctypes.PyCArrayType", PyType, ctype)
 PY_TYPE(carray, "_ctypes.Array", PyCData, cdata)
 SLOT(ctype, sq_repeat)(JSValue self, ssize count)
 {
-    JSValue cache = STATE(call(importAttr(ID(weakref), ID(WeakValueDictionary)))), key = tupleOf(idOf(self), pyInt(count));
+    JSValue cache = TRY(STATE(call(importAttr(ID(weakref), ID(WeakValueDictionary))))), key = tupleOf(idOf(self), pyInt(count));
     if (JSValue cached = TRY(count >= 0 ? getOptionalItem(cache, key) : valueError("Array length must be >= 0, not %zd", count)))
         return cached;
     JSValue type = TRY(call(TYPE(arrayType), format("%s_Array_%zd", asType(self), count), tupleOf(TYPE(carray)), instanceDict(namespaceOf({ { "_length_", pyInt(count) }, { "_type_", self } }))));
@@ -660,7 +660,7 @@ static JSValue callForeign(void* function, Values values, int flags, PyTuple* co
         bool swaps = flags & FUNCFLAG_USE_ERRNO;
         swaps ? std::swap(errno, savedErrno) : void(), pythonCallForeign(&registers, function), swaps ? std::swap(errno, savedErrno) : void();
     };
-    flags & FUNCFLAG_PYTHONAPI ? reenter(run) : allowingThreads(run);
+    flags & FUNCFLAG_PYTHONAPI ? reenter(run), didRunC() : allowingThreads(run);
     if (registers.usedIntegers = registers.usedFloats = 0; TRY(!hasError()) && registers.x87Count)
         memcpy(result, registers.floats, size);
     else if (!classes.contains('m'))

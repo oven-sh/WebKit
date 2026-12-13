@@ -116,6 +116,7 @@ bool hasCapacityToUseLargeGigacage();
     v(Unsigned, verifyPythonLifetimes, 0, Normal, "recounts the references of Python objects every so many calls from native code"_s) \
     v(Bool, stressPythonLifetimes, false, Normal, "crashes if a Python object is used after its death"_s) \
     v(Unsigned, stressPythonLoans, 0, Normal, "pretends that JavaScript gets the arguments of calls from native code, and collects every so many calls"_s) \
+    v(Unsigned, stressPythonInterrupts, 0, Normal, "after interrupt_main(-1), raises KeyboardInterrupt below so many native frames that have not had one"_s) \
     v(Unsigned, stressPythonExits, 0, Normal, "leaves optimized Python code after at most so many checks"_s) \
     v(Bool, usePythonRetainSinking, true, Normal, nullptr) \
     v(Bool, pollInPythonLoops, false, Normal, "optimized loops never exit for an interrupt"_s) \

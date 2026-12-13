@@ -220,7 +220,7 @@ private:
         *std::ranges::copy(bytes, *buffer).out = 0;
         return !size || (*size = bytes.size(), true);
     }
-    bool convertInstance(JSValue value, PyType* type) { return isSubtypeForC(typeOf(value), type) ? *next<Object>() = value, true : expected(type->name(), value); }
+    bool convertInstance(JSValue value, PyType* type) { return typeForC(value)->isSubtypeOf(type) || typeForC(value = selfForNativeCode(value))->isSubtypeOf(type) ? *next<Object>() = value, true : expected(type->name(), value); }
     bool convert(JSValue value)
     {
         switch (char code = *m_format++) {
@@ -329,7 +329,7 @@ static int parseArray(Object* args, ssize count, Object keywords, const char* fo
     TRY(((args || !count) && (!*keywords || isTuple(*keywords))) || badInternalCall());
     Translated<JSValue> values(std::span(args, count + (*keywords ? asTuple(*keywords)->size() : 0)));
     Args all { values.items, count, asOrNull<PyTuple>(*keywords) };
-    return parse(format, arguments, JSValue(newTuple(all.positional())), JSValue(all.keywordsAsDict()), names);
+    return parse(format, arguments, JSValue(newTuple(all.positional())), JSValue(TRY(all.keywordsAsDict())), names);
 }
 PY_EXPORT int PyArg_ParseArrayAndKeywords(Object* args, ssize count, Object keywords, const char* format, char** names, ...) { return CallFromC(), WITH_ARGUMENTS(names, parseArray(args, count, keywords, format, names, arguments)); }
 PY_EXPORT int _PyArg_ParseStackAndKeywords(Object* args, ssize count, Object keywords, std::pair<const char*, char**>* parser, ...) { return CallFromC(), WITH_ARGUMENTS(parser, parseArray(args, count, keywords, parser->first, parser->second, arguments)); }

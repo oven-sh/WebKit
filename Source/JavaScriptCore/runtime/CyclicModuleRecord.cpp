@@ -46,6 +46,7 @@
 #include "SymbolTableInlines.h"
 #if USE(BUN_JSC_ADDITIONS)
 #include "SyntheticModuleRecord.h"
+#include "PyHooks.h"
 #endif
 #include "UnlinkedModuleProgramCodeBlock.h"
 #include "WebAssemblyModuleRecord.h"
@@ -115,8 +116,9 @@ void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, Ref
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    if (m_initialized)
+    if (m_initialized || isPythonModule())
         return;
+    m_importsFromPython = !isPrelinked() && !starExportEntries().isEmpty();
 
     auto* jsModule = dynamicDowncast<JSModuleRecord>(this);
 #if ENABLE(WEBASSEMBLY)
@@ -171,6 +173,7 @@ void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, Ref
                 throwSyntaxError(globalObject, scope, "export default cannot be used with export *"_s);
                 return;
             case Resolution::Type::Resolved:
+                m_importsFromPython |= resolution->moduleRecord->isPythonBinding();
                 if (Options::validatePrelinkedModuleInfo()) [[unlikely]]
                     RELEASE_ASSERT(validatePrelinkedResolution(globalObject, graph, resolutionKind, e.resolvedModule, e.resolvedLocalSid, *resolution), e.exportSid, e.resolvedModule);
                 break;
@@ -221,6 +224,7 @@ void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, Ref
         default:
             // 1.d. Assert: resolution is a ResolvedBinding Record.
             ASSERT(resolution.type == Resolution::Type::Resolved);
+            m_importsFromPython |= resolution.moduleRecord->isPythonBinding();
         }
     }
     // 2. Assert: All named exports from module are resolvable.
@@ -348,7 +352,10 @@ void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, Ref
 #if USE(BUN_JSC_ADDITIONS)
                     // Reads of the import binding go straight to the exporting environment's slot, so a lazy export of a
                     // SyntheticModuleRecord has to be given its value now, while this module is being linked to it.
-                    SyntheticModuleRecord::materializeLazyExport(globalObject, resolution.moduleRecord, resolution.localName);
+                    if (resolution.moduleRecord->isPythonBinding())
+                        m_importsFromPython = true;
+                    else
+                        SyntheticModuleRecord::materializeLazyExport(globalObject, resolution.moduleRecord, resolution.localName);
                     RETURN_IF_EXCEPTION(scope, void());
 #endif
 #if ENABLE(AOT)
@@ -646,6 +653,7 @@ JSPromise* CyclicModuleRecord::evaluate(JSGlobalObject* globalObject)
 #else
     ASSERT(m_status == Status::Linked || m_status == Status::EvaluatingAsync || m_status == Status::Evaluated);
 #endif
+    reopenIfPartial();
     CyclicModuleRecord* module = this;
     // 3. If module.[[Status]] is either EVALUATING-ASYNC or EVALUATED, then
     if (m_status == Status::EvaluatingAsync || m_status == Status::Evaluated) {
@@ -659,6 +667,12 @@ JSPromise* CyclicModuleRecord::evaluate(JSGlobalObject* globalObject)
             ASSERT(m_status == Status::Evaluated);
             ASSERT(m_evaluationError);
         }
+    }
+    if (vm.pythonRuntime && dynamicImportPromise && module->status() != Status::Evaluated) [[unlikely]] {
+        JSPromise* promise = Py::substituteForEvaluation(this, module, dynamicImportPromise, referrerAsyncOrder);
+        RETURN_IF_EXCEPTION(scope, nullptr);
+        if (promise)
+            return promise;
     }
     // 4. If module.[[TopLevelCapability]] is not EMPTY, then
     if (JSPromise* promise = module->topLevelCapability()) {
@@ -698,6 +712,8 @@ JSPromise* CyclicModuleRecord::evaluate(JSGlobalObject* globalObject)
             cyclic->setStatus(Status::Evaluated);
             // 9.a.iii. Set m.[[EvaluationError]] to result.
             cyclic->setEvaluationError(vm, exception->value());
+            if (JSPromise* completion = cyclic->topLevelCapability(); completion && cyclic != module && cyclic->asyncEvaluationOrder().hasOrder())
+                completion->reject(vm, exception->value());
 #if ENABLE(AOT)
             if (auto* compiled = vm.hasCompiledCode() ? dynamicDowncast<AOT::ModuleRecord>(cyclic) : nullptr)
                 compiled->didChangeStatus();
@@ -709,6 +725,13 @@ JSPromise* CyclicModuleRecord::evaluate(JSGlobalObject* globalObject)
         ASSERT(module->evaluationError() == exception->value());
         // 9.d. Perform ! Call(capability.[[Reject]], undefined, « result.[[Value]] »).
         capability->rejectWithCaughtException(vm, scope);
+        // What Python has imported meanwhile is not on the stack.
+        for (AbstractModuleRecord* failed : stack) {
+            for (auto& parent : failed->asyncParentModules()) {
+                if (auto* waiting = uncheckedDowncast<CyclicModuleRecord>(parent.get()); waiting->status() == Status::EvaluatingAsync)
+                    waiting->asyncExecutionRejected(globalObject, module->evaluationError());
+            }
+        }
     // 10. Else,
     } else {
         // 10.a. Assert: module.[[Status]] is either EVALUATING-ASYNC or EVALUATED.
@@ -732,6 +755,28 @@ JSPromise* CyclicModuleRecord::evaluate(JSGlobalObject* globalObject)
     }
     // 11. Return capability.[[Promise]].
     RELEASE_AND_RETURN(scope, capability);
+}
+
+JSPromise* CyclicModuleRecord::completion(JSGlobalObject* globalObject)
+{
+    ASSERT(asyncEvaluationOrder().hasOrder());
+    if (!topLevelCapability()) {
+        setTopLevelCapability(vm(), JSPromise::create(vm(), globalObject->promiseStructure()));
+        topLevelCapability()->markAsHandled();
+    }
+    return topLevelCapability();
+}
+
+void CyclicModuleRecord::reopenIfPartial()
+{
+    if (!isPythonModule() || m_status != Status::Evaluated || m_evaluationError || !Py::isPartial(this)) [[likely]]
+        return;
+    m_status = Status::Linked;
+    setHasTLA(false);
+    setAsyncEvaluationOrder({ });
+    clearTopLevelCapability();
+    Locker locker { cellLock() };
+    m_asyncParentModules.clear();
 }
 
 void CyclicModuleRecord::execute(JSGlobalObject* globalObject, JSPromise* capability)
@@ -803,7 +848,7 @@ void CyclicModuleRecord::executeAsync(JSGlobalObject* globalObject)
     RELEASE_AND_RETURN(scope, void());
 }
 
-static void gatherAvailableAncestors(CyclicModuleRecord* module, Vector<CyclicModuleRecord*, 8>& execList, size_t firstParent = 0, [[maybe_unused]] bool skipsRefusedRequires = false)
+static void gatherAvailableAncestors(JSGlobalObject* globalObject, CyclicModuleRecord* module, Vector<CyclicModuleRecord*, 8>& execList, size_t firstParent = 0, [[maybe_unused]] bool skipsRefusedRequires = false)
 {
     // GatherAvailableAncestors(module, execList)
     // https://tc39.es/ecma262/#sec-gather-available-ancestors
@@ -831,6 +876,9 @@ static void gatherAvailableAncestors(CyclicModuleRecord* module, Vector<CyclicMo
             // (Probable spec bug (https://github.com/tc39/ecma262/issues/3766). We need an additional check here that m.[[CycleRoot]] isn't empty.)
             ASSERT_IMPLIES(!m->cycleRoot(), m->evaluationError());
             CyclicModuleRecord* root = m->cycleRoot();
+            // It never runs, and Python may wait for its completion().
+            if (root && root->evaluationError() && globalObject->vm().pythonRuntime)
+                m->asyncExecutionRejected(globalObject, root->evaluationError());
             if (!root || root->evaluationError() != nullptr)
                 continue;
             auto pending = m->pendingAsyncDependencies();
@@ -864,6 +912,9 @@ static void gatherAvailableAncestors(CyclicModuleRecord* module, Vector<CyclicMo
 
 void CyclicModuleRecord::asyncExecutionRejected(JSGlobalObject* globalObject, JSValue error)
 {
+    if (isPythonModule()) [[unlikely]]
+        Py::didEvaluateModule(this, true);
+
     // AsyncModuleExecutionRejected(module, error)
     // https://tc39.es/ecma262/#sec-async-module-execution-rejected
 
@@ -898,7 +949,7 @@ void CyclicModuleRecord::asyncExecutionRejected(JSGlobalObject* globalObject, JS
         // 9. If module.[[TopLevelCapability]] is not EMPTY, then
         if (auto* topLevel = module->topLevelCapability()) {
             // 9.a. Assert: module.[[CycleRoot]] and module are the same Module Record.
-            ASSERT(module->cycleRoot() == module);
+            ASSERT(module->cycleRoot() == module || vm.pythonRuntime);
             // 9.b. Perform ! Call(module.[[TopLevelCapability]].[[Reject]], undefined, « error »).
             topLevel->reject(vm, error);
         }
@@ -929,6 +980,13 @@ void CyclicModuleRecord::asyncExecutionFulfilled(JSGlobalObject* globalObject)
         // 1.b. Return UNUSED.
         RELEASE_AND_RETURN(scope, void());
     }
+    if (isPythonModule()) [[unlikely]] {
+        Py::didEvaluateModule(this, false);
+        if (Exception* exception = scope.exception()) {
+            TRY_CLEAR_EXCEPTION(scope, void());
+            RELEASE_AND_RETURN(scope, asyncExecutionRejected(globalObject, exception->value()));
+        }
+    }
     // 2. Assert: module.[[Status]] is EVALUATING-ASYNC.
     ASSERT(status() == CyclicModuleRecord::Status::EvaluatingAsync);
     // 3. Assert: module.[[AsyncEvaluationOrder]] is an integer.
@@ -942,7 +1000,7 @@ void CyclicModuleRecord::asyncExecutionFulfilled(JSGlobalObject* globalObject)
     // 7. If module.[[TopLevelCapability]] is not EMPTY, then
     if (auto* capability = topLevelCapability()) {
         // 7.a. Assert: module.[[CycleRoot]] and module are the same Module Record.
-        ASSERT(cycleRoot() == this);
+        ASSERT(cycleRoot() == this || vm.pythonRuntime);
         // 7.b. Perform ! Call(module.[[TopLevelCapability]].[[Resolve]], undefined, « undefined »).
         capability->fulfill(vm, jsUndefined());
     }
@@ -953,7 +1011,7 @@ void CyclicModuleRecord::asyncExecutionFulfilled(JSGlobalObject* globalObject)
     EnsureStillAliveScope keepAliveScope(this);
 #endif
     // 9. Perform GatherAvailableAncestors(module, execList).
-    gatherAvailableAncestors(this, execList);
+    gatherAvailableAncestors(globalObject, this, execList);
     // 10. Assert: All elements of execList have their [[AsyncEvaluationOrder]] field set to an integer, [[PendingAsyncDependencies]] field set to 0, and [[EvaluationError]] field set to EMPTY.
 #if ASSERT_ENABLED
     for (CyclicModuleRecord* element : execList) {
@@ -1011,7 +1069,7 @@ void CyclicModuleRecord::asyncExecutionFulfilled(JSGlobalObject* globalObject)
                 // 12.c.iii.3. If m.[[TopLevelCapability]] is not EMPTY, then
                 if (auto* capability = m->topLevelCapability()) {
                     // 12.c.iii.3.a. Assert: m.[[CycleRoot]] and m are the same Module Record.
-                    ASSERT(m->cycleRoot() == m);
+                    ASSERT(m->cycleRoot() == m || vm.pythonRuntime);
                     // 12.c.iii.3.b. Perform ! Call(m.[[TopLevelCapability]].[[Resolve]], undefined, « undefined »).
                     capability->fulfill(vm, jsUndefined());
                 }
@@ -1019,7 +1077,7 @@ void CyclicModuleRecord::asyncExecutionFulfilled(JSGlobalObject* globalObject)
                 if (vm.hasCompiledCode() && m->asyncParentModules().size() > gatheredParents[index]) [[unlikely]] {
                     // They started after everything in the list, so they sort after it.
                     size_t sorted = execList.size();
-                    gatherAvailableAncestors(m, execList, gatheredParents[index], true);
+                    gatherAvailableAncestors(globalObject, m, execList, gatheredParents[index], true);
                     std::ranges::sort(execList.mutableSpan().subspan(sorted), [](CyclicModuleRecord* left, CyclicModuleRecord* right) {
                         return left->asyncEvaluationOrder().order() < right->asyncEvaluationOrder().order();
                     });

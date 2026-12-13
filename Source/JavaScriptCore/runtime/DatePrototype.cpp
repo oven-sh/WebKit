@@ -32,6 +32,7 @@
 #include "IntlDateTimeFormat.h"
 #include "JSCBuiltins.h"
 #include "JSCInlines.h"
+#include "PyHooks.h"
 #include "JSDateMath.h"
 #include "JSGlobalObject.h"
 #include "JSObject.h"
@@ -108,7 +109,7 @@ static EncodedJSValue formateDateInstance(JSGlobalObject* globalObject, CallFram
     JSValue thisValue = callFrame->thisValue();
     auto* thisDateObj = dynamicDowncast<DateInstance>(thisValue);
     if (!thisDateObj) [[unlikely]]
-        return throwVMTypeError(globalObject, scope);
+        RELEASE_AND_RETURN(scope, Py::retryWithGenuineThis(globalObject, callFrame, JSDateType));
 
     Integrity::auditStructureID(thisDateObj->structureID());
     auto gregorianDateTime = asUTCVariant
@@ -349,7 +350,7 @@ JSC_DEFINE_HOST_FUNCTION(dateProtoFuncToISOString, (JSGlobalObject* globalObject
     JSValue thisValue = callFrame->thisValue();
     auto* thisDateObj = dynamicDowncast<DateInstance>(thisValue);
     if (!thisDateObj) [[unlikely]]
-        return throwVMTypeError(globalObject, scope);
+        RELEASE_AND_RETURN(scope, Py::retryWithGenuineThis(globalObject, callFrame, JSDateType));
 
     Integrity::auditStructureID(thisDateObj->structureID());
     double timeValue = thisDateObj->internalNumber();
@@ -401,7 +402,7 @@ JSC_DEFINE_HOST_FUNCTION(dateProtoFuncGetTime, (JSGlobalObject* globalObject, Ca
     JSValue thisValue = callFrame->thisValue();
     auto* thisDateObj = dynamicDowncast<DateInstance>(thisValue);
     if (!thisDateObj) [[unlikely]]
-        return throwVMTypeError(globalObject, scope);
+        RELEASE_AND_RETURN(scope, Py::retryWithGenuineThis(globalObject, callFrame, JSDateType));
 
     return JSValue::encode(jsNumber(thisDateObj->internalNumber()));
 }
@@ -413,7 +414,7 @@ JSC_DEFINE_HOST_FUNCTION(dateProtoFuncGetFullYear, (JSGlobalObject* globalObject
     JSValue thisValue = callFrame->thisValue();
     auto* thisDateObj = dynamicDowncast<DateInstance>(thisValue);
     if (!thisDateObj) [[unlikely]]
-        return throwVMTypeError(globalObject, scope);
+        RELEASE_AND_RETURN(scope, Py::retryWithGenuineThis(globalObject, callFrame, JSDateType));
 
     auto gregorianDateTime = thisDateObj->gregorianDateTime(vm.dateCache);
     if (!gregorianDateTime)
@@ -428,7 +429,7 @@ JSC_DEFINE_HOST_FUNCTION(dateProtoFuncGetUTCFullYear, (JSGlobalObject* globalObj
     JSValue thisValue = callFrame->thisValue();
     auto* thisDateObj = dynamicDowncast<DateInstance>(thisValue);
     if (!thisDateObj) [[unlikely]]
-        return throwVMTypeError(globalObject, scope);
+        RELEASE_AND_RETURN(scope, Py::retryWithGenuineThis(globalObject, callFrame, JSDateType));
 
     auto gregorianDateTime = thisDateObj->gregorianDateTimeUTC(vm.dateCache);
     if (!gregorianDateTime)
@@ -443,7 +444,7 @@ JSC_DEFINE_HOST_FUNCTION(dateProtoFuncGetMonth, (JSGlobalObject* globalObject, C
     JSValue thisValue = callFrame->thisValue();
     auto* thisDateObj = dynamicDowncast<DateInstance>(thisValue);
     if (!thisDateObj) [[unlikely]]
-        return throwVMTypeError(globalObject, scope);
+        RELEASE_AND_RETURN(scope, Py::retryWithGenuineThis(globalObject, callFrame, JSDateType));
 
     auto gregorianDateTime = thisDateObj->gregorianDateTime(vm.dateCache);
     if (!gregorianDateTime)
@@ -458,7 +459,7 @@ JSC_DEFINE_HOST_FUNCTION(dateProtoFuncGetUTCMonth, (JSGlobalObject* globalObject
     JSValue thisValue = callFrame->thisValue();
     auto* thisDateObj = dynamicDowncast<DateInstance>(thisValue);
     if (!thisDateObj) [[unlikely]]
-        return throwVMTypeError(globalObject, scope);
+        RELEASE_AND_RETURN(scope, Py::retryWithGenuineThis(globalObject, callFrame, JSDateType));
 
     auto gregorianDateTime = thisDateObj->gregorianDateTimeUTC(vm.dateCache);
     if (!gregorianDateTime)
@@ -473,7 +474,7 @@ JSC_DEFINE_HOST_FUNCTION(dateProtoFuncGetDate, (JSGlobalObject* globalObject, Ca
     JSValue thisValue = callFrame->thisValue();
     auto* thisDateObj = dynamicDowncast<DateInstance>(thisValue);
     if (!thisDateObj) [[unlikely]]
-        return throwVMTypeError(globalObject, scope);
+        RELEASE_AND_RETURN(scope, Py::retryWithGenuineThis(globalObject, callFrame, JSDateType));
 
     auto gregorianDateTime = thisDateObj->gregorianDateTime(vm.dateCache);
     if (!gregorianDateTime)
@@ -488,7 +489,7 @@ JSC_DEFINE_HOST_FUNCTION(dateProtoFuncGetUTCDate, (JSGlobalObject* globalObject,
     JSValue thisValue = callFrame->thisValue();
     auto* thisDateObj = dynamicDowncast<DateInstance>(thisValue);
     if (!thisDateObj) [[unlikely]]
-        return throwVMTypeError(globalObject, scope);
+        RELEASE_AND_RETURN(scope, Py::retryWithGenuineThis(globalObject, callFrame, JSDateType));
 
     auto gregorianDateTime = thisDateObj->gregorianDateTimeUTC(vm.dateCache);
     if (!gregorianDateTime)
@@ -503,7 +504,7 @@ JSC_DEFINE_HOST_FUNCTION(dateProtoFuncGetDay, (JSGlobalObject* globalObject, Cal
     JSValue thisValue = callFrame->thisValue();
     auto* thisDateObj = dynamicDowncast<DateInstance>(thisValue);
     if (!thisDateObj) [[unlikely]]
-        return throwVMTypeError(globalObject, scope);
+        RELEASE_AND_RETURN(scope, Py::retryWithGenuineThis(globalObject, callFrame, JSDateType));
 
     auto gregorianDateTime = thisDateObj->gregorianDateTime(vm.dateCache);
     if (!gregorianDateTime)
@@ -518,7 +519,7 @@ JSC_DEFINE_HOST_FUNCTION(dateProtoFuncGetUTCDay, (JSGlobalObject* globalObject, 
     JSValue thisValue = callFrame->thisValue();
     auto* thisDateObj = dynamicDowncast<DateInstance>(thisValue);
     if (!thisDateObj) [[unlikely]]
-        return throwVMTypeError(globalObject, scope);
+        RELEASE_AND_RETURN(scope, Py::retryWithGenuineThis(globalObject, callFrame, JSDateType));
 
     auto gregorianDateTime = thisDateObj->gregorianDateTimeUTC(vm.dateCache);
     if (!gregorianDateTime)
@@ -533,7 +534,7 @@ JSC_DEFINE_HOST_FUNCTION(dateProtoFuncGetHours, (JSGlobalObject* globalObject, C
     JSValue thisValue = callFrame->thisValue();
     auto* thisDateObj = dynamicDowncast<DateInstance>(thisValue);
     if (!thisDateObj) [[unlikely]]
-        return throwVMTypeError(globalObject, scope);
+        RELEASE_AND_RETURN(scope, Py::retryWithGenuineThis(globalObject, callFrame, JSDateType));
 
     auto gregorianDateTime = thisDateObj->gregorianDateTime(vm.dateCache);
     if (!gregorianDateTime)
@@ -548,7 +549,7 @@ JSC_DEFINE_HOST_FUNCTION(dateProtoFuncGetUTCHours, (JSGlobalObject* globalObject
     JSValue thisValue = callFrame->thisValue();
     auto* thisDateObj = dynamicDowncast<DateInstance>(thisValue);
     if (!thisDateObj) [[unlikely]]
-        return throwVMTypeError(globalObject, scope);
+        RELEASE_AND_RETURN(scope, Py::retryWithGenuineThis(globalObject, callFrame, JSDateType));
 
     auto gregorianDateTime = thisDateObj->gregorianDateTimeUTC(vm.dateCache);
     if (!gregorianDateTime)
@@ -563,7 +564,7 @@ JSC_DEFINE_HOST_FUNCTION(dateProtoFuncGetMinutes, (JSGlobalObject* globalObject,
     JSValue thisValue = callFrame->thisValue();
     auto* thisDateObj = dynamicDowncast<DateInstance>(thisValue);
     if (!thisDateObj) [[unlikely]]
-        return throwVMTypeError(globalObject, scope);
+        RELEASE_AND_RETURN(scope, Py::retryWithGenuineThis(globalObject, callFrame, JSDateType));
 
     auto gregorianDateTime = thisDateObj->gregorianDateTime(vm.dateCache);
     if (!gregorianDateTime)
@@ -578,7 +579,7 @@ JSC_DEFINE_HOST_FUNCTION(dateProtoFuncGetUTCMinutes, (JSGlobalObject* globalObje
     JSValue thisValue = callFrame->thisValue();
     auto* thisDateObj = dynamicDowncast<DateInstance>(thisValue);
     if (!thisDateObj) [[unlikely]]
-        return throwVMTypeError(globalObject, scope);
+        RELEASE_AND_RETURN(scope, Py::retryWithGenuineThis(globalObject, callFrame, JSDateType));
 
     auto gregorianDateTime = thisDateObj->gregorianDateTimeUTC(vm.dateCache);
     if (!gregorianDateTime)
@@ -593,7 +594,7 @@ JSC_DEFINE_HOST_FUNCTION(dateProtoFuncGetSeconds, (JSGlobalObject* globalObject,
     JSValue thisValue = callFrame->thisValue();
     auto* thisDateObj = dynamicDowncast<DateInstance>(thisValue);
     if (!thisDateObj) [[unlikely]]
-        return throwVMTypeError(globalObject, scope);
+        RELEASE_AND_RETURN(scope, Py::retryWithGenuineThis(globalObject, callFrame, JSDateType));
 
     auto gregorianDateTime = thisDateObj->gregorianDateTime(vm.dateCache);
     if (!gregorianDateTime)
@@ -608,7 +609,7 @@ JSC_DEFINE_HOST_FUNCTION(dateProtoFuncGetUTCSeconds, (JSGlobalObject* globalObje
     JSValue thisValue = callFrame->thisValue();
     auto* thisDateObj = dynamicDowncast<DateInstance>(thisValue);
     if (!thisDateObj) [[unlikely]]
-        return throwVMTypeError(globalObject, scope);
+        RELEASE_AND_RETURN(scope, Py::retryWithGenuineThis(globalObject, callFrame, JSDateType));
 
     auto gregorianDateTime = thisDateObj->gregorianDateTimeUTC(vm.dateCache);
     if (!gregorianDateTime)
@@ -623,7 +624,7 @@ JSC_DEFINE_HOST_FUNCTION(dateProtoFuncGetMilliSeconds, (JSGlobalObject* globalOb
     JSValue thisValue = callFrame->thisValue();
     auto* thisDateObj = dynamicDowncast<DateInstance>(thisValue);
     if (!thisDateObj) [[unlikely]]
-        return throwVMTypeError(globalObject, scope);
+        RELEASE_AND_RETURN(scope, Py::retryWithGenuineThis(globalObject, callFrame, JSDateType));
 
     double milli = thisDateObj->internalNumber();
     if (std::isnan(milli))
@@ -642,7 +643,7 @@ JSC_DEFINE_HOST_FUNCTION(dateProtoFuncGetUTCMilliseconds, (JSGlobalObject* globa
     JSValue thisValue = callFrame->thisValue();
     auto* thisDateObj = dynamicDowncast<DateInstance>(thisValue);
     if (!thisDateObj) [[unlikely]]
-        return throwVMTypeError(globalObject, scope);
+        RELEASE_AND_RETURN(scope, Py::retryWithGenuineThis(globalObject, callFrame, JSDateType));
 
     double milli = thisDateObj->internalNumber();
     if (std::isnan(milli))
@@ -661,7 +662,7 @@ JSC_DEFINE_HOST_FUNCTION(dateProtoFuncGetTimezoneOffset, (JSGlobalObject* global
     JSValue thisValue = callFrame->thisValue();
     auto* thisDateObj = dynamicDowncast<DateInstance>(thisValue);
     if (!thisDateObj) [[unlikely]]
-        return throwVMTypeError(globalObject, scope);
+        RELEASE_AND_RETURN(scope, Py::retryWithGenuineThis(globalObject, callFrame, JSDateType));
 
     auto gregorianDateTime = thisDateObj->gregorianDateTime(vm.dateCache);
     if (!gregorianDateTime)
@@ -904,7 +905,7 @@ JSC_DEFINE_HOST_FUNCTION(dateProtoFuncGetYear, (JSGlobalObject* globalObject, Ca
     JSValue thisValue = callFrame->thisValue();
     auto* thisDateObj = dynamicDowncast<DateInstance>(thisValue);
     if (!thisDateObj) [[unlikely]]
-        return throwVMTypeError(globalObject, scope);
+        RELEASE_AND_RETURN(scope, Py::retryWithGenuineThis(globalObject, callFrame, JSDateType));
 
     auto gregorianDateTime = thisDateObj->gregorianDateTime(vm.dateCache);
     if (!gregorianDateTime)
@@ -946,7 +947,7 @@ JSC_DEFINE_HOST_FUNCTION(dateProtoFuncToTemporalInstant, (JSGlobalObject* global
     JSValue thisValue = callFrame->thisValue();
     auto* thisDateObj = dynamicDowncast<DateInstance>(thisValue);
     if (!thisDateObj) [[unlikely]]
-        return throwVMTypeError(globalObject, scope);
+        RELEASE_AND_RETURN(scope, Py::retryWithGenuineThis(globalObject, callFrame, JSDateType));
 
     double epochMilliseconds = thisDateObj->internalNumber();
     if (!isInteger(epochMilliseconds))
@@ -965,7 +966,7 @@ JSC_DEFINE_HOST_FUNCTION(dateProtoFuncToLocaleString, (JSGlobalObject* globalObj
     JSValue thisValue = callFrame->thisValue();
     auto* thisDateObj = dynamicDowncast<DateInstance>(thisValue);
     if (!thisDateObj) [[unlikely]]
-        return throwVMTypeError(globalObject, scope);
+        RELEASE_AND_RETURN(scope, Py::retryWithGenuineThis(globalObject, callFrame, JSDateType));
 
     double milli = thisDateObj->internalNumber();
     if (std::isnan(milli))
@@ -991,7 +992,7 @@ JSC_DEFINE_HOST_FUNCTION(dateProtoFuncToLocaleDateString, (JSGlobalObject* globa
     JSValue thisValue = callFrame->thisValue();
     auto* thisDateObj = dynamicDowncast<DateInstance>(thisValue);
     if (!thisDateObj) [[unlikely]]
-        return throwVMTypeError(globalObject, scope);
+        RELEASE_AND_RETURN(scope, Py::retryWithGenuineThis(globalObject, callFrame, JSDateType));
 
     double milli = thisDateObj->internalNumber();
     if (std::isnan(milli))
@@ -1017,7 +1018,7 @@ JSC_DEFINE_HOST_FUNCTION(dateProtoFuncToLocaleTimeString, (JSGlobalObject* globa
     JSValue thisValue = callFrame->thisValue();
     auto* thisDateObj = dynamicDowncast<DateInstance>(thisValue);
     if (!thisDateObj) [[unlikely]]
-        return throwVMTypeError(globalObject, scope);
+        RELEASE_AND_RETURN(scope, Py::retryWithGenuineThis(globalObject, callFrame, JSDateType));
 
     double milli = thisDateObj->internalNumber();
     if (std::isnan(milli))

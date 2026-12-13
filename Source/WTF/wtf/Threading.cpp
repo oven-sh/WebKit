@@ -403,10 +403,21 @@ bool processIsShuttingDown()
 
 WordLock Thread::s_exitLock;
 
+static std::array<Lock*, 32> processLocks {
+#if !USE(LIBPAS_THREAD_SUSPEND_LOCK)
+    &globalSuspendLock
+#endif
+};
+static std::atomic<unsigned> processLockCount { 1 };
+void Thread::holdDuringFork(Lock& lock) { processLocks.at(processLockCount++) = &lock; }
+std::span<Lock*> Thread::locksOfProcess() { return processLocks; }
+
 void Thread::willFork()
 {
     s_exitLock.lock();
 }
+
+void forgetCryptographicallyRandomState();
 
 // What belongs to the other threads may be locked for good, so the child leaves it alone.
 void Thread::didFork(bool isChild)
@@ -415,6 +426,7 @@ void Thread::didFork(bool isChild)
         return s_exitLock.unlock();
     Thread& current = currentSingleton();
     new (NotNull, &s_exitLock) WordLock;
+    forgetCryptographicallyRandomState();
     (new (NotNull, &allThreads()) ThreadSafeWeakHashSet<Thread>)->add(current);
     for (auto& group : current.m_threadGroups.values())
         (new (NotNull, &group->m_threads) ListHashSet<Ref<Thread>>)->add(current);

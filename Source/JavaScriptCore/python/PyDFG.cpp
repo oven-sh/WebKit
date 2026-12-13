@@ -113,11 +113,12 @@ const void* functionFor(VM& vm, Node* node)
 unsigned indexOfPayload(Node* node)
 {
     F operation = node->pyData().operation();
-    return operation == F::putAttrAtSite ? 2 : operation >= F::getAttrAtSite && operation <= F::getSuperAtSite ? 1 : UINT_MAX;
+    return operation == F::putAttrAtSite || operation == F::operateForJS || operation == F::testForJS ? 2 : operation >= F::getAttrAtSite && operation <= F::getSuperAtSite ? 1 : UINT_MAX;
 }
 
 ExitKind exitKindOf(Node* node) { return node->op() != PyTryVarargs && node->pyData().payload ? static_cast<ExitKind>(node->pyData().payload) : PyFailure; }
 
+JSCell* guaranteeOfBoundary(VM& vm) { return TRY_KEEPING(TRY_KEEPING(vm.pythonRuntime)->guarantorOfBoundary)->ownCell.get(); }
 bool watch(Graph& graph, JSCell* owner, InlineWatchpointSet& set)
 {
     TRY(set.state() == IsWatched);
@@ -169,7 +170,7 @@ static SpeculatedType typeOfResult(F operation)
 {
     switch (operation) {
     case F::testLT: case F::testLE: case F::testEQ: case F::testNE: case F::testGT: case F::testGE: case F::toBool: case F::is: case F::isNot: case F::contains: case F::doesNotContain:
-    case F::matchException: case F::hasTypeFlag: case F::isInstance: case F::dictContains: case F::setContains: case F::addsAsInts:
+    case F::testForJS: case F::matchException: case F::hasTypeFlag: case F::isInstance: case F::dictContains: case F::setContains: case F::addsAsInts:
         return SpecBoolean;
     case F::unpack: case F::unpackStarred: case F::buildTuple: case F::listToTuple: case F::toTuple: return SpecPyTuple;
     case F::buildList: case F::toList: return SpecArray;
@@ -180,7 +181,7 @@ static SpeculatedType typeOfResult(F operation)
     case F::newRange: return SpecPyRange;
     case F::newGenerator: return SpecPyGenerator;
     case F::makeFunction: return SpecPyCallable;
-    case F::typeOf: return SpecObject;
+    case F::shownTypeOf: return SpecObject;
     case F::caughtAt: return SpecInt32Only;
     case F::forIter: case F::forIterOfAny: return SpecBytecodeTop;
     default: return SpecHeapTop;
@@ -390,15 +391,25 @@ bool execute(Graph& graph, Node* node, const AbstractValue* children[3], Abstrac
         result.set(graph, *graph.freeze(value), StructuresAreClobbered);
         return true;
     }
-    result.setType(graph, node->op() == PyIntrinsic ? node->pyIntrinsicInfo().type : typeOfResult(node->pyData().operation() == F::replay ? static_cast<F>(node->pyData().payload) : node->pyData().operation()));
+    result.setType(graph, node->op() == PyIntrinsic ? node->pyIntrinsicInfo().type : typeOfResult(node->pyData().operation() == F::conclude ? static_cast<F>(node->pyData().payload >> 1) : node->pyData().operation()));
     return false;
 }
 
-bool isRedundant(Graph& graph, Node* node, const AbstractValue& operand)
+bool isRedundant(Graph& graph, Node* node, const AbstractValue& operand, const AbstractValue& other)
 {
     switch (I kind = node->pyData().intrinsic()) {
     case I::Hold: case I::Retain: case I::Release: case I::Lend: return (kind != I::Hold || !graph.m_pythonTemporariesAreChosen) && (!operand.couldBeType(SpecCounting) || (operand.value() && !isCounting(operand.value())));
     case I::CheckAtom: return operand.isType(SpecAtom);
+    case I::CheckFlags: return !operand.couldBeType(node->pyData().payload == CountsReferences ? SpecCounting & ~SpecFinalObject : SpecObjectOther | SpecFunction | SpecProxyObject);
+    case I::CheckNotOverloaded: {
+        auto op = Operator::from(node->pyData().payload);
+        auto may = [&](const AbstractValue& value) {
+            bool result = (op.handlesResults() && !op.asksBase()) || !value.m_structure.isFinite();
+            result ? void() : value.m_structure.forEach([&](RegisteredStructure structure) { result |= structure->typeInfo().flags() & OverridesGetPrototype; });
+            return result && value.couldBeType(typesThatMayOverload(op));
+        };
+        return op.kind == op.ToKey ? operand.isType(SpecBytecodeNumber | SpecString | SpecSymbol) || !may(other) : !may(operand) && (op.asksBase() || !may(other));
+    }
     case I::CheckNotLazy: return !operand.couldBeType(SpecObjectOther);
     case I::CheckTrue: case I::CheckFalse: return operand.value() == jsBoolean(kind == I::CheckTrue);
     default: return false;
@@ -449,6 +460,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationHasNoSurrogates, size_t, (VM* vm, JSC
 }
 
 static bool staysAsItIs(JSValue value) { return !value.inherits<JSArray>() && !(value.inherits<JSArrayBufferView>() && isCounting(value)); }
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationMayOverload, size_t, (EncodedJSValue left, EncodedJSValue right, unsigned bits)) { return mayOverload(Operator::from(bits), JSValue::decode(left), JSValue::decode(right)); }
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationLend, size_t, (JSCell* cell)) { return (staysAsItIs(cell) || (isTuple(cell) && std::ranges::all_of(*asTuple(cell), staysAsItIs))) && lent(cell); }
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationRetain, size_t, (JSCell* cell)) { return retainSlow(cell), 0; }
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationRelease, size_t, (JSCell* cell, unsigned unretainedCount))
@@ -536,14 +548,16 @@ void emitPrologue(Graph& graph, Jit& jit)
     done.link(&jit);
 }
 
-void emitExitPrologue(VM&, Jit& jit, const OSRExitBase& exit)
+static void unwindToHandler(CallFrame* callFrame) { unwindFrame(callFrame), rt().hasUnwoundTopFrame = vm().hasPendingTerminationException(); }
+void emitExitPrologue(VM& vm, Jit& jit, const OSRExitBase& exit)
 {
     TRY_VOID(exit.m_kind == ExceptionCheck && jit.codeBlock()->isPython());
     auto registers = RegisterSet::registersToSaveForCCall(RegisterSet::allScalarRegisters());
     unsigned size = ScratchRegisterAllocator::preserveRegistersToStackForCall(jit, registers, 0);
     jit.move(GPRInfo::callFrameRegister, GPRInfo::argumentGPR0);
-    callFunction(jit, unwindFrame);
+    callFunction(jit, unwindToHandler);
     ScratchRegisterAllocator::restoreRegistersFromStackForCall(jit, registers, { }, size, 0);
+    jit.branchTest8(Jit::NonZero, Jit::AbsoluteAddress(&vm.pythonRuntime->hasUnwoundTopFrame)).linkThunk(CodeLocationLabel(vm.getCTIStub(CommonJITThunkID::HandleException).retaggedCode<NoPtrTag>()), &jit);
 }
 
 static SYSV_ABI void adjust(CallFrame* callFrame, const JSValue* values, uint64_t used, uint64_t conditions)
@@ -592,10 +606,10 @@ void emitExitEpilogue(VM& vm, Jit& jit, const OSRExitBase& exit)
     }
     jit.setupArguments<decltype(didExitOptimizedCode)>(Jit::TrustedImm32(exit.m_codeOrigin.inlineDepth()), Jit::TrustedImm32((exit.m_codeOriginForExitProfile.inlineCallFrame() == exit.m_codeOrigin.inlineCallFrame() && !exit.m_wasHoisted ? exit.m_codeOriginForExitProfile : exit.m_codeOrigin).bytecodeIndex().offset()));
     callFunction(jit, didExitOptimizedCode);
-    jit.move(Jit::TrustedImm32(exit.m_codeOrigin.bytecodeIndex().offset()), LLInt::Registers::pcGPR);
     done.append(jit.branchTestPtr(Jit::Zero, GPRInfo::returnValueGPR));
     jit.farJump(GPRInfo::returnValueGPR, JSEntryPtrTag);
     done.link(&jit);
+    jit.move(Jit::TrustedImm32(exit.m_codeOrigin.bytecodeIndex().offset()), LLInt::Registers::pcGPR);
 }
 
 } // namespace JSC::Py
@@ -1180,11 +1194,35 @@ struct SpeculativeJIT::Python {
             kind == I::CheckAtom ? exitIf(jit.branchIfNotType(a, JSTypeRange { StringType, SymbolType }), BadType) : exitIf(jit.branchIfType(a, PyLazyImportType), TDZFailure);
             done.link(&jit);
             return jit.noResult(node);
-        case I::CheckMutable:
+        case I::CheckFlags:
+            done.append(jit.branchIfNotCell(a));
+            jit.load8(Address(a, JSCell::typeInfoFlagsOffset()), result), jit.and32(TrustedImm32(payload | CountsReferences), result);
+            exitIf(jit.branch32(Equal, result, TrustedImm32(payload)), BadCache);
+            done.link(&jit);
+            return jit.noResult(node);
+        case I::CheckMode:
             if (!jit.m_state.forNode(node->child1()).isType(SpecTypedArrayView | SpecDataViewObject))
                 done.append(jit.branchIfNotType(a, *JSCastingHelpers::InheritsTraits<JSArrayBufferView>::typeRange));
-            exitIf(jit.branchTest8(NonZero, Address(a, JSArrayBufferView::offsetOfMode()), TrustedImm32(isImmutableMode)), Py::exitKindOf(node));
+            exitIf(jit.branchTest8(NonZero, Address(a, JSArrayBufferView::offsetOfMode()), TrustedImm32(payload >> 8)), Py::exitKindOf(node));
             done.link(&jit);
+            return jit.noResult(node);
+        case I::CheckNotOverloaded:
+            if (auto op = Py::Operator::from(payload); op.kind >= op.Test)
+                slow = jit.branchIfMayBeFalsyPythonObject(a, result);
+            else if (GPRReg base = op.kind == op.ToKey ? b : a; op.asksBase()) {
+                auto notCell = jit.branchIfNotCell(base);
+                slow.append(jit.branchIfInvolvesPython(base, result));
+                notCell.link(&jit);
+            } else {
+                for (GPRReg operand : { a, b }) {
+                    auto notCell = jit.branchIfNotCell(operand);
+                    slow.append(op.handlesResults() ? jit.branchIfObject(operand) : jit.branchTest8(NonZero, Address(operand, JSCell::typeInfoFlagsOffset()), TrustedImm32(MayOverrideGetPrototype)));
+                    notCell.link(&jit);
+                }
+            }
+            jit.move(TrustedImm32(0), result);
+            slowPathCall(slow, Py::operationMayOverload, result, a, b, TrustedImm32(payload));
+            exitIf(jit.branchTest32(NonZero, result), PyOverload);
             return jit.noResult(node);
         case I::IsCounting: case I::IsSpecial: case I::IsUnique:
             jit.move(TrustedImm32(0), result);

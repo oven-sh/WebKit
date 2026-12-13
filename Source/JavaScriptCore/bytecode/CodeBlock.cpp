@@ -2821,6 +2821,17 @@ DFG::CapabilityLevel CodeBlock::computeCapabilityLevel()
 
 #endif // ENABLE(JIT)
 
+void CodeBlock::resetPropertyInlineCaches()
+{
+#if ENABLE(JIT)
+    ConcurrentJSLocker locker(m_lock);
+    forEachPropertyInlineCache([&](PropertyInlineCache& propertyCache) {
+        propertyCache.reset(locker, this);
+        return IterationStatus::Continue;
+    });
+#endif
+}
+
 void CodeBlock::jettison(Profiler::JettisonReason reason, ReoptimizationMode mode, const FireDetail* detail)
 {
 #if !ENABLE(DFG_JIT)

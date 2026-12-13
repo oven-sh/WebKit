@@ -56,13 +56,14 @@ constexpr clockid_t monotonicClock = CLOCK_UPTIME_RAW;
 constexpr clockid_t monotonicClock = CLOCK_MONOTONIC;
 #endif
 Nanoseconds monotonicTime() { return readClock(monotonicClock); }
+Nanoseconds wallTime() { return std::abs(global()->overridenDateNow) < 9e12 ? static_cast<Nanoseconds>(global()->overridenDateNow) * 1'000'000 : readClock(CLOCK_REALTIME); }
 
 PY_STRUCT(struct_time, "time.struct_time", tm_year, tm_mon, tm_mday, tm_hour, tm_min, tm_sec, tm_wday, tm_yday, tm_isdst, tm_zone, tm_gmtoff)
 
 static std::optional<tm> breakDown(const char* name, const Args& args, tm* (*function)(const time_t*, tm*) = localtime_r)
 {
     TRY(checkParseTuple(name, args, 0, 1));
-    time_t when = unlessNone(args.get(0)) ? TRY(toTimeT(args[0])) : time(nullptr);
+    time_t when = unlessNone(args.get(0)) ? TRY(toTimeT(args[0])) : divideTime(wallTime(), second, Round::Floor);
     tm result;
     errno = EINVAL;
     return function(&when, &result) ? std::optional(result) : osError();
@@ -115,6 +116,12 @@ static bool describeTimeZone(PyModule* module)
     return module->add("timezone", -standard.tm_gmtoff) && module->add("altzone", -daylight.tm_gmtoff) && module->add("daylight", standard.tm_gmtoff != daylight.tm_gmtoff)
         && module->add("tzname", tupleOf(format("%.9s", standard.tm_zone), format("%.9s", daylight.tm_zone)));
 }
+void didChangeTimeZone()
+{
+    ErrorSaver saver;
+    JSValue module = orNone(loadedModule(ID(time)).value_or(JSValue()));
+    isModule(module) ? void(describeTimeZone(as<PyModule>(module))) : tzset();
+}
 
 ONLY_WRITES(time, Nothing, time, time_ns, monotonic, monotonic_ns, perf_counter, perf_counter_ns)
 PY_MACROS(addClocks, CLOCK_REALTIME, CLOCK_MONOTONIC, CLOCK_MONOTONIC_RAW, CLOCK_PROCESS_CPUTIME_ID, CLOCK_THREAD_CPUTIME_ID, CLOCK_PROF, CLOCK_BOOTTIME, CLOCK_TAI, CLOCK_UPTIME, CLOCK_UPTIME_RAW, CLOCK_MONOTONIC_RAW_APPROX,
@@ -123,8 +130,8 @@ PY_MODULE(time, "time")(PyModule* module)
 {
     return describeTimeZone(module) && addClocks(module->dict) && module->add("_STRUCT_TM_ITEMS", 11) && module->add(TYPE(struct_time));
 }
-DEF(time, time)() { return pyFloat(timeToSeconds(readClock(CLOCK_REALTIME))); }
-DEF(time, time_ns)() { return pyInt(readClock(CLOCK_REALTIME)); }
+DEF(time, time)() { return pyFloat(timeToSeconds(wallTime())); }
+DEF(time, time_ns)() { return pyInt(wallTime()); }
 DEF(time, monotonic)() { return pyFloat(timeToSeconds(monotonicTime())); }
 DEF(time, monotonic_ns)() { return pyInt(monotonicTime()); }
 ALIAS(time, perf_counter, time, monotonic)
@@ -152,7 +159,7 @@ DEF(time, clock_gettime_ns)(JSValue clock)
     return pyInt(time.tv_sec * second + time.tv_nsec);
 }
 DEF(time, clock_settime, "(clk_id, time, /)")(int clock, JSValue time) { return setClock(clock, TRY(timeFromSeconds(time, Round::Floor))); }
-DEF(time, clock_settime_ns, "(clk_id, time, /)")(int clock, int64_t time) { return setClock(clock, time); }
+DEF(time, clock_settime_ns, "(clk_id, time, /)")(int clock, JSValue time) { return setClock(clock, TRY(toInt64(time, "int64_t"))); }
 DEF(time, clock_getres, "(clk_id, /)")(int clock) { return inSeconds(TRY(queryClock(clock, clock_getres))); }
 #if !OS(DARWIN)
 DEF(time, pthread_getcpuclockid, "(thread_id, /)")(Masked<unsigned long> thread)
@@ -167,7 +174,7 @@ DEF(time, sleep)(JSValue seconds)
     Nanoseconds timeout = TRY(timeFromSeconds(seconds));
     if (timeout < 0)
         return valueError("sleep length must be non-negative");
-    return TRY(retryingCall([deadline = Deadline(TRY(helpOtherThreads({ }, timeout)))] {
+    return TRY(retryingCall([deadline = Deadline(timeout)] {
         Nanoseconds remaining = deadline.remaining();
         timespec time { remaining / second, remaining % second };
         return nanosleep(&time, nullptr);

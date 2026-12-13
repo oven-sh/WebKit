@@ -169,6 +169,10 @@ public:
     unsigned numberOfEntriesWithRemovedOnes() const { return m_keyCount + m_deletedCount; }
     unsigned numberOfRemovedEntries() const { return m_deletedCount; }
     KeyType keyOfEntry(unsigned entryIndex) const;
+    PropertyTableEntry entryAt(unsigned entryIndex) const;
+    unsigned rehashCount() const { return m_rehashCount; }
+    unsigned numberOfEnumerableStrings() const { return m_keyCount - m_unlistedCount; }
+    static bool isUnlisted(const auto& entry) { return (entry.attributes() & PropertyAttribute::DontEnum) || entry.key()->isSymbol(); }
 
     static constexpr unsigned EmptyEntryIndex = 0;
 
@@ -302,6 +306,8 @@ private:
     uintptr_t m_indexVector;
     unsigned m_keyCount;
     unsigned m_deletedCount;
+    unsigned m_unlistedCount { 0 };
+    unsigned m_rehashCount { 0 };
     std::unique_ptr<Vector<PropertyOffset>> m_deletedOffsets;
 
     static constexpr unsigned MinimumTableSize = 16;
@@ -404,6 +410,7 @@ ALWAYS_INLINE std::tuple<PropertyOffset, unsigned, bool> PropertyTable::addAfter
     });
 
     ++m_keyCount;
+    m_unlistedCount += isUnlisted(entry);
 
     return std::tuple { entry.offset(), entry.attributes(), true };
 }
@@ -418,6 +425,7 @@ inline void PropertyTable::remove(VM& vm, KeyType key, unsigned entryIndex, unsi
     // the entry so we can iterate all the entries as needed.
     withIndexVector([&](auto* vector) {
         vector[index] = deletedEntryIndex();
+        m_unlistedCount -= isUnlisted(tableFromIndexVector(vector)[entryIndex - 1]);
         tableFromIndexVector(vector)[entryIndex - 1].setKey(PROPERTY_MAP_DELETED_ENTRY_KEY);
     });
     key->deref();
@@ -445,7 +453,9 @@ inline PropertyOffset PropertyTable::updateAttributeIfExists(const KeyType& key,
         FindResult result = findImpl(vector, table, key);
         if (result.offset == invalidOffset)
             return invalidOffset;
+        m_unlistedCount -= isUnlisted(table[result.entryIndex - 1]);
         table[result.entryIndex - 1].setAttributes(attributes);
+        m_unlistedCount += isUnlisted(table[result.entryIndex - 1]);
         return result.offset;
     });
 }
@@ -559,6 +569,7 @@ inline void PropertyTable::rehash(VM& vm, unsigned newCapacity, bool canStayComp
     ++propertyTableStats->numRehashes;
 #endif
 
+    ++m_rehashCount;
     uintptr_t oldIndexVector = m_indexVector;
     bool oldIsCompact = oldIndexVector & isCompactFlag;
     unsigned oldIndexSize = m_indexSize;
@@ -655,6 +666,11 @@ inline bool PropertyTable::canInsert(const ValueType& entry)
     if (!isCompact())
         return true;
     return canFitInCompact(entry);
+}
+
+inline PropertyTableEntry PropertyTable::entryAt(unsigned entryIndex) const
+{
+    return withIndexVector([&](const auto* vector) -> PropertyTableEntry { return tableFromIndexVector(vector)[entryIndex - 1]; });
 }
 
 inline PropertyTable::KeyType PropertyTable::keyOfEntry(unsigned entryIndex) const

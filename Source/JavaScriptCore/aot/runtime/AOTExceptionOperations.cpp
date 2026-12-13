@@ -199,7 +199,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTAddressOfThrow, uint64_t, (Instanc
 JSC_DEFINE_JIT_OPERATION(operationAOTThrow, void, (Instance* instance, EncodedJSValue value))
 {
     AOT_OPERATION_BEGIN_THROW_OF_VALUE(instance, Entry::operationAOTThrow);
-    if (vm.exceptionForInspection()) [[unlikely]] {
+    if (JSValue thrown = JSValue::decode(value); vm.exceptionForInspection() || (thrown.isCell() && thrown.asCell()->structure()->typeInfo().isPythonObject())) [[unlikely]] {
         DeferGCForAWhile deferGC(vm);
         throwException(globalObject, scope, JSValue::decode(value));
         OPERATION_RETURN(scope);

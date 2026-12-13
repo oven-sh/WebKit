@@ -1,9 +1,14 @@
 #include "config.h"
+
+#include "HeapIterationScope.h"
+#include "MarkedSpaceInlines.h"
+#include "DeferTermination.h"
 #include "PyCAPI.h"
 
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <wtf/MainThread.h>
@@ -24,7 +29,8 @@ FILE* openStream(JSValue path, const char* mode)
     TRY(AUDIT("open", path, newStr(mode), pyInt(0)));
     PyBytes* name = TRY(fsConvert(path));
     FILE* file = nullptr;
-    TRY(retryingCall([&] { return -!(file = isEmbedded(name->chars()) ? fdopen(EmbeddedFile(name->chars()).open(*mode == 'r' ? O_RDONLY : O_WRONLY), mode) : fopen(name->chars(), mode)); }));
+    int copy;
+    TRY(retryingCall([&] { return -!(file = !isEmbedded(name->chars()) ? fopen(name->chars(), mode) : (copy = EmbeddedFile(name->chars()).open(*mode == 'r' ? O_RDONLY : O_WRONLY)) < 0 ? nullptr : fdopen(copy, mode)); }));
     SetForScope preserveErrno(errno, errno);
     return !file ? osError(path) : setInheritable(fileno(file), false) ? file : (fclose(file), nullptr);
 }
@@ -55,7 +61,7 @@ static JSGlobalObject* host; // Of a program that is written in C.
 
 static JSValue openStandardStream(JSValue io, int file, const char* errors)
 {
-    if (fcntl(file, F_GETFD) < 0)
+    if (struct stat status; fcntl(file, F_GETFD) < 0 || (!rt().config.ownsProcess && !fstat(file, &status) && S_ISDIR(status.st_mode)))
         return None;
     bool isBuffered = rt().config.buffersStreams, isRaw = !isBuffered && file;
     JSValue buffer = TRY(callMethod(io, ID(open), pyInt(file), file ? STR("wb") : STR("rb"), pyInt(isRaw - 1), None, None, None, False));
@@ -97,17 +103,19 @@ const char* Runtime::initializeRest()
     }
     auto* main = as<PyModule>(addModule(ID(__main__)));
     builtins->set(ID(open), getAttr(io, ID(open))), main->add("__builtins__", importModule(ID(builtins))), main->add("__loader__", getAttr(importlib, ID(BuiltinImporter)));
-    if (isMainInterpreter() && !config.warnOptions.isEmpty() && !SUCCEEDS(importModule(ID(warnings)))) {
+    if (!isSubinterpreter && !config.warnOptions.isEmpty() && !SUCCEEDS(importModule(ID(warnings)))) {
         fputs("'import warnings' failed; traceback:\n", stderr);
         printError();
     }
-    TRY_OR(return "init_import_site: Failed to import the site module", !config.importsSite || (SUCCEEDS(importModule(ID(site))) && addMountedPackages()));
+    TRY_OR(return "init_import_site: Failed to import the site module", (!config.importsSite || SUCCEEDS(importModule(ID(site)))) && addMountedPackages());
     config.lazyImports = config.lazyImportsOption == 1;
     if (config.warnsOfLocale && isMainInterpreter() && isLegacyLocale()) {
         writeToStderr(STR("Python runtime initialized with LC_CTYPE=C (a locale with default ASCII encoding), which may cause Unicode compatibility problems. Using C.UTF-8, C.utf8, or UTF-8 (if available) as alternative "
             "Unicode-compatible locales is recommended.\n"));
     }
     TRY_OR(return "init_interp_main: can't initialize sys.path[0]", prependToPath(config.sysPath0));
+    if (root->isStopping)
+        vm.notifyNeedTermination();
     return isInitialized = true, nullptr;
 }
 
@@ -123,8 +131,8 @@ static Status startRuntime(JSGlobalObject* global, Config&& config)
     }
     if (config.installsImportlib)
         config.computePaths();
-    if (!allInterpreters().isEmpty())
-        config.allowsFork = config.allowsExec = config.allowsDaemonThreads = WTF::isMainThread(), config.usesMainAllocator = false, config.checksExtensions = hasSeveralInterpreters = true;
+    if (global && !WTF::isMainThread())
+        config.allowsFork = config.allowsExec = false, config.checksExtensions = hasSeveralInterpreters = true;
     global ? void(new Runtime(global, WTF::move(config))) : makeInterpreter(WTF::move(config));
     DeferGCForAWhile deferGC(vm());
     if (host)
@@ -133,11 +141,40 @@ static Status startRuntime(JSGlobalObject* global, Config&& config)
 }
 Status initializeFrom(Config&& config) { return startRuntime(host && !mainRuntime && !host->vm().pythonRuntime && WTF::isMainThread() ? host : nullptr, WTF::move(config)); }
 
+bool collectVariables(JSGlobalObject*, std::optional<Vector<CString>>& own);
+static bool collectArguments(JSGlobalObject* global, Vector<CString>& result)
+{
+    auto scope = DECLARE_THROW_SCOPE(global->vm());
+    unsigned first = 0;
+    JSValue given = embedder.arguments(global, first);
+    RETURN_IF_EXCEPTION(scope, false);
+    for (unsigned i = first; isJSArray(given) && i < asArray(given)->length(); ++i) {
+        JSValue item = given.get(global, i);
+        RETURN_IF_EXCEPTION(scope, false);
+        String text = i ? item.toWTFString(global) : emptyString();
+        RETURN_IF_EXCEPTION(scope, false);
+        result.append(text.utf8().legacyCStringPointer());
+    }
+    return true;
+}
 bool ensureRuntime(JSGlobalObject* global)
 {
     TRY_OR(return true, !global->vm().pythonRuntime);
-    Status status = startRuntime(global, { .coercesLocale = 0, .configuresStreams = 0, .handlesSignals = 0, .parsesArgv = 0, .ownsProcess = false, .impliesProgram = true, .argv = { "" } });
-    return global->vm().pythonRuntime ? drainPool(), settle(), new Departure, !!status : (status.exit(), false);
+    GoingByResults goingByResults(global->vm());
+    std::optional<Vector<CString>> variables;
+    Vector<CString> command { "" };
+    TRY_KEEPING(collectVariables(global, variables) && collectArguments(global, command));
+    TRY_OR(return true, !global->vm().pythonRuntime);
+    SetForScope given(variablesToStartWith, variables ? &*variables : nullptr);
+    if (auto scope = DECLARE_THROW_SCOPE(global->vm()); !hasStackToStart(global->vm()))
+        return throwStackOverflowError(global, scope), false;
+    DeferTerminationForAWhile deferTermination(global->vm());
+    Status status = startRuntime(global, { .coercesLocale = 0, .configuresStreams = 0, .handlesSignals = 0, .parsesArgv = 0, .ownsProcess = false, .impliesProgram = true, .argv = command.subvector(command.size() > 1), .originalArgv = command });
+    if (embedder.isStopping(global))
+        global->vm().notifyNeedTermination();
+    if (auto scope = DECLARE_THROW_SCOPE(global->vm()); status.type == Status::Error && !global->vm().pythonRuntime)
+        return throwException(global, scope, createError(global, String::fromUTF8(status.message))), false;
+    return status ? setInEventLoop(true), drainPool(), settle(), new Departure, true : (status.exit(), false);
 }
 
 // Reading lines
@@ -191,7 +228,7 @@ static std::optional<int> reportError()
 {
     PoolScope poolScope;
     auto code = takeSystemExit();
-    if (!code)
+    if (!(rt().wasToldToExit = !!code))
         printError();
     return code;
 }
@@ -236,6 +273,8 @@ static bool runSimpleFile(FILE* file, JSValue filename, bool closes, CompilerFla
     JSValue result = [&] -> JSValue {
         if (isCompiled || !equalStrings(asStr(filename), "<stdin>"))
             globals->set(ID(__loader__), TRY(callMethod(getAttr(rt().importlib, ID(_bootstrap_external)), isCompiled ? ID(SourcelessFileLoader) : ID(SourceFileLoader), ID(__main__), filename)));
+        if (JSValue loader = loaderOfText(ID(__main__), asStr(filename)); loader || hasError())
+            return closes && fclose(file), loader && globals->set(ID(__loader__), loader) ? evaluate(TRY(callMethod(loader, ID(get_code), ID(__main__))), globals, globals, flags) : JSValue();
         if (!isCompiled)
             return runFile(file, filename, 'x', globals, globals, closes, flags);
         closes && fclose(file);
@@ -247,7 +286,7 @@ static bool runSimpleFile(FILE* file, JSValue filename, bool closes, CompilerFla
         return code && isCode(code) ? evaluate(code, globals, globals, flags) : runtimeError("Bad code object in .pyc file");
     }();
     flushStandardStreams();
-    if (setsFile)
+    if (setsFile && (!rt().usesEventLoop || rt().config.inspect || frameInfoAt()))
         globals->pop(ID(__file__));
     return !!result;
 }
@@ -268,7 +307,6 @@ static Truth runInteractiveStatement(FILE* file, JSValue filename, CompilerFlags
     }, filename, flags.bits, source);
     if (!source)
         return hasError() ? std::nullopt : Truth(false);
-    SetForScope runsStatement(rt().runsPromptedStatement, !!(flags.bits & PyCF_AWAIT_RESULT));
     if (PyDict* globals = mainDict(); SUCCEEDS(runCompiled(code, globals, globals, flags, source, filename)))
         return flushStandardStreams(), true;
     if (ErrorSaver saver; isInstanceOf(saver.error, ty().SyntaxError)) {
@@ -409,12 +447,12 @@ static int runStandardInput(bool followsProgram)
     }
     if (!checkSignals() || !AUDIT("cpython.run_stdin"))
         return exitCodeOf(false);
+    rt().wasToldToExit = isInteractive(stdin, { });
     SetForScope isInREPL(rt().isInREPL, true);
     if (!isatty(0) || rt().config.environment("PYTHON_BASIC_REPL") || (!SUCCEEDS(importModule(ID(_pyrepl))) && swallow(ty().ModuleNotFoundError)))
         return exitCodeOf(runBasicREPL());
     JSValue module = TRY_OR(return (fputs("Could not import _pyrepl.main\n", stderr), exitCodeOf(false)), hasError() ? JSValue() : importModule(STR("_pyrepl.main")));
     static constexpr MethodDef runDef { "run", [](JSValue, const Args& args) -> JSValue {
-        SetForScope runsStatement(rt().runsPromptedStatement, true);
         JSValue coroutine = TRY(call(rt().initialBuiltins->get(ID(eval)), args[0], args[1]));
         return isNone(coroutine) ? None : runUntilComplete(coroutine);
     } };
@@ -435,10 +473,10 @@ CString firstEntryOfPath(const char* script)
 
 static int runConfiguredProgram()
 {
-    drainPool();
     EntryFromOutside entry;
+    setInEventLoop(false);
     auto& config = rt().config;
-    bool runsCode = config.runCommand || config.runModule || config.runFilename;
+    bool hasRun = !!config.sysPath0, runsCode = config.runCommand || config.runModule || config.runFilename;
     JSValue importer = config.runFilename ? pathImporter(fsDecode(config.runFilename.view())) : None;
     if (!importer) {
         writeToStderr(STR("Failed checking if argv[0] is an import path entry\n"));
@@ -454,7 +492,7 @@ static int runConfiguredProgram()
         }
     }
     config.sysPath0 = unlessNone(importer) ? config.runFilename : config.safePath ? nullptr : firstEntryOfPath(config.argv[0]);
-    if (!prependToPath(config.sysPath0))
+    if (!hasRun && !prependToPath(config.sysPath0))
         return exitCodeOf(false);
     if (!config.quiet && (config.verbose || (!runsCode && isInteractive(stdin, { }))))
         fprintf(stderr, "Python %s on %s\n%s", versionString(), PY_PLATFORM, config.importsSite ? "Type \"help\", \"copyright\", \"credits\" or \"license\" for more information.\n" : "");
@@ -470,32 +508,55 @@ static int runConfiguredProgram()
     return config.inspect && isInteractive(stdin, { }) && runsCode ? runStandardInput(true) : code;
 }
 
-int runMain(JSGlobalObject* global, std::span<const char* const> args)
+static void waitForThreads();
+void startMain(JSGlobalObject* global, std::span<const char* const> args, bool followsJS)
 {
-    if (Status status = startRuntime(global, { .impliesProgram = !*args[0], .argv = WTF::map(args, [](auto* arg) { return CString(arg); }) }); !status)
+    GoingByResults goingByResults(global->vm());
+    Config config { .impliesProgram = !*args[0], .argv = WTF::map(args, [](auto* arg) { return CString(arg); }) };
+    bool hasStarted = global->vm().pythonRuntime;
+    if (Status status = hasStarted ? config.read() : startRuntime(global, WTF::move(config)); !status)
         status.type == Status::Exit ? _exit(status.exitCode) : status.exit();
+    if (!hasStarted)
+        drainPool(), settle(), new Departure;
+    EntryFromOutside entry;
+    if (hasStarted) {
+        for (auto member : { &Config::runCommand, &Config::runModule, &Config::runFilename })
+            rt().config.*member = config.*member;
+        rt().sys->set(ID(argv), newList(WTF::map(rt().config.argv = config.argv, [](auto& arg) -> JSValue { return fsDecode(arg.view()); })));
+    }
+    if (followsJS && !seeJavaScript())
+        printError();
+    setInEventLoop(followsJS);
+}
+int runMain(VM& vm, bool mayRunAgain)
+{
+    GoingByResults goingByResults(vm);
+    if (EntryFromOutside entry; !prepareForBundles())
+        printError();
     int code = runConfiguredProgram();
-    code ? void(waitForThreads(vm(), false)) : returnEventLoopToEmbedder();
-    return new Departure, code;
+    return (code || rt().wasToldToExit) && !mayRunAgain ? waitForThreads(), code & 255 : (EntryFromOutside(), setInEventLoop(true), -1);
 }
 
 // Exiting
 
-JSString* formatIfException(JSValue error)
+JSString* formatIfException(bool hasColors, JSValue error)
 {
+    if (error && error.inherits<Exception>())
+        error = as<Exception>(error)->value();
     TRY(error && hasJSType(error, ErrorInstanceType) && !isForeign(error));
     EntryFromOutside entry;
     ErrorSaver saver;
-    return asStr(TRY(join(emptyStr(), TRY(call(importAttr(ID(traceback), ID(format_exception)), error)))));
+    JSValue values[] = { error, pyBool(hasColors) };
+    return asStr(TRY(join(emptyStr(), TRY(apply(TRY(importAttr(ID(traceback), ID(format_exception))), { values, 1, tupleOf(ID(colorize)) })))));
 }
 
 static bool finalizeForC();
 void exitProcess(int code)
 {
     if (rt().isSubinterpreter)
-        ensureAttachedTo(mainRuntime);
-    host ? exit(finalizeForC() ? code : 120) : (waitForThreads(vm(), false), embedder.exit(global(), code));
-    RELEASE_ASSERT_NOT_REACHED();
+        rt().root->isInWorker ? exit(code) : void(ensureAttachedTo(mainRuntime));
+    host ? exit(finalizeForC() ? code : 120) : (drainPool(), settle(), waitForThreads(), embedder.exit(global(), code));
+    checkTermination();
 }
 
 static bool flushAtExit()
@@ -559,8 +620,7 @@ static bool finalizeModules()
     tell("# cleanup[3] wiping %U\n", ID(sys)), wipe(rt().sys);
     tell("# cleanup[3] wiping %U\n", ID(builtins)), wipe(rt().builtins);
     emptySlots(EndOfModules), collectGarbageQuietly(), emptySlots(EndOfImports);
-    if (isMainInterpreter())
-        stopHandlingFaults();
+    stopHandlingFaults();
     return releaseRoots(), true;
 }
 
@@ -570,23 +630,33 @@ static void shutDownThreading()
     if (JSValue threading = loadedModule(ID(threading)).value_or(JSValue()); hasError() || (threading && !SUCCEEDS(callMethod(threading, ID(_shutdown)))))
         abandonThreads(), reportUnraisable("Exception ignored on threading shutdown");
 }
-bool waitForThreads(VM& vm, bool runsEventLoop)
+static void waitForThreads()
 {
-    TRY(vm.pythonRuntime && (rt().hasWaitedForThreads = true) && rt().seesJavaScript && hasThreadsToWaitFor());
+    TRY_VOID((rt().hasWaitedForThreads = true) && hasThreadsToWaitFor());
     EntryFromOutside entry;
-    SetForScope isWaiting(rt().isWaitingToExit, runsEventLoop);
-    return shutDownThreading(), true;
+    SetForScope isWaiting(rt().isWaitingToExit, true);
+    shutDownThreading();
+}
+bool waitForThreads(VM& vm)
+{
+    bool hasThreads = TRY_KEEPING(vm.pythonRuntime) && hasThreadsToWaitFor();
+    return setInEventLoop(false), waitForThreads(), setInEventLoop(hasThreads), hasThreads;
 }
 
 bool finalizeInterpreter()
 {
     EntryFromOutside entry;
+    rt().runningLoop.clear(), rt().runningTask.clear(), forgetCallers();
     rt().finalizingThread = rt().thread, rt().identOfFinalizingThread = currentThreadIdent();
+    if (rt().isInWorker && rt().isStopping)
+        endOtherThreads(), vm().notifyNeedTermination();
     do {
         PoolScope scope;
         rt().hasWaitedForThreads || rt().ownsVM || host ? shutDownThreading() : abandonThreads();
         finishPendingCalls(), runExitCallbacks(), settle();
-    } while ((isMainInterpreter() && endSubinterpreters()) || hasThreadsToWaitFor() || hasExitCallbacks() || rt().pendingCalls[0].size() || !refuseInterpreterGuards());
+    } while ((!rt().isSubinterpreter && endSubinterpreters()) || hasThreadsToWaitFor() || hasExitCallbacks() || rt().pendingCalls[0].size() || !refuseInterpreterGuards());
+    if (rt().isInWorker)
+        endOtherThreads();
     rt().isFinalizing = true;
     if (!rt().ownsVM && !host)
         giveUpReserve();
@@ -596,7 +666,7 @@ bool finalizeInterpreter()
     if ((host || !isMainInterpreter()) && isTracingAllocations())
         stopTracingAllocations();
     if (hasSeveralInterpreters)
-        forgetWhatWasSent();
+        stopHandlingFaults(), forgetWhatWasSent();
     for (auto [function, data] : std::exchange(rt().nativeExitCallbacks, { }) | std::views::reverse)
         function(data);
     return success;
@@ -614,18 +684,34 @@ static bool finalizeRuntime()
     return success;
 }
 static int exitByInterrupt() { return signal(SIGINT, SIG_DFL), kill(getpid(), SIGINT), 128 + SIGINT; }
-int finalize(VM& vm, int code)
+int finalize(VM& vm, int code, bool isStoppedByForce)
 {
     if (!vm.pythonRuntime || vm.pythonRuntime->finalizingThread)
         return code;
-    bool success = finalizeRuntime();
+    GoingByResults goingByResults;
+    rt().isStoppedByForce = isStoppedByForce;
+    bool success = finalizeRuntime() || isStoppedByForce;
+    rt().isStoppedByForce = true;
     return rt().wasInterrupted ? exitByInterrupt() : success ? code : 120;
+}
+void retire(VM& vm)
+{
+    finalize(vm, 0, false), interruptThreads();
+    if (std::exchange(rt().keepsEventLoopAlive, false))
+        embedder.keepEventLoopAlive(global(), false);
+    HeapIterationScope scope(vm.heap);
+    vm.heap.objectSpace().forEachLiveCell(scope, [](HeapCell* cell, HeapCell::Kind kind) {
+        if (auto* socket = static_cast<PySocket*>(cell); isJSCellKind(kind) && socket->inherits(PySocket::info()) && socket->fd >= 0)
+            shutdown(socket->fd, SHUT_RDWR), close(std::exchange(socket->fd, -1));
+        return IterationStatus::Continue;
+    });
 }
 
 // Embedding
 
 static bool finalizeForC() { return !mainRuntime || !mainRuntime->isInitialized || mainRuntime->finalizingThread || (ensureAttachedTo(mainRuntime), finalizeRuntime()); }
-EXPORT(Py_FinalizeEx, finalizeForC) EXPORT(Py_Finalize, finalizeForC) EXPORT(Py_Exit, exitProcess)
+EXPORT(Py_FinalizeEx, finalizeForC) EXPORT(Py_Finalize, finalizeForC)
+API(Py_Exit)(int code) { exitProcess(code), exit(code); }
 static void exitUnless(Status status) { status ? void() : status.exit(); }
 API(Py_InitializeEx)(int handlesSignals)
 {
@@ -664,6 +750,7 @@ void hostProgram(JSGlobalObject* global, const char* path, int count, const char
     signal(SIGPIPE, SIG_DFL), signal(SIGXFSZ, SIG_DFL);
     void* program = openLibrary((strchr(path, '/') ? path : std::string("./") + path).c_str(), RTLD_NOW | RTLD_GLOBAL);
     auto* main = static_cast<int (**)(int, const char* const*, char**)>(program ? dlsym(program, "_Py_HostedMain") : nullptr);
+    GoingByResults goingByResults(global->vm());
     host = global;
     exit(main ? (*main)(count, args, environ) : (fprintf(stderr, "%s\n", dlerror()), 127));
 }

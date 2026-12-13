@@ -359,6 +359,7 @@ public:
     JSObject* instanceWithPrototype(VM&, Object* allocated, JSObject* prototype, bool holdsNoField = false);
     void rememberInstanceBelow(VM&, uint32_t allocationOfSite, JSObject* prototype, const Object& instanceWithoutFields, size_t size);
     void forgetInstancesBelowPrototypes();
+    void forgetTemplatesOfHeirs() { m_heirTemplates.fill({ }); }
 
 private:
     friend bool classGuardHolds(const State&, const LayoutData&, ClassSide);

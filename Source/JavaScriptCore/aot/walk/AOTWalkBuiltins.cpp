@@ -1795,7 +1795,7 @@ TypeID CallInWalkBuiltins::typeConvertedWithoutCode(TypeID operand, BuiltinConve
     switch (conversion) {
     case BuiltinConversion::ToBoolean:
         taken = everyPrimitive;
-        takesObjects = true;
+        takesObjects = !m_program.hasPython;
         break;
     case BuiltinConversion::ToObject:
         taken = static_cast<uint16_t>(everyPrimitive & ~Primitive::UndefinedOrNull);

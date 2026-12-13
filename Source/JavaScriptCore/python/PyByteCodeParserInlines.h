@@ -241,12 +241,18 @@ struct ByteCodeParser::Python {
         finishAndJumpTo(afterwards ?: next, index);
         continueIn(next);
     }
+    void pollOrLeave() // Other threads may have left work. If it never ends, the loop has to get past its header.
+    {
+        for (int i = 0; i < 2; ++i)
+            operation(F::poll, SpecOther), parser.emitExitOK();
+        intrinsic(I::CheckNoInterrupt);
+    }
     bool parse(const OpPyPoll&)
     {
         if (auto* outermost = Py::LinkedCode::of(graph.m_codeBlock); !outermost->hasLongLoops && (graph.m_plan.mode() != JITCompilationMode::FTLForOSREntry || !outermost->interruptCount) && !Options::pollInPythonLoops())
             intrinsic(I::CheckNoInterrupt);
         else
-            rarely(intrinsic(I::IsInterrupted), [&] { operation(F::poll, SpecOther); }, parser.m_currentBlock, parser.m_currentBlock->bytecodeBegin);
+            rarely(intrinsic(I::IsInterrupted), [&] { pollOrLeave(); }, parser.m_currentBlock, parser.m_currentBlock->bytecodeBegin);
         return true;
     }
     bool parse(const OpPyCopy& bytecode) { return parser.set(bytecode.m_dst, retained(get(bytecode.m_src))), true; }
@@ -332,7 +338,7 @@ struct ByteCodeParser::Python {
             return cell->value && !hasExit(TDZFailure) ? retained(valueIn(cell, type)) : operation(function, type, a);
         }
         case F::putGlobalCell:
-            if (auto* cell = constantAs<Py::GlobalCell>(a); cell->value && cell->isConstant.hasBeenInvalidated() && !hasExit(TDZFailure)) {
+            if (auto* cell = constantAs<Py::GlobalCell>(a); cell->value && cell->isConstant.hasBeenInvalidated() && !hasExit(TDZFailure) && watch(cell, cell->hasNoBindings)) {
                 dying.append({ load(cell, cell->value, SpecHeapTop) });
                 intrinsic(I::CheckNotLazy, 0, Edge(expect(b)));
                 add(PutGlobalVariable, OpInfo(&cell->value), a, b);
@@ -404,6 +410,8 @@ struct ByteCodeParser::Python {
         if constexpr (requires { bytecode.m_third; })
             third = get(bytecode.m_third);
         F function = static_cast<F>(bytecode.m_function);
+        if (Node* item = function == F::getItem || function == F::setItem ? tryToUseProperty(get(bytecode.m_lhs), bytecode.m_rhs, third) : nullptr)
+            return third || setUnlessInlined(bytecode.m_dst, retained(item));
         auto called = tryToCallSpecial(bytecode.m_dst, function, get(bytecode.m_lhs), get(bytecode.m_rhs), third);
         Node* result = called ? *called : compute(function, get(bytecode.m_lhs), get(bytecode.m_rhs), third);
         if (function == F::setItem || function == F::mapAdd || (called && function == F::delItem))
@@ -471,8 +479,10 @@ struct ByteCodeParser::Python {
     bool jumpAfterResumption()
     {
         auto& caller = *parser.m_inlineStackTop->m_caller;
-        auto test = caller.m_profiledBlock->instructions().at(parser.inlineCallFrame()->directCaller.bytecodeIndex()).next().next();
+        auto load = caller.m_profiledBlock->instructions().at(parser.inlineCallFrame()->directCaller.bytecodeIndex()).next(), test = load.next();
         TRY(form == Py::Form::Resume);
+        if (VirtualRegister generator = load->as<OpGetInternalField>().m_base; generator.isLocal())
+            parser.phantomLocalDirect(caller.remapOperand(generator));
         add(Jump, OpInfo(test.offset() + (std::exchange(parser.m_inlineStackTop->m_pythonHasYielded, false) ? test->size() : test->as<OpJless>().m_targetLabel.target() ?: caller.m_profiledBlock->outOfLineJumpOffset(test.ptr()))));
         return caller.m_unlinkedBlocks.append(parser.m_currentBlock), true;
     }
@@ -706,7 +716,18 @@ struct ByteCodeParser::Python {
             result.append(cache.first);
         for (Entry* entry = cache.more(); entry && entry->structureID; ++entry)
             result.append(*entry);
-        return result;
+        auto isVouchedFor = [&](auto& entry) { return !Cell::ownCellOf(entry.structureID.decode()) || watch(Cell::ownCellOf(entry.structureID.decode())); };
+        return std::ranges::all_of(result, isVouchedFor) ? result : Vector<Entry, 4> { };
+    }
+    static Cell* cellOfKind(const Entry& entry, Cell::Kind kind) { return !entry.offset && entry.cell->classInfo() == Cell::info() && static_cast<Cell*>(entry.cell)->kind == kind ? static_cast<Cell*>(entry.cell) : nullptr; }
+    JSValue inheritedConstant(Cell* cell, UniquedStringImpl* name)
+    {
+        unsigned attributes;
+        JSObject* holder = TRY(cell->target->getObject());
+        PropertyOffset offset = holder->structure()->getConcurrently(name, attributes);
+        auto condition = TRY(isValidOffset(offset)) ? ObjectPropertyCondition::presenceWithoutBarrier(holder, name, offset, attributes).attemptToMakeEquivalenceWithoutBarrier() : ObjectPropertyCondition();
+        JSValue value = TRY(graph.watchCondition(condition)) ? condition.requiredValue() : JSValue();
+        return (cell->flavor & Cell::IsMethod ? Py::hasJSType(value, JSFunctionType) : !value.isObject()) ? value : JSValue();
     }
     Py::PyType* typeOfNextSuper()
     {
@@ -716,7 +737,8 @@ struct ByteCodeParser::Python {
     static PropertyOffset propertyAt(const Entry& entry)
     {
         int index = (entry.offset & ~1) / static_cast<int>(sizeof(JSValue));
-        return index < 0 ? firstOutOfLineOffset - index - 2 : entry.structureID.decode()->typeInfo().type() == PyInstanceType ? index - 2 : invalidOffset;
+        JSType type = entry.structureID.decode()->typeInfo().type();
+        return index < 0 ? firstOutOfLineOffset - index - 2 : type == PyInstanceType || type == FinalObjectType ? index - 2 : invalidOffset;
     }
     unsigned identifierOf(VirtualRegister name) { return graph.identifiers().ensure(static_cast<UniquedStringImpl*>(asString(codeBlock->getConstant(name))->getValueImpl())); }
     // The name may stand for another key.
@@ -731,13 +753,16 @@ struct ByteCodeParser::Python {
             bool isProperty;
         };
         Vector<Case, 4> cases;
-        for (auto& entry : entries) {
+        for (auto entry : entries) {
             Structure* structure = entry.structureID.decode();
             auto* cell = static_cast<Cell*>(entry.cell);
             bool isGlobal = !entry.offset && cell->classInfo() != Cell::info();
             TRY(isGlobal ? watch(Cell::ownCellOf(structure)) : watch(cell));
-            TRY(entry.offset || (cell->value && (!after || constantAs<Py::PyType>(after) == cell->after.get())));
-            Case added { structure, entry, entry.offset ? JSValue() : isGlobal ? constantIn(static_cast<Py::GlobalCell*>(entry.cell)) : constantIn(cell), entry.offset && !(entry.offset & 1) && isProperty(structure, name, propertyAt(entry)) };
+            JSValue inherited = cellOfKind(entry, Cell::Inherited) ? inheritedConstant(cell, graph.identifiers()[identifierOf(name)]) : JSValue();
+            if (cellOfKind(entry, Cell::Property))
+                entry.offset = offsetRelativeToBase(cell->offset), mustNeedNoBinding |= !(cell->flavor & Cell::IsMethod);
+            TRY(entry.offset || inherited || (cell->value && (!after || constantAs<Py::PyType>(after) == cell->after.get())));
+            Case added { structure, entry, entry.offset || inherited ? inherited : isGlobal ? constantIn(static_cast<Py::GlobalCell*>(entry.cell)) : constantIn(cell), entry.offset && !(entry.offset & 1) && isProperty(structure, name, propertyAt(entry)) };
             TRY(added.isProperty || !entry.offset || (entry.offset & 1) || propertyAt(entry) == invalidOffset);
             auto same = std::ranges::find_if(cases, [&](auto& old) { return old.entry.offset == entry.offset && old.value == added.value && old.isProperty == added.isProperty && (entry.offset || old.value); });
             same == cases.end() ? cases.append(added) : void(same->structures.add(structure));
@@ -767,6 +792,24 @@ struct ByteCodeParser::Python {
         add(CheckNotEmpty, result);
         return result;
     }
+    Node* putProperty(Node* base, VirtualRegister name, Node* value, std::span<const Entry> entries, const auto& offsetOf)
+    {
+        StructureSet structures;
+        for (auto& entry : entries)
+            TRY(offsetOf(entry) != invalidOffset && offsetOf(entry) == offsetOf(entries[0])), structures.add(entry.structureID.decode());
+        checkStructure(base, structures), intrinsic(I::Lend, 0, Edge(value));
+        return parser.handlePutByOffset(base, identifierOf(name), offsetOf(entries[0]), value);
+    }
+    Node* tryToUseProperty(Node* base, VirtualRegister key, Node* value)
+    {
+        auto entries = profile();
+        TRY(key.isConstant() && !entries.isEmpty() && std::ranges::all_of(entries, [](auto& entry) { return (entry.offset & 15) == Py::ItemInProperty; }));
+        if (value)
+            return putProperty(base, key, expect(value), entries, [](auto& entry) { return entry.offset >> 4; });
+        for (auto& entry : entries)
+            entry.offset = offsetRelativeToBase(entry.offset >> 4);
+        return tryToGet(base, key, entries, prediction());
+    }
     Node* dictOf(Node* base, std::span<const Entry> entries, JSValue* fallback = nullptr)
     {
         TRY(entries.size() == 1 && !entries[0].offset && !hasExit(BadType));
@@ -789,6 +832,8 @@ struct ByteCodeParser::Python {
         JSValue fallback;
         Node* dict = dictOf(base, entries, &fallback);
         Node* result = dict ? add(PyTry, info({ F::dictGet, BadCache }), OpInfo(type), Edge(dict, PyDictUse), Edge(get(bytecode.m_name)), Edge(fallback ? constant(fallback) : empty())) : tryToGet(base, bytecode.m_name, entries, type, after);
+        if (result && mustNeedNoBinding)
+            intrinsic(I::CheckFlags, OverridesGetCallData, Edge(expect(result)));
         if (result)
             retained(result);
         else if (cache.moreAndFlags & PyAttributeCache::IsMegamorphic)
@@ -807,6 +852,8 @@ struct ByteCodeParser::Python {
             Node* old = add(PyTry, info({ F::dictReplace, BadCache }), OpInfo(SpecHeapTop), Edge(dict, PyDictUse), Edge(get(name)), Edge(value));
             return retained(value), release({ { old } });
         }
+        if (cellOfKind(entries[0], Cell::Property))
+            return putProperty(base, name, value, entries, [&](auto& entry) { return watch(cellOfKind(entry, Cell::Property)) ? static_cast<Cell*>(entry.cell)->offset : invalidOffset; });
         CacheableIdentifier identifier = CacheableIdentifier::createFromCell(codeBlock->getConstant(name).asCell());
         std::optional<PutByStatus> status;
         for (auto& entry : entries) {
@@ -859,7 +906,7 @@ struct ByteCodeParser::Python {
         if (type == runtime.typeIfMade(Py::zip_spec) && arguments.size() - 2 < 2)
             return operation(F::newZip, prediction, arguments[0], arguments[1], arguments.size() > 2 ? arguments[2] : empty());
         TRY(arguments.size() == 1);
-        for (auto [candidate, function] : { std::pair { types.int_, F::toInt }, { types.float_, F::toFloat }, { types.str, F::strObject }, { types.bool_, F::toBool }, { types.type, F::typeOf }, { types.list, F::toList }, { types.tuple, F::toTuple },
+        for (auto [candidate, function] : { std::pair { types.int_, F::toInt }, { types.float_, F::toFloat }, { types.str, F::strObject }, { types.bool_, F::toBool }, { types.type, F::shownTypeOf }, { types.list, F::toList }, { types.tuple, F::toTuple },
             { runtime.typeIfMade(Py::reversed_spec), F::newReversed } }) {
             if (type == candidate)
                 return operation(function, prediction, arguments[0]);
@@ -916,11 +963,12 @@ struct ByteCodeParser::Python {
         return result;
     }
     // In a frame below those of the bytecode. An inlined function stores the result, which is otherwise returned. A special call borrows its arguments.
-    std::optional<Node*> call(Operand result, JSCell* function, Node* thisValue, std::span<Node* const> given, Py::PyTuple* keywords, SpeculatedType prediction, Py::Ending ending = { }, std::optional<Py::Ownership> unlessSpecial = { }, Node* method = nullptr)
+    std::optional<Node*> call(Operand result, JSCell* function, Node* thisValue, std::span<Node* const> given, Py::PyTuple* keywords, SpeculatedType prediction, Py::Ending ending = { }, std::optional<Py::Ownership> unlessSpecial = { }, Node* method = nullptr, bool isSubstitute = false)
     {
+        StackCheck::Scope stackChecker(graph.m_stackChecker);
         auto* callee = static_cast<Py::PyCallee*>(function);
         ExecutableBase* executable = callee->executable();
-        TRY(!executable->isHostFunction() && Py::canRelyOnCodeOf(graph, executable) && callee->executable() == executable);
+        TRY(stackChecker.isSafeToRecurse() && !executable->isHostFunction() && Py::canRelyOnCodeOf(graph, executable) && callee->executable() == executable);
         Py::Form calleeForm = callee->linked->formOf(executable);
         TRY(calleeForm == Py::Form::Plain || calleeForm == Py::Form::Method || calleeForm == Py::Form::Construct);
         Py::PyCode* code = callee->linked->code;
@@ -955,7 +1003,7 @@ struct ByteCodeParser::Python {
         SetForScope currentEnding(parser.m_pythonEnding, ending);
         SetForScope currentOwnership(parser.m_pythonOwnership, binding.owned);
         unsigned balance = parser.getInliningBalance(CallLinkStatus(CallVariant(callee)), CodeSpecializationKind::CodeForCall);
-        if (parser.handleCallVariant(constant(callee), result, CallVariant(callee), offset, virtualRegisterForArgumentIncludingThis(0, offset), count, parser.nextOpcodeIndex(), Call, unlessSpecial ? InlineCallFrame::Call : InlineCallFrame::GetterCall, prediction, nullptr, balance, nullptr, false) != CallOptimizationResult::DidNothing)
+        if (parser.handleCallVariant(constant(callee), result, CallVariant(callee), offset, virtualRegisterForArgumentIncludingThis(0, offset), count, parser.nextOpcodeIndex(), Call, unlessSpecial ? InlineCallFrame::Call : isSubstitute ? InlineCallFrame::ProxyObjectLoadCall : InlineCallFrame::GetterCall, prediction, nullptr, balance, nullptr, false) != CallOptimizationResult::DidNothing)
             return nullptr;
         Node* value = parser.addCallWithoutSettingResult(Call, OpInfo(), constant(callee), count, offset, OpInfo(prediction));
         value->convertToDirectCall(graph.freeze(executable));
@@ -1011,8 +1059,8 @@ struct ByteCodeParser::Python {
             add(PyTry, info({ F::goesFirst, BadCache }), OpInfo(SpecOther), a, b);
         Py::Ending ending = Py::endingOf(function, static_cast<Cell*>(entries[0].cell)->name);
         Node* arguments[] = { isReflected ? a : b, c };
-        Node* value = TRY(call(result, method, isReflected ? b : a, std::span(arguments).first(!isEmpty(b) + !!c), nullptr, ending > Py::Ending::Implemented ? SpecHeapTop : type, ending));
-        return value && ending != Py::Ending::None ? varargs({ F::replay, function }, type, std::array { value, a, b }) : value;
+        Node* value = TRY(call(result, method, isReflected ? b : a, std::span(arguments).first(!isEmpty(b) + !!c), nullptr, ending > Py::Ending::ImplementedBySubstitute ? SpecHeapTop : type, ending, { }, nullptr, isOfSubstitute(function, ending)));
+        return value && ending != Py::Ending::None ? varargs({ F::conclude, static_cast<int>(function) << 1 | isOfSubstitute(function, ending) }, type, std::array { value, a, b }) : value;
     }
     Node* endAndKeepOperands(Py::Ending ending, Node* result)
     {
@@ -1029,7 +1077,7 @@ struct ByteCodeParser::Python {
         switch (ending) {
         case Py::Ending::None:
             return result;
-        case Py::Ending::Implemented:
+        case Py::Ending::Implemented: case Py::Ending::ImplementedBySubstitute:
             require(isSame(result, runtime.notImplemented), PyFailure, false);
             return result;
         case Py::Ending::Iterator: case Py::Ending::Instance:
@@ -1148,9 +1196,10 @@ struct ByteCodeParser::Python {
     Graph& graph { parser.m_graph };
     CodeBlock* codeBlock { parser.m_inlineStackTop->m_profiledBlock };
     Py::Runtime& runtime { *parser.m_vm->pythonRuntime };
-    Py::LinkedCode* linked { Py::LinkedCode::of(codeBlock) };
-    Py::Form form { linked->formOf(codeBlock->ownerExecutable()) };
+    Py::LinkedCode* linked { codeBlock->isPython() ? Py::LinkedCode::of(codeBlock) : nullptr };
+    Py::Form form { linked ? linked->formOf(codeBlock->ownerExecutable()) : Py::Form { } };
     int heldCount { 0 };
+    bool mustNeedNoBinding { false };
     Dyings dying { };
 #undef FIELD
 };
@@ -1159,6 +1208,10 @@ unsigned ByteCodeParser::numberOfPythonTemporaries(CodeBlock* codeBlock) { retur
 TriState ByteCodeParser::parsePythonInstruction() { return Python { *this }.parse(); }
 Node* ByteCodeParser::endPythonCall(Node* result) { return !m_graph.isPython() || !inlineCallFrame() || inlineCallFrame()->kind == InlineCallFrame::Call ? result : Python { *this }.endAndKeepOperands(m_inlineStackTop->m_pythonEnding, result); }
 bool ByteCodeParser::jumpAfterPythonResumption() { return m_graph.isPython() && Python { *this }.jumpAfterResumption(); }
+bool ByteCodeParser::canRelyOnPython() { return !m_graph.m_plan.isUnlinked() && Python { *this }.watch(static_cast<Py::AttributeCell*>(m_guaranteeOfPython)); }
+Node* ByteCodeParser::borrowFromPython(Node* value) { return Python { *this }.intrinsic(Py::Intrinsic::Lend, 0, Edge(Python { *this }.expect(value))), value; }
+Node* ByteCodeParser::getFromPythonDict(Node* dict, JSValue key, SpeculatedType type) { return borrowFromPython(addToGraph(PyTry, Python { *this }.info({ Py::Operation::dictGet, BadCache }), OpInfo(type), Edge(dict, PyDictUse), Edge(weakJSConstant(key)), Edge(jsConstant(JSValue())))); }
+void ByteCodeParser::checkDoesNotCount(Node* value) { Python { *this }.intrinsic(Py::Intrinsic::CheckFlags, CountsReferences, Edge(Python { *this }.expect(value))); }
 void ByteCodeParser::initializePythonTwins(const Vector<SpeculatedType>& predictions) { Python { *this }.initializeTwinsOfArguments([&](unsigned i) { return predictions[i]; }); }
 
 bool ByteCodeParser::canInlinePython(CodeBlock* callee, int count, int registerOffset)

@@ -978,7 +978,9 @@ private:
     {
         if (kind == Int || kind == Bool)
             return make(BitOr, make(ZExt32, kind == Int ? make(Trunc, value) : value), kind == Int ? JSValue::NumberTag : JSValue::ValueFalse);
-        return patchpoint(Int64, Effects::none(), { value }, [=, this, isRare = m_isRare](Jit& jit, const Params& params) {
+        Effects effects;
+        effects.reads = kind == Real ? HeapRange::top() : HeapRange(); // Each NaN gets an identity.
+        return patchpoint(Int64, effects, { value }, [=, this, isRare = m_isRare](Jit& jit, const Params& params) {
             GPRReg result = params[0].gpr();
             auto callStub = [=, this, input = params[1]](Jit& jit) {
                 kind == Real ? jit.moveDouble(input.fpr(), leafFPR) : jit.move(input.gpr(), leafGPR);
@@ -1139,6 +1141,13 @@ private:
         entryFor(dst) = { dst, kind, static_cast<uint8_t>(bits), true, current().nodes[0], current().lazyUntil, boxed, raw };
     }
     void define(Kind kind, Value* raw) { define(nullptr, kind, raw); }
+    void keepIdentityOfNaN(Value* raw, const auto& boxed) { when(make(NotEqual, raw, raw), [&] { define(boxed()), goOn(0.01); }, FrequencyClass::Rare); }
+    void defineFloat(Value* value)
+    {
+        if (m_function.isPassedOnTwice(m_index))
+            keepIdentityOfNaN(value, [&] { return box(Real, value); });
+        define(Real, value);
+    }
     void defineInteger(Value* value, unsigned bits)
     {
         if (bits > 52 && !m_function.isUsedAtOnce(m_index) && current().dst.isValid() && m_function.isIn(m_function.useful, m_index + 1, current().dst)) {
@@ -1453,12 +1462,12 @@ private:
             Value* x = toDouble(a, instruction.nodes[1]);
             Value* y = toDouble(b, instruction.nodes[2]);
             exitIf(make(Equal, y, real(0)));
-            return define(Real, make(Div, x, y));
+            return defineFloat(make(Div, x, y));
         }
         withNumbers(a, b, [&](Value* x, Value* y) {
             operation == F::power && !isSquare ? define(call(instruction.function, a, b)) : computeWithIntegers(operation, x, y, bitsOf(a), bitsOf(b));
         }, [&](Value* x, Value* y) {
-            define(Real, computeWithFloats(operation, x, y));
+            defineFloat(computeWithFloats(operation, x, y));
         }, std::ranges::contains(std::array { F::add, F::subtract, F::multiply, F::negative, F::floorDivide, F::remainder, F::power }, operation));
     }
     void conclude(Value* truth, double probability = 1) { current().target < 0 ? define(Bool, truth) : branch(current().extra & JumpIfTrue ? truth : isZero(truth), probability); }
@@ -1659,7 +1668,7 @@ private:
             return withNumbers(x, x, [&](Value* value, Value*) {
                 Value* sign = make(SShr, value, 63);
                 computeWithIntegers(F::subtract, make(BitXor, value, sign), sign, bitsOf(x), 1);
-            }, [&](Value* value, Value*) { define(Real, make(Abs, value)); });
+            }, [&](Value* value, Value*) { defineFloat(make(Abs, value)); });
         case Word::min: case Word::max:
             return withNumbers(x, y, [&](Value* a, Value* b) { defineInteger(pick(a, b), std::max(bitsOf(x), bitsOf(y))); }, [&](Value* a, Value* b) {
                 kindOf(x) == Wide || kindOf(y) == Wide ? emitSlow(instruction) : define(make(Select, make(instruction.callee == Word::min ? LessThan : GreaterThan, b, a), boxed(y), boxed(x)));
@@ -1696,6 +1705,8 @@ private:
 
     void move(Reg source)
     {
+        if (kindOf(source) == Real && !source.isConstant() && (!find(source)->isDirty || m_function.isPassedOnTwice(m_index)))
+            keepIdentityOfNaN(raw(source), [&] { return boxed(source); });
         if (Kind kind = kindOf(source); kind != Unknown && kind != Range && (kind != Wide || current().lazyUntil))
             return define(source.isConstant() || !find(source)->isDirty ? boxed(source) : nullptr, kind, raw(source), bitsOf(source));
         define(boxed(source));
@@ -1796,6 +1807,7 @@ private:
             return define(retained(notEmpty(load(boxed(a), offsetOfGlobalValue))));
         case op_py_put_global:
             notEmpty(load(boxed(a), offsetOfGlobalValue));
+            require(isZero(load(boxed(a), offsetOfGlobalBindings)));
             if (mayCount(b))
                 slowIf(cellTest(b, Equal, PyLazyImportType));
             return replaceIn(boxed(a), boxed(a), offsetOfGlobalValue, b);

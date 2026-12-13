@@ -184,7 +184,7 @@ public:
 
     size_t size() const { return m_queue.size(); }
 
-#if ENABLE(AOT)
+#if USE(BUN_JSC_ADDITIONS)
     bool allOf(NOESCAPE const Invocable<bool(const QueuedTask&)> auto& functor) const
     {
         for (const QueuedTask& task : m_queue) {
@@ -262,7 +262,7 @@ public:
 
     size_t size() const { return m_queue.size(); }
 
-#if ENABLE(AOT)
+#if USE(BUN_JSC_ADDITIONS)
     bool allOf(NOESCAPE const Invocable<bool(const QueuedTask&)> auto& functor) const { return m_queue.allOf(functor); }
 
     void moveTasksAfter(size_t count, MicrotaskQueue& other)

@@ -168,7 +168,7 @@ struct FixupPhase::Python {
 
     void checkInheritance(Node* base, RegisteredStructureSet structures)
     {
-        JSType type = structures[0]->typeInfo().type();
+        JSType type = Py::PyType::of(structures[0].get())->layout.derivedJSType;
         if (Structure* exact = type == DerivedArrayType ? runtime.listStructure : type == PyDerivedTupleType ? runtime.tupleStructure : runtime.dictStructure; !typeCode && (base->prediction() & speculationFromStructure(exact)))
             structures.add(graph.registerStructure(exact));
         TRY_VOID(is(base, structures.speculationFromStructures()));
@@ -279,12 +279,12 @@ struct FixupPhase::Python {
         Node* result = intrinsic(I::ListPop, Edge(list, KnownCellUse), Edge(storage, KnownStorageUse));
         return isLent ? node->origin.exitOK = false, replacedBy(onlyIf(isLent, true, result), result) : owned = result;
     }
-    Node* extend(Node* list, Node* items)
+    Node* extend(Node* list, Node* items, Node* result)
     {
         TRY(isList(list) && (isList(items) || is(items, SpecPyTuple)));
         storageOf(list);
         storageOf(items);
-        return attempt(F::listExtend, Edge(list), Edge(items));
+        return attempt(F::listExtend, Edge(list), Edge(items), Edge(result));
     }
     Node* unpack(Node* value, Node* count)
     {
@@ -337,6 +337,7 @@ struct FixupPhase::Python {
             return newIterator(TRY(structureOf(Py::list_reverseiterator_spec)), 2, std::array { value, arithmetic(ArithSub, Int32, int32(lengthOf(value)), int32(number(1))) });
         TRY(is(value, SpecPyRange) && !hasExit(Overflow) && firstIndexOf(value));
         Edge step = int32(field(value, PY_FIELD(PyRange, step), SpecInt32Only));
+        insert(SpecNone, Check, Edge(field(value, PY_FIELD(PyRange, stop), SpecBytecodeNumber), NumberUse));
         return newIterator(TRY(structureOf(Py::range_iterator_spec)), 5, std::array { arithmetic(ArithSub, Int32, int32(field(value, PY_FIELD(PyRange, end), SpecInt32Only)), step), none(), arithmetic(ArithNegate, Int32, step), field(value, PY_FIELD(PyRange, length), SpecInt32Only) });
     }
     static bool isNewIterator(Node* value) { return value->op() == Identity && value->child1()->op() == NewInternalFieldObject && Py::PyType::of(value->child1()->structure().get())->tp_iter == Py::selfIter; }
@@ -419,9 +420,12 @@ struct FixupPhase::Python {
             return pure(insert(SpecString, StringFromCharCode, int32(a)));
         }
         CASE("list.append") return append(self, a);
-        CASE("list.extend") return extend(self, a);
+        CASE("list.extend") return extend(self, a, none());
         CASE("list.pop") return !count && isList(self) ? pop(self) : nullptr;
-        CASE("dict.get") return count ? attempt(F::dictGet, Edge(self, KnownCellUse), asKey(a), Edge(b ?: none())) : nullptr;
+        CASE("dict.get")
+            if (TRY(count && is(self, SpecPyDict | SpecObjectOther)); !is(self, SpecPyDict))
+                require(pure(insert(SpecBoolean, IsCellWithType, OpInfo(JSTypeRange { PyDictType, PyDerivedDictType }), Edge(self))));
+            return attempt(F::dictGet, use(self, is(self, SpecPyDict) ? PyDictUse : KnownCellUse), asKey(a), Edge(b ?: none()));
         CASE("math.floor") return round(ArithFloor, a);
         CASE("math.ceil") return round(ArithCeil, a);
         CASE("math.trunc") return round(ArithTrunc, a);
@@ -448,14 +452,14 @@ struct FixupPhase::Python {
         if (auto mode = Py::arithmeticFor(graph, node); mode != Generic)
             return compute(plain, mode, a, b);
         switch (plain) {
-        case F::add: return operation != plain && extend(a, b) ? a : concatenate(a, b);
+        case F::add: return operation != plain && extend(a, b, a) ? a : concatenate(a, b);
         case F::compareEQ: case F::compareNE: return negate(isEqual(a, b), plain == F::compareNE);
         case F::contains: case F::doesNotContain: return negate(contains(a, b), plain == F::doesNotContain);
         case F::getItem: return getItem(a, b);
         case F::setItem: return setItem(a, b, c);
         case F::mapAdd: return mapAdd(a, b, c);
         case F::listAppend: return append(a, b);
-        case F::listExtend: return extend(a, b);
+        case F::listExtend: return extend(a, b, none());
         case F::length: return lengthOf(a);
         case F::unpack: return unpack(a, b);
         case F::toBool: return isTrue(a);
@@ -523,7 +527,7 @@ struct FixupPhase::Python {
         if (!node->prediction() && node->origin.exitOK && !hasExit(InadequateCoverage) && !hasExit(PyFailure))
             return void(insert(SpecNone, ForceOSRExit));
         TRY_VOID(node->origin.exitOK);
-        Node* result = operation == F::is || operation == F::isNot ? negate(isSame(child(0), child(1)), operation == F::isNot) : operation == F::typeOf ? intrinsic(I::TypeOf, withExpectedType(child(0))) : nullptr;
+        Node* result = operation == F::is || operation == F::isNot ? negate(isSame(child(0), child(1)), operation == F::isNot) : operation == F::shownTypeOf ? intrinsic(I::TypeOf, withExpectedType(child(0))) : nullptr;
         TRY_VOID(result || !hasExit(PyFailure));
         if (typeCode = inheritance >> 48; inheritance)
             checkInheritance(child(0), *std::bit_cast<RegisteredStructureSet*>(inheritance << 16 >> 16));
@@ -555,7 +559,8 @@ bool FixupPhase::fixupPython(Node* node)
     switch (node->op()) {
     case PyOperation:
     case PyOperationVarargs:
-        Python { *this, node }.fixupOperation();
+        if (m_graph.isPython())
+            Python { *this, node }.fixupOperation();
         return true;
     case Branch:
         return node->child1().useKind() == KnownBooleanUse;

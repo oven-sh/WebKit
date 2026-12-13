@@ -461,7 +461,7 @@ struct Marshaller {
             return writeBytes(types[isInterned(string)], TRY(encodeUTF8(string, "surrogatepass"))->span());
         } else if (isExactTuple(value))
             return writeSize(version >= 4 && asTuple(value)->size() < 256 ? ')' : '(', asTuple(value)->size()) && writeAll(asTuple(value)->span());
-        else if (isExactList(value))
+        else if (shownTypeOf(value) == ty().list && givesList(value))
             return writeSize('[', asList(value)->size()) && writeAll(TRY(asList(value)->toTuple())->span());
         else if (isExactAnyDict(value)) {
             if (isFrozenDict(value) && version < 6)
@@ -617,7 +617,8 @@ struct Unmarshaller {
         case 'u': return decodeUTF8(TRY(readBytes(TRY(readSize("string")))), "surrogatepass");
         case 't': return intern(asStr(TRY(readContents('u', -1))));
         case '(': case ')': {
-            PyTuple* tuple = remember(TRY(newTuple(type == ')' ? TRY(read<uint8_t>()) : TRY(readSize("tuple")))), index);
+            ssize size = type == ')' ? TRY(read<uint8_t>()) : TRY(readSize("tuple"));
+            PyTuple* tuple = remember(TRY(newTuple(file || stream ? size : std::min(size, std::ssize(input) + 1))), index); // The input ends earlier.
             std::fill_n(tuple->data(), tuple->size(), None);
             return readItems(tuple->size(), "tuple", [&](ssize i, JSValue item) { return tuple->set(i, item), true; }) ? tuple : nullptr;
         }

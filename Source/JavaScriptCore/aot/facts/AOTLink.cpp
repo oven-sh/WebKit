@@ -5321,6 +5321,33 @@ static void stopWhereFlowIsNotClosedInLink(LinkFlow& flow, BuildContext& build)
     });
 }
 
+Vector<Wire::OverloadRecord> findOverloads(Program& program, const ThinSummaries& summaries, const Families& families, const LooksAtBodies& looks, Mechanisms mechanisms, BuildContext& build, OrderOfWorklist order)
+{
+    LinkFlow flow(program, summaries, families, looks, mechanisms, build, order);
+    flow.reachEntries();
+    seedCellsSharedWithUnseenCode(flow);
+    flow.run();
+    return collectInParallel<Wire::OverloadRecord>(flow.loops, program.functions.size(), [&](unsigned number, Vector<Wire::OverloadRecord>& found) {
+        FunctionID function(number);
+        const BodyIndex* index = bodiesLookedAt(looks).find(function);
+        if (!index || !index->opcodes().contains(Opcode::Overloader))
+            return;
+        auto add = [&](const BodyValue& value) {
+            found.append({ value.as<Opcode::Overloader>().fileNumber(), value.as<Opcode::Overloader>().placeInFile() });
+        };
+        for (const SummaryOperator& operation : summaries.at(function).operators) {
+            if (operation.opcode == Opcode::Overloader && !flow.typeAt(flow.nodeOf(function, operation.result)).isNever())
+                add(index->value(operation.site));
+        }
+        for (uint32_t block = 0; flow.rowsSpeakFor(function) && block < index->numberOfBlocks(); ++block) {
+            for (BodyValue value : index->block(BlockID(block)).values()) {
+                if (value.opcode() == Opcode::Overloader)
+                    add(value);
+            }
+        }
+    });
+}
+
 void printBreachesOfClosureOfLink(PrintStream& out, Program& program, const ThinSummaries& summaries, const Families& families, const LooksAtBodies& looks, Mechanisms mechanisms, BuildContext& build)
 {
     static constexpr std::pair<OrderOfWorklist, ASCIILiteral> orders[] {

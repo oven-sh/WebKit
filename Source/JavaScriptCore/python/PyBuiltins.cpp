@@ -168,20 +168,20 @@ PyBytes* sourceAsBytes(JSValue source, const char* function, const char* what, i
     Buffer buffer;
     if (isStr(source))
         flags |= PyCF_IGNORE_COOKIE;
-    else if (!(isBytes(source) ? ty().bytes->bf_getbuffer(source, buffer, 0) : isByteArray(source) ? buffer.acquire(TRY(newBytes(as<PyByteArray>(source)->span()))) : buffer.acquire(source)))
+    else if (!(buffer.acquire(isExactBytes(source) ? source : isBytes(source) ? TRY(newBytes(as<PyBytes>(source)->span())) : isByteArray(source) ? TRY(newBytes(as<PyByteArray>(source)->span())) : source)))
         return typeError("%s() arg 1 must be a %s object", function, what);
     PyBytes* result = TRY(buffer ? newBytes(buffer.span()) : encodeUTF8(source));
     return textOf(result->span()).contains('\0') ? raise(ty().SyntaxError, "source code string cannot contain null bytes") : result;
 }
 
 static JSValue runningMainGlobals() { return rt().threadRunningMain == rt().thread || (!rt().threadRunningMain && isMainThread()) ? namespaceOfMain() : None; }
-JSValue localsToList() { return currentGlobals() ? currentLocals() : unlessNone(TRY(runningMainGlobals())) ?: currentLocals(); }
+JSValue localsToList() { return shownGlobals() ? currentLocals() : unlessNone(TRY(runningMainGlobals())) ?: currentLocals(); }
 
 static bool findNamespaces(JSValue& globals, JSValue& locals)
 {
-    bool isFromFrame = isNone(globals) && currentGlobals();
+    bool isFromFrame = isNone(globals) && shownGlobals();
     if (isNone(globals))
-        globals = isFromFrame ? currentGlobals() : TRY(runningMainGlobals());
+        globals = isFromFrame ? shownGlobals() : TRY(runningMainGlobals());
     if (isNone(locals))
         locals = isFromFrame ? TRY(currentLocals()) : globals;
     return true;
@@ -204,7 +204,7 @@ static JSValue runSource(JSValue source, const char* function, PyDict* globals, 
     return evalCode(as<PyCode>(code), globals, locals);
 }
 
-static PyTuple* resolveBases(PyTuple* bases)
+PyTuple* resolveBases(PyTuple* bases)
 {
     Held<PyList*> result;
     for (ssize i = 0, mark = pool.size; i < bases->size(); ++i, drainPool(mark)) {
@@ -214,9 +214,9 @@ static PyTuple* resolveBases(PyTuple* bases)
             continue;
         }
         JSValue entries = TRY(callOnce(method, bases));
-        TRY(isTuple(entries) ? (result = result.get() ?: newList(bases->span().first(i)))->extend(asTuple(entries)->span()) : typeError("__mro_entries__ must return a tuple"));
+        TRY(isTuple(entries) ? (result = result.get() ?: newList(bases->span().first(i)))->extend(TRY(FastSequence::of(entries, "can only assign an iterable")).span()) : typeError("__mro_entries__ must return a tuple"));
     }
-    return result ? result->toTuple() : bases;
+    return properTypes(result ? result->toTuple() : bases);
 }
 
 Failure raiseNoItems(JSValue function) { return valueError("%U() iterable argument is empty", function); }
@@ -357,16 +357,17 @@ PY_MODULE(builtins, "builtins")(PyModule* module)
 
 DEF(builtins, __build_class__)(const Args& args)
 {
-    if (args.size() < 2 || !isFunction(args[0]) || !isStr(args[1]))
-        return typeError("__build_class__: %s", args.size() < 2 ? "not enough arguments" : !isFunction(args[0]) ? "func must be a function" : "name is not a string");
-    auto* body = as<PyFunction>(args[0]);
+    JSValue function = TRY(args.size() < 2 ? typeError("__build_class__: not enough arguments") : isFunction(args[0]) ? args[0] : selfForNativeCode(args[0]));
+    if (!isFunction(function) || !isStr(args[1]))
+        return typeError("__build_class__: %s", !isFunction(function) ? "func must be a function" : "name is not a string");
+    auto* body = as<PyFunction>(function);
     JSValue name = args[1];
     PyTuple* originalBases = newTuple(args.positional().subspan(2));
     PyTuple* bases = TRY(resolveBases(originalBases));
     PyDict* keywords = args.keywords ? TRY(args.keywordsAsDict()) : nullptr;
     JSValue meta = keywords ? TRY(keywords->pop(ID(metaclass))) : JSValue();
     if (!meta)
-        meta = bases->size() ? typeOf(bases->at(0)) : ty().type;
+        meta = bases->size() ? shownTypeOf(bases->at(0)) : ty().type;
     if (isType(meta))
         meta = TRY(calculateMetaclass(asType(meta), bases));
     JSValue prepare = meta == ty().type ? JSValue() : TRY(getOptionalAttr(meta, ID(__prepare__)));
@@ -374,7 +375,7 @@ DEF(builtins, __build_class__)(const Args& args)
     if (!isMapping(space))
         return typeError("%.200s.__prepare__() must return a mapping, not %.200s", isType(meta) ? asType(meta)->name() : "<metaclass>", space);
     JSValue cell = TRY(enter(newCallee(body->linked, Form::Body, body), space, { }));
-    TRY(bases == originalBases || setItem(space, ID(__orig_bases__), originalBases));
+    TRY(bases == originalBases || std::ranges::all_of(*originalBases, isType) || setItem(space, ID(__orig_bases__), originalBases));
     JSValue result = TRY(apply(meta, { { name, bases, space } }, keywords));
     if (!isType(result) || !isExactly(cell, ty().cell) || as<PyCell>(cell)->value == result)
         return result;
@@ -440,7 +441,7 @@ DEF(builtins, compile)(JSValue source, DecodedPath filename, const CString& mode
         return valueError("compile(): invalid optimize value");
     if ((module = unlessNone(module)) && !isStr(module))
         return typeError("compile() argument 'module' must be str or None, not %T", module);
-    int flags = givenFlags | PyCF_SOURCE_IS_UTF8 | (dontInherit ? 0 : inheritedCompilerFlags()) | isRunningModule() * PyCF_ALLOW_TOP_LEVEL_AWAIT;
+    int flags = givenFlags | PyCF_SOURCE_IS_UTF8 | (dontInherit ? 0 : inheritedCompilerFlags()) | (isRunningModule() || view(asStr(filename)).endsWith(".py"_s)) * PyCF_ALLOW_TOP_LEVEL_AWAIT;
     int modeNumber = mode == "exec" ? 0 : mode == "eval" ? 1 : mode == "single" ? 2 : mode == "func_type" ? 3 : -1;
     if (modeNumber == 3 && !(flags & PyCF_ONLY_AST))
         return valueError("compile() mode 'func_type' requires flag PyCF_ONLY_AST");
@@ -479,19 +480,19 @@ DEF(builtins, exec)(JSValue source, JSValue globals, JSValue locals, JSValue clo
     if (!isMapping(locals))
         return typeError("locals must be a mapping or None, not %.100s", locals);
     TRY(ensureBuiltins(asDict(globals)));
-    if (!isCode(source))
+    if (SetForScope depth(rt().depthOfImporter, -1); !isCode(source))
         return isNone(closure) ? noneIf(!!runSource(source, "exec", asDict(globals), locals)) : typeError("closure can only be used when source is a code object");
     int freeCount = as<PyCode>(source)->freeCount;
     if (!freeCount && !isNone(closure))
         return typeError("cannot use a closure with this code object");
     if (freeCount && (!isExactTuple(closure) || asTuple(closure)->size() != freeCount || !std::ranges::all_of(*asTuple(closure), [](JSValue cell) { return isExactly(cell, ty().cell); })))
         return typeError("code object requires a closure of exactly length %d", freeCount);
-    JSValue result = TRY(AUDIT("exec", source) ? evalCode(as<PyCode>(source), asDict(globals), locals, asOrNull<PyTuple>(closure)) : JSValue());
-    return noneIf(!isCoroutine(result) || !isRunningModule() || runUntilComplete(result));
+    TRY(AUDIT("exec", source));
+    return noneIf(runModuleBody(asDict(globals), as<PyCode>(source), (as<PyCode>(source)->flags & (CO_COROUTINE | CO_OPTIMIZED)) == CO_COROUTINE, [&] { return evalCode(as<PyCode>(source), asDict(globals), locals, asOrNull<PyTuple>(closure)); }));
 }
 DEF(builtins, format)(JSValue value, StrObject spec = { }) { return formatObject(value, spec); }
 DEF(builtins, getattr, "($module, object, name, default=<unrepresentable>, /)")(JSValue object, JSValue name, JSValue defaultValue) { return defaultValue ? TRY(getOptionalAttr(object, name)) ?: defaultValue : getAttr(object, name); }
-DEF(builtins, globals)() { return currentGlobals() ?: runningMainGlobals(); }
+DEF(builtins, globals)() { return shownGlobals() ?: runningMainGlobals(); }
 DEF(builtins, hasattr)(JSValue object, JSValue name) { return pyBool(hasAttr(object, name)); }
 DEF(builtins, hash)(JSValue value) { return pyInt(hash(value)); }
 DEF(builtins, id)(JSValue value) { return AUDIT("builtins.id", idOf(value)) ? idOf(value) : JSValue(); }
@@ -521,7 +522,7 @@ DEF(builtins, issubclass)(JSValue type, JSValue classInfo) { return pyBool(isSub
 DEF(builtins, iter, "($module, object, sentinel=<unrepresentable>, /)")(JSValue object, JSValue sentinel) { return !sentinel ? iter(object) : isCallable(object) ? newCallIterator(object, sentinel) : typeError("iter(v, w): v must be callable"); }
 DEF(builtins, aiter)(JSValue object) { return aiter(object); }
 DEF(builtins, len)(JSValue object) { return pyInt(length(object)); }
-DEF(builtins, locals)() { return currentGlobals() ? currentLocals() : runningMainGlobals(); }
+DEF(builtins, locals)() { return shownGlobals() ? currentLocals() : runningMainGlobals(); }
 DEF(builtins, max)(const Args& args) { return extreme("max", GT, args); }
 DEF(builtins, min)(const Args& args) { return extreme("min", LT, args); }
 DEF(builtins, next, "($module, iterator, default=<unrepresentable>, /)")(JSValue iterator, JSValue defaultValue)

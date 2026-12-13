@@ -382,6 +382,7 @@ void workOutRegExpTexts(const Program&, const BodyIndexTable&, const ThinSummari
 
 BlockID blockWhereListsOfArgumentsAreFirstNamed(const Program&, const BodyIndexTable&, FunctionID);
 JS_EXPORT_PRIVATE std::unique_ptr<Facts> computeFacts(Program&, BuildContext&, const FactsRequest& = { });
+Vector<Wire::OverloadRecord> findOverloads(Program&, BuildContext&, const FactsRequest&, std::unique_ptr<BodyIndexTable>&& indexesOfVerifier);
 JS_EXPORT_PRIVATE void printBreachesOfClosureOfLink(PrintStream&, Program&, BuildContext&, Mechanisms);
 JS_EXPORT_PRIVATE std::unique_ptr<Facts> computeFacts(Program&, BuildContext&, const FactsRequest&, std::unique_ptr<BodyIndexTable>&&);
 

@@ -120,7 +120,7 @@ ALWAYS_INLINE ICSlowPathCallFrameTracer::ICSlowPathCallFrameTracer(VM& vm, CallF
 ALWAYS_INLINE JSValue profiledAdd(JSGlobalObject* globalObject, JSValue op1, JSValue op2, BinaryArithProfile& arithProfile)
 {
     arithProfile.observeLHSAndRHS(op1, op2);
-    JSValue result = jsAdd(globalObject, op1, op2);
+    JSValue result = Py::operateHere<jsAdd>(globalObject, op1, op2);
     arithProfile.observeResult(result);
     return result;
 }
@@ -661,6 +661,9 @@ JSC_DEFINE_JIT_OPERATION(operationInByIdGaveUp, EncodedJSValue, (EncodedJSValue 
     }
     JSObject* baseObject = asObject(baseValue);
 
+    if (auto overloaded = Py::containsHere(vm, baseValue, identifier.uid())) [[unlikely]]
+        OPERATION_RETURN(scope, JSValue::encode(*overloaded));
+
     LOG_IC((ICEvent::OperationInByIdGeneric, baseObject->classInfo()));
 
     scope.release();
@@ -686,6 +689,9 @@ JSC_DEFINE_JIT_OPERATION(operationInByIdOptimize, EncodedJSValue, (EncodedJSValu
         OPERATION_RETURN(scope, JSValue::encode(jsUndefined()));
     }
     JSObject* baseObject = asObject(baseValue);
+
+    if (auto overloaded = Py::containsHere(vm, baseValue, identifier.uid())) [[unlikely]]
+        OPERATION_RETURN(scope, JSValue::encode(*overloaded));
 
     LOG_IC((ICEvent::OperationInByIdOptimize, baseObject->classInfo()));
 
@@ -794,6 +800,8 @@ JSC_DEFINE_JIT_OPERATION(operationInByIdMegamorphic, EncodedJSValue, (EncodedJSV
     JSValue baseValue = JSValue::decode(base);
     CacheableIdentifier identifier = propertyCache->identifier();
 
+    if (auto overloaded = Py::containsHere(vm, baseValue, identifier.uid())) [[unlikely]]
+        OPERATION_RETURN(scope, JSValue::encode(*overloaded));
     OPERATION_RETURN(scope, JSValue::encode(inByIdMegamorphic(globalObject, vm, callFrame, propertyCache, baseValue, identifier)));
 }
 
@@ -827,6 +835,9 @@ JSC_DEFINE_JIT_OPERATION(operationInByValOptimize, EncodedJSValue, (EncodedJSVal
         throwException(globalObject, scope, createInvalidInParameterError(globalObject, baseValue));
         OPERATION_RETURN(scope, encodedJSValue());
     }
+
+    if (auto overloaded = Py::containsHere(vm, baseValue, key)) [[unlikely]]
+        OPERATION_RETURN(scope, JSValue::encode(*overloaded));
 
     JSObject* baseObject = asObject(baseValue);
 
@@ -874,6 +885,8 @@ JSC_DEFINE_JIT_OPERATION(operationInByValGaveUp, EncodedJSValue, (EncodedJSValue
 
     propertyCache->tookSlowPath = true;
 
+    if (auto overloaded = Py::containsHere(vm, JSValue::decode(base), JSValue::decode(key))) [[unlikely]]
+        OPERATION_RETURN(scope, JSValue::encode(*overloaded));
     OPERATION_RETURN(scope, JSValue::encode(jsBoolean(CommonSlowPaths::opInByVal(globalObject, JSValue::decode(base), JSValue::decode(key), arrayProfile))));
 }
 
@@ -982,6 +995,8 @@ JSC_DEFINE_JIT_OPERATION(operationInByValMegamorphic, EncodedJSValue, (EncodedJS
 
     JSValue baseValue = JSValue::decode(encodedBase);
     JSValue subscript = JSValue::decode(encodedSubscript);
+    if (auto overloaded = Py::containsHere(vm, JSValue::decode(encodedBase), JSValue::decode(encodedSubscript))) [[unlikely]]
+        OPERATION_RETURN(scope, JSValue::encode(*overloaded));
     OPERATION_RETURN(scope, JSValue::encode(inByValMegamorphic(globalObject, vm, callFrame, propertyCache, arrayProfile, baseValue, subscript)));
 }
 
@@ -1644,6 +1659,8 @@ static ALWAYS_INLINE void putByVal(JSGlobalObject* globalObject, JSValue baseVal
         propertyName = asString(subscript)->toAtomString(globalObject);
         uid = propertyName.data;
     } else {
+        if (Py::subscriptHere(vm, Py::Operator::SetItem, baseValue, subscript, value, ecmaMode.isStrict())) [[unlikely]]
+            RELEASE_AND_RETURN(scope, void());
         propertyKey = subscript.toPropertyKey(globalObject);
         uid = propertyKey.impl();
     }
@@ -1743,7 +1760,7 @@ static ALWAYS_INLINE void putByValOptimize(JSGlobalObject* globalObject, CodeBlo
                 RETURN_IF_EXCEPTION(scope, void());
                 if (subscript.isSymbol() || !parseIndex(*propertyName.data))
                     identifier = CacheableIdentifier::createFromCell(subscript.asCell());
-            } else {
+            } else if (!baseValue.asCell()->structure()->typeInfo().involvesPython()) {
                 identifier = nonStringPrimitiveKeyForSubscript(vm, subscript);
                 isNonStringPrimitiveKey = !!identifier;
             }
@@ -2537,6 +2554,7 @@ JSC_DEFINE_JIT_OPERATION(operationUnlinkedCall, UCPURegister, (CallFrame* callee
     OPERATION_RETURN(scope, std::bit_cast<UCPURegister>(std::bit_cast<uintptr_t>(callTarget)));
 }
 
+// The result of a comparison, xor the encoding of false.
 JSC_DEFINE_JIT_OPERATION(operationCompareLess, size_t, (JSGlobalObject* globalObject, EncodedJSValue encodedOp1, EncodedJSValue encodedOp2))
 {
     VM& vm = globalObject->vm();
@@ -2544,6 +2562,8 @@ JSC_DEFINE_JIT_OPERATION(operationCompareLess, size_t, (JSGlobalObject* globalOb
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
     
+    if (auto overloaded = Py::overloadedHere(vm, JSValue::decode(encodedOp1), JSValue::decode(encodedOp2))) [[unlikely]]
+        OPERATION_RETURN(scope, JSValue::encode(*overloaded) ^ JSValue::ValueFalse);
     OPERATION_RETURN(scope, jsLess<true>(globalObject, JSValue::decode(encodedOp1), JSValue::decode(encodedOp2)));
 }
 
@@ -2554,6 +2574,8 @@ JSC_DEFINE_JIT_OPERATION(operationCompareLessEq, size_t, (JSGlobalObject* global
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
 
+    if (auto overloaded = Py::overloadedHere(vm, JSValue::decode(encodedOp1), JSValue::decode(encodedOp2))) [[unlikely]]
+        OPERATION_RETURN(scope, JSValue::encode(*overloaded) ^ JSValue::ValueFalse);
     OPERATION_RETURN(scope, jsLessEq<true>(globalObject, JSValue::decode(encodedOp1), JSValue::decode(encodedOp2)));
 }
 
@@ -2564,6 +2586,8 @@ JSC_DEFINE_JIT_OPERATION(operationCompareGreater, size_t, (JSGlobalObject* globa
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
 
+    if (auto overloaded = Py::overloadedHere(vm, JSValue::decode(encodedOp1), JSValue::decode(encodedOp2))) [[unlikely]]
+        OPERATION_RETURN(scope, JSValue::encode(*overloaded) ^ JSValue::ValueFalse);
     OPERATION_RETURN(scope, jsLess<false>(globalObject, JSValue::decode(encodedOp2), JSValue::decode(encodedOp1)));
 }
 
@@ -2574,6 +2598,8 @@ JSC_DEFINE_JIT_OPERATION(operationCompareGreaterEq, size_t, (JSGlobalObject* glo
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
 
+    if (auto overloaded = Py::overloadedHere(vm, JSValue::decode(encodedOp1), JSValue::decode(encodedOp2))) [[unlikely]]
+        OPERATION_RETURN(scope, JSValue::encode(*overloaded) ^ JSValue::ValueFalse);
     OPERATION_RETURN(scope, jsLessEq<false>(globalObject, JSValue::decode(encodedOp2), JSValue::decode(encodedOp1)));
 }
 
@@ -2584,7 +2610,31 @@ JSC_DEFINE_JIT_OPERATION(operationCompareEq, size_t, (JSGlobalObject* globalObje
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
 
+    if (auto overloaded = Py::overloadedHere(vm, JSValue::decode(encodedOp1), JSValue::decode(encodedOp2))) [[unlikely]]
+        OPERATION_RETURN(scope, JSValue::encode(*overloaded) ^ JSValue::ValueFalse);
     OPERATION_RETURN(scope, JSValue::equalSlowCaseInline(globalObject, JSValue::decode(encodedOp1), JSValue::decode(encodedOp2)));
+}
+
+JSC_DEFINE_JIT_OPERATION(operationCompareNotEq, size_t, (JSGlobalObject* globalObject, EncodedJSValue encodedOp1, EncodedJSValue encodedOp2))
+{
+    VM& vm = globalObject->vm();
+    CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
+    JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    if (auto overloaded = Py::overloadedHere(vm, JSValue::decode(encodedOp1), JSValue::decode(encodedOp2))) [[unlikely]]
+        OPERATION_RETURN(scope, JSValue::encode(*overloaded) ^ JSValue::ValueFalse);
+    OPERATION_RETURN(scope, !JSValue::equalSlowCaseInline(globalObject, JSValue::decode(encodedOp1), JSValue::decode(encodedOp2)));
+}
+
+JSC_DEFINE_JIT_OPERATION(operationObjectIsTruthy, size_t, (VM* vmPointer, JSObject* object))
+{
+    VM& vm = *vmPointer;
+    CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
+    JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    OPERATION_RETURN(scope, Py::overloadedHere(vm, object).value_or(jsBoolean(true)).isTrue());
 }
 
 JSC_DEFINE_JIT_OPERATION(operationCompareStringEq, EncodedJSValue, (JSGlobalObject* globalObject, JSCell* left, JSCell* right))
@@ -3355,8 +3405,7 @@ JSC_DEFINE_JIT_OPERATION(operationIteratorNextTryFast, UGPRPair, (JSGlobalObject
     auto& metadata = *std::bit_cast<OpIteratorNext::Metadata*>(metadataPointer);
 
     if (auto* arrayIterator = dynamicDowncast<JSArrayIterator>(iterator)) {
-        auto* array = downcast<JSArray>(arrayIterator->iteratedObject());
-        ASSERT(isJSArray(array));
+        auto* array = arrayBeingIterated(arrayIterator->iteratedObject());
         IterationKind kind = arrayIterator->kind();
         IterationMode mode = IterationMode::FastArrayValues;
         switch (kind) {
@@ -3462,8 +3511,7 @@ JSC_DEFINE_JIT_OPERATION(operationIteratorNextFastArray, UGPRPair, (JSGlobalObje
 
     auto& metadata = *std::bit_cast<OpIteratorNext::Metadata*>(metadataPointer);
     JSValue iterable = JSValue::decode(encodedIterable);
-    RELEASE_ASSERT(isJSArray(iterable));
-    auto* array = asArray(iterable);
+    auto* array = arrayBeingIterated(iterable);
     metadata.m_iterableProfile.observeStructureID(array->structureID());
     metadata.m_iterationMetadata.seenModes = metadata.m_iterationMetadata.seenModes | IterationMode::FastArray;
 
@@ -3552,6 +3600,8 @@ ALWAYS_INLINE static JSValue getByVal(JSGlobalObject* globalObject, CallFrame* c
 
     baseValue.requireObjectCoercible(globalObject);
     RETURN_IF_EXCEPTION(scope, JSValue());
+    if (auto result = Py::subscriptHere(vm, Py::Operator::GetItem, baseValue, subscript)) [[unlikely]]
+        RELEASE_AND_RETURN(scope, *result);
     auto propertyKey = subscript.toPropertyKey(globalObject);
     RETURN_IF_EXCEPTION(scope, JSValue());
 
@@ -3607,7 +3657,7 @@ JSC_DEFINE_JIT_OPERATION(operationGetByValOptimize, EncodedJSValue, (EncodedJSVa
                 OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
                 if (subscript.isSymbol() || !parseIndex(*propertyName.data))
                     identifier = CacheableIdentifier::createFromCell(subscript.asCell());
-            } else {
+            } else if (!baseValue.asCell()->structure()->typeInfo().involvesPython()) {
                 identifier = nonStringPrimitiveKeyForSubscript(vm, subscript);
                 isNonStringPrimitiveKey = !!identifier;
             }
@@ -3888,7 +3938,7 @@ JSC_DEFINE_JIT_OPERATION(operationGetByValWithThisOptimize, EncodedJSValue, (Enc
                 OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
                 if (subscript.isSymbol() || !parseIndex(*propertyName.data))
                     identifier = CacheableIdentifier::createFromCell(subscript.asCell());
-            } else {
+            } else if (!baseValue.asCell()->structure()->typeInfo().involvesPython()) {
                 identifier = nonStringPrimitiveKeyForSubscript(vm, subscript);
                 isNonStringPrimitiveKey = !!identifier;
             }
@@ -4271,6 +4321,9 @@ static bool deleteByVal(JSGlobalObject* globalObject, VM& vm, DeletePropertySlot
     RETURN_IF_EXCEPTION(scope, false);
     if (!baseObj)
         return false;
+
+    if (auto result = Py::deleteHere(vm, base, key, ecmaMode.isStrict())) [[unlikely]]
+        RELEASE_AND_RETURN(scope, result->isTrue());
 
     bool couldDelete;
     uint32_t index;
@@ -4909,7 +4962,7 @@ JSC_DEFINE_JIT_OPERATION(operationValueAdd, EncodedJSValue, (JSGlobalObject* glo
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
-    OPERATION_RETURN(scope, JSValue::encode(jsAdd(globalObject, JSValue::decode(encodedOp1), JSValue::decode(encodedOp2))));
+    OPERATION_RETURN(scope, JSValue::encode(Py::operateHere<jsAdd>(globalObject, JSValue::decode(encodedOp1), JSValue::decode(encodedOp2))));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationValueAddProfiled, EncodedJSValue, (JSGlobalObject* globalObject, EncodedJSValue encodedOp1, EncodedJSValue encodedOp2, BinaryArithProfile* arithProfile))
@@ -4942,7 +4995,7 @@ JSC_DEFINE_JIT_OPERATION(operationValueAddProfiledOptimize, EncodedJSValue, (JSG
     callFrame->codeBlock()->dumpMathICStats();
 #endif
     
-    JSValue result = jsAdd(globalObject, op1, op2);
+    JSValue result = Py::operateHere<jsAdd>(globalObject, op1, op2);
     arithProfile->observeResult(result);
 
     OPERATION_RETURN(scope, JSValue::encode(result));
@@ -4979,7 +5032,7 @@ JSC_DEFINE_JIT_OPERATION(operationValueAddOptimize, EncodedJSValue, (JSGlobalObj
     callFrame->codeBlock()->dumpMathICStats();
 #endif
 
-    OPERATION_RETURN(scope, JSValue::encode(jsAdd(globalObject, op1, op2)));
+    OPERATION_RETURN(scope, JSValue::encode(Py::operateHere<jsAdd>(globalObject, op1, op2)));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationValueAddNoOptimize, EncodedJSValue, (JSGlobalObject* globalObject, EncodedJSValue encodedOp1, EncodedJSValue encodedOp2, JITAddIC*))
@@ -4992,7 +5045,7 @@ JSC_DEFINE_JIT_OPERATION(operationValueAddNoOptimize, EncodedJSValue, (JSGlobalO
     JSValue op1 = JSValue::decode(encodedOp1);
     JSValue op2 = JSValue::decode(encodedOp2);
     
-    JSValue result = jsAdd(globalObject, op1, op2);
+    JSValue result = Py::operateHere<jsAdd>(globalObject, op1, op2);
 
     OPERATION_RETURN(scope, JSValue::encode(result));
 }
@@ -5002,7 +5055,7 @@ ALWAYS_INLINE static EncodedJSValue unprofiledMul(JSGlobalObject* globalObject, 
     JSValue op1 = JSValue::decode(encodedOp1);
     JSValue op2 = JSValue::decode(encodedOp2);
 
-    return JSValue::encode(jsMul(globalObject, op1, op2));
+    return JSValue::encode(Py::operateHere<jsMul>(globalObject, op1, op2));
 }
 
 ALWAYS_INLINE static EncodedJSValue profiledMul(JSGlobalObject* globalObject, EncodedJSValue encodedOp1, EncodedJSValue encodedOp2, BinaryArithProfile& arithProfile, bool shouldObserveLHSAndRHSTypes = true)
@@ -5015,7 +5068,7 @@ ALWAYS_INLINE static EncodedJSValue profiledMul(JSGlobalObject* globalObject, En
     if (shouldObserveLHSAndRHSTypes)
         arithProfile.observeLHSAndRHS(op1, op2);
 
-    JSValue result = jsMul(globalObject, op1, op2);
+    JSValue result = Py::operateHere<jsMul>(globalObject, op1, op2);
     RETURN_IF_EXCEPTION(scope, encodedJSValue());
     arithProfile.observeResult(result);
     return JSValue::encode(result);
@@ -5113,6 +5166,8 @@ JSC_DEFINE_JIT_OPERATION(operationArithNegate, EncodedJSValue, (JSGlobalObject* 
 
     JSValue operand = JSValue::decode(encodedOperand);
 
+    if (auto overloaded = Py::overloadedHere(vm, operand)) [[unlikely]]
+        OPERATION_RETURN(scope, JSValue::encode(*overloaded));
     JSValue primValue = operand.toPrimitive(globalObject, PreferNumber);
     OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
 
@@ -5137,6 +5192,8 @@ JSC_DEFINE_JIT_OPERATION(operationArithNegateProfiled, EncodedJSValue, (JSGlobal
     JSValue operand = JSValue::decode(encodedOperand);
     arithProfile->observeArg(operand);
 
+    if (auto overloaded = Py::overloadedHere(vm, operand)) [[unlikely]]
+        OPERATION_RETURN(scope, JSValue::encode(*overloaded));
     JSValue primValue = operand.toPrimitive(globalObject, PreferNumber);
     OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
 
@@ -5173,6 +5230,8 @@ JSC_DEFINE_JIT_OPERATION(operationArithNegateProfiledOptimize, EncodedJSValue, (
     callFrame->codeBlock()->dumpMathICStats();
 #endif
     
+    if (auto overloaded = Py::overloadedHere(vm, operand)) [[unlikely]]
+        OPERATION_RETURN(scope, JSValue::encode(*overloaded));
     JSValue primValue = operand.toPrimitive(globalObject, PreferNumber);
     OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
 
@@ -5208,6 +5267,8 @@ JSC_DEFINE_JIT_OPERATION(operationArithNegateOptimize, EncodedJSValue, (JSGlobal
     callFrame->codeBlock()->dumpMathICStats();
 #endif
 
+    if (auto overloaded = Py::overloadedHere(vm, operand)) [[unlikely]]
+        OPERATION_RETURN(scope, JSValue::encode(*overloaded));
     JSValue primValue = operand.toPrimitive(globalObject, PreferNumber);
     OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
 
@@ -5224,7 +5285,7 @@ ALWAYS_INLINE static EncodedJSValue unprofiledSub(JSGlobalObject* globalObject, 
     JSValue op1 = JSValue::decode(encodedOp1);
     JSValue op2 = JSValue::decode(encodedOp2);
     
-    return JSValue::encode(jsSub(globalObject, op1, op2));
+    return JSValue::encode(Py::operateHere<jsSub>(globalObject, op1, op2));
 }
 
 ALWAYS_INLINE static EncodedJSValue profiledSub(VM& vm, JSGlobalObject* globalObject, EncodedJSValue encodedOp1, EncodedJSValue encodedOp2, BinaryArithProfile& arithProfile, bool shouldObserveLHSAndRHSTypes = true)
@@ -5237,7 +5298,7 @@ ALWAYS_INLINE static EncodedJSValue profiledSub(VM& vm, JSGlobalObject* globalOb
     if (shouldObserveLHSAndRHSTypes)
         arithProfile.observeLHSAndRHS(op1, op2);
 
-    JSValue result = jsSub(globalObject, op1, op2);
+    JSValue result = Py::operateHere<jsSub>(globalObject, op1, op2);
     RETURN_IF_EXCEPTION(scope, encodedJSValue());
     arithProfile.observeResult(result);
     return JSValue::encode(result);

@@ -55,6 +55,7 @@ inline bool willVerifyCode(const PreparedProgram& prepared, const BuildContext& 
 }
 
 JS_EXPORT_PRIVATE bool prepareProgram(PreparedProgram&, BuildContext&);
+Vector<Wire::OverloadRecord> findOverloads(PreparedProgram&, BuildContext&);
 
 JS_EXPORT_PRIVATE void checkPlanOfPreparedProgram(const PreparedProgram&, BuildContext&);
 

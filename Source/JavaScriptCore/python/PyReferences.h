@@ -6,11 +6,14 @@ namespace JSC::Py {
 
 // References, but for attributes in the order in which a dying object lets go of them
 
+inline PyType* nativeTypeOf(JSCell* cell) { return !isForeign(cell) ? typeOf(cell) : isJSArray(cell) ? ty().list : ty().object; } // It makes no type.
 inline Values itemsOf(JSObject* list)
 {
     Butterfly* butterfly = list->butterfly();
     if (hasContiguous(list->indexingType())) [[likely]]
         return { butterfly->indexingPayload<JSValue>(), butterfly->publicLength() };
+    if (auto* self = static_cast<PyList*>(list); self->isOpaque())
+        return { self->hidden->data(), static_cast<size_t>(self->hiddenCount) };
     return hasAnyArrayStorage(list->indexingType()) ? Values { reinterpret_cast<JSValue*>(butterfly->arrayStorage()->m_vector), std::min(butterfly->publicLength(), butterfly->vectorLength()) } : Values { };
 }
 

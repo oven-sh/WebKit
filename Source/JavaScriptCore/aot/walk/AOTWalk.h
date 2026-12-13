@@ -388,6 +388,8 @@ void enterHandler(Walker&, BlockID inputHandler);
 Representation representationOfNumber(const Walker&, TypeID);
 bool mayHavePythonPayload(const Walker&, Reference);
 Reference withoutPythonPayload(Walker&, Reference, Origin);
+bool mayInvolvePython(Walker&, Type, bool listsCount = true);
+Reference truthOfFlag(Walker&, Reference, Origin);
 
 bool walkRampOfCoroutine(Walker&);
 bool runsBodyAtDelegatedCall(const Walker&, CodeUnit);

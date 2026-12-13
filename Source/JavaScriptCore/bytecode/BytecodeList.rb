@@ -1087,12 +1087,14 @@ op :jeq_null,
     args: {
         value: VirtualRegister,
         targetLabel: BoundLabel,
+        comesFromNeq: bool,
     }
 
 op :jneq_null,
     args: {
         value: VirtualRegister,
         targetLabel: BoundLabel,
+        comesFromNeq: bool,
     }
 
 op :jundefined_or_null,
@@ -1114,11 +1116,21 @@ op :jeq_ptr,
         targetLabel: BoundLabel,
     }
 
-op_group :BinaryJmp,
+op_group :EqualityJmp,
     [
         :jeq,
-        :jstricteq,
         :jneq,
+    ],
+    args: {
+        lhs: VirtualRegister,
+        rhs: VirtualRegister,
+        targetLabel: BoundLabel,
+        comesFromNeq: bool,
+    }
+
+op_group :BinaryJmp,
+    [
+        :jstricteq,
         :jnstricteq,
         :jless,
         :jlesseq,
@@ -1189,6 +1201,9 @@ op :to_primitive,
     args: {
         dst: VirtualRegister,
         src: VirtualRegister,
+        previous: VirtualRegister, # The last term of the sum that has been converted, or src.
+        term: unsigned, # The earlier terms are in the registers before dst.
+        following: unsigned, # Those that are added right away are in the registers behind it.
     }
 
 op :to_property_key,
@@ -1201,6 +1216,7 @@ op :to_property_key_or_number,
     args: {
         dst: VirtualRegister,
         src: VirtualRegister,
+        base: VirtualRegister,
     }
 
 op :put_to_arguments,
@@ -1543,8 +1559,6 @@ op_group :BinaryOp,
         :greatereq,
         :below,
         :beloweq,
-        :mod,
-        :pow,
         :urshift,
     ],
     args: {
@@ -1562,6 +1576,8 @@ op_group :ProfiledBinaryOpWithOperandTypes,
         :bitand,
         :bitor,
         :bitxor,
+        :lshift,
+        :rshift,
     ],
     args: {
         dst: VirtualRegister,
@@ -1571,16 +1587,16 @@ op_group :ProfiledBinaryOpWithOperandTypes,
         operandTypes: OperandTypes,
     }
 
-op_group :ProfiledBinaryOp,
+op_group :BinaryOpWithOperandTypes,
     [
-        :lshift,
-        :rshift,
+        :mod,
+        :pow,
     ],
     args: {
         dst: VirtualRegister,
         lhs: VirtualRegister,
         rhs: VirtualRegister,
-        profileIndex: unsigned,
+        operandTypes: OperandTypes,
     }
 
 op_group :UnaryOp,
@@ -1719,6 +1735,8 @@ op :py_method_call_trampoline
 op :py_type_call_trampoline
 op :py_virtual_call_trampoline
 op :py_call_from_js_trampoline
+op :py_construct_from_js_trampoline
+op :py_complete_substitute_call_trampoline
 op :py_prologue
 op :py_arity_check
 op :array_sort_comparator_return_trampoline

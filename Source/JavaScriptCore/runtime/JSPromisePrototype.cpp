@@ -29,6 +29,7 @@
 #include "BuiltinNames.h"
 #include "CallData.h"
 #include "JSCInlines.h"
+#include "PyHooks.h"
 #include "JSFunctionWithFields.h"
 #include "JSPromise.h"
 #include "JSPromiseReaction.h"
@@ -126,7 +127,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseProtoFuncThen, (JSGlobalObject* globalObject, Ca
 
     auto* promise = dynamicDowncast<JSPromise>(thisValue);
     if (!promise) [[unlikely]]
-        return throwVMTypeError(globalObject, scope, "|this| is not a Promise");
+        RELEASE_AND_RETURN(scope, Py::retryWithGenuineThis(globalObject, callFrame, JSPromiseType, "|this| is not a Promise"_s));
 
     RELEASE_AND_RETURN(scope, JSValue::encode(promise->then(globalObject, onFulfilled, onRejected)));
 }

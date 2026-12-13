@@ -71,7 +71,9 @@ namespace Py {
     macro(Expect, Nothing, SpecNone, 0, Order, true) /* Becomes a check that the value does not count, if it never has. */ \
     macro(CheckAtom, Nothing, SpecNone, 0, 0, true) \
     macro(CheckNotLazy, Nothing, SpecNone, 0, 0, true) \
-    macro(CheckMutable, Nothing, SpecNone, 0, 0, true) /* If it is a view of a buffer. The payload is the kind of exit. */ \
+    macro(CheckFlags, Nothing, SpecNone, 0, 0, true) /* The payload is the flag that a cell must not have. */ \
+    macro(CheckMode, Nothing, SpecNone, 0, 0, true) /* If it is a view of a buffer. The payload is the kind of exit, and above it the bits that must be clear. */ \
+    macro(CheckNotOverloaded, Nothing, SpecNone, Types, 0, true) /* The payload is the Operator. */ \
     macro(Retain, Nothing, SpecNone, 0, Order, false) /* Value, and what the caller has handed over. The payload is a Counting. */ \
     macro(Release, Nothing, SpecNone, 0, Order, false) \
     macro(Borrow, Nothing, SpecNone, 0, Order, true) /* Takes a retain back. */ \
@@ -122,7 +124,13 @@ struct NodeData {
 constexpr SpeculatedType SpecFloat = SpecNonIntAsDouble | SpecDoublePureNaN;
 inline bool isFloatSpeculation(SpeculatedType type) { return isSubtypeSpeculation(type, SpecFloat); }
 constexpr uint64_t immutableField = 1ULL << 32, lengthOfTuple = 3ULL << 32; // In the OpInfo of GetInternalField and PutInternalField.
+JSCell* guaranteeOfBoundary(VM&);
 constexpr SpeculatedType SpecCounting = (SpecObject & ~SpecPyRange) | SpecCellOther;
+inline SpeculatedType typesThatMayOverload(Operator op)
+{
+    constexpr SpeculatedType neverFalsy = SpecPyDict | SpecPyTuple;
+    return op.kind >= op.Test ? SpecObject & ~neverFalsy : op.asksBase() ? SpecObject & ~SpecProxyObject : SpecObject;
+}
 constexpr SpeculatedType SpecQuickToDie = SpecPyInstance | SpecPyTuple | SpecArray;
 constexpr SpeculatedType SpecAtom = SpecBytecodeTop & ~(SpecObject | SpecCellOther);
 constexpr unsigned minFrameSize = 80;
@@ -172,7 +180,7 @@ SpeculatedType predict(DFG::Graph&, DFG::Node*);
 void chooseFormats(DFG::Graph&);
 void flushVariablesBeforeLoops(DFG::Graph&);
 bool execute(DFG::Graph&, DFG::Node*, const DFG::AbstractValue* children[3], DFG::AbstractValue& result); // Whether the node has no effect.
-bool isRedundant(DFG::Graph&, DFG::Node* intrinsic, const DFG::AbstractValue& operand);
+bool isRedundant(DFG::Graph&, DFG::Node* intrinsic, const DFG::AbstractValue& operand, const DFG::AbstractValue& other);
 JSValue constantField(DFG::Node*, const DFG::AbstractValue& base);
 JSValue fieldIfAny(JSCell*, unsigned index); // A check that it is the right kind of object may be bound to fail.
 bool canRelyOnCodeOf(DFG::Graph&, ExecutableBase*); // The function has to be asked for its executable again afterwards.
@@ -189,6 +197,7 @@ JSCell* newFieldObject(VM&, Structure*, unsigned fieldCount);
 JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationBoxFloat, EncodedJSValue, (VM*, double));
 JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationUnboxFloat, uint64_t, (EncodedJSValue, SpeculatedType wanted));
 JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationNewFieldObject, JSCell*, (VM*, Structure*, unsigned fieldCount));
+JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationMayOverload, size_t, (EncodedJSValue, EncodedJSValue, unsigned));
 JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationLend, size_t, (JSCell*));
 JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationHasNoSurrogates, size_t, (VM*, JSCell*));
 JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationRetain, size_t, (JSCell*));

@@ -154,7 +154,7 @@ export function iteratorZip(iters, nextMethods, mode, padding, finishResults)
                                 var otherDone;
                                 try {
                                     // Of this answer `value` is never read.
-                                    otherDone = $iteratorGenericNext(nextMethods[k], otherIter).done;
+                                    otherDone = !!$iteratorGenericNext(nextMethods[k], otherIter).done;
                                 } catch (e) {
                                     $removeFirstFromList(openIters, otherIter);
                                     $closeAllIterators(openIters);

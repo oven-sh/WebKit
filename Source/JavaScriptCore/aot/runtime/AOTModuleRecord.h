@@ -179,6 +179,7 @@ public:
     const Resolution* storedResolution(UniquedStringImpl* exportName);
     void storeResolution(UniquedStringImpl* exportName, const Resolution&);
     bool isReplacedByMock() const;
+    void appendDynamicStarTargets(StarExportTargets&);
     void collectExportedNames(JSGlobalObject*, WTF::Vector<Identifier>&, StarExportTargets&);
     JSValue readExport(JSGlobalObject*, const Identifier& exportName, std::optional<unsigned> exportIndex);
     JSValue readExportIfInitialized(const Identifier& exportName, JSValue ifDeferred);
@@ -194,7 +195,6 @@ public:
 private:
     ModuleRecord(Instance&, Structure*, JSModuleLoader*, const Identifier& moduleKey, ModuleID);
     Modules& modules() const;
-    void appendDynamicStarTargets(StarExportTargets&);
     void appendDynamicStarTargets(const Identifier& exportName, StarExportTargets&);
     bool appendStarsThatMayProvide(const Identifier& exportName, unsigned index, StarExportTargets&);
     AbstractModuleRecord* recordBehindStar(ModuleID);

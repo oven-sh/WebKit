@@ -1,5 +1,6 @@
 #include "config.h"
 #include "PyCAPI.h"
+#include "PyInterop.h"
 
 #include <cfloat>
 #include <cwchar>
@@ -24,7 +25,7 @@ API(PyObject_ASCII)(Optional value) { return textOrNull(value, ascii); }
 API(PyObject_Bytes)(Optional value) { return value ? toBytes(value) : newBytes("<NULL>"); }
 API(PyObject_Format)(JSValue value, Optional spec) { return spec && !isStr(spec) ? systemError("Format specifier must be a string, not %.200s", spec) : formatObject(value, spec); }
 API(PyObject_Dir)(Optional value) { return value ? dir(value) : frameInfoAt() ? call(rt().initialBuiltins->get(ID(dir))) : JSValue(); }
-API(PyObject_Type)(JSValue value) { return typeOf(value); }
+API(PyObject_Type)(JSValue value) { return typeForC(value); }
 API(PyObject_Not)(JSValue value) -> Truth { return !TRY(isTrue(value)); }
 EXPORT(PyObject_IsTrue, isTrue) EXPORT(PyObject_Hash, hash) EXPORT(PyObject_IsInstance, isInstance) EXPORT(PyObject_IsSubclass, isSubclass) EXPORT(PyObject_RichCompare, richCompare) EXPORT(PyObject_RichCompareBool, compare)
 EXPORT(PyObject_GetIter, iter) EXPORT(PyObject_GetAIter, aiter) EXPORT(PyObject_Size, length) EXPORT(PyObject_Length, length) EXPORT(PyObject_AsFileDescriptor, toFileDescriptor) EXPORT(PyOS_FSPath, fsPath)
@@ -113,7 +114,7 @@ API(PyObject_VectorcallMethod)(JSValue name, Object* args, ssize count, Optional
 BINARY(Add, add, Add) BINARY(Subtract, subtract, Subtract) BINARY(Multiply, multiply, Multiply) BINARY(MatrixMultiply, matrixMultiply, MatrixMultiply) BINARY(FloorDivide, floorDivide, FloorDivide) BINARY(Power, power, Power)
 BINARY(TrueDivide, trueDivide, TrueDivide) BINARY(Lshift, leftShift, LeftShift) BINARY(Rshift, rightShift, RightShift) BINARY(And, bitAnd, BitAnd) BINARY(Or, bitOr, BitOr) BINARY(Xor, bitXor, BitXor) BINARY(Remainder, Py::remainder, Remainder)
 EXPORT(PyNumber_Divmod, divmod) EXPORT(PyNumber_Negative, negative) EXPORT(PyNumber_Positive, positive) EXPORT(PyNumber_Invert, invert) EXPORT(PyNumber_Absolute, absolute) EXPORT(PyNumber_Index, toIndex)
-EXPORT(PyNumber_Long, toInt) EXPORT(PyNumber_Float, toFloat) EXPORT(PyNumber_AsSsize_t, toSize) EXPORT(PyNumber_Check, test<isNumber>) EXPORT(PyFloat_FromString, floatFromString)
+EXPORT(PyNumber_Long, toInt) EXPORT(PyNumber_Float, toFloat) EXPORT(PyNumber_Check, test<isNumber>) EXPORT(PyFloat_FromString, floatFromString)
 API(PyNumber_ToBase)(JSValue value, int base) -> JSValue { return base == 2 || base == 8 || base == 10 || base == 16 ? intToStr(TRY(toIndex(value)), base) : systemError("PyNumber_ToBase: base must be 2, 8, 10 or 16"); }
 API(PyBool_FromLong)(long value) { return pyBool(value); }
 template<typename T> static JSValue intFrom(T value) { return pyInt(value); }
@@ -263,15 +264,34 @@ template<typename T> static bool setItemOf(T* sequence, ssize i, Stolen item)
     bool isValid = isValidIndex(i, sequence->size());
     TRY(std::same_as<T, PyList> || (isValid && !sequence->at(i)) || isOwnedByC(sequence) || badInternalCall());
     if constexpr (std::same_as<T, PyTuple>)
-        sequence->classInfo() == PyTuple::info() && isValid && (sequence->cachedHash() = 0);
+        typeOf(sequence)->layout.classInfo == PyTuple::info() && isValid && (sequence->cachedHash() = 0);
     return isValid ? ext().lastPlainTuple = nullptr, sequence->set(i, item), !hasError() : indexError("%s assignment index out of range", typeFor<T>());
 }
-#define SEQUENCE(T) EXPORT(T##_Size, sizeOfContainer<T>) EXPORT(T##_GetSlice, sliceOf<T>) EXPORT(T##_GetItem, itemOf<T>) EXPORT(T##_SetItem, setItemOf<T>)
-SEQUENCE(PyTuple) SEQUENCE(PyList)
+EXPORT(PyTuple_Size, sizeOfContainer<PyTuple>) EXPORT(PyTuple_GetSlice, sliceOf<PyTuple>) EXPORT(PyTuple_GetItem, itemOf<PyTuple>) EXPORT(PyTuple_SetItem, setItemOf<PyTuple>)
+static PyList* keeperOfItems(JSValue arrayLike, ssize first, bool wantsRest) // Something has to own what C borrows.
+{
+    JSWeakMap* known = WEAK_MAP;
+    if (!known->has(arrayLike.asCell()))
+        known->set(vm(), arrayLike.asCell(), lent(newList()));
+    PyList* keeper = asList(known->get(arrayLike.asCell()));
+    ssize size = TRY(length(arrayLike));
+    for (ssize i = first; isValidIndex(i, size) && (wantsRest || i == first); ++i) {
+        JSValue item = TRY(sequenceItem(arrayLike, i));
+        TRY(keeper->resize(size) && keeper->set(i, item));
+    }
+    return keeper->resize(size) ? keeper : nullptr;
+}
+static JSValue sliceFrom(ssize start, ssize stop) { return newSlice(pyInt(std::max<ssize>(start, 0)), pyInt(std::max<ssize>(stop, 0)), None); }
+API(PyList_Size)(AnyList list) { return list.isPlain ? list->size() : length(list); }
+API(PyList_GetSlice)(AnyList list, ssize start, ssize stop) { return list.isPlain ? sliceOf(asList(list), start, stop) : getItem(list, sliceFrom(start, stop)); }
+API(PyList_GetItem)(AnyList list, ssize i) -> Object { return itemOf(list.isPlain ? asList(list) : TRY(keeperOfItems(list, i, false)), i); }
+API(PyList_SetItem)(AnyList list, ssize i, Stolen item) { return list.isPlain ? setItemOf(asList(list), i, item) : setItem(list, pyInt(i < 0 ? ssizeMax : i), orNone(item)); }
 // What follows is valid as well if it is one of the first.
 API(_PySequence_ItemAddress)(Object object, ssize i) -> void*
 {
     JSCell* cell = (*object).asCell();
+    if (static Object none = None; !isTuple(cell) && !ownsItems(cell) && isArrayLike(cell) && (!(cell = (ErrorSaver(), keeperOfItems(cell, i, i <= 1) ?: (deferError(), nullptr))) || i >= asList(cell)->size()))
+        return &none;
     bool isShared = !isTuple(cell) && !ownsItems(cell);
     ssize size = FastSequence(cell).size();
     JSValue* items = isTuple(cell) ? asTuple(cell)->data() : asList(cell)->isDense() ? asList(cell)->data() : nullptr;
@@ -288,23 +308,24 @@ API(_PySequence_ItemAddress)(Object object, ssize i) -> void*
 API(_PySequence_InitItem)(JSValue sequence, ssize i, Stolen item)
 {
     ext().lastPlainTuple = nullptr;
-    isTuple(sequence) ? (leaveToC(asTuple(sequence)->at(i)), asTuple(sequence)->set(i, item)) : (leaveToC(asList(sequence)->at(i)), void(asList(sequence)->set(i, item) || deferError()));
+    isTuple(sequence) ? (leaveToC(asTuple(sequence)->at(i)), asTuple(sequence)->set(i, item)) : void((isList(sequence) ? leaveToC(asList(sequence)->at(i)), asList(sequence)->set(i, item) : setItem(sequence, pyInt(i), orNone(item))) || deferError());
 }
 API(_PyObject_FromField)(Object value) -> Object { return *value; }
+API(_PyException_Field)(PyException* error, size_t offset) { return reinterpret_cast<char*>(error->fields()) + offset; }
 API(_PyObject_BorrowAttr)(JSValue object, const char* name) -> Object { return getAttr(object, intern(name)); }
 API(PyTuple_New)(ssize size) { return size < 0 ? badInternalCall() : newTuple(size); }
 API(PyList_New)(ssize size) { return size < 0 ? badInternalCall() : newList(size); }
-API(PyList_GetItemRef)(JSValue list, ssize i) { return isList(list) ? *itemOf(asList(list), i) : typeError("expected a list"); }
-API(PyList_Append)(PyList* list, JSValue item) { return list->append(item); }
-API(PyList_Insert)(PyList* list, ssize i, JSValue item) { return list->insert(i, item); }
-API(PyList_SetSlice)(PyList* list, ssize start, ssize stop, Optional value) -> bool
+API(PyList_GetItemRef)(JSValue list, ssize i) { return isList(list) ? *itemOf(asList(list), i) : isArrayLike(list) ? getItem(list, pyInt(i < 0 ? ssizeMax : i)) : typeError("expected a list"); }
+API(PyList_Append)(AnyList list, JSValue item) { return list.isPlain ? list->append(item) : !!list.call(ID(append), { item }); }
+API(PyList_Insert)(AnyList list, ssize i, JSValue item) { return list.isPlain ? list->insert(i, item) : !!list.call(ID(insert), { pyInt(i), item }); }
+API(PyList_SetSlice)(AnyList list, ssize start, ssize stop, Optional value) -> bool
 {
     PyTuple* items = value ? TRY(toTuple(value, "can only assign an iterable")) : emptyTuple();
-    return clampSlice(start, stop, list->size()), list->replace(start, stop, items->span());
+    return list.isPlain ? clampSlice(start, stop, list->size()), list->replace(start, stop, items->span()) : setItem(list, sliceFrom(start, stop), items);
 }
-API(PyList_Sort)(PyList* list) { return list->sort(); }
-API(PyList_Reverse)(PyList* list) { return list->reverse(); }
-API(PyList_AsTuple)(PyList* list) { return list->toTuple(); }
+API(PyList_Sort)(AnyList list) { return list.isPlain ? list->sort() : !!list.call(ID(sort)); }
+API(PyList_Reverse)(AnyList list) { return list.isPlain ? list->reverse() : !!list.call(ID(reverse)); }
+API(PyList_AsTuple)(AnyList list) { return list.isPlain ? list->toTuple() : toTuple(list); }
 API(PyStructSequence_New)(PyType* type) { return type->allocate(); }
 API(PyStructSequence_GetItem)(PyTuple* sequence, ssize i) -> Object { return sequence->at(i); }
 API(PyStructSequence_SetItem)(PyTuple* sequence, ssize i, Stolen item) { sequence->set(i, item); }
@@ -386,7 +407,7 @@ API(PySlice_GetIndices)(PySlice* slice, ssize length, ssize* start, ssize* stop,
 
 API(PyBytes_FromStringAndSize)(const char* data, ssize size) { return size < 0 ? systemError("Negative size passed to PyBytes_FromStringAndSize") : data ? newBytes(bytesAt(data, size)) : newBytesToFill(size); }
 API(PyBytes_FromString)(const char* text) { return newBytes(text); }
-EXPORT(PyBytes_FromObject, bytesFromObject) EXPORT(PyBytes_Size, sizeOfContainer<PyBytes>) EXPORT(PyByteArray_Size, sizeOfContainer<PyByteArray>)
+EXPORT(PyBytes_FromObject, bytesFromObject) EXPORT(PyBytes_Size, sizeOfContainer<PyBytes>)
 API(PyBytes_AsString)(PyBytes* bytes) { return bytes->chars(); }
 API(PyBytes_AsStringAndSize)(PyBytes* bytes, const char** data, ssize* size) { return (*data = bytes->chars()) && (size ? !assign(size, bytes->size()) : !std::ranges::count(bytes->span(), 0) || valueError("embedded null byte")); }
 API(PyBytes_Concat)(New* left, Optional right)
@@ -410,7 +431,41 @@ API(PyByteArray_FromStringAndSize)(const char* data, ssize size)
     return size < 0 ? systemError("Negative size passed to PyByteArray_FromStringAndSize") : size > ssizeMax - 33 ? overflowError("byte string is too large") : data ? newByteArray(bytesAt(data, size)) : call(ty().bytearray, pyInt(size));
 }
 API(PyByteArray_FromObject)(JSValue source) { return call(ty().bytearray, source); }
-API(PyByteArray_AsString)(PyByteArray* array) { return array->isNative() || array->possiblySharedBuffer(), array->data(); }
+// No zero follows the contents of a Uint8Array, so C gets a copy. Another one tells who has written.
+static bool mergeWithCopy(JSCell* cell)
+{
+    auto& known = textForC(cell);
+    auto actual = as<PyByteArray>(cell)->span(), copy = asWritableBytes(known.utf8);
+    auto* before = static_cast<uint8_t*>(known.copy);
+    for (size_t i = 0, end = before && memcmp(copy.data(), before, copy.size()) && !as<PyByteArray>(cell)->isImmutable() ? std::min(actual.size(), copy.size()) : 0; i < end; ++i)
+        copy[i] == before[i] || (actual[i] = copy[i]);
+    if (!copy.data() || actual.size() != copy.size())
+        known.didChange(known.limit), copy = asWritableBytes(known.utf8 = { static_cast<char*>(TRY(calloc(actual.size() + 1, 1))), actual.size() });
+    return memcpySpan(copy, actual), (known.copy = known.copy ?: malloc(actual.size() + 1)) && memcpy(known.copy, actual.data(), actual.size());
+}
+void showWhatCWroteSlow(std::span<const uintptr_t> to)
+{
+    rt().life.debts.copied->fresh.removeAllMatching([&](JSCell* array) { return (to.empty() || std::ranges::contains(to, std::bit_cast<uintptr_t>(array))) && (mergeWithCopy(array), true); });
+}
+void takeBackCopies()
+{
+    for (std::unique_ptr<Debts::Copied> copied(std::exchange(rt().life.debts.copied, nullptr)); JSCell* array : copied->all) {
+        if (vm().heap.unprotect(array); !--textForC(array).limit)
+            mergeWithCopy(array), free(std::exchange(textForC(array).copy, nullptr));
+    }
+}
+static PyByteArray* byteArrayFrom(Object object) { return object.bits && isByteArray(*object) ? as<PyByteArray>(*object) : badInternalCall(); }
+API(PyByteArray_Size)(Object array) -> Size { return TRY(byteArrayFrom(array))->size(); }
+API(PyByteArray_AsString)(Object object) -> void*
+{
+    PyByteArray* array = TRY(byteArrayFrom(object));
+    if (auto*& copied = rt().life.debts.copied; !array->isNative() && !(copied = copied ?: new Debts::Copied)->fresh.contains(array)) {
+        if (TRY(mergeWithCopy(array) || memoryError()) && copied->fresh.size() == 8)
+            mergeWithCopy(copied->fresh[0]), copied->fresh.removeAt(0);
+        copied->fresh.append(array), copied->all.append(array), vm().heap.protect(array), ++textForC(array).limit;
+    }
+    return array->isNative() ? array->data() : static_cast<void*>(textForC(array).utf8.data());
+}
 API(PyByteArray_Resize)(PyByteArray* array, ssize size) { return size < 0 ? valueError("Can only resize to positive sizes, got %zd", size) : array->resize(size); }
 API(PyByteArray_Concat)(JSValue a, JSValue b) -> JSValue { return isBytes(a = TRY(ty().bytearray->sq_concat(a, b))) ? newByteArray(asBytesObject(a)->span()) : a; }
 
@@ -509,7 +564,7 @@ static char32_t* copyCharacters(const Str& text, char32_t* buffer, ssize countIn
     return buffer;
 }
 static JSString* mustBeStr(JSValue value) { return isStr(value) ? asStr(value) : typeError("must be str, not %T", value); }
-EXPORT(PyUnicode_FromString, strFromC) EXPORT(PyUnicode_InternFromString, nameFromC) EXPORT(PyUnicode_FromWideChar, strFromWide) EXPORT(PyUnicode_EncodeFSDefault, +[](StrObject text) { return fsEncode(text); }) EXPORT(PyUnicode_FromEncodedObject, decodeObject)
+EXPORT(PyUnicode_FromString, strFromC) EXPORT(PyUnicode_InternFromString, nameFromC) EXPORT(PyUnicode_FromWideChar, strFromWide) EXPORT(PyUnicode_EncodeFSDefault, +[](StrObject text) { return realFile(fsEncode(text)); }) EXPORT(PyUnicode_FromEncodedObject, decodeObject)
 API(PyUnicode_AsEncodedString)(StrObject text, const char* encoding, const char* errors) { return encode(text, encoding, errors); }
 EXPORT(PyUnicode_AsRawUnicodeEscapeString, encodeRawUnicodeEscape)
 API(PyUnicode_FromStringAndSize)(const char* data, ssize size)
@@ -548,7 +603,7 @@ API(PyUnicode_AsLatin1String)(StrObject string) { return encodeLatin1(string); }
 API(PyUnicode_AsUTF16String)(StrObject string) { return encodeUTF16(string, nullptr, 0); }
 API(PyUnicode_AsUTF32String)(StrObject string) { return encodeUTF32(string, nullptr, 0); }
 API(PyUnicode_AsUnicodeEscapeString)(JSString* string) { return firstOf(callIn(ID(_codecs), ID(unicode_escape_encode), string)); }
-API(PyUnicode_AsCharmapString)(JSString* string, Optional mapping) { return mapping ? firstOf(callIn(ID(_codecs), ID(charmap_encode), string, None, mapping)) : badArgument(); }
+API(PyUnicode_AsCharmapString)(StrObject string, Optional mapping) { return mapping ? firstOf(callIn(ID(_codecs), ID(charmap_encode), string, None, mapping)) : badArgument(); }
 API(PyUnicode_BuildEncodingMap)(JSString* string) { return callIn(ID(_codecs), ID(charmap_build), string); }
 API(PyUnicode_Decode)(const char* data, ssize size, const char* encoding, const char* errors) { return size < 0 ? badInternalCall() : decode(bytesAt(data, size), encoding, errors); }
 API(PyUnicode_DecodeUTF8Stateful)(const char* data, ssize size, const char* errors, ssize* consumed) -> JSValue
@@ -584,7 +639,7 @@ API(PyUnicode_DecodeLocaleAndSize)(const char* data, ssize size, const char* err
 API(PyUnicode_DecodeLocale)(const char* text, const char* errors) { return PyUnicode_DecodeLocaleAndSize_(text, strlen(text), errors); }
 API(PyUnicode_EncodeLocale)(StrObject string, const char* errors) { return checkLocaleErrors(errors) ? encodeLocale(string, errors && errors[1] == 'u') : nullptr; }
 template<auto convert> static int pathConverter(Optional path, New* result) { return path ? assign(result, TRY(convert(path))) | 0x20000 : (result->take(), 1); }
-EXPORT(PyUnicode_FSConverter, pathConverter<fsConvert>) EXPORT(PyUnicode_FSDecoder, pathConverter<fsDecodePath>)
+EXPORT(PyUnicode_FSConverter, pathConverter<+[](JSValue path) { return realFile(fsConvert(path)); }>) EXPORT(PyUnicode_FSDecoder, pathConverter<fsDecodePath>)
 API(PyUnicode_Concat)(JSValue a, JSValue b) -> JSValue { return ty().str->sq_concat(TRY(mustBeStr(a)), b); }
 API(PyUnicode_Append)(New* left, Optional right)
 {
@@ -718,7 +773,7 @@ static void spread(JSValue error, New* type, New* value, New* traceback, JSValue
 {
     *type = error ? typeOf(error) : otherwise;
     *value = error ?: otherwise;
-    *traceback = error && as<PyException>(error)->traceback ? as<PyException>(error)->traceback.get() : otherwise;
+    *traceback = error && as<PyException>(error)->wholeTraceback() ? as<PyException>(error)->traceback.get() : otherwise;
 }
 API(PyErr_Fetch)(New* type, New* value, New* traceback) { spread(takeError(), type, value, traceback, { }); }
 API(PyErr_Restore)(Stolen type, Stolen value, Stolen traceback) -> Failure { return clearError(), restoreError(TRY(type), value, traceback); }
@@ -732,9 +787,14 @@ API(PyErr_GetHandledException)() { return unlessNone(handledException()); }
 API(PyErr_SetHandledException)(Optional error) { rt().handledException = error; }
 API(PyErr_GetExcInfo)(New* type, New* value, New* traceback) { spread(unlessNone(handledException()), type, value, traceback, None); }
 API(PyErr_SetExcInfo)(Stolen, Stolen value, Stolen) { rt().handledException = value; }
+API(PyNumber_AsSsize_t)(JSValue item, Optional error) -> Size
+{
+    Size result = toSize(item, !error ? nullptr : isExceptionClass(error) ? asType(error) : ty().OverflowError);
+    return result || !error || isExceptionClass(error) || !errorMatches(ty().OverflowError) ? result : raiseObject(error);
+}
 API(PyErr_NewExceptionWithDoc)(const char* name, const char* doc, Optional base, Optional dict)
 {
-    return dict && !isDict(dict) ? badInternalCall() : strchr(name, '.') ? newExceptionType(name, base, doc, asOrNull<PyDict>(dict)) : systemError("PyErr_NewException: name must be module.class");
+    return !strchr(name, '.') ? systemError("PyErr_NewException: name must be module.class") : dict && !isDict(dict) ? badInternalCall() : newExceptionType(name, base, doc, asOrNull<PyDict>(dict));
 }
 API(PyErr_NewException)(const char* name, Optional base, Optional dict) { return PyErr_NewExceptionWithDoc_(name, nullptr, base, dict); }
 API(PyErr_SetFromErrnoWithFilenameObjects)(JSValue type, Optional first, Optional second) { return raiseFromErrno(type, first, second); }
@@ -792,7 +852,7 @@ API(PyException_GetCause)(PyException* error) { return error->cause.get(); }
 API(PyException_SetCause)(PyException* error, Stolen cause) { error->setCause(asOrNull<PyException>(cause)); }
 API(PyException_GetContext)(PyException* error) { return error->context.get(); }
 API(PyException_SetContext)(PyException* error, Stolen context) { error->context = asOrNull<PyException>(context); }
-API(PyException_GetTraceback)(PyException* error) { return error->traceback.get(); }
+API(PyException_GetTraceback)(PyException* error) { return error->wholeTraceback(); }
 API(PyException_SetTraceback)(PyException* error, Optional traceback) { return ty().getset_descriptor->tp_descr_set(ty().BaseException->lookup(ID(__traceback__)), error, traceback); }
 API(PyTraceBack_Here)(PyFrame* frame)
 {
@@ -854,13 +914,18 @@ PY_EXPORT New PyEval_EvalCodeEx(Object code, Object globals, Object locals, Obje
     auto tupleAt = [](Object* items, size_t count) { return newTuple(Values { Translated<JSValue>(std::span(items, count)).items, count }); };
     return Py::apply(call(ty().function, *code, *globals, None, tupleAt(defaults, defaultCount), orNone(*closure), orNone(*keywordDefaults)), tupleAt(args, count)->span(), named);
 }
-EXPORT(PyEval_GetFrameBuiltins, currentBuiltins) EXPORT(PyEval_GetFrameGlobals, currentGlobals)
-API(PyEval_GetFrameLocals)() { return frameInfoAt() ? currentLocals() : systemError("frame does not exist"); }
+EXPORT(PyEval_GetFrameBuiltins, currentBuiltins) EXPORT(PyEval_GetFrameGlobals, shownGlobals)
+API(PyEval_GetFrameLocals)() { return currentLocals(); }
 API(PyEval_GetBuiltins)() -> Object { return currentBuiltins(); }
-API(PyEval_GetGlobals)() -> Object { return currentGlobals(); }
+API(PyEval_GetGlobals)() -> Object { return shownGlobals(); }
 PY_STATIC(lastLocals, &endings[EndOfModules])
 API(PyEval_GetLocals)() -> Object { return (lastLocals() = PyEval_GetFrameLocals_()).get(); }
-API(PyEval_GetFrame)() -> Object { return currentFrame(); }
+PY_STATIC(lastFrameOfJS)
+API(PyEval_GetFrame)() -> Object
+{
+    PyFrame* frame = TRY(shownFrame());
+    return frame->key ? frame : (lastFrameOfJS() = frame).get();
+}
 API(PyEval_GetFuncName)(JSValue function) -> const char*
 {
     return isMethod(function) ? PyEval_GetFuncName_(as<PyMethod>(function)->function) : isFunction(function) ? utf8ForC(as<PyFunction>(function)->name) : isBuiltin(function) ? as<PyBuiltin>(function)->def->name : typeOf(function)->name();
@@ -875,8 +940,8 @@ API(PyMarshal_WriteObjectToString)(JSValue value, int version) { return callIn(I
 
 API(PyImport_Import)(JSValue name) { return importModule(name); }
 API(PyImport_ImportModule)(const char* name) -> JSValue { return PyImport_Import_(TRY(strFromC(name))); }
-API(PyImport_ImportModuleLevelObject)(Optional name, Optional globals, Optional locals, Optional fromList, int level) { return name ? importModuleLevel(name, globals, locals, fromList, level) : valueError("Empty module name"); }
-API(PyImport_ImportModuleLevel)(const char* name, Optional globals, Optional locals, Optional fromList, int level) -> JSValue { return importModuleLevel(TRY(strFromC(name)), globals, locals, fromList, level); }
+API(PyImport_ImportModuleLevelObject)(Optional name, Optional globals, Optional locals, Optional fromList, int level) { return SetRootForScope(rt().statedImporter, None), name ? importModuleLevel(name, globals, locals, fromList, level) : valueError("Empty module name"); }
+API(PyImport_ImportModuleLevel)(const char* name, Optional globals, Optional locals, Optional fromList, int level) -> JSValue { return SetRootForScope(rt().statedImporter, None), importModuleLevel(TRY(strFromC(name)), globals, locals, fromList, level); }
 API(PyImport_AddModuleRef)(const char* name) -> JSValue { return addModule(TRY(strFromC(name))); }
 API(PyImport_AddModule)(const char* name) -> Object { return PyImport_AddModuleRef_(name); }
 API(PyImport_AddModuleObject)(JSValue name) -> Object { return addModule(name); }

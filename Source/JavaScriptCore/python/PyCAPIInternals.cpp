@@ -118,7 +118,7 @@ template<typename Reference> static Truth nextEntry(JSValue set, ssize* position
 }
 EXPORT(_PySet_NextEntry, nextEntry<Object>) EXPORT(_PySet_NextEntryRef, nextEntry<New>)
 API(_PySet_Update)(JSValue set, JSValue iterable) { return isSet(set) ? as<PySet>(set)->update(iterable) : badInternalCall(); }
-API(_PyList_Extend)(PyList* list, JSValue iterable) { return noneIf(list->extend(iterable)); }
+API(_PyList_Extend)(AnyList list, JSValue iterable) { return list.isPlain ? noneIf(list->extend(iterable)) : list.call(ID(extend), { iterable }); }
 API(_PyTuple_FromPair)(JSValue first, JSValue second) { return tupleOf(first, second); }
 API(_PyTuple_FromPairSteal)(Stolen first, Stolen second) { return tupleOf(first, second); }
 API(_PyDict_SetItem_KnownHash)(PyDict* dict, JSValue key, JSValue value, ssize hash) { return dict->set(key, hash, value); }

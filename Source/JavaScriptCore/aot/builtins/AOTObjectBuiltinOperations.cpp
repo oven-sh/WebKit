@@ -501,13 +501,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTIsPrototypeOf, size_t, (Instance* instance,
         OPERATION_RETURN(scope, false);
     JSObject* prototype = JSValue::decode(encodedPrototype).toThis(globalObject, ECMAMode::strict()).toObject(globalObject);
     OPERATION_RETURN_IF_EXCEPTION(scope, false);
-    for (JSValue above = asObject(value)->getPrototype(globalObject); ; above = asObject(above)->getPrototype(globalObject)) {
-        OPERATION_RETURN_IF_EXCEPTION(scope, false);
-        if (!above.isObject())
-            OPERATION_RETURN(scope, false);
-        if (above == prototype)
-            OPERATION_RETURN(scope, true);
-    }
+    OPERATION_RETURN(scope, JSObject::defaultHasInstance(globalObject, value, prototype));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTPropertyIsEnumerable, size_t, (Instance* instance, EncodedJSValue encodedBase, EncodedJSValue encodedKey))

@@ -70,6 +70,8 @@ namespace JSC { namespace DFG {
 
 #define NodeArithFlagsMask               (NodeBehaviorMask | NodeBytecodeBackPropMask)
 
+#define NodeMayReachOverload             0x00800 // After an exit, an operator of Python may be given the result of this computation.
+
 #define NodeIsFlushed                   0x100000 // Computed by CPSRethreadingPhase, will tell you which local nodes are backwards-reachable from a Flush.
 
 #define NodeMiscFlag1                   0x200000

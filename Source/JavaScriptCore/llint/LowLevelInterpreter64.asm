@@ -992,18 +992,12 @@ end
 
 
 macro equalNullComparisonOp(opcodeName, opcodeStruct, fn)
-    llintOpWithReturn(opcodeName, opcodeStruct, macro (size, get, dispatch, return)
+    llintOpWithReturn(op_%opcodeName%, opcodeStruct, macro (size, get, dispatch, return)
         get(m_operand, t1)
         loadConstantOrVariable(size, t1, t0)
         btqnz t0, notCellMask, .immediate
-        bbeq JSCell::m_flags[t0], constexpr inlineFlagsOfMasqueraders, .masqueradesAsUndefined
+        btbnz JSCell::m_flags[t0], constexpr MayOverrideGetPrototype, .slow
         move 0, t0
-        jmp .done
-    .masqueradesAsUndefined:
-        loadStructureWithScratch(t0, t2, t1)
-        loadp CodeBlock[cfr], t0
-        loadp CodeBlock::m_globalObject[t0], t0
-        cpeq Structure::m_realm[t2], t0, t0
         jmp .done
     .immediate:
         andq ~TagUndefined, t0
@@ -1011,14 +1005,18 @@ macro equalNullComparisonOp(opcodeName, opcodeStruct, fn)
     .done:
         fn(t0)
         return(t0)
+
+    .slow:
+        callSlowPath(_slow_path_%opcodeName%)
+        dispatch()
     end)
 end
 
-equalNullComparisonOp(op_eq_null, OpEqNull,
+equalNullComparisonOp(eq_null, OpEqNull,
     macro (value) orq ValueFalse, value end)
 
 
-equalNullComparisonOp(op_neq_null, OpNeqNull,
+equalNullComparisonOp(neq_null, OpNeqNull,
     macro (value) xorq ValueTrue, value end)
 
 
@@ -2165,7 +2163,7 @@ end
 # Stores an int32 into an in-bounds element of an integer typed array. Expects the base cell in t1
 # and the sign-extended index in t3.
 macro putByValIntegerTypedArray(size, get, dispatch, setLargeTypedArray, slowPath)
-    loadTypedArrayVector(t1, t3, Uint32ArrayType - FirstTypedArrayType + 1, constexpr (isResizableOrGrowableSharedMode | isImmutableMode), setLargeTypedArray, t0, slowPath)
+    loadTypedArrayVector(t1, t3, Uint32ArrayType - FirstTypedArrayType + 1, constexpr (isResizableOrGrowableSharedMode | isImmutableMode | isInterceptedMode), setLargeTypedArray, t0, slowPath)
 
     get(m_value, t1)
     loadConstantOrVariableInt32(size, t1, t6, slowPath)
@@ -2207,6 +2205,29 @@ end, macro (size, get, dispatch, setLargeTypedArray, slowPath)
     jmp slowPath
 end)
 
+# Clobbers t1, t2 and t3.
+macro branchIfObjectMayBeFalsy(object, mayBeFalsy)
+    btbz JSCell::m_flags[object], constexpr MayOverrideGetPrototype, .isTruthy
+    move object, t2
+.again:
+    loadb JSCell::m_type[t2], t1
+    bineq t1, constexpr ProxyObjectType, .isNoProxy
+    loadp JSInternalFieldObjectImpl_internalFields[t2], t2
+    jmp .again
+.isNoProxy:
+    loadStructureWithScratch(t2, t1, t3)
+    loadh Structure::m_outOfLineTypeFlags[t1], t2
+    btinz t2, 0x8000, .isPython
+    btinz t2, 0x20, mayBeFalsy # IsBelowPython
+    bbeq JSCell::m_flags[object], constexpr inlineFlagsOfMasqueraders, mayBeFalsy
+    jmp .isTruthy
+.isPython:
+    loadp Structure::m_cachedPrototypeChainOrPythonType[t1], t1
+    btpz t1, mayBeFalsy
+    btpnz (constexpr Py::offsetOfTypeBoolSlot)[t1], mayBeFalsy
+.isTruthy:
+end
+
 macro llintJumpTrueOrFalseOp(opcodeName, opcodeStruct, miscConditionOp, truthyCellConditionOp)
     llintOpWithJump(op_%opcodeName%, opcodeStruct, macro (size, get, jump, dispatch)
         get(m_condition, t1)
@@ -2218,7 +2239,7 @@ macro llintJumpTrueOrFalseOp(opcodeName, opcodeStruct, miscConditionOp, truthyCe
     .maybeCell:
         btqnz t0, notCellMask, .slow
         bbbeq JSCell::m_type[t0], constexpr LastValueCompareCellType, .slow
-        bbeq JSCell::m_flags[t0], constexpr inlineFlagsOfMasqueraders, .slow
+        branchIfObjectMayBeFalsy(t0, .slow)
         truthyCellConditionOp(dispatch)
 
     .target:
@@ -2236,9 +2257,8 @@ macro equalNullJumpOp(opcodeName, opcodeStruct, cellHandler, immediateHandler)
         get(m_value, t1)
         loadConstantOrVariable(size, t1, t0)
         btqnz t0, notCellMask, .immediate
-        loadStructureWithScratch(t0, t2, t1)
-        cellHandler(t2, JSCell::m_flags[t0], .target)
-        dispatch()
+        btbnz JSCell::m_flags[t0], constexpr MayOverrideGetPrototype, .slow
+        cellHandler(dispatch)
 
     .target:
         jump(m_targetLabel)
@@ -2247,27 +2267,20 @@ macro equalNullJumpOp(opcodeName, opcodeStruct, cellHandler, immediateHandler)
         andq ~TagUndefined, t0
         immediateHandler(t0, .target)
         dispatch()
+
+    .slow:
+        callSlowPath(_llint_slow_path_%opcodeName%)
+        nextInstruction()
     end)
 end
 
 equalNullJumpOp(jeq_null, OpJeqNull,
-    macro (structure, value, target) 
-        bbneq value, constexpr inlineFlagsOfMasqueraders, .notMasqueradesAsUndefined
-        loadp CodeBlock[cfr], t0
-        loadp CodeBlock::m_globalObject[t0], t0
-        bpeq Structure::m_realm[structure], t0, target
-.notMasqueradesAsUndefined:
-    end,
+    macro (dispatch) dispatch() end,
     macro (value, target) bqeq value, ValueNull, target end)
 
 
 equalNullJumpOp(jneq_null, OpJneqNull,
-    macro (structure, value, target) 
-        bbneq value, constexpr inlineFlagsOfMasqueraders, target
-        loadp CodeBlock[cfr], t0
-        loadp CodeBlock::m_globalObject[t0], t0
-        bpneq Structure::m_realm[structure], t0, target
-    end,
+    macro (dispatch) end,
     macro (value, target) bqneq value, ValueNull, target end)
 
 macro undefinedOrNullJumpOp(opcodeName, opcodeStruct, fn)
@@ -2723,6 +2736,11 @@ end)
 
 
 llintOpWithReturn(op_to_primitive, OpToPrimitive, macro (size, get, dispatch, return)
+    get(m_previous, t2)
+    loadConstantOrVariable(size, t2, t0)
+    btqnz t0, notCellMask, .opToPrimitiveFollowsImm
+    bbaeq JSCell::m_type[t0], ObjectType, .opToPrimitiveSlowCase
+.opToPrimitiveFollowsImm:
     get(m_src, t2)
     loadConstantOrVariable(size, t2, t0)
     btqnz t0, notCellMask, .opToPrimitiveIsImm
@@ -3900,7 +3918,7 @@ llintOpWithMetadata(op_enumerator_put_by_val, OpEnumeratorPutByVal, macro (size,
     bineq t2, JSCell::m_structureID[t0], .putSlowPath
 
     structureIDToStructureWithScratch(t2, t3)
-    btinz Structure::m_bitField[t2], ((constexpr Structure::s_hasReadOnlyOrGetterSetterPropertiesExcludingProtoBits) | (constexpr Structure::s_isWatchingReplacementBits) | (constexpr Structure::s_anyImmutablePropertiesBits)), .putSlowPath
+    btinz Structure::m_bitField[t2], ((constexpr Structure::s_hasReadOnlyOrGetterSetterPropertiesExcludingProtoBits) | (constexpr Structure::s_isWatchingReplacementBits) | (constexpr Structure::s_mayBePrototypeBits) | (constexpr Structure::s_anyImmutablePropertiesBits)), .putSlowPath
 
     get(m_value, t2)
     loadConstantOrVariable(size, t2, t3)
@@ -3949,6 +3967,7 @@ macro hasPropertyImpl(opcodeStruct, size, get, dispatch, metadata, return, slowP
     loadVariable(get, m_enumerator, t1)
     loadi JSPropertyNameEnumerator::m_cachedStructureID[t1], t2
     bineq t2, JSCell::m_structureID[t0], .callSlowPath
+    btbnz JSCell::m_flags[t0], constexpr MayOverrideGetPrototype, .callSlowPath
 
     move ValueTrue, t2
     return(t2)

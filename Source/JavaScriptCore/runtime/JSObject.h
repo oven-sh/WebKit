@@ -873,6 +873,7 @@ private:
     JS_EXPORT_PRIVATE JSValue getDirectFromPythonObject(PropertyName, unsigned* attributesOrNull) const;
     JS_EXPORT_PRIVATE ASCIILiteral putDirectToPythonObject(PropertyName, JSValue, unsigned attributes);
     JS_EXPORT_PRIVATE NEVER_INLINE ASCIILiteral putDirectToDictionaryWithoutExtensibility(VM&, PropertyName, JSValue, PutPropertySlot&);
+    void didReplaceValue(VM&, PropertyName, JSValue old, JSValue, PutPropertySlot&);
     JS_EXPORT_PRIVATE void fillGetterPropertySlot(VM&, PropertySlot&, JSCell*, unsigned, PropertyOffset);
     void fillCustomGetterPropertySlot(PropertySlot&, CustomGetterSetter*, unsigned, PropertyOffset);
 
@@ -1273,8 +1274,10 @@ ALWAYS_INLINE bool JSObject::getPropertySlot(JSGlobalObject* globalObject, Prope
             // getOwnNonIndexPropertySlot), so we cannot safely call the overridden getOwnPropertySlot
             // (lest we return a property from a prototype that is shadowed). Check now for an index,
             // if so we need to start afresh from this object.
-            if (std::optional<uint32_t> index = parseIndex(propertyName))
+            if (std::optional<uint32_t> index = parseIndex(propertyName)) {
+                slot.setIndexWasName();
                 return getPropertySlot(globalObject, index.value(), slot);
+            }
             // Safe to continue searching from current position; call getNonIndexPropertySlot to avoid
             // parsing the int again.
             return object->getNonIndexPropertySlot(globalObject, propertyName, slot);

@@ -32,6 +32,7 @@ void clearNativeAuditHooks()
 
 bool auditSlow(const char* event, Values values)
 {
+    TRY_OR(return true, !rt().isUnobserved);
     PoolScope poolScope;
     PyException* pending = takeError();
     JSString* name = newStr(event);
@@ -103,7 +104,7 @@ static bool printWithoutTracebackModule(JSValue value, JSValue file, PySet* seen
         TRY(printWithoutTracebackModule(earlier, file, seen));
         TRY(writeToFile(file, error->cause ? STR("\nThe above exception was the direct cause of the following exception:\n\n") : STR("\nDuring handling of the above exception, another exception occurred:\n\n")));
     }
-    TRY(!error->traceback || printTraceback(noted(error->traceback), file));
+    TRY(!error->wholeTraceback() || printTraceback(noted(error->traceback), file));
     if (hasAttr(error, ID(print_file_and_line)) == true)
         TRY(writeToFile(file, format("  File \"%S\", line 0\n", unlessNone(TRY(getAttr(error, ID(filename)))) ?: STR("<string>"))));
     TRY((clearError(), !isInstanceOf(error, ty().MemoryError)));
@@ -162,10 +163,12 @@ std::optional<int> takeSystemExit()
 void printError(bool setsVariables)
 {
     if (auto code = takeSystemExit())
-        exitProcess(*code);
+        return exitProcess(*code);
+    if (mustEnd())
+        return clearError();
     PoolScope scope;
     PyException* error = TRY_VOID(takeError());
-    JSValue traceback = noted(orNone(error->traceback));
+    JSValue traceback = noted(orNone(error->wholeTraceback()));
     for (auto [name, value] : { std::pair<JSString*, JSValue> { ID(last_exc), error }, { ID(last_type), typeOf(error) }, { ID(last_value), error }, { ID(last_traceback), traceback } })
         setsVariables && rt().sys->set(name, value);
     JSValue hook = rt().sys->get(ID(excepthook));
@@ -178,7 +181,7 @@ void printError(bool setsVariables)
     else {
         TRY_VOID(!call(hook, typeOf(error), error, traceback));
         if (auto code = takeSystemExit())
-            exitProcess(*code);
+            return exitProcess(*code);
         writeToStderr(STR("Error in sys.excepthook:\n"));
         displayException(takeError());
         writeToStderr(STR("\nOriginal exception was:\n"));
@@ -191,6 +194,7 @@ Size sizeOf(JSValue object)
     ssize size = TRY(intToSize(TRY(TRY(applySpecial(object, ID(__sizeof__), { })) ?: typeError("Type %.100s doesn't define __sizeof__", object))));
     if (size < 0)
         return valueError("__sizeof__() should return >= 0");
+    object = selfForNativeCode(object);
     bool hasHeader = !isExactly(object, ty().type) || asType(object)->has(HeapType);
     return static_cast<size_t>(size) + 16 * hasHeader * (typeOf(object)->has(HaveGC) + typeOf(object)->has(ManagedDict | ManagedWeakRef));
 }
@@ -346,7 +350,7 @@ DEF(sys, exception)() { return handledException(); }
 DEF(sys, exc_info)()
 {
     auto* error = asOrNull<PyException>(handledException());
-    return error ? tupleOf(typeOf(error), error, orNone(error->traceback)) : tupleOf(None, None, None);
+    return error ? tupleOf(typeOf(error), error, orNone(error->wholeTraceback())) : tupleOf(None, None, None);
 }
 DEF(sys, unraisablehook)(JSValue args) { return defaultUnraisableHook(args); }
 DEF(sys, exit)(JSValue status) { return raiseObject(ty().SystemExit, status); }
@@ -363,7 +367,7 @@ bool isImmortal(JSValue value)
         return asStr(value)->length() <= 1 && asStr(value)->is8Bit() && value == newStr(String(implOf(asStr(value))));
     if (value = canonical(value); !value.isCell())
         return !value.isNumber() || (value.isInt32() && value.asInt32() >= -5 && value.asInt32() <= 1024);
-    return value == ellipsis() || value == NotImplemented || value == emptyTuple() || (isExactBytes(value) && asBytesObject(value)->size() <= 1 && value == newBytes(asBytesObject(value)->span())) || (isType(value) && !asType(value)->has(HeapType));
+    return value == ellipsis() || value == NotImplemented || value == emptyTuple() || (isExactBytes(value) && asBytesObject(value)->size() <= 1 && value == newBytes(asBytesObject(value)->span())) || (isProperType(value) && !asType(value)->has(HeapType));
 }
 DEF(sys, _is_immortal)(JSValue value) { return pyBool(isImmortal(value)); }
 DEF(sys, settrace)(JSValue function) { return noneIf(setTraceFunction(unlessNone(function), false)); }
@@ -443,11 +447,11 @@ DEF(sys, getallocatedblocks)() { return pyInt(numberOfBlocksInUse()); }
 DEF(sys, getunicodeinternedsize)(bool) { return pyInt(vm().atomStringTable()->table().size()); }
 DEF(sys, _getframe)(int depth)
 {
-    PyFrame* frame = TRY_OR(return valueError("call stack is not deep enough"), currentFrame(depth));
+    PyFrame* frame = TRY_OR(return valueError("call stack is not deep enough"), shownFrame(depth));
     return AUDIT("sys._getframe", frame) ? frame : nullptr;
 }
-DEF(sys, _getframemodulename)(int depth) { return AUDIT("sys._getframemodulename", pyInt(depth)) ? orNone(TRY_OR(return None, frameInfoAt(depth)).function->module) : JSValue(); }
-DEF(sys, _current_frames)() { return AUDIT("sys._current_frames") ? mapThreads([] -> JSValue { return currentFrame(); }) : nullptr; }
+DEF(sys, _getframemodulename)(int depth) { return AUDIT("sys._getframemodulename", pyInt(depth)) ? orNone(TRY_OR(return None, shownFunction(depth))->module) : JSValue(); }
+DEF(sys, _current_frames)() { return AUDIT("sys._current_frames") ? mapThreads([] -> JSValue { return shownFrame(); }) : nullptr; }
 DEF(sys, _current_exceptions)() { return AUDIT("sys._current_exceptions") ? mapThreads([] { return handledException(); }) : nullptr; }
 DEF(sys, _clear_internal_caches)() { return None; }
 DEF(sys, _debugmallocstats)() { return printAllocatorStatistics(true), None; }

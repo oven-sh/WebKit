@@ -689,8 +689,15 @@ void JIT::emit_op_iterator_next(const JSInstruction* instruction)
     }
 
     {
-        const bool shouldCheckMasqueradesAsUndefined = false;
-        JumpList iterationDone = branchIfTruthy(vm(), resultGPR, scratch1GPR, scratch2GPR, fpRegT0, fpRegT1, shouldCheckMasqueradesAsUndefined, CCallHelpers::LazyBaselineGlobalObject);
+        static_assert(resultGPR == regT0);
+        Jump isMisc = branchTest64(Zero, resultGPR, TrustedImm32(~0xf));
+        move(resultGPR, BaselineJITRegisters::JTrue::valueGPR);
+        move(TrustedImm32(m_bytecodeIndex.offset()), BaselineJITRegisters::JTrue::bytecodeOffsetGPR);
+        nearCallThunk(CodeLocationLabel { vm().getCTIStub(valueIsTruthyGenerator).retaggedCode<NoPtrTag>() });
+        boxBoolean(resultGPR, resultGPR);
+        emitPutVirtualRegister(bytecode.m_done, resultGPR);
+        isMisc.link(this);
+        Jump iterationDone = branchTest32(NonZero, resultGPR, TrustedImm32(1));
 
         emitGetVirtualRegister(bytecode.m_value, baseGPR);
         auto [ propertyCache, propertyCacheIndex ] = addUnlinkedPropertyInlineCache();

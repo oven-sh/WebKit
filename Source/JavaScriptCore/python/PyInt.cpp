@@ -53,7 +53,7 @@ JSValue intFromBigInt(JSValue value)
 {
     if (value) [[likely]]
         return exactInt(value);
-    if (vm().hasPendingTerminationException())
+    if (isTerminating())
         return { };
     clearError();
     return memoryError();

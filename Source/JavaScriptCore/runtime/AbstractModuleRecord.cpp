@@ -28,6 +28,7 @@
 
 #if ENABLE(AOT)
 #include "AOTAsyncResumption.h"
+#include "AOTCompiledCallee.h"
 #include "AOTModuleRecord.h"
 #endif
 #include "BuiltinNames.h"
@@ -55,6 +56,7 @@
 #endif
 #include "ObjectConstructor.h"
 #include "SyntheticModuleRecord.h"
+#include "PyHooks.h"
 #include "VMTrapsInlines.h"
 #include "WebAssemblyModuleRecord.h"
 #include <wtf/text/MakeString.h>
@@ -119,6 +121,7 @@ void AbstractModuleRecord::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     visitor.append(thisObject->m_asyncCapability);
 #if USE(BUN_JSC_ADDITIONS)
     visitor.append(thisObject->m_liveExportsSource);
+    visitor.append(thisObject->m_pythonParts);
 #endif
     Locker locker { thisObject->cellLock() };
     visitor.append(thisObject->m_asyncParentModules.begin(), thisObject->m_asyncParentModules.end());
@@ -1058,6 +1061,18 @@ auto AbstractModuleRecord::resolveExportImpl(JSGlobalObject* globalObject, const
 #endif
 #endif
 
+    // What no other module exports may turn out to be in these.
+    Vector<ResolveQuery> pythonModulesViaStarExport;
+    auto resolveInPythonModules = [&](Resolution& resolution, UniquedStringImpl* name) {
+        Vector<AbstractModuleRecord*> candidates;
+        for (auto& query : pythonModulesViaStarExport) {
+            if (query.exportName == name)
+                candidates.appendIfNotContains(query.moduleRecord);
+        }
+        if (resolution.type == Resolution::Type::NotFound && !candidates.isEmpty())
+            resolution = { Resolution::Type::Resolved, Py::bindingFor(candidates.span(), Identifier::fromUid(vm, name), true), Identifier::fromUid(vm, name) };
+    };
+
     frames.append(Resolution::notFound());
 
     // Call when the query is not resolved in the current module.
@@ -1149,6 +1164,18 @@ auto AbstractModuleRecord::resolveExportImpl(JSGlobalObject* globalObject, const
             AbstractModuleRecord* moduleRecord = query.moduleRecord;
 
 #if USE(BUN_JSC_ADDITIONS)
+            if (moduleRecord->isPythonModule()) [[unlikely]] {
+                if (task.type == Type::QueryViaStarExport) {
+                    pythonModulesViaStarExport.append(query);
+                    continue;
+                }
+                Resolution resolution = moduleRecord->resolveExportByName(globalObject, Identifier::fromUid(vm, query.exportName.get()));
+                RETURN_IF_EXCEPTION(scope, Resolution::error());
+                if (!mergeToCurrentTop(resolution))
+                    return Resolution::ambiguous();
+                continue;
+            }
+
             // A live record resolves any name to itself. The exception is a query that got here through `export *`: then it
             // only claims names it declares, otherwise it would make every name from a sibling `export *` ambiguous.
             // The result depends on the task's type, which resolveSet doesn't track, so this has to run before the resolveSet check.
@@ -1295,6 +1322,10 @@ auto AbstractModuleRecord::resolveExportImpl(JSGlobalObject* globalObject, const
 
         case Type::IndirectFallback: {
             Resolution resolution = frames.takeLast();
+            if (!pythonModulesViaStarExport.isEmpty()) [[unlikely]] {
+                resolveInPythonModules(resolution, query.moduleRecord->tryGetExportEntry(query.exportName.get())->importName.impl());
+                RETURN_IF_EXCEPTION(scope, Resolution::error());
+            }
 
             if (resolution.type == Resolution::Type::NotFound) {
                 // Indirect export entry does not produce any resolved binding.
@@ -1350,6 +1381,8 @@ auto AbstractModuleRecord::resolveExportImpl(JSGlobalObject* globalObject, const
     }
 
     ASSERT(frames.size() == 1);
+    resolveInPythonModules(frames[0], root.exportName.get());
+    RETURN_IF_EXCEPTION(scope, Resolution::error());
 #if USE(BUN_JSC_ADDITIONS)
     // No module exports the name, but an `export *` led to a live record. Don't fail the link: the name reads as undefined
     // unless the record's source has it, as in Vitest.
@@ -1416,6 +1449,11 @@ auto AbstractModuleRecord::resolveExportByName(JSGlobalObject* globalObject, con
 #if USE(BUN_JSC_ADDITIONS)
     if (m_hasLiveExports) [[unlikely]]
         return Resolution { Resolution::Type::Resolved, this, exportName };
+    if (isPythonModule()) [[unlikely]] {
+        AbstractModuleRecord* binding = Py::bindingFor(std::array { this }, exportName, false);
+        RETURN_IF_EXCEPTION(scope, Resolution::error());
+        return Resolution { Resolution::Type::Resolved, binding, exportName };
+    }
 #endif
 
 #if ENABLE(AOT)
@@ -1489,6 +1527,7 @@ JSModuleNamespaceObject* AbstractModuleRecord::getModuleNamespace(JSGlobalObject
 #if USE(BUN_JSC_ADDITIONS)
     // The namespace object of a live record forwards to liveExportsSource(), so it needs no resolutions.
     bool collected = m_hasLiveExports;
+    bool reachesPython = false;
     if (!collected && m_prelinked && !Options::validatePrelinkedModuleInfo()) {
         collected = collectPrelinkedNamespaceResolutions(globalObject, resolutions);
         RETURN_IF_EXCEPTION(scope, nullptr);
@@ -1520,6 +1559,7 @@ JSModuleNamespaceObject* AbstractModuleRecord::getModuleNamespace(JSGlobalObject
             continue;
         bool isRoot = moduleRecord == this;
 #if USE(BUN_JSC_ADDITIONS)
+        reachesPython |= moduleRecord->isPythonModule();
         bool hasLiveExports = moduleRecord->hasLiveExports();
         if (hasLiveExports) [[unlikely]] {
             sawLiveExports = true;
@@ -1693,6 +1733,7 @@ JSModuleNamespaceObject* AbstractModuleRecord::getModuleNamespace(JSGlobalObject
 
     auto* moduleNamespaceObject = JSModuleNamespaceObject::create(globalObject, globalObject->moduleNamespaceObjectStructure(), this, WTF::move(resolutions), shouldPreventExtensions, phase == ModulePhase::Defer);
     RETURN_IF_EXCEPTION(scope, nullptr);
+    moduleNamespaceObject->m_reachesPython = reachesPython;
 
     if (phase == ModulePhase::Defer) {
         m_deferredNamespaceObject.set(vm, this, moduleNamespaceObject);
@@ -1836,7 +1877,11 @@ void AbstractModuleRecord::evaluateSync(JSGlobalObject* globalObject)
     JSPromise* promise = evaluate(globalObject);
     RETURN_IF_EXCEPTION(scope, void());
     // 3. Assert: promise.[[PromiseState]] is either FULFILLED or REJECTED.
-    ASSERT(promise->status() != JSPromise::Status::Pending);
+    // Only running it shows that a module of Python waits.
+    if (promise->status() == JSPromise::Status::Pending) {
+        throwTypeError(globalObject, scope, DeferredModuleNotReadyError);
+        return;
+    }
     // 4. If promise.[[PromiseState]] is REJECTED, then
     if (promise->status() == JSPromise::Status::Rejected) {
         // 4.a. If promise.[[PromiseIsHandled]] is false, perform HostPromiseRejectionTracker(promise, "handle").
@@ -2005,29 +2050,12 @@ static void checkSafeToRecurse(JSGlobalObject* globalObject, ThrowScope& scope)
 #if USE(BUN_JSC_ADDITIONS)
 bool AbstractModuleRecord::importPromiseGatesAsyncDependency(JSPromise* importPromise, CyclicModuleRecord* dependency)
 {
-    auto resumesDependency = [&](AbstractModuleRecord* module) -> bool {
-        UncheckedKeyHashSet<AbstractModuleRecord*> seen;
-        Vector<AbstractModuleRecord*, 8> work;
-        work.append(module);
-        while (!work.isEmpty()) {
-            AbstractModuleRecord* current = work.takeLast();
-            if (current == dependency)
-                return true;
-            if (!seen.add(current).isNewEntry)
-                continue;
-            for (auto& parent : current->asyncParentModules())
-                work.append(parent.get());
-        }
-        return false;
-    };
-    return importPromise->holdsUp([&](JSCell* cell) {
-        auto* module = dynamicDowncast<AbstractModuleRecord>(cell);
-        return module && resumesDependency(module);
-    });
+    return importPromise->holdsUp([&](JSCell* cell) { return cell == dependency; });
 }
 
-bool JSPromise::holdsUp(const ScopedLambda<bool(JSCell*)>& isWanted, bool followsAll)
+bool JSPromise::holdsUp(const ScopedLambda<bool(JSCell*)>& isWanted, AlsoFollow also)
 {
+    bool followsAll = also != AlsoFollow::Nothing;
     auto cellOf = [](JSValue value) -> JSCell* {
         if (value.isEmpty() || !value.isCell())
             return nullptr;
@@ -2051,6 +2079,21 @@ bool JSPromise::holdsUp(const ScopedLambda<bool(JSCell*)>& isWanted, bool follow
             work.append(promise);
     };
 
+    UncheckedKeyHashSet<AbstractModuleRecord*> seenModules;
+    auto followModule = [&](AbstractModuleRecord* module) {
+        Vector<AbstractModuleRecord*, 8> modules { module };
+        while (!modules.isEmpty() && !found) {
+            AbstractModuleRecord* current = modules.takeLast();
+            if (!seenModules.add(current).isNewEntry)
+                continue;
+            found = isWanted(current);
+            if (also == AlsoFollow::ImportCalls && current->topLevelCapability())
+                work.append(current->topLevelCapability());
+            for (auto& parent : current->asyncParentModules())
+                modules.append(parent.get());
+        }
+    };
+
     // A promise, or the async function or module body that an await or for-await resumes.
     auto followPromiseOrDriver = [&](JSCell* cell) {
         for (unsigned i = 0; i < 64 && followsAll && cell && cell->inherits<JSAsyncGenerator>(); ++i)
@@ -2062,7 +2105,7 @@ bool JSPromise::holdsUp(const ScopedLambda<bool(JSCell*)>& isWanted, bool follow
         else if (auto* generator = dynamicDowncast<JSAsyncFunctionGenerator>(cell))
             follow(generator->context());
         else if (auto* module = dynamicDowncast<AbstractModuleRecord>(cell))
-            found = isWanted(module);
+            followModule(module);
 #if ENABLE(AOT)
         else {
             for (JSPromise* settledPromise : AOT::promisesSettledBy(cell))
@@ -2111,7 +2154,7 @@ bool JSPromise::holdsUp(const ScopedLambda<bool(JSCell*)>& isWanted, bool follow
         }
         case InternalMicrotask::PromiseRaceResolveJob:
         case InternalMicrotask::PromiseAnyResolveJob:
-            if (!followsAll)
+            if (also != AlsoFollow::Races)
                 break;
             follow(cell);
             [[fallthrough]];
@@ -2171,6 +2214,10 @@ bool JSPromise::holdsUp(const ScopedLambda<bool(JSCell*)>& isWanted, bool follow
             if (auto* scope = dynamicDowncast<JSLexicalEnvironment>(closure->scope()); scope && scope->symbolTable()->scopeSize() == 1)
                 follow(scope->variableAt(ScopeOffset(0)).get());
         }
+#if ENABLE(AOT)
+        else if (cellOf(handler))
+            follow(AOT::onlyCaptureOfBuiltin(cellOf(handler)));
+#endif
     };
 
     constexpr size_t maxPromises = 4096;
@@ -2228,6 +2275,7 @@ unsigned AbstractModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObjec
         // 1.b. Return index.
         return index;
     }
+    module->reopenIfPartial();
     // 2. If module.[[Status]] is either EVALUATING-ASYNC or EVALUATED, then
     if (auto status = module->status(); status == Status::EvaluatingAsync || status == Status::Evaluated) {
         // 2.a. If module.[[EvaluationError]] is EMPTY, return index.
@@ -2304,7 +2352,16 @@ unsigned AbstractModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObjec
             // linearization. The outer DFS owns the module's evaluation
             // lifecycle; our inner pass treats it as a satisfied dependency.
             bool depInOuterSCC = cyclic->status() == Status::Evaluating && !stack.contains(requiredModule);
-            if (!depInOuterSCC) {
+            auto waitForMemberOfCycle = [&, member = cyclic] {
+                if (!Py::waitsForMemberOfCycle(member, dynamicImportPromise))
+                    return;
+                module->setPendingAsyncDependencies(module->pendingAsyncDependencies().value() + 1);
+                member->appendAsyncParentModule(vm, module);
+            };
+            if (depInOuterSCC) {
+                waitForMemberOfCycle();
+                RETURN_IF_EXCEPTION(scope, invalid);
+            } else {
 #endif
             // 12.b.i. Assert: requiredModule.[[Status]] is one of EVALUATING, EVALUATING-ASYNC, or EVALUATED.
             ASSERT(cyclic->status() == Status::Evaluating || cyclic->status() == Status::EvaluatingAsync || cyclic->status() == Status::Evaluated);
@@ -2332,8 +2389,13 @@ unsigned AbstractModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObjec
 #if USE(BUN_JSC_ADDITIONS)
                 // referrerAsyncOrder covers an import() whose promise reaches the suspended referrer only through native code (an HTTP round trip, a captured resolver), where the walk cannot follow.
                 bool deadlocks = cyclic->asyncEvaluationOrder().order() == referrerAsyncOrder
-                    || (dynamicImportPromise && importPromiseGatesAsyncDependency(dynamicImportPromise, cyclic));
-                if (!deadlocks) {
+                    || (dynamicImportPromise && importPromiseGatesAsyncDependency(dynamicImportPromise, cyclic))
+                    || (cyclic->status() != Status::Evaluating && Py::isTakenAsItIs(cyclic, dynamicImportPromise));
+                RETURN_IF_EXCEPTION(scope, invalid);
+                if (deadlocks) {
+                    waitForMemberOfCycle();
+                    RETURN_IF_EXCEPTION(scope, invalid);
+                } else {
 #endif
                 // 12.b.v.1. Set module.[[PendingAsyncDependencies]] to module.[[PendingAsyncDependencies]] + 1.
                 module->setPendingAsyncDependencies(module->pendingAsyncDependencies().value() + 1);
@@ -2361,6 +2423,10 @@ unsigned AbstractModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObjec
         }
     // 13. Else,
     } else {
+        if (module->isPythonModule()) [[unlikely]] {
+            Py::willEvaluateModule(module, dynamicImportPromise, referrerAsyncOrder);
+            RETURN_IF_EXCEPTION(scope, invalid);
+        }
         // 13.a. Perform ? module.ExecuteModule().
         module->execute(globalObject);
         RETURN_IF_EXCEPTION(scope, invalid);

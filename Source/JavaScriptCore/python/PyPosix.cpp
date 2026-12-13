@@ -69,6 +69,7 @@ static const char* onDisk(const char* path);
 struct Path {
     const char* chars() const { return bytes ? bytes->chars() : "."; } // May be embedded.
     operator const char*() const { return onDisk(chars()); }
+    std::string real() const { return realFile(chars()); }
     JSValue wrap(std::string_view text) const { return isBytes(object) ? JSValue(newBytes(text)) : fsDecode(text); }
     bool initialize(JSValue value, Parameter parameter, bool allowsFd, bool allowsNone, bool allowsNulls = false)
     {
@@ -130,6 +131,11 @@ struct Device : Masked<dev_t> { using Masked::Masked; };
 static bool convert(JSValue value, Device& result, Parameter) { return result.value = (value = TRY(toIndex(value))) == pyInt(-1) ? -1 : TRY(toUInt64(value, "unsigned long long")), true; }
 static JSValue deviceObject(dev_t device) { return !~device ? pyInt(-1) : pyInt(device); }
 
+bool isThisProgram(const char* path)
+{
+    struct stat a, b;
+    return mainRuntime->config.executable && !stat(path, &a) && !stat(mainRuntime->config.executable.data(), &b) && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+}
 struct StringArray {
     void append(std::string_view text) { strings.append(text); }
     char** data()
@@ -141,7 +147,7 @@ struct StringArray {
     bool appendArguments(JSValue args, const char* what, const ScopedLambda<bool()>& checkOthers = [] { return true; })
     {
         PoolScope poolScope;
-        ssize count = isList(args) || isTuple(args) ? TRY(length(args)) : -1;
+        ssize count = givesList(args) || isTuple(args) ? TRY(length(args)) : -1;
         if (count < 1)
             return count ? typeError("%s must be a tuple or list", what) : valueError("%s must not be empty", what);
         TRY(checkOthers());
@@ -149,6 +155,19 @@ struct StringArray {
             append(TRY(fsConvert(TRY(sequenceItem(args, i))))->chars());
         return strings[0].length() || valueError("%s first element cannot be empty", what);
     }
+    void handTo(const char* program)
+    {
+        for (auto& text : strings) {
+            if (isEmbedded(text) && !isThisProgram(program))
+                text = std::string_view(realFile(text));
+        }
+    }
+    bool inheritEnvironment()
+    {
+        JSValue own = TRY(ownVariables());
+        return (isLeftToLibrary = !own) || appendEnvironment(own);
+    }
+    char** environment() { return isLeftToLibrary ? environ : data(); }
     bool appendEnvironment(JSValue environment)
     {
         PoolScope poolScope;
@@ -173,10 +192,17 @@ struct StringArray {
     }
     Vector<CString> strings;
     Vector<char*> pointers;
+    bool isLeftToLibrary { false };
 };
 
 #define BLOCKING(...) TRY(retryingCall([&] { return __VA_ARGS__; }))
-static JSValue noneOrError(int64_t result, const Path& path = { }, const Path& other = { }) { return result < 0 ? osError(unlessNone(path.object), unlessNone(other.object)) : None; }
+static bool isInExecutable(std::string_view path) { return path.starts_with("/$bunfs"); }
+static JSValue noneOrError(int64_t result, const Path& path = { }, const Path& other = { })
+{
+    if (result < 0 && errno == ENOENT && ((isInExecutable(path.chars()) && EmbeddedFile(path.chars()).size != -1) || isInExecutable(other.chars())))
+        errno = EROFS;
+    return result < 0 ? osError(unlessNone(path.object), unlessNone(other.object)) : None;
+}
 static JSValue intOrError(int64_t result) { return result < 0 ? osError() : pyInt(result); }
 static int settingErrno(int error) { return -!!(errno = error); }
 static JSValue readWith(ssize length, const auto& function)
@@ -213,15 +239,16 @@ struct Mount {
             state = readlink(receipt().c_str(), version, sizeof(version) - 1) > 0 && version == std::to_string(embedder.versionOfLibrary()) ? OnDisk : Embedded;
         return state == OnDisk;
     }
-    static bool write(const std::string& name)
+    static bool write(const std::string& from, const std::string& name, bool (*isWanted)(std::string_view) = nullptr)
     {
-        EmbeddedFile file(name.c_str());
+        EmbeddedFile file(from.c_str());
         if (file.isDirectory())
-            return (!mkdir(name.c_str(), 0755) || errno == EEXIST) && (name.ends_with("/__pycache__") || std::ranges::all_of(*file.list(), [&](auto& entry) { return entry.first == "site-packages" || write(name + '/' + entry.first.data()); }));
+            return (!mkdir(name.c_str(), 0755) || errno == EEXIST) && (name.ends_with("/__pycache__") || std::ranges::all_of(*file.list(), [&](auto& entry) { return (from == name && entry.first == "site-packages") || write(from + '/' + entry.first.data(), name + '/' + entry.first.data(), isWanted); }));
+        if (from != name && (file.size < 0 || (isWanted && !isWanted(name)) || !access(name.c_str(), F_OK)))
+            return true;
         std::string draft = name + '.' + std::to_string(nativeThreadID());
-        struct stat status;
-        int copy = file.writeTo(open(draft.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0444));
-        return copy >= 0 && !file.stat(status) && !futimens(copy, std::array { status.st_atim, status.st_mtim }.data()) && !close(copy) && !rename(draft.c_str(), name.c_str());
+        int copy = file.writeTo(open(draft.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600));
+        return copy >= 0 && !close(copy) && !rename(draft.c_str(), name.c_str());
     }
     void writeToDisk()
     {
@@ -229,7 +256,7 @@ struct Mount {
         if (!strcmp(tag, "library"))
             this[1].writeToDisk(), this[2].writeToDisk();
         unlink(receipt().c_str());
-        state = write(path) && (!symlink(std::to_string(embedder.versionOfLibrary()).c_str(), receipt().c_str()) || errno == EEXIST) ? OnDisk : Unwritable;
+        state = write(path, path) && (!symlink(std::to_string(embedder.versionOfLibrary()).c_str(), receipt().c_str()) || errno == EEXIST) ? OnDisk : Unwritable;
     }
     const char* name;
     const char* tag;
@@ -256,7 +283,7 @@ void writeLibraryToDisk() { mounts()[0].writeToDisk(); }
 bool isEmbedded(const char* path)
 {
     if (path[0] == '/' && path[1] == '$')
-        return std::string_view(path).starts_with("/$bunfs");
+        return isInExecutable(path);
     return (!TRY(mountOf(path))->isOnDisk() || strstr(path, "/__pycache__")) && EmbeddedFile(path).size != -1;
 }
 // It can be a link to the embedder, which is no `python` by its own name.
@@ -267,6 +294,20 @@ static const char* onDisk(const char* path)
         mount->writeToDisk();
     return path;
 }
+static bool isLibrary(std::string_view name) { return name.ends_with(".so") || name.ends_with(".dylib") || name.substr(name.rfind('/')).contains(".so."); }
+std::string realFile(const char* path)
+{
+    uint64_t version;
+    const char* parent = TRY_KEEPING_OR(return onDisk(path), isInExecutable(path) && EmbeddedFile(path).size != -1 ? embedder.directoryOfCopies(version) : nullptr);
+    std::string from = normalizedPath(path), copies = parent + ("/bunfs-" + std::to_string(version)), copy = copies + from.substr(7), receipt = copies + "/has-libraries";
+    for (size_t end = copies.size(); end != std::string::npos; end = copy.find('/', end + 1))
+        mkdir(copy.substr(0, end).c_str(), 0755);
+    if (isLibrary(from) && access(receipt.c_str(), F_OK) && Mount::write("/$bunfs", copies, isLibrary)) // It finds the others beside itself.
+        mkdir(receipt.c_str(), 0755);
+    return Mount::write(from, copy) ? copy : path;
+}
+char* realFileIfEmbedded(const char* path) { return isEmbedded(path) && EmbeddedFile(path).size != -1 ? strdup(realFile(path).c_str()) : nullptr; }
+PyBytes* realFile(PyBytes* path) { return path && isEmbedded(path->chars()) ? newBytes(realFile(path->chars())) : path; }
 
 static bool namesPrefix(std::string_view path) { return path.starts_with(embeddedPrefix) && !path.contains("/site-packages") && !path.ends_with(".in"); }
 EmbeddedFile::EmbeddedFile(const char* name)
@@ -275,11 +316,11 @@ EmbeddedFile::EmbeddedFile(const char* name)
     std::string prefix = embeddedPrefix;
     if (Mount* mount = mountOf(path))
         prefix = path.substr(0, mount->path.size() - strlen(mount->name)), path.replace(0, prefix.size(), embeddedPrefix);
-    TRY_VOID((size = embedder.findFile(path.data(), path.size(), contents)) == -1 && namesPrefix(path));
+    TRY_VOID((size = embedder.findFile(path.data(), path.size(), contents, modified, isExecutable)) == -1 && namesPrefix(path));
     EmbeddedFile form((path + ".in").c_str());
     TRY_VOID(form.size >= 0);
     filledIn.resize(form.size);
-    RELEASE_ASSERT(form.contents ? !!memcpy(filledIn.data(), form.contents, form.size) : embedder.readFile(form.path.data(), form.path.size(), byteCast<uint8_t>(filledIn.data())));
+    RELEASE_ASSERT(form.contents ? !!memcpy(filledIn.data(), form.contents, form.size) : embedder.readFile(form.path.data(), form.path.size(), byteCast<uint8_t>(filledIn.data()), form.size));
     for (size_t i = 0; path.ends_with(".json") && (i = prefix.find_first_of("\\\"", i)) != std::string::npos; i += 2)
         prefix.insert(i, "\\");
     for (size_t i = 0; (i = filledIn.find(embeddedPrefix, i)) != std::string::npos; i += prefix.size())
@@ -292,8 +333,7 @@ PyBytes* EmbeddedFile::read()
     if (path.contains("/_sysconfigdata_")) // It tells compilers where the headers are.
         mounts()[1].writeToDisk(), mounts()[2].writeToDisk();
     PyBytes* result = TRY(contents ? newBytes(Bytes(contents, size)) : newBytes(size));
-    RELEASE_ASSERT(contents || embedder.readFile(path.data(), path.size(), result->data()));
-    return result;
+    return contents || !size || embedder.readFile(path.data(), path.size(), result->data(), size) ? result : (errno = EIO, osError(fsDecode(path)));
 }
 
 int EmbeddedFile::open(int flags)
@@ -313,18 +353,19 @@ int EmbeddedFile::open(int flags)
 int EmbeddedFile::writeTo(int file)
 {
     Vector<uint8_t> buffer(contents ? 0 : size);
-    RELEASE_ASSERT(contents || embedder.readFile(path.data(), path.size(), buffer.begin()));
-    return file < 0 || pwrite(file, contents ?: buffer.begin(), size, 0) == size ? file : (close(file), settingErrno(ENOSPC));
+    bool isRead = contents || !size || embedder.readFile(path.data(), path.size(), buffer.begin(), size);
+    struct stat status;
+    return file < 0 || (isRead && pwrite(file, contents ?: buffer.begin(), size, 0) == size && !stat(status) && !fchmod(file, status.st_mode & 0555) && !futimens(file, std::array { timespec { 0, UTIME_OMIT }, status.st_mtim }.data())) ? file : (close(file), settingErrno(isRead ? ENOSPC : EIO));
 }
 
 int EmbeddedFile::stat(struct stat& status)
 {
     status = { };
-    status.st_mode = isDirectory() ? S_IFDIR | 0555 : S_IFREG | 0444;
+    status.st_mode = (isDirectory() ? S_IFDIR | 0555 : S_IFREG | (isExecutable ? 0555 : 0444)) | (namesPrefix(path) ? 0 : 0200);
     status.st_ino = std::hash<std::string>()(path) >> 16;
     status.st_nlink = 1;
     status.st_size = std::max<int64_t>(size, 0);
-    status.st_atim = status.st_mtim = status.st_ctim = { 1767225600, 0 };
+    status.st_atim = status.st_mtim = status.st_ctim = { modified ?: 1767225600, 0 };
     return size == -1 ? settingErrno(ENOENT) : 0;
 }
 
@@ -342,8 +383,8 @@ std::optional<Vector<std::pair<CString, bool>>> EmbeddedFile::list()
 
 std::optional<int> openFile(int directory, const char* path, int flags, int mode)
 {
-    if (mountOf(path) && ((flags & O_ACCMODE) != O_RDONLY || EmbeddedFile(path).isDirectory())) [[unlikely]]
-        return retryingCall([&] { return openat(directory, onDisk(path), flags, mode); });
+    if (mountOf(path) ? (flags & O_ACCMODE) != O_RDONLY || EmbeddedFile(path).isDirectory() : isInExecutable(path) && EmbeddedFile(path).isDirectory()) [[unlikely]]
+        return retryingCall([&] { return openat(directory, realFile(path).c_str(), flags, mode); });
     return retryingCall([&] { return isEmbedded(path) ? EmbeddedFile(path).open(flags) : openat(directory, path, flags, mode); });
 }
 static int changeFlag(int file, int get, int set, int flag, bool isSet)
@@ -426,13 +467,19 @@ PY_TYPE(statx_result, "os.statx_result", PyStatxResult, object)
 DEF(posix, _create_environ)()
 {
     PyDict* result = newDict();
-    for (char** variable = environ; variable && *variable; ++variable) {
+    StringArray given { variablesToStartWith ? *variablesToStartWith : Vector<CString> { } };
+    for (char** variable = variablesToStartWith ? given.data() : environ; variable && *variable; ++variable) {
         if (const char* equals = **variable ? strchr(*variable + 1, '=') : nullptr)
             result->setDefault(newBytes(std::string_view(*variable, equals)), newBytes(equals + 1));
     }
     return result;
 }
 static auto closeFromAction() { return reinterpret_cast<decltype(&posix_spawn_file_actions_addclose)>(dlsym(RTLD_DEFAULT, "posix_spawn_file_actions_addclosefrom_np")); }
+#if OS(DARWIN)
+#define UNLESS_DARWIN(text)
+#else
+#define UNLESS_DARWIN(text) text
+#endif
 PY_MODULE(posix, "posix")(PyModule* module)
 {
     addPosixConstants(module->dict);
@@ -451,16 +498,14 @@ PY_MODULE(posix, "posix")(PyModule* module)
 #endif
     for (PyType* type : { TYPE(waitid_result), TYPE(stat_result), TYPE(statvfs_result), TYPE(terminal_size), TYPE(DirEntry), TYPE(times_result), TYPE(uname_result) })
         module->add(type);
-    return module->add("environ", posix__create_environ()) && module->add("pathconf_names", addPathConfigurationNames(newDict())) && module->add("confstr_names", addStringConfigurationNames(newDict()))
+    return module->add("environ", sharedVariables() ?: posix__create_environ()) && module->add("pathconf_names", addPathConfigurationNames(newDict())) && module->add("confstr_names", addStringConfigurationNames(newDict()))
         && module->add("sysconf_names", addSystemConfigurationNames(newDict())) && module->add("error", ty().OSError) && module->add("_have_functions", split(newStr(
-#if !OS(DARWIN)
-            "HAVE_EVENTFD HAVE_TIMERFD_CREATE HAVE_FEXECVE HAVE_FUTIMESAT HAVE_MEMFD_CREATE "
-#endif
+            UNLESS_DARWIN("HAVE_EVENTFD HAVE_TIMERFD_CREATE ") "HAVE_FACCESSAT HAVE_FCHDIR HAVE_FCHMOD HAVE_FCHMODAT HAVE_FCHOWN HAVE_FCHOWNAT " UNLESS_DARWIN("HAVE_FEXECVE ") "HAVE_FDOPENDIR HAVE_FPATHCONF HAVE_FSTATAT HAVE_FSTATVFS HAVE_FTRUNCATE "
+            "HAVE_FUTIMENS HAVE_FUTIMES " UNLESS_DARWIN("HAVE_FUTIMESAT ") "HAVE_LINKAT "
 #if !OS(LINUX)
             "HAVE_LCHFLAGS HAVE_LCHMOD "
 #endif
-            "HAVE_FACCESSAT HAVE_FCHDIR HAVE_FCHMOD HAVE_FCHMODAT HAVE_FCHOWN HAVE_FCHOWNAT HAVE_FDOPENDIR HAVE_FPATHCONF HAVE_FSTATAT HAVE_FSTATVFS HAVE_FTRUNCATE HAVE_FUTIMENS HAVE_FUTIMES HAVE_LINKAT HAVE_LCHOWN "
-            "HAVE_LSTAT HAVE_LUTIMES HAVE_MKDIRAT HAVE_MKFIFOAT HAVE_MKNODAT HAVE_OPENAT HAVE_READLINKAT HAVE_RENAMEAT HAVE_SYMLINKAT HAVE_UNLINKAT HAVE_UTIMENSAT HAVE_PTSNAME_R"), nullptr));
+            "HAVE_LCHOWN HAVE_LSTAT HAVE_LUTIMES " UNLESS_DARWIN("HAVE_MEMFD_CREATE ") "HAVE_MKDIRAT HAVE_MKFIFOAT HAVE_MKNODAT HAVE_OPENAT HAVE_READLINKAT HAVE_RENAMEAT HAVE_SYMLINKAT HAVE_UNLINKAT HAVE_UTIMENSAT HAVE_PTSNAME_R"), nullptr));
 }
 
 // Files and directories
@@ -496,8 +541,9 @@ DEF(posix, access)(const Path& path, int mode, DirFd directory, bool usesEffecti
     struct stat status;
     return pyBool(isEmbedded(path.chars()) ? !EmbeddedFile(path.chars()).stat(status) && !(mode & ~status.st_mode) : !BLOCKING(faccessat(directory, path.chars(), mode, noFollow(follows) | (usesEffectiveIds ? AT_EACCESS : 0))));
 }
-DEF(posix, chdir)(const PathOrFd& path) { return AUDIT("os.chdir", path.object) ? noneOrError(path.isFd ? fchdir(path.fd) : chdir(path), path) : JSValue(); }
-DEF(posix, fchdir)(FileDescriptor fd) { return AUDIT("os.chdir", pyInt(+fd)) ? noneOrError(fchdir(fd)) : JSValue(); }
+static int reportingDirectory(int result) { return result || (embedder.didChangeDirectory(rt().ownsVM ? nullptr : global()), false) ? -1 : 0; }
+DEF(posix, chdir)(const PathOrFd& path) { return AUDIT("os.chdir", path.object) ? noneOrError(reportingDirectory(path.isFd ? fchdir(path.fd) : chdir(path.real().c_str())), path) : JSValue(); }
+DEF(posix, fchdir)(FileDescriptor fd) { return AUDIT("os.chdir", pyInt(+fd)) ? noneOrError(reportingDirectory(fchdir(fd))) : JSValue(); }
 DEF(posix, chmod)(const PathOrFd& path, int mode, DirFd directory, bool follows = true)
 {
     TRY(AUDIT("os.chmod", path.object, pyInt(mode), directory));
@@ -514,7 +560,7 @@ DEF(posix, chown)(const PathOrFd& path, Uid user, Gid group, DirFd directory, bo
 }
 DEF(posix, fchown)(int fd, Uid user, Gid group) { return AUDIT("os.chown", pyInt(fd), pyInt(+user), pyInt(+group), pyInt(-1)) ? noneOrError(BLOCKING(fchown(fd, user, group))) : JSValue(); }
 DEF(posix, lchown)(const Path& path, Uid user, Gid group) { return posix_chown({ path }, user, group, { }, false); }
-DEF(posix, chroot)(const Path& path) { return noneOrError(chroot(path), path); }
+DEF(posix, chroot)(const Path& path) { return noneOrError(reportingDirectory(chroot(path)), path); }
 static JSValue currentDirectory(const Path& kind)
 {
     std::string directory(1024, 0);
@@ -528,14 +574,14 @@ DEF(posix, getcwd)() { return currentDirectory({ }); }
 DEF(posix, getcwdb)() { return currentDirectory({ emptyBytes() }); }
 DEF(posix, link)(const Path& from, const Path& to, DirFd fromDirectory, DirFd toDirectory, bool follows = true)
 {
-    return AUDIT("os.link", from.object, to.object, fromDirectory, toDirectory) ? noneOrError(BLOCKING(linkat(fromDirectory, from, toDirectory, to, follows ? AT_SYMLINK_FOLLOW : 0)), from, to) : JSValue();
+    return AUDIT("os.link", from.object, to.object, fromDirectory, toDirectory) ? noneOrError(BLOCKING(linkat(fromDirectory, from.real().c_str(), toDirectory, to, follows ? AT_SYMLINK_FOLLOW : 0)), from, to) : JSValue();
 }
 DEF(posix, rename)(const Path& from, const Path& to, DirFd fromDirectory, DirFd toDirectory)
 {
     return AUDIT("os.rename", from.object, to.object, fromDirectory, toDirectory) ? noneOrError(BLOCKING(renameat(fromDirectory, from, toDirectory, to)), from, to) : JSValue();
 }
 ALIAS(posix, replace, posix, rename)
-DEF(posix, symlink)(const Path& from, const Path& to, bool, DirFd directory) { return AUDIT("os.symlink", from.object, to.object, directory) ? noneOrError(BLOCKING(symlinkat(from, directory, to)), from, to) : JSValue(); }
+DEF(posix, symlink)(const Path& from, const Path& to, bool, DirFd directory) { return AUDIT("os.symlink", from.object, to.object, directory) ? noneOrError(BLOCKING(symlinkat(from.real().c_str(), directory, to)), from, to) : JSValue(); }
 DEF(posix, mkdir)(const Path& path, int mode, DirFd directory) { return AUDIT("os.mkdir", path.object, pyInt(mode), directory) ? noneOrError(isEmbedded(path) ? settingErrno(EmbeddedFile(path).size == -1 ? EROFS : EEXIST) : BLOCKING(mkdirat(directory, path, mode)), path) : JSValue(); }
 DEF(posix, rmdir)(const Path& path, DirFd directory) { return AUDIT("os.rmdir", path.object, directory) ? noneOrError(BLOCKING(unlinkat(directory, path, AT_REMOVEDIR)), path) : JSValue(); }
 DEF(posix, unlink)(const Path& path, DirFd directory) { return AUDIT("os.remove", path.object, directory) ? noneOrError(BLOCKING(unlinkat(directory, path, 0)), path) : JSValue(); }
@@ -543,7 +589,7 @@ ALIAS(posix, remove, posix, unlink)
 DEF(posix, readlink)(const Path& path, DirFd directory)
 {
     char buffer[PATH_MAX];
-    ssize length = isCommand(path.chars()) ? settingErrno(EINVAL) : BLOCKING(readlinkat(directory, path, buffer, sizeof(buffer)));
+    ssize length = isCommand(path.chars()) || (isEmbedded(path.chars()) && EmbeddedFile(path.chars()).size != -1) ? settingErrno(EINVAL) : BLOCKING(readlinkat(directory, path, buffer, sizeof(buffer)));
     return length < 0 ? osError(path.object) : path.wrap(std::string_view(buffer, length));
 }
 DEF(posix, mkfifo)(const Path& path, int mode, DirFd directory) { return noneOrError(BLOCKING(mkfifoat(directory, path, mode))); }
@@ -576,13 +622,13 @@ DEF(posix, statvfs)(const PathOrFd& path)
 {
 #if OS(DARWIN)
     struct statfs s; // The other has 32 bits for the counts.
-    if (BLOCKING(path.isFd ? fstatfs(path.fd, &s) : statfs(path, &s)))
+    if (BLOCKING(path.isFd ? fstatfs(path.fd, &s) : statfs(path.real().c_str(), &s)))
         return noneOrError(-1, path);
     return newStructSequence(TYPE(statvfs_result), { pyInt(s.f_iosize), pyInt(s.f_bsize), pyInt(s.f_blocks), pyInt(s.f_bfree), pyInt(s.f_bavail), pyInt(s.f_files), pyInt(s.f_ffree), pyInt(s.f_ffree),
         pyInt((s.f_flags & MNT_RDONLY ? ST_RDONLY : 0) | (s.f_flags & MNT_NOSUID ? ST_NOSUID : 0)), pyInt(NAME_MAX), pyInt(static_cast<uint64_t>(s.f_fsid.val[0])) });
 #else
     struct statvfs s;
-    if (BLOCKING(path.isFd ? fstatvfs(path.fd, &s) : statvfs(path, &s)))
+    if (BLOCKING(path.isFd ? fstatvfs(path.fd, &s) : statvfs(path.real().c_str(), &s)))
         return noneOrError(-1, path);
     return newStructSequence(TYPE(statvfs_result), { pyInt(s.f_bsize), pyInt(s.f_frsize), pyInt(s.f_blocks), pyInt(s.f_bfree), pyInt(s.f_bavail), pyInt(s.f_files), pyInt(s.f_ffree), pyInt(s.f_favail), pyInt(s.f_flag),
         pyInt(s.f_namemax), pyInt(s.f_fsid) });
@@ -718,11 +764,18 @@ DEF(posix, open)(const Path& path, int flags, int mode, DirFd directory)
     int file = TRY(openFile(directory, path.chars(), flags | O_CLOEXEC, mode));
     return file < 0 ? osError(path.object) : pyInt(file);
 }
-DEF(posix, close)(int fd) { return noneOrError(allowingThreads([&] { return close(fd); })); }
-DEF(posix, closerange)(int first, int end) { return closeRange(std::max(first, 0), end - 1), None; }
+// Programs close what they have not opened.
+static int hiddenFile(int first, bool vacates = false) { return rt().usesEventLoop && !rt().ownsVM ? embedder.fileOfEventLoop(global(), first, vacates) : INT_MAX; }
+DEF(posix, close)(int fd) { return noneOrError(fd == hiddenFile(fd) ? settingErrno(EBADF) : allowingThreads([&] { return close(fd); })); }
+DEF(posix, closerange)(int first, int end)
+{
+    for (first = std::max(first, 0); first < end; ++first)
+        closeRange(first, std::min(hiddenFile(first), end) - 1), first = std::min(hiddenFile(first), end - 1);
+    return None;
+}
 DEF(posix, device_encoding)(int fd) { return !isatty(fd) ? None : rt().config.utf8Mode ? STR("utf-8") : localeEncoding(); }
 DEF(posix, dup)(int fd) { return intOrError(TRY(retryingCall([&] { return fcntl(fd, F_DUPFD_CLOEXEC, 0); }))); }
-DEF(posix, dup2)(int fd, int target, bool isInheritable) { return (fd == target && !isInheritable ? settingErrno(EINVAL) : dup2(fd, target)) < 0 ? osError() : isInheritable || setInheritable(target, false) ? pyInt(target) : JSValue(); }
+DEF(posix, dup2)(int fd, int target, bool isInheritable) { return (fd == target && !isInheritable ? settingErrno(EINVAL) : hiddenFile(target, true) == target && target != INT_MAX ? settingErrno(EMFILE) : dup2(fd, target)) < 0 ? osError() : isInheritable || setInheritable(target, false) ? pyInt(target) : JSValue(); }
 DEF(posix, lockf)(int fd, int command, long length) { return AUDIT("os.lockf", pyInt(fd), pyInt(command), pyInt(length)) ? noneOrError(allowingThreads([&] { return lockf(fd, command, length); })) : JSValue(); }
 DEF(posix, lseek)(int fd, long position, int whence) { return intOrError(lseek(fd, position, whence)); }
 DEF(posix, read)(int fd, ssize length) { return readWith(length, [&](void* buffer) { return read(fd, buffer, std::min<ssize>(length, INT_MAX)); }); }
@@ -741,7 +794,7 @@ static JSValue transferVector(const char* name, JSValue sequence, int flags, con
 DEF(posix, readv)(int fd, JSValue buffers) { return transferVector("readv", buffers, PyBUF_WRITABLE, std::bind_front(readv, fd)); }
 DEF(posix, writev)(int fd, JSValue buffers) { return transferVector("writev", buffers, PyBUF_SIMPLE, std::bind_front(writev, fd)); }
 #if OS(LINUX)
-#define POSITIONAL(function) [&](const iovec* vectors, int count) { return flags ? syscall(SYS_##function##2, fd, vectors, count, offset, 0, flags) : function(fd, vectors, count, offset); }
+#define POSITIONAL(function) [&](const iovec* vectors, int count) { return flags || offset == -1 ? syscall(SYS_##function##2, fd, vectors, count, offset, 0, flags) : function(fd, vectors, count, offset); }
 #else
 #define POSITIONAL(function) [&, _ = TRY(!flags || notImplementedError(#function "2: flags unavailable on this platform"))](const iovec* vectors, int count) { return function(fd, vectors, count, offset); }
 #endif
@@ -843,7 +896,7 @@ static pid_t forkInterpreter()
 }
 static JSValue forkAndWarn(const char* name)
 {
-    bool hasThreads = rt().threads.size() > 1 || hasForeignThreads();
+    bool hasThreads = rt().threads.size() > 1 || hasForeignThreads() || (!rt().ownsVM && embedder.hasWorkers(global()));
     JSValue pid = TRY(intOrError(forkInterpreter()));
     return !pid.asInt32() || !hasThreads || deprecationWarning("This process (pid=%d) is multi-threaded, use of %s() may lead to deadlocks in the child.", getpid(), name) ? pid : JSValue();
 }
@@ -865,13 +918,25 @@ DEF(posix, register_at_fork)(JSValue before, JSValue inChild, JSValue inParent)
         TRY(!callback || isCallable(callback) || typeError("'%s' must be callable, not %s", name, typeOf(callback)->shortName()));
     return noneIf((!before || forkCallbacks(0)->append(before)) && (!inChild || forkCallbacks(2)->append(inChild)) && (!inParent || forkCallbacks(1)->append(inParent)));
 }
-DEF(posix, system)(EncodedPath command) { return AUDIT("os.system", command.bytes) ? pyInt(allowingThreads([&] { return system((limitsForShell() + static_cast<const char*>(command)).c_str()); })) : JSValue(); }
+DEF(posix, system)(EncodedPath command)
+{
+    StringArray variables, args { { "sh", "-c", "--", limitsForShell() + static_cast<const char*>(command) } };
+    TRY(AUDIT("os.system", command.bytes) && variables.inheritEnvironment());
+    return pyInt(allowingThreads([&] {
+        if (variables.isLeftToLibrary)
+            return system(args.strings[3]);
+        int pid, status = 127 << 8;
+        for (bool hasStarted = !posix_spawn(&pid, "/bin/sh", nullptr, nullptr, args.data(), variables.data()); hasStarted && waitpid(pid, &status, 0) < 0 && errno == EINTR;) { }
+        return status;
+    }));
+}
 DEF(posix, _exit)(int status) { _exit(status); }
 DEF(posix, abort)() { signal(SIGABRT, SIG_DFL), abort(); }
 DEF(posix, execv)(const Path& path, JSValue argv)
 {
-    StringArray args;
-    return canExec() && args.appendArguments(argv, "execv() arg 2") && AUDIT("os.exec", path.object, argv, None) ? passLimitsOn(path), noneOrError(execv(path, args.data())) : JSValue();
+    StringArray args, variables;
+    TRY(canExec() && args.appendArguments(argv, "execv() arg 2") && AUDIT("os.exec", path.object, argv, None) && variables.inheritEnvironment());
+    return args.handTo(path), passLimitsOn(path), noneOrError(execve(path.real().c_str(), args.data(), variables.environment()));
 }
 DEF(posix, execve)(const PathOrFd& path, JSValue argv, JSValue environment)
 {
@@ -881,7 +946,7 @@ DEF(posix, execve)(const PathOrFd& path, JSValue argv, JSValue environment)
     if (path.isFd)
         return passLimitsOn("/"), noneOrError(fexecve(path.fd, args.data(), variables.data()), path);
 #endif
-    return passLimitsOn(path), noneOrError(execve(path, args.data(), variables.data()), path);
+    return args.handTo(path), passLimitsOn(path), noneOrError(execve(path.real().c_str(), args.data(), variables.data()), path);
 }
 NEW(sched_param)(PyType* type, JSValue priority) { return newStructSequence(type, { priority }); }
 DEF(sched_param, __reduce__)(PyTuple* self) { return tupleOf(typeOf(self), tupleOf(self->at(0))); }
@@ -897,7 +962,7 @@ static JSValue spawn(const char* name, decltype(posix_spawn) function, const Pat
     StringArray args, variables;
     TRY(args.appendArguments(argv, (std::string(name) + ": argv").c_str(), [&] {
         return (isNone(environment) || isMapping(environment) || typeError("%s: environment must be a mapping object or None", name)) && (isNone(scheduler) || isTuple(scheduler) || typeError("%s: scheduler must be a tuple or None", name));
-    }) && (isNone(environment) || variables.appendEnvironment(environment)));
+    }) && (isNone(environment) ? variables.inheritEnvironment() : variables.appendEnvironment(environment)));
     posix_spawn_file_actions_t actions;
     posix_spawnattr_t attributes;
     posix_spawn_file_actions_init(&actions);
@@ -934,8 +999,8 @@ static JSValue spawn(const char* name, decltype(posix_spawn) function, const Pat
     }
     pid_t pid;
     TRY(noneOrError(settingErrno(posix_spawnattr_setflags(&attributes, flags))) && AUDIT("os.posix_spawn", path.object, argv, environment));
-    passLimitsOn(path, false);
-    int error = function(&pid, path, &actions, &attributes, args.data(), isNone(environment) ? environ : variables.data());
+    args.handTo(path), passLimitsOn(path, false);
+    int error = function(&pid, path.real().c_str(), &actions, &attributes, args.data(), variables.environment());
     return didSpawn(error ? 0 : pid), settingErrno(error) ? osError(path.object) : pyInt(pid);
 }
 DEF(posix, posix_spawn)(const Path& path, JSValue argv, JSValue environment, JSValue actions, JSValue group, bool resetsIds, bool startsSession, JSValue mask /* = { } */, JSValue defaults /* = { } */, JSValue scheduler)
@@ -1066,7 +1131,7 @@ DEF(posix, sysconf)(PyModule* module, JSValue name) { return unlessErrno(std::bi
 DEF(posix, pathconf)(PyModule* module, const PathOrFd& path, JSValue name)
 {
     int number = TRY(configurationName(module, ID(pathconf_names), name));
-    return unlessErrno([&] { return path.isFd ? fpathconf(path.fd, number) : pathconf(path, number); }, path);
+    return unlessErrno([&] { return path.isFd ? fpathconf(path.fd, number) : pathconf(path.real().c_str(), number); }, path);
 }
 DEF(posix, fpathconf)(PyModule* module, FileDescriptor fd, JSValue name) { return posix_pathconf(module, { { .fd = fd, .isFd = true } }, name); }
 DEF(posix, confstr)(PyModule* module, JSValue name)
@@ -1304,18 +1369,19 @@ DEF(posixsubprocess, fork_exec)(JSValue argv, JSValue executableList, bool close
     FastSequence given = TRY(FastSequence::of(unlessNone(argv) ?: emptyTuple(), "argv must be a tuple"));
     for (ssize i = 0, count = given.size(); i < count; ++i)
         args.append(TRY(count == given.size() ? fsConvert(given[i]) : runtimeError("args changed during iteration"))->chars());
-    TRY((isNone(environment) || variables.appendBytes(environment)) && (isNone(extraGroups) || isList(extraGroups) || typeError("setgroups argument must be a list")));
+    TRY_KEEPING((isNone(environment) ? variables.inheritEnvironment() : variables.appendBytes(environment)) && (isNone(extraGroups) || givesList(extraGroups) || typeError("setgroups argument must be a list")));
     Vector<gid_t> groups;
     for (JSValue item : isNone(extraGroups) ? Values { } : asList(extraGroups)->span()) {
         TRY(groups.size() == maxGroups ? valueError("too many extra_groups") : isInt(item) || typeError("extra_groups must be integers"));
         groups.append(TRY_OR(return (clearError(), valueError("invalid group id")), toId(item, 'g')));
     }
-    PyBytes* directory = isNone(directoryObject) ? nullptr : TRY(fsConvert(directoryObject));
-    if (directory)
-        onDisk(directory->chars());
+    PyBytes* directory = isNone(directoryObject) ? nullptr : TRY(realFile(fsConvert(directoryObject)));
     TRY(AUDIT("_posixsubprocess.fork_exec", executableList, argv, environment));
+    executables.handTo("");
+    if (size_t found = executables.strings.findIf([](auto& path) { return !access(path, X_OK); }); found != notFound)
+        args.handTo(executables.strings[found]);
     char** argumentArray = args.data();
-    char** variableArray = isNone(environment) ? nullptr : variables.data();
+    char** variableArray = variables.isLeftToLibrary ? nullptr : variables.data();
     sigset_t allSignals, previousMask;
     const char* stage = "noexec";
     auto execute = [&] -> bool {

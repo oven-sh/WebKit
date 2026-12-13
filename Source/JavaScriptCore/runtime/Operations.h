@@ -88,6 +88,7 @@ JSValue jsRemainder(JSGlobalObject*, JSValue, JSValue);
 JSValue jsPow(JSGlobalObject*, JSValue, JSValue);
 JSValue jsInc(JSGlobalObject*, JSValue);
 JSValue jsDec(JSGlobalObject*, JSValue);
+JSValue jsNegate(JSGlobalObject*, JSValue);
 JSValue jsBitwiseNot(JSGlobalObject*, JSValue);
 
 template <bool isLeft>

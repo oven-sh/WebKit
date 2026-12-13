@@ -82,6 +82,9 @@ inline constexpr OpcodeSet partsOfStackStringBuilder = opcodesWhere([](Opcode op
 inline constexpr OpcodeSet primitiveConstants = opcodesWhere([](Opcode opcode) { return familyOf(opcode) == OperationFamily::Constant && hasKnownValueRuleOf(opcode); });
 static_assert(primitiveConstants == OpcodeSet { Opcode::Undefined, Opcode::Null, Opcode::Boolean, Opcode::Integer, Opcode::Double, Opcode::String });
 
+constexpr bool isSubscript(OverloadedOperator overloaded) { return overloaded >= OverloadedOperator::ToKey && overloaded <= OverloadedOperator::Contains; }
+constexpr uint32_t bitsOfOperator(OverloadedOperator overloaded, UseOfOperator use) { return static_cast<uint32_t>(overloaded) | static_cast<uint32_t>(use) << 8; }
+
 inline constexpr OpcodeSet catchOpcodes = opcodesOfFamily(OperationFamily::Exception);
 
 } } } // namespace JSC::AOT::Typed

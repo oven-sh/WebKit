@@ -19,7 +19,7 @@
 namespace JSC::Py {
 
 static_assert(JSInternalFieldObjectImpl<>::offsetOfInternalField(0) == sizeof(PyObject));
-static_assert(offsetOfGlobalValue == GlobalCell::valueOffset::get() && offsetOfGlobalIsConstant == __builtin_offsetof(GlobalCell, isConstant));
+static_assert(offsetOfGlobalValue == GlobalCell::valueOffset::get() && offsetOfGlobalBindings == GlobalCell::bindingsOffset::get() && offsetOfGlobalIsConstant == __builtin_offsetof(GlobalCell, isConstant));
 static_assert(offsetOfRangeStep == PyRange::stepOffset::get() && offsetOfRangeEnd == PyRange::endOffset::get());
 static_assert(IsPythonObject >> numberOfInlineBits == 0x8000);
 #define FIELD PY_FIELD
@@ -78,6 +78,7 @@ static constexpr bool onlyMoves(OpcodeID opcodeID)
 // Turns the stack code of `co_code` into JSC bytecode. Each position of the stack has a home register, but an entry
 // refers to wherever its value already is until that register is overwritten or control flow merges.
 // Instrumented code has the same instructions with others in between, so a running function can move from one to the other.
+// Its entries refer to copies of variables, which is where a function goes if one is assigned from outside while the stack refers to it.
 class Translator {
 public:
     Translator(LinkedCode* linked, Form form, UnlinkedFunctionCodeBlock* codeBlock, JSCell* monitoring)
@@ -100,7 +101,7 @@ public:
     bool translate(bool isKnownToBeInvalid)
     {
         constant(m_linked);
-        PyTuple* tables = newTuple(4);
+        PyTuple* tables = newTuple(5);
         neverCount(tables);
         constant(tables), constant({ });
         m_states.fill(0, m_monitoring ? m_code->unitCount() : 0);
@@ -113,6 +114,8 @@ public:
             return finish(tables);
         }
         decode();
+        m_copyCount = isResume() ? 0 : std::min<int>(m_copyCount, m_state.originals.size());
+        m_variableEnd += m_copyCount, m_localCount += m_copyCount;
         if (m_form == Form::Construct) {
             m_keptArgumentCount = mayDropArguments() * (m_code->parameterCount() - 1);
             m_variableEnd += m_keptArgumentCount, m_localCount += m_keptArgumentCount;
@@ -161,6 +164,7 @@ public:
         if (m_monitoring) {
             tables->set(LinkedCode::Sites, newBytes(asBytes(m_sites.span())));
             tables->set(LinkedCode::States, newBytes(asBytes(m_states.span())));
+            tables->set(LinkedCode::Copies, newBytes(asBytes(m_copies.span())));
         }
         m_codeBlock.setThisRegister(thisRegister);
         m_codeBlock.setScopeRegister(scopeRegister);
@@ -187,6 +191,8 @@ public:
     {
         if (m_monitoring && !std::exchange(m_nextIsExtra, false))
             m_sites.append(position());
+        for (int i = 0; i < m_copyCount; ++i)
+            m_state.originals[i].isValid() ? m_copies.append({ position(), copyAt(i), m_state.originals[i] }) : void();
         m_bytes.grow(m_bytes.size() << (m_bytes.size() - m_position < 64));
     }
     template<OpcodeSize size, typename... Operands> void writeOpcode(OpcodeID opcodeID, Operands... operands)
@@ -222,6 +228,7 @@ private:
     struct State {
         List<Entry, 8> stack;
         List<Reservation, 2> reservations;
+        std::array<Register, 3> originals; // Of the copies.
     };
     struct Label {
         int offset { -1 };
@@ -289,12 +296,12 @@ private:
         for (int unit = 0; unit < unitCount;) {
             indexOfUnit[unit] = m_instructions.size();
             auto instruction = PyCode::instructionAt(code, unit);
-            auto add = [&](Op op, int arg, bool borrows = false) ALWAYS_INLINE_LAMBDA { m_instructions.constructAndAppend(op, borrows, false, arg, instruction.unit, std::exchange(unit, instruction.next), instruction.jumpTarget()); };
+            auto add = [&](Op op, int arg, bool borrows = false) ALWAYS_INLINE_LAMBDA { m_copyCount += borrows, m_instructions.constructAndAppend(op, borrows, false, arg, instruction.unit, std::exchange(unit, instruction.next), instruction.jumpTarget()); };
             switch (Op op = instruction.op) {
             case LOAD_FAST_BORROW: add(LOAD_FAST, instruction.arg, true); break;
             case LOAD_FAST_LOAD_FAST: case LOAD_FAST_BORROW_LOAD_FAST_BORROW: case STORE_FAST_LOAD_FAST: case STORE_FAST_STORE_FAST:
                 add(op == STORE_FAST_LOAD_FAST || op == STORE_FAST_STORE_FAST ? STORE_FAST : LOAD_FAST, instruction.arg >> 4, op == LOAD_FAST_BORROW_LOAD_FAST_BORROW);
-                add(op == STORE_FAST_STORE_FAST ? STORE_FAST : LOAD_FAST, instruction.arg & 15, op == LOAD_FAST_BORROW_LOAD_FAST_BORROW);
+                add(op == STORE_FAST_STORE_FAST ? STORE_FAST : LOAD_FAST, instruction.arg & 15, op == LOAD_FAST_BORROW_LOAD_FAST_BORROW || (op == STORE_FAST_LOAD_FAST && !isResume()));
                 break;
             case LOAD_GLOBAL:
                 add(LOAD_GLOBAL, instruction.arg & ~1);
@@ -318,6 +325,10 @@ private:
                 m_instructions[cursor].handler = m_instructions[cursor].unit >= handler.start ? block : nullptr;
         }
         List<int> pushedBy(FillWith { }, m_code->stackSize + 1, -1);
+        auto forget = [&](int start, int end) ALWAYS_INLINE_LAMBDA {
+            while (start < std::min<int>(end, pushedBy.size()))
+                pushedBy[start++] = -1;
+        };
         int positionOfGenerator = -1;
         for (int index = 0, depth = 0; index < std::ssize(m_instructions); ++index) {
             auto& instruction = m_instructions[index];
@@ -325,7 +336,8 @@ private:
             int limit = has(op, HasConst) ? constantCount : has(op, HasLocal) || has(op, HasFree) ? slotCount : INT_MAX;
             if (!check(instruction.arg >= 0 && instruction.arg < limit && (!has(op, HasName) || nameIndex(instruction) < nameCount)))
                 return;
-            depth = depthAt[index] >= 0 ? depthAt[index] : depth;
+            if (depthAt[index] >= 0)
+                forget(instruction.block->handlerDepth >= 0 ? 0 : depthAt[index], std::exchange(depth, depthAt[index]));
             auto [popped, pushed] = instruction.effect = has(op, IsValid) && op != END_FOR ? stackEffect(op, instruction.arg) : StackEffect { };
             bool isCall = op == CALL || op == CALL_KW;
             if (int first = depth - popped + isCall; popped > 1 && isValidIndex(first, pushedBy.size()) && pushedBy[first] >= 0) {
@@ -338,6 +350,7 @@ private:
                     opener.reservation = popped;
             }
             int before = std::exchange(depth, std::max(depth - popped + pushed, 0));
+            forget(depth, before);
             if (int first = op == LOAD_SUPER_ATTR ? depth - (instruction.arg & 1) : before; first < depth && depth <= std::ssize(pushedBy))
                 first + 1 < depth ? std::fill(&pushedBy[first], &pushedBy[depth - 1], -1) : void(), pushedBy[depth - 1] = index;
             if (op == RETURN_GENERATOR)
@@ -398,6 +411,8 @@ private:
     Register scratch() { return virtualRegisterForLocal(m_variableEnd); } // Breaks cycles of moves, and takes results that are not used or whose place is not free yet.
     Register temporary() { return virtualRegisterForLocal(m_variableEnd + 1); }
     Register instance() { return virtualRegisterForLocal(m_variableEnd - 1); }
+    Register copyAt(int i) { return virtualRegisterForLocal(m_variableCount + m_code->freeCount + i); }
+    Register originalOf(Register reg) { return m_monitoring && isValidIndex(copyAt(0).offset() - reg.offset(), m_copyCount) ? m_state.originals[copyAt(0).offset() - reg.offset()] : reg; }
     unsigned profile() { return std::min(m_result->metadata().addValueProfile(), rt().linksLikeStaticCode ? 1 : UINT_MAX); }
     auto& stack() { return m_state.stack; }
     int depth() { return stack().size(); }
@@ -440,7 +455,7 @@ private:
     void willWrite(Register reg, int limit)
     {
         for (int position = 0; position < limit; ++position) {
-            if (Entry& entry = stack()[position]; entry.reg != reg)
+            if (Entry& entry = stack()[position]; originalOf(entry.reg) != reg)
                 continue;
             else if (entry.isMoving)
                 move(entry.reg = scratch(), reg);
@@ -496,9 +511,18 @@ private:
     {
         if (isResume() && !borrows)
             return push(copyField(destination(0), thisRegister, firstGeneratorSlot + slot));
+        auto refersToVariable = [&](auto& entry) { return entry.claim == Borrowed && !entry.reg.isConstant() && !isTemporary(entry.reg); };
+        while (borrows && depth() >= m_copyCount && !isResume() && std::ranges::count_if(stack(), refersToVariable) >= m_copyCount)
+            materialize(stack().findIf(refersToVariable));
         push(loadSlot(slot, isResume() ? destination(0) : Register()), Value, Borrowed);
         if (!borrows)
             own(1);
+        else if (int i = 0; m_monitoring && !isResume()) {
+            while (std::ranges::contains(stack(), copyAt(i), &Entry::reg))
+                ++i;
+            m_nextIsExtra = true, move(copyAt(i), peek(1).reg);
+            m_state.originals[i] = std::exchange(peek(1).reg, copyAt(i));
+        }
     }
     void storeSlot(int slot)
     {
@@ -506,7 +530,16 @@ private:
         if (isResume())
             return putField(thisRegister, firstGeneratorSlot + slot, pop());
         willWrite(registerOfSlot(m_code, m_form, slot), depth());
+        if (!isFollowedBy(LOAD_FAST) || m_instructions[m_index + 1].unit != current().unit)
+            return store(registerOfSlot(m_code, m_form, slot), pop());
+        pushSlot(m_instructions[++m_index].arg, true); // Before the old value dies.
+        if ((m_nextIsExtra = m_monitoring && current().arg == slot))
+            move(peek(1).reg, peek(2).reg);
+        std::swap(peek(1), peek(2));
         store(registerOfSlot(m_code, m_form, slot), pop());
+        if (int count = current().reservation)
+            reserve(depth() - 1, std::abs(count), false);
+        own(1);
     }
     void checkBound(Register value)
     {
@@ -603,10 +636,10 @@ private:
         }
     }
     // With the result on top of the stack.
-    void clearFrame(bool hasMovedVariables = false)
+    void clearFrame(bool hasMovedVariables)
     {
         Register spared = peek(1).reg;
-        bool isSpared = peek(1).claim == Borrowed && spared.isLocal() && spared.toLocal() < m_variableCount && m_variableCount < INT16_MAX;
+        bool isSpared = peek(1).claim == Borrowed && spared.isLocal() && spared.toLocal() < m_variableCount && m_variableCount < INT16_MAX && m_form != Form::Construct;
         isSpared ? void(peek(1).claim = Owned) : void(own(1));
         bool hasInstance = m_form == Form::Construct;
         m_dying.append(m_hiddenVariables.subspan(hasMovedVariables ? m_hiddenVariables.size() : hasInstance + m_keptArgumentCount));
@@ -617,13 +650,21 @@ private:
         describeDeath();
         int32_t kept = isResume() ? 0 : Ownership::upToArgument(parameterCount(m_code, m_form) - 1) & ~(hasInstance || m_form == Form::Plain ? Ownership::This : 0);
         OpPyLeave::emit(this, isSpared ? spared : empty(), hasMovedVariables ? 0 : m_variableCount - firstVariable(), kept & ~m_ownedParameters, hasMovedVariables ? 0 : m_ownedParameters, current().unit);
-        m_dying.append(m_hiddenVariables.span().last(m_keptArgumentCount)), m_hiddenVariables.shrink(m_hiddenVariables.size() - m_keptArgumentCount), letGo();
     }
     void leave(bool hasMovedVariables = false, bool finishes = false)
     {
+        if (Register variable = originalOf(peek(1).reg); variable != peek(1).reg && variable.isLocal()) {
+            Label& differs = outOfLine([this] {
+                size_t siteCount = m_sites.size();
+                own(1), leave(), m_sites.shrink(siteCount);
+            });
+            m_nextIsExtra = true, describeStack(0);
+            jump<OpPyJis>(differs, std::exchange(peek(1).reg, variable), variable, static_cast<unsigned>(F::is), static_cast<unsigned>(JumpIfFalse));
+        }
         SetForScope phase(m_phase, m_phase);
         SetForScope hiddenVariables(m_hiddenVariables, m_hiddenVariables);
         clearFrame(hasMovedVariables);
+        m_dying.append(m_hiddenVariables.span().last(m_keptArgumentCount)), m_hiddenVariables.shrink(m_hiddenVariables.size() - m_keptArgumentCount), letGo();
         if (finishes)
             perform(F::finishGenerator, 0, thisRegister, number(current().unit * 2));
         OpRet::emit(this, pop());
@@ -936,6 +977,8 @@ private:
             declare(*handler, handler->handlerDepth);
             handler->stack.grow(handler->handlerDepth + handler->pushesLasti + 1);
         }
+        for (int i = 0; m_monitoring && i < m_copyCount; ++i)
+            m_state.originals[i] = std::ranges::contains(stack(), copyAt(i), &Entry::reg) ? m_state.originals[i] : Register();
         for (int unit = std::max(current().start, m_code->firstTraceable); m_monitoring && unit <= current().unit && current().op != END_FOR; ++unit) {
             setHandler(handler);
             locate(unit);
@@ -1029,6 +1072,8 @@ private:
 
     int emitResumePrologue()
     {
+        if (!m_code->isResumable())
+            m_yields = { { } };
         if (!check(!m_yields.isEmpty()))
             return 0;
         getField(temporary(), thisRegister, FIELD(PyGenerator, state));
@@ -1039,6 +1084,8 @@ private:
             SetForScope phase(m_phase, TemporaryMap::IsPrologue);
             push(sentRegister), compute(F::cannotResume, 1, thisRegister), leave();
         }
+        if (!m_code->isResumable())
+            return m_index = 0, emitResumePoint(nullptr), discard(1), 0;
         m_index = m_instructions.findIf([](auto& instruction) { return instruction.op == RETURN_GENERATOR; });
         while (depth() < m_yields[0].depth)
             push(home(depth()));
@@ -1060,8 +1107,8 @@ private:
         OpIsEmpty::emit(this, temporary(), sentRegister);
         jump<OpJtrue>(outOfLine([=, this] {
             peek(1).claim = Plain;
-            mayRaise(1);
-            apply(F::throwInto, home(depth() - 1), 1, thisRegister, constant(pyBool(stack().containsIf([](auto& entry) { return entry.kind == Handled; }))));
+            mayRaise(current().op != IMPORT_NAME);
+            current().op == IMPORT_NAME ? apply(F::resumeImport, home(depth() - 1), 1, 2, 1, thisRegister) : apply(F::throwInto, home(depth() - 1), 1, thisRegister, constant(pyBool(stack().containsIf([](auto& entry) { return entry.kind == Handled; }))));
             yieldAgain ? jump<OpJmp>(*yieldAgain) : OpUnreachable::emit(this);
         }), temporary());
     }
@@ -1072,7 +1119,7 @@ private:
         m_linked->yields = newBytes(asBytes(m_yields.span()));
     }
 
-    void yield(bool isDelegating)
+    void yield(bool isDelegating, Label* afterThrow = nullptr)
     {
         for (int position = 0; position < depth(); ++position) {
             if (isDelegating || stack()[position].kind == Handled || stack()[position].claim == Borrowed)
@@ -1093,25 +1140,48 @@ private:
         leave();
         locate(current().unit);
         (stack() = saved).removeLast();
-        m_yields.append({ current().unit, static_cast<uint16_t>(depth()), isDelegating, closesSilently, static_cast<int>(stack().findIf([](auto& entry) { return entry.kind == Handled; })) });
-        emitResumePoint(isDelegating ? &start : nullptr);
+        m_yields.append({ current().unit - (current().op == IMPORT_NAME), static_cast<uint16_t>(depth()), isDelegating, closesSilently, static_cast<int>(stack().findIf([](auto& entry) { return entry.kind == Handled; })) });
+        emitResumePoint(isDelegating ? &start : afterThrow);
     }
 
     void returnGenerator()
     {
         flush(0, depth(), true);
-        apply(F::newGenerator, temporary(), 0, calleeRegister, &Translator::locals);
+        current().op == IMPORT_NAME ? apply(F::suspendModule, temporary(), 0, calleeRegister, number(current().unit)) : apply(F::newGenerator, temporary(), 0, calleeRegister, &Translator::locals);
+        swapHandledException(depth());
         for (int slot = 0; slot < m_code->slotCount(); ++slot) {
             if (Register reg = registerOfSlot(m_code, m_form, slot); slot >= m_code->slotCount() - m_code->freeCount && !m_isAssigned.get(slot))
                 OpPyCopy::emit(this, reg, reg);
-            if (slot < m_code->parameterCount() || (m_code->kindOf(slot) & (CO_FAST_CELL | CO_FAST_FREE)))
+            if (slot < m_code->parameterCount() || current().op == IMPORT_NAME || (m_code->kindOf(slot) & (CO_FAST_CELL | CO_FAST_FREE)))
                 initializeField(temporary(), firstGeneratorSlot + slot, registerOfSlot(m_code, m_form, slot));
         }
         for (int position = 0; position < depth(); ++position)
             initializeField(temporary(), savedStackField(position), stack()[position].reg);
         stack().clear();
         push(temporary());
-        leave(true);
+        setHandler(nullptr), leave(true);
+    }
+
+    // Where `await` is allowed, it awaits a module that awaits.
+    void import(int arg)
+    {
+        if (!(isResume() ? !(m_code->flags & CO_GENERATOR) : m_form == Form::Plain && localsAreGlobals()) || !peek(1).reg.isConstant() || !peek(2).reg.isConstant())
+            return compute(F::importName, 2, 2, 1, number(arg));
+        flush(0, depth() - 2, true);
+        Label &again = bind(newLabel()), &done = newLabel();
+        compute(F::importOrWait, 2, 2, 1, number(arg));
+        jump<OpJneqPtr>(done, peek(1).reg, constant(rt().dictSymbol));
+        State state = m_state;
+        stack().removeLast(), compute(F::takeReturnValue, 0, empty());
+        if (isResume()) {
+            compute(F::yieldedByImport, 0, 1);
+            Label &next = bind(newLabel()), &check = newLabel();
+            yield(false, &check), mayRaise(), compute(F::resumeImport, 1, 2, 1, thisRegister), bind(check);
+            jump<OpJneqPtr>(next, peek(1).reg, constant(rt().dictSymbol));
+            stack().removeLast(), discard(1), jump<OpJmp>(again);
+        } else
+            returnGenerator();
+        m_state = state, bind(done), mayRaise();
     }
 
     void resume(Register generator, Register resumeFunction, Entry sent, Register result)
@@ -1376,7 +1446,7 @@ private:
         case LOAD_LOCALS: compute(F::loadLocals, 0, locals); break;
         case LOAD_BUILD_CLASS: compute(F::loadBuildClass, 0, function); break;
         case SETUP_ANNOTATIONS: perform(F::setUpAnnotations, 0, locals); break;
-        case IMPORT_NAME: compute(F::importName, 2, 2, 1, number(arg)); break;
+        case IMPORT_NAME: import(arg); break;
         case IMPORT_FROM: compute(F::importFrom, 0, 1, name()); break;
 
         case LOAD_ATTR:
@@ -1483,7 +1553,7 @@ private:
             push(peek(5).reg, peek(5).kind, Borrowed);
             reserve(depth(), 4, true);
             push(peek(5).reg, peek(5).kind, Borrowed);
-            compute(F::typeOf, 0, 3);
+            compute(F::shownTypeOf, 0, 3);
             push(peek(4).reg, Value, Borrowed);
             compute(F::tracebackOf, 0, 1);
             call(3);
@@ -1492,7 +1562,7 @@ private:
             if (m_form == Form::Construct && peek(1).reg != constant(None)) {
                 jump<OpJnundefinedOrNull>(outOfLine([this] {
                     SetForScope hiddenVariables(m_hiddenVariables, m_hiddenVariables);
-                    clearFrame(), raise(F::wrongInitResult, 1);
+                    clearFrame(false), std::ranges::rotate(m_hiddenVariables, m_hiddenVariables.begin() + 1), raise(F::wrongInitResult, 1);
                 }), peek(1).reg);
             }
             if (m_form == Form::Construct)
@@ -1579,6 +1649,7 @@ private:
     int m_variableCount; // Without the free variables.
     int m_localCount;
     int m_keptArgumentCount { 0 };
+    int m_copyCount { 0 };
     int m_index { 0 };
     int m_earliestPending { 0 };
     bool m_isInvalid { false };
@@ -1602,6 +1673,7 @@ private:
     int m_switchOffset { 0 };
     bool m_nextIsExtra { false };
     List<int> m_sites; // Where the instructions of the plain translation are.
+    List<LinkedCode::Copy> m_copies; // That are in use at each instruction.
     List<int> m_states; // For each unit, the index of: its offset, the unit and the depth of its handler, the depth, and the stack.
 };
 
@@ -1614,8 +1686,11 @@ void LinkedCode::keepTranslation(Form form, bool isInstrumented, UnlinkedCodeBlo
 
 UnlinkedFunctionCodeBlock* translate(JSFunction* function)
 {
+    GoingByResults goingByResults;
     SetForScope runsNoCode(rt().isOnlyLooking, true);
     LinkedCode* linked = static_cast<PyCallee*>(function)->linked;
+    if (linked->formOf(function->executable()) == Form::Resume)
+        willRunGenerator(linked->code);
     return translate(linked, linked->formOf(function->executable()));
 }
 
@@ -1679,7 +1754,7 @@ FunctionExecutable* LinkedCode::makeExecutable(Form form)
     else if (String filename = implOf(asStr(code->filename)); !provider || provider->sourceURL() != filename)
         provider = StringSourceProvider::create(" "_s, SourceOrigin(URL::fileURLWithFileSystemPath(filename)), filename, SourceTaintedOrigin::Untainted);
     SourceCode source(*provider);
-    FunctionMetadataNode metadata({ }, { }, 0, 0, 0, ImplementationVisibility::Public, StrictModeLexicallyScopedFeature, ConstructorKind::None, SuperBinding::NotNeeded, parameterCount(code, form), SourceParseMode::MethodMode, false);
+    FunctionMetadataNode metadata({ }, { }, 0, 0, 0, provider->sourceURL().startsWith("<frozen importlib"_s) ? ImplementationVisibility::Private : ImplementationVisibility::Public, StrictModeLexicallyScopedFeature, ConstructorKind::None, SuperBinding::NotNeeded, parameterCount(code, form), SourceParseMode::MethodMode, false);
     Identifier name = Identifier::fromUid(vm, atomOf(asStr(code->qualname)));
     metadata.finishParsing(source, name, FunctionMode::MethodDefinition);
     metadata.setEcmaName(name);

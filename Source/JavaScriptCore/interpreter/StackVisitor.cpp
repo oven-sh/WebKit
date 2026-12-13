@@ -34,6 +34,7 @@
 #include "ExecutableBaseInlines.h"
 #include "InlineCallFrame.h"
 #include "JSCInlines.h"
+#include "PyHooks.h"
 #include "NativeCallee.h"
 #include "RegisterAtOffsetList.h"
 #include "WasmCallee.h"
@@ -622,6 +623,24 @@ StackVisitor::Frame::CodeType StackVisitor::Frame::codeType() const
     return codeTypeOf(codeBlock()->codeType());
 }
 
+bool StackVisitor::Frame::isBuiltinFunction() const
+{
+#if ENABLE(AOT)
+    if (isCompiledFrame())
+        return AOT::FunctionDescription(compiledFrame().function).builtinKind() != AOT::StackTraceBuiltinKind::None;
+#endif
+    return codeBlock() && codeBlock()->unlinkedCodeBlock()->isBuiltinFunction();
+}
+
+bool StackVisitor::Frame::isAsyncFunction() const
+{
+#if ENABLE(AOT)
+    if (isCompiledFrame())
+        return AOT::FunctionDescription(compiledFrame().function).isAsync();
+#endif
+    return codeBlock() && isAsyncFunctionParseMode(codeBlock()->unlinkedCodeBlock()->parseMode());
+}
+
 #if ENABLE(ASSEMBLER)
 const RegisterAtOffsetList* StackVisitor::Frame::calleeSaveRegistersForUnwinding()
 {
@@ -855,6 +874,8 @@ bool StackVisitor::Frame::isImplementationVisibilityPrivate() const
 
         if (callee().isCell()) {
             if (auto* callee = this->callee().asCell()) {
+                if (callee->vm().pythonRuntime && Py::onlyPassesCallOn(m_callFrame, m_entryFrame)) [[unlikely]]
+                    return ImplementationVisibility::Private;
                 if (auto* jsFunction = dynamicDowncast<JSFunction>(callee)) {
                     if (auto* executable = jsFunction->executable())
                         return executable->implementationVisibility();

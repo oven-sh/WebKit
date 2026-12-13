@@ -66,6 +66,7 @@ static constexpr unsigned GetOwnPropertySlotMayBeWrongAboutDontEnum = 1 << 20;
 static constexpr unsigned OverridesIsExtensible = 1 << 21;
 static constexpr unsigned HasPristineNames = 1 << 22; // Structure::setPristineBits() alone sets it. IsPristine is what the cells copy: the same, and where pristineFlagOfCellCoversElements() only beside pristine elements.
 static constexpr unsigned IsPythonObject = 1 << 23; // See Structure::pythonType().
+static constexpr unsigned IsBelowPython = OverridesGetPrototype | NewImpurePropertyFiresWatchpoints; // Together they only mean that the prototype chain may lead to Python.
 
 // A Python cell counts references in the byte of its inline flags. See PyLife.h. If JavaScript can see it, IsPristine and OverridesGetOwnPropertySlot are right.
 static constexpr unsigned CountsReferences = MasqueradesAsUndefined;
@@ -122,17 +123,19 @@ public:
     bool overridesGetOwnSpecialPropertyNames() const { return isSetOnFlags2<OverridesGetOwnSpecialPropertyNames>(); }
     bool overridesAnyFormOfGetOwnPropertyNames() const { return overridesGetOwnPropertyNames() || overridesGetOwnSpecialPropertyNames(); }
     bool overridesPut() const { return isSetOnFlags2<OverridesPut>(); }
-    bool overridesGetPrototype() const { return isSetOnFlags1<OverridesGetPrototype>(); }
+    bool overridesGetPrototype() const { return isSetOnFlags1<OverridesGetPrototype>() && !isBelowPython(); }
     bool overridesIsExtensible() const { return isSetOnFlags2<OverridesIsExtensible>(); }
     bool isPristine() const { return isSetOnFlags1<IsPristine>(); }
     bool isPythonObject() const { return isSetOnFlags2<IsPythonObject>(); }
+    bool isBelowPython() const { return isSetOnFlags2<NewImpurePropertyFiresWatchpoints>() && isSetOnFlags1<OverridesGetPrototype>(); }
+    bool involvesPython() const { return isPythonObject() || isBelowPython(); }
     bool hasPristineNames() const { return isSetOnFlags2<HasPristineNames>(); }
     bool writeHooksHonorImmutableProperties() const { return isSetOnFlags2<WriteHooksHonorImmutableProperties>(); }
     bool prohibitsPropertyCaching() const { return isSetOnFlags2<ProhibitsPropertyCaching>(); }
     bool getOwnPropertySlotIsImpure() const { return isSetOnFlags2<GetOwnPropertySlotIsImpure>(); }
     bool getOwnPropertySlotIsImpureForPropertyAbsence() const { return isSetOnFlags2<GetOwnPropertySlotIsImpureForPropertyAbsence>(); }
     bool getOwnPropertySlotMayBeWrongAboutDontEnum() const { return isSetOnFlags2<GetOwnPropertySlotMayBeWrongAboutDontEnum>(); }
-    bool newImpurePropertyFiresWatchpoints() const { return isSetOnFlags2<NewImpurePropertyFiresWatchpoints>(); }
+    bool newImpurePropertyFiresWatchpoints() const { return isSetOnFlags2<NewImpurePropertyFiresWatchpoints>() && !isBelowPython(); }
     bool isImmutablePrototypeExoticObject() const { return isSetOnFlags2<IsImmutablePrototypeExoticObject>(); }
     bool interceptsGetOwnPropertySlotByIndexEvenWhenLengthIsNotZero() const { return isSetOnFlags2<InterceptsGetOwnPropertySlotByIndexEvenWhenLengthIsNotZero>(); }
 

@@ -54,11 +54,11 @@ bool StrBuilder::appendFormatList(const char* text, FormatArguments arguments)
         case 'S':
         case 'R':
         case 'A':
-            piece = !argument.object ? STR("<NULL>") : asStr(TRY((code == 'S' ? strObject : code == 'R' ? reprObject : ascii)(argument.object)));
+            piece = !argument.object ? STR("<NULL>") : code == 'S' && argument.object.isString() ? asStr(argument.object) : asStr(TRY((code == 'A' ? ascii : !argument.object.isObject() ? typeOf(argument.object)->tp_repr : code == 'S' ? strObject : reprObject)(argument.object)));
             break;
         case 'T':
         case 'N':
-            piece = TRY((code == 'T' ? typeOf(argument.object) : asType(argument.object))->fullyQualifiedName(flag == '#' ? ':' : '.'));
+            piece = TRY((code == 'T' ? shownTypeOf(argument.object) : asType(argument.object))->fullyQualifiedName(flag == '#' ? ':' : '.'));
             break;
         default: {
             char buffer[32];
@@ -113,6 +113,8 @@ JSValue percentFormat(JSString* formatString, JSValue arguments, bool forBytes)
 {
     Str text(formatString);
     StrBuilder builder;
+    if (hasJSType(arguments, ProxyObjectType) && isTuple(unproxied(asObject(arguments))))
+        arguments = TRY(toTuple(arguments));
     ssize count = isTuple(arguments) ? asTuple(arguments)->size() : -1;
     ssize index = isTuple(arguments) ? 0 : -2;
     JSValue mapping = isMapping(arguments) && !isTuple(arguments) && !isStr(arguments) && !(forBytes && (isBytes(arguments) || isByteArray(arguments))) ? arguments : JSValue();

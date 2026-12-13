@@ -1,4 +1,8 @@
 #include "config.h"
+
+#include "CodeBlockSet.h"
+#include "LLIntPCRanges.h"
+#include "WaiterListManager.h"
 #include "MachineStackMarker.h"
 #include "PyCAPI.h"
 #include "PreventCollectionScope.h"
@@ -24,6 +28,8 @@
 #include <wtf/MainThread.h>
 #if USE(MIMALLOC)
 #include <bmalloc/mimalloc.h>
+#elif BUSE(LIBPAS)
+#include <bmalloc/pas_heap_lock.h>
 #endif
 #if OS(LINUX)
 #include <linux/futex.h>
@@ -68,9 +74,14 @@ struct Identity {
     static inline thread_local Runtime* current;
 };
 static void setRunningThread(Thread* thread) { vm().heap.machineThreads().onlyThreadToSuspend = rt().hasMovedFrames ? std::nullopt : std::optional(thread); }
+static Lock allThreadsLock;
+static auto& allThreads()
+{
+    static NeverDestroyed<UncheckedKeyHashSet<PyThread*>> result;
+    return result.get();
+}
 struct PyThread : ThreadForC, ThreadState {
-    ~PyThread() { fastFree(suspendedPool.cells), fastFree(suspendedPool.firstToRelease), dropBell(); }
-    void dropBell() { bell[0] < 0 || (close(std::exchange(bell[0], -1)), close(std::exchange(bell[1], -1))); }
+    ~PyThread() { (Locker { allThreadsLock }, allThreads().remove(this)), fastFree(suspendedPool.cells), fastFree(suspendedPool.firstToRelease); }
     void leaveScopes()
     {
         static constexpr auto save = [](void* address, size_t size, const void* valueOutsideScopes) {
@@ -92,7 +103,7 @@ struct PyThread : ThreadForC, ThreadState {
         visitedObjects.swap(vm().stringRecursionCheckVisitedObjects);
         scopes = ScopeOfThread::swapAll(scopes);
         vm().didSwitchPythonThreads(), embedder.didSwitchThreads(global());
-        if (rt().hasSeenTermination && !vm().hasTerminationRequest() && embedder.mustTerminate(global()))
+        if (rt().hasSeenTermination && !vm().hasTerminationRequest() && (mustEnd() || isCutShort()))
             vm().notifyNeedTermination();
     }
     void swapState()
@@ -107,7 +118,7 @@ struct PyThread : ThreadForC, ThreadState {
         std::swap(entryScope, vm().entryScope);
         std::swap(frameKey, vm().pythonFrameKey);
 #if ENABLE(EXCEPTION_SCOPE_VERIFICATION)
-        std::swap(topExceptionScope, rt().topExceptionScope());
+        std::swap(topExceptionScope, rt().topExceptionScope(vm()));
 #endif
         WTF::compilerFence(), ++swapCount;
     }
@@ -137,8 +148,7 @@ struct PyThread : ThreadForC, ThreadState {
     }
     void wake()
     {
-        if (wasWoken = 1; listensToBell)
-            std::ignore = write(bell[1], "", 1);
+        wasWoken = 1;
 #if OS(LINUX)
         syscall(SYS_futex, &wasWoken, FUTEX_WAKE_PRIVATE, 1);
 #elif OS(FREEBSD)
@@ -161,8 +171,6 @@ struct PyThread : ThreadForC, ThreadState {
     VM::SynchronousModuleQueue* moduleQueue { nullptr };
     std::optional<Identity> ownIdentity;
     bool keepsIdentityOfVM { false };
-    int bell[2] { -1, -1 };
-    std::atomic<unsigned> listensToBell { 0 };
     Pool suspendedPool { };
     CallFrame* topCallFrame { nullptr };
     EntryFrame* topEntryFrame { nullptr };
@@ -178,6 +186,11 @@ struct PyThread : ThreadForC, ThreadState {
     bool isDaemon { true }, isListed { true }, wantsLock { false };
     std::span<char> stack { };
     std::atomic<uint32_t> wasWoken { 0 };
+    bool hasToHear() { return heard != runtime->root->terminationRequests && (runtime->root->isStopping || mayBeCutShort); }
+    std::atomic<unsigned> heard { 0 };
+    std::atomic<bool> isBlocking { false }, mayBeCutShort { false };
+    Waiter* waiter { nullptr };
+    bool isKnown { (Locker { allThreadsLock }, allThreads().add(this).isNewEntry) };
 };
 
 // Decides which thread takes the JSLock.
@@ -206,7 +219,156 @@ void gatherRootsOfThreads(VM& vm, Thread* conductor, const ScopedLambda<void(voi
     for (auto [owner, rest] : unchanged)
         add(rest, owner->stack().origin());
 }
-bool isTerminationForThisThread() { return rt().ownsVM || (rt().hasSeenTermination = true, embedder.mustTerminate(global())); }
+
+// An interrupt waits for JavaScript to return. The next one does not.
+static PyThread* interrupter;
+static std::atomic<bool> isUrgent;
+void insistOnInterrupt(bool insists) { interrupter && (isUrgent = insists) ? interrupter->wake() : void(); }
+void watchForInterrupts()
+{
+    TRY_VOID(rt().config.ownsProcess && currentRuntime == mainRuntime);
+    vm().ensureTerminationException();
+    sigset_t all, previous;
+    sigfillset(&all), pthread_sigmask(SIG_BLOCK, &all, &previous); // The new thread unblocks the signal that suspends it.
+    Thread::create("Interrupter"_s, [&vm = vm(), thread = interrupter = new PyThread] {
+        for (;;)
+            thread->park(-1), isUrgent ? vm.notifyNeedTermination() : void();
+    })->detach();
+    pthread_sigmask(SIG_SETMASK, &previous, nullptr);
+}
+static bool isInterrupted(VM& vm) { return isUrgent && &vm == &mainRuntime->vm && currentThreadIdent() == mainRuntime->identOfMainThread; }
+bool mustStopBlocking(VM& vm) { return isInterrupted(vm) || mustEnd() || isCutShort(); }
+
+// A VM that stops runs no more code. A run that is cut short is a KeyboardInterrupt, again and again until Python has left it.
+static bool isToEnd() { return rt().root->identOfFinalizingThread == currentThreadIdent() ? rt().root->isStoppedByForce : rt().root->isStopping || (!rt().root->ownsVM && embedder.isStopping(rt().root->global)); }
+static bool isToBeCutShort() { return rt().seesJavaScript && !rt().finalizingThread && embedder.isCutShort() == TriState::True; }
+bool mustEnd() { return isToEnd() && rt().isInitialized && !vm().traps().isDeferringTermination(); }
+bool isCutShort() { return isToBeCutShort() && !vm().traps().isDeferringTermination(); }
+bool belongsToPython(CallFrame* callFrame) { return callFrame && !mayBeCompiled() && isPython(callFrame->isNativeCalleeFrame() || callFrame->codeBlock() || callFrame->callerFrameOrEntryFrame() == vm().topEntryFrame ? callFrame : callFrame->callerFrame()); }
+static bool isTidyingUp() { return rt().interruptOfRun || rt().finalizesAfterInterrupt; }
+bool isRunningPython() { return attached && !Departure::current() && (!vm().topCallFrame || vm().topCallFrame > static_cast<void*>(rt().life.reentry) || belongsToPython(vm().topJSCallFrame())); }
+bool seemsToBeRunning(VM& vm)
+{
+    TRY_KEEPING(attached && vm.pythonRuntime == currentRuntime && !Departure::current());
+    CallFrame* frame = vm.topCallFrame;
+    if (!frame || frame > static_cast<void*>(rt().life.reentry))
+        return true;
+    if (void* caller = frame->unsafeCallerFrameOrEntryFrame(); !frame->unsafeCodeBlock() && Thread::currentSingleton().stack().contains(caller))
+        frame = static_cast<CallFrame*>(caller);
+    CodeBlock* codeBlock = frame->unsafeCodeBlock();
+    Locker locker { vm.heap.codeBlockSet().getLock() };
+    return vm.heap.codeBlockSet().contains(locker, codeBlock) && codeBlock->isPython();
+}
+bool defersTermination() { return !rt().isInitialized || (isTidyingUp() && isRunningPython() && !mustEnd()); }
+bool isTerminationForThisThread()
+{
+    if (rt().hasSeenTermination = true; mustEnd() || isCutShort())
+        return true;
+    TRY(isInterrupted(vm()) && isUrgent.exchange(false) && takeInterrupt());
+    if (rt().life.reentry == rt().reentryOfEventLoop)
+        signal(SIGINT, SIG_DFL), ::raise(SIGINT);
+    return rt().interruptsJS = true;
+}
+bool finishInterruptOfJS()
+{
+    TRY((std::exchange(rt().interruptsJS, false) || isCutShort()) && !mustEnd());
+    vm().cancelTermination();
+    raiseObject(ty().KeyboardInterrupt);
+    if (isCutShort())
+        isTidyingUp() ? void() : reportDeath(rt().interruptOfRun = currentError()), rt().wasCutShort = true, vm().notifyNeedTermination();
+    return true;
+}
+bool checkTerminationSlow()
+{
+    if (unsigned count = rt().root->terminationRequests; !mustEnd())
+        rt().thread->heard = count;
+    TRY_OR(return true, isTerminationRequested());
+    if (vm().traps().isDeferringTermination() && (isToEnd() || isToBeCutShort()))
+        vm().setHasTerminationRequest();
+    return vm().traps().handleTraps(VMTraps::NeedTermination), !vm().hasPendingTerminationException();
+}
+void didCutShort(VM& vm) { vm.pythonRuntime && (rt().interruptOfRun = nullptr, rt().wasCutShort = false); }
+NEVER_INLINE bool interruptIfNewPlace()
+{
+    static NeverDestroyed<UncheckedKeyHashSet<uint64_t>> places;
+    uint64_t place = 1;
+    auto** frame = static_cast<void**>(__builtin_frame_address(0));
+    for (unsigned i = 0; i < Options::stressPythonInterrupts() && !isJITPC(frame[1]) && !LLInt::isLLIntPC(frame[1]) && *frame > frame; ++i, frame = static_cast<void**>(*frame))
+        place = place * 1000003 + std::bit_cast<uintptr_t>(frame[1]);
+    TRY_OR(return true, rt().attempt == Runtime::Attempt::None && !rt().isFindingType && !rt().isUnobserved && !hasError() && places->add(place / 2 + 1).isNewEntry);
+    return rt().expectsInterrupt = false, raiseObject(ty().KeyboardInterrupt);
+}
+
+static bool isInterruptingCalls;
+static struct sigaction formerAction;
+static void didInterruptCall(int signal, siginfo_t* info, void* context)
+{
+    TRY_VOID(info->si_pid != getpid() && formerAction.sa_handler != SIG_DFL && formerAction.sa_handler != SIG_IGN);
+    formerAction.sa_flags & SA_SIGINFO ? formerAction.sa_sigaction(signal, info, context) : formerAction.sa_handler(signal);
+}
+static void stopInterruptingCalls()
+{
+    if (struct sigaction current; !sigaction(SIGURG, &formerAction, &current) && current.sa_sigaction != didInterruptCall)
+        sigaction(SIGURG, &current, nullptr);
+    isInterruptingCalls = false;
+}
+static void interruptCalls()
+{
+    Locker locker { allThreadsLock };
+    TRY_VOID(!std::exchange(isInterruptingCalls, true));
+    struct sigaction action { };
+    action.sa_sigaction = didInterruptCall, action.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigaction(SIGURG, &action, &formerAction);
+    pthread_t helper;
+    pthread_create(&helper, nullptr, [](void*) -> void* {
+        for (int interval = 100;; usleep(interval = std::min(interval * 2, 50'000))) { // The signal may come before the call.
+            Locker locker { allThreadsLock };
+            auto blocked = allThreads() | std::views::filter([](PyThread* thread) { return thread->isBlocking && thread->hasToHear(); });
+            if (blocked.begin() == blocked.end())
+                return stopInterruptingCalls(), nullptr;
+            for (PyThread* thread : blocked) {
+                thread->waiter ? thread->waiter->notifyOfTerminationRequest() : thread->wake();
+#if OS(LINUX)
+                syscall(SYS_tgkill, getpid(), thread->nativeID, SIGURG);
+#else
+                pthread_kill(std::bit_cast<pthread_t>(thread->ident), SIGURG);
+#endif
+            }
+        }
+    }, nullptr) ? stopInterruptingCalls() : void(pthread_detach(helper));
+}
+void setBlocking(PyThread* thread, bool isBlocking)
+{
+    if (!isBlocking)
+        return thread->isBlocking.store(false, std::memory_order_relaxed);
+    thread->mayBeCutShort.store(rt().seesJavaScript && embedder.isCutShort() != TriState::False, std::memory_order_relaxed);
+    if (thread->isBlocking = true; thread->hasToHear()) [[unlikely]]
+        SetForScope(errno, 0), interruptCalls();
+}
+static void stop(Runtime& root)
+{
+    TRY_VOID(!root.isStopping.exchange(true));
+    for (auto& interpreter : allInterpreters())
+        interpreter->isSubinterpreter && interpreter->root == &root ? interpreter->vm.notifyNeedTermination() : void();
+    ++root.terminationRequests, interruptCalls();
+}
+void didRequestTermination(VM& vm)
+{
+    Runtime& runtime = *vm.pythonRuntime;
+    if (!runtime.ownsVM && embedder.isStopping(runtime.global))
+        stop(runtime);
+    else if (!runtime.ownsVM && !(attached && currentRuntime == &runtime) && !isUrgent)
+        ++runtime.terminationRequests, interruptCalls();
+    runtime.requestPendingWork();
+}
+void interruptThreads() { stop(rt()); }
+void endOtherThreads()
+{
+    vm().ensureTerminationException();
+    for (rt().hasSeenTermination = true, stop(rt()); rt().threads.containsIf([](PyThread* thread) { return !thread->stack.empty() || (thread->life.reentry && thread->ident != currentThreadIdent()); });)
+        parkThread(-1);
+}
+void willUnwindForTermination(CallFrame* callFrame) { belongsToPython(callFrame) && finishInterruptOfJS(); }
 
 template<typename Visitor> void Runtime::visitThreads(Visitor& visitor)
 {
@@ -307,7 +469,7 @@ static void takeGlobalLock(PyThread* thread)
 {
     auto& global = *rt().globalLock;
     auto isExcludedBy = [&](Runtime* runtime) { return runtime->isFinalizing && thread != runtime->finalizingThread && runtime->identOfFinalizingThread != currentThreadIdent(); };
-    auto mustHang = [&] { return isExcludedBy(currentRuntime) || (rt().isSubinterpreter && mainRuntime && isExcludedBy(mainRuntime)); };
+    auto mustHang = [&] { return isExcludedBy(currentRuntime) || isExcludedBy(rt().root); };
     thread->nativeID = nativeThreadID(), thread->wantsLock = true;
     Locker locker { global.lock };
     while (global.holder && !mustHang()) {
@@ -329,7 +491,7 @@ static void takeGlobalLock(PyThread* thread)
 
 void initializeThreads()
 {
-    rt().globalLock = rt().config.ownsLock ? new Runtime::GlobalLock : mainRuntime->globalLock;
+    rt().globalLock = rt().config.ownsLock ? new Runtime::GlobalLock : rt().root->globalLock;
     rt().threads.append(attached = lastAttached = rt().thread = new PyThread);
     takeGlobalLock(attached);
     if (Identity own; !rt().ownsVM) {
@@ -337,13 +499,13 @@ void initializeThreads()
         own.swap(true), rt().identity = new Identity(own), own.swap(true);
         rt().identity->runLoop = &vm().runLoop();
         rt().lastThread = attached;
-        rt().ownerOfEventLoop = rt().isRunningMain ? nullptr : attached;
+        rt().isInEventLoop = !rt().config.ownsProcess;
     }
     attached->swapCount = 2;
     rt().life.pool = &pool;
     Thread::setSurvivesFailedCreation(), keepToInheritedLimits();
     rt().thread->ident = currentThreadIdent();
-    rt().identOfMainThread = rt().isSubinterpreter ? mainRuntime->identOfMainThread : currentThreadIdent();
+    rt().identOfMainThread = rt().isSubinterpreter ? rt().root->identOfMainThread : currentThreadIdent();
     rt().life.stackOrigin = std::bit_cast<uintptr_t>(Thread::currentSingleton().stack().origin());
     if (rlimit limit; rt().config.ownsProcess && !initialEndOfStack && WTF::isMainThread() && !getrlimit(RLIMIT_STACK, &limit) && limit.rlim_cur == RLIM_INFINITY)
         growStackTo(endOfStack() - GB);
@@ -354,23 +516,6 @@ void initializeThreads()
 bool isMainThread() { return !rt().isSubinterpreter && currentThreadIdent() == rt().identOfMainThread; }
 void parkThread(Nanoseconds timeout) { runWithoutLock([timeout, thread = rt().thread] { thread->park(timeout); }); }
 void wakeThread(PyThread* thread) { thread->wake(); }
-int openBell()
-{
-    PyThread* thread = rt().thread;
-    if (thread->bell[0] < 0 && !pipe(thread->bell)) {
-        for (int file : thread->bell)
-            fcntl(file, F_SETFD, FD_CLOEXEC), fcntl(file, F_SETFL, O_NONBLOCK);
-    }
-    if (++thread->listensToBell; thread->wasWoken)
-        thread->wake();
-    return thread->bell[0];
-}
-void closeBell()
-{
-    char rings[256];
-    if (--rt().thread->listensToBell; rt().thread->wasWoken.exchange(0))
-        std::ignore = read(rt().thread->bell[0], rings, sizeof(rings));
-}
 PyThread* threadWithSerialNumber(uint64_t number)
 {
     auto found = std::ranges::find(rt().threads, number, &PyThread::serialNumber);
@@ -379,14 +524,14 @@ PyThread* threadWithSerialNumber(uint64_t number)
 void wakeMainThread(Runtime& runtime)
 {
     runtime.threads[0]->wake();
-    if (!runtime.hasLostEventLoop)
+    if (!runtime.ownsVM)
         embedder.wakeEventLoop(runtime.global);
 }
 
 PyThread* suspendThread()
 {
-    if (rt().depthBelowJS && rt().thread != rt().ownerOfEventLoop)
-        didCallJS();
+    if (rt().seesJavaScript)
+        isMainThread() ? void(rt().mustWakeEventLoop = true) : rt().depthBelowJS ? didCallJS() : void();
     if (vm().heap.isObservedByPython && isTracingAllocations()) [[unlikely]]
         rememberOriginOfThread();
     PyThread* thread = std::exchange(rt().thread, attached = nullptr);
@@ -404,6 +549,9 @@ PyThread* suspendThread()
     if (thread->ownIdentity && !thread->keepsIdentityOfVM)
         thread->ownIdentity->swap(), thread->ownIdentity.reset();
     auto& global = *rt().globalLock;
+    setBlocking(thread, true);
+    if (rt().isStopping && rt().finalizingThread && !thread->life.reentry)
+        rt().finalizingThread->wake();
     Locker locker { global.lock };
     global.holder = nullptr;
     thread->switchCountAtSuspension = global.switchCount;
@@ -417,6 +565,7 @@ void resumeThread(PyThread* thread)
 {
     SetForScope preserveErrno(errno, 0);
     makeCurrent(thread->runtime.get());
+    setBlocking(thread, false);
     takeGlobalLock(thread);
     if (Identity::current != currentRuntime && rt().identity) [[unlikely]] {
         thread->ownIdentity.emplace(*rt().identity).swap();
@@ -444,6 +593,8 @@ void resumeThread(PyThread* thread)
         rt().setException(std::exchange(thread->exception, nullptr));
     if (thread->switchCountAtSuspension + 1 != rt().globalLock->switchCount || !rt().life.reentry)
         updateStackLimit(), rt().requestPendingWork();
+    if (rt().mustWakeEventLoop && isMainThread())
+        rt().mustWakeEventLoop = rt().isEventLoopGuest;
 }
 
 void runWithoutLock(const ScopedLambda<void()>& function)
@@ -456,6 +607,19 @@ void runWithoutLock(const ScopedLambda<void()>& function)
         resumeThread(thread);
     });
     errno = error;
+}
+
+bool mayHaveThreads(VM& vm) { return vm.pythonRuntime && attached && rt().mayHaveThreads() && !rt().isFinalizing && !vm.heap.isDeferred(); }
+bool mindsBlocking(VM& vm) { return vm.pythonRuntime && (interrupter || mayHaveThreads(vm)); }
+void whileOtherThreadsRun(VM& vm, const ScopedLambda<void()>& blockingCall, Waiter* waiter)
+{
+    if (!mayHaveThreads(vm))
+        return attached ? (BlockingCall(), blockingCall()) : blockingCall();
+    auto forgetWaiter = makeScopeExit([] { Locker { allThreadsLock }, attached->waiter = nullptr; });
+    attached->waiter = waiter;
+    InOrder inOrder;
+    SetForScope depth(rt().depthBelowJS, rt().depthBelowJS + 1);
+    runWithoutLock(blockingCall);
 }
 
 void yieldToOtherThreads()
@@ -539,7 +703,8 @@ struct Mutex::Waiter {
 
 Truth Mutex::lockSlow(Nanoseconds timeout, Signals signals)
 {
-    if (timeout < 0 && signals != IgnoreSignals && rt().isFinalizing)
+    TRY(signals >= IgnoreSignals || checkTermination());
+    if (timeout < 0 && signals < IgnoreSignals && (rt().isFinalizing || (rt().isStopping && rt().threads.size() == 1)))
         return raise(ty().PythonFinalizationError, "cannot acquire lock at interpreter finalization");
     Deadline deadline(timeout);
     Waiter waiter { rt().thread, monotonicTime() + 1'000'000 };
@@ -549,16 +714,15 @@ Truth Mutex::lockSlow(Nanoseconds timeout, Signals signals)
             link = &(*link)->next;
         return link;
     };
-    for (; isLocked; timeout = deadline.remaining()) {
+    for (; isLocked && !(signals == IgnoreSignals && rt().root->isStopping); timeout = deadline.remaining()) {
         if (!timeout)
             return false;
         *linkTo(nullptr) = &waiter;
-        bool hasWaited = signals == AsEvent ? helpOtherThreads(timeout) : (parkThread(timeout), true);
-        if (waiter.wasHandedLock)
-            return hasWaited ? Truth(true) : (unlock(), Truth());
+        if (parkThread(timeout); waiter.wasHandedLock)
+            return true;
         if (Waiter** link = linkTo(&waiter); *link)
             *link = std::exchange(waiter.next, nullptr);
-        if (!hasWaited || (signals != IgnoreSignals && !checkSignals())) {
+        if (signals < IgnoreSignals && !checkSignals()) {
             if (!isLocked)
                 unlock();
             return { };
@@ -605,7 +769,7 @@ static std::optional<Nanoseconds> parseTimeout(bool isBlocking, JSValue value)
 struct PyLock : PyObject {
     PY_CELL(PyLock, PyObject)
     const char* state() { return lock.mutex.isLocked ? "locked" : "unlocked"; }
-    JSValue acquire(Nanoseconds timeout) { return TRY(lock.mutex.lock(timeout, lock.isOwned() ? Mutex::AsEvent : Mutex::HandleSignals)) ? lock.owner = currentThreadIdent(), True : False; }
+    JSValue acquire(Nanoseconds timeout) { return pyBool(lock.mutex.lock(timeout)); }
     RecursiveMutex lock;
 };
 
@@ -643,7 +807,11 @@ DEF(RLock, _is_owned)(PyLock* self) { return pyBool(self->lock.isOwned()); }
 DEF(RLock, _recursion_count)(PyLock* self) { return pyInt(self->lock.isOwned() ? self->lock.count : 0); }
 DEF(RLock, _acquire_restore)(PyLock* self, JSValue given)
 {
-    PyTuple* state = TRY(isTuple(given) ? asTuple(given) : typeError("_acquire_restore() argument must be 2-item tuple, not %.50s", nameOfTypeOrNone(given)));
+    if (!isSequence(given) || isStr(given) || isBytes(given) || isByteArray(given))
+        return typeError("_acquire_restore() argument must be 2-item tuple, not %.50s", nameOfTypeOrNone(given));
+    if (ssize size = isTuple(given) ? 2 : TRY(sequenceLength(given)); size != 2)
+        return typeError("_acquire_restore() argument must be sequence of length 2, not %zd", size);
+    PyTuple* state = TRY(isTuple(given) ? asTuple(given) : toTuple(given));
     ssize count;
     Masked<uint64_t> owner;
     TRY(state->size() == 2 || typeError("_acquire_restore() argument must be tuple of length 2, not %zd", state->size()));
@@ -691,7 +859,7 @@ NEW(local)(PyType* type, const Args& args)
         return typeError("Initialization arguments are not supported");
     auto* self = make<PyLocal>(type);
     self->args = newTuple(args.positional());
-    self->keywords = args.keywordsAsDict();
+    self->keywords = TRY(args.keywordsAsDict());
     self->dicts = newDict();
     return self->addDict() ? self : nullptr;
 }
@@ -726,7 +894,8 @@ struct PyThreadHandle : PyObject {
             return true;
         if (ident == currentThreadIdent() || rt().isFinalizing)
             return ident == currentThreadIdent() ? runtimeError("Cannot join current thread") : raise(ty().PythonFinalizationError, "cannot join thread at interpreter shutdown");
-        if (TRY(running.lock(timeout, Mutex::AsEvent)))
+        Deadline deadline(timeout);
+        if (TRY(runEventLoopAtExitUntil(isDone, deadline)) && TRY(running.lock(deadline.remaining())))
             running.unlock();
         return true;
     }
@@ -772,8 +941,8 @@ static void forget(PyThread* thread, ThreadState& state)
         drainPool(), settle();
     state.life.forEachCounted([](JSCell* cell) { rt().leaked.append(cell); });
     state.topFrame ? rt().leaked.append(state.topFrame) : void();
-    if (thread == rt().thread)
-        giveUpEventLoop();
+    if (rt().isWaitingToExit)
+        wakeMainThread(rt());
     if (thread == rt().lastThread)
         thread->leaveScopes(), rt().lastThread = nullptr;
     rt().threads.removeFirst(thread);
@@ -831,8 +1000,8 @@ static void* runThread(void* argument)
 static PyThreadHandle* startThread(PyThreadHandle* handle, JSValue function, PyTuple* args, PyDict* keywords, bool isDaemon)
 {
     TRY(rt().config.allowsThreads || runtimeError("thread is not supported for isolated subinterpreters"));
-    if (rt().isFinalizing || handle->wasStarted)
-        return rt().isFinalizing ? raise(ty().PythonFinalizationError, "can't create new thread at interpreter shutdown") : runtimeError("thread already started");
+    if (rt().isFinalizing || rt().isStopping || handle->wasStarted)
+        return !handle->wasStarted || rt().isFinalizing ? raise(ty().PythonFinalizationError, "can't create new thread at interpreter shutdown") : runtimeError("thread already started");
     handle->start();
     handle->function = function;
     handle->args = args;
@@ -887,12 +1056,23 @@ bool hasForeignThreads()
 }
 
 static thread_local bool isForking;
-void engineWillFork()
+static void holdHeapLockDuringForks() // Handlers that are registered later can allocate.
+{
+#if BUSE(LIBPAS)
+    static std::once_flag once;
+    std::call_once(once, pthread_atfork, pas_heap_lock_lock, pas_heap_lock_unlock, pas_heap_lock_unlock);
+#endif
+}
+void engineWillFork() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
 {
     TRY_VOID(!std::exchange(isForking, true));
-    vm().heap.completeAllJITPlans();
-    vm().heap.preventCollection();
-    AutomaticThread::willFork();
+    static std::once_flag once;
+    std::call_once(once, WTF::fastDisableScavenger); // In a child, it would wait for the threads of the parent.
+    holdHeapLockDuringForks();
+    vm().willFork();
+    if (!vm().orderedScopeCount)
+        embedder.holdLocks(true);
+    StringView::lockOfUnderlyingStrings().lock(), allThreadsLock.lock();
     // OSAllocator keeps its reservations from child processes.
 #if OS(LINUX)
     madvise(startOfFixedExecutableMemoryPool(), endOfFixedExecutableMemoryPool<uintptr_t>() - startOfFixedExecutableMemoryPool<uintptr_t>(), MADV_DOFORK);
@@ -912,11 +1092,14 @@ void engineWillFork()
 #endif
 }
 
-void engineDidFork(bool isChild)
+void engineDidFork(bool isChild) WTF_IGNORES_THREAD_SAFETY_ANALYSIS
 {
     TRY_VOID(std::exchange(isForking, false));
-    AutomaticThread::didFork(isChild);
-    vm().heap.allowCollection();
+    vm().didFork(isChild);
+    isChild && isInterruptingCalls ? stopInterruptingCalls() : void();
+    StringView::lockOfUnderlyingStrings().unlock(), allThreadsLock.unlock();
+    if (!vm().orderedScopeCount)
+        embedder.holdLocks(false);
 }
 
 void prepareForForksByLibraries()
@@ -928,6 +1111,7 @@ void prepareForForksByLibraries()
         std::exchange(done, Nothing) == Resumed && suspendThread();
     };
     static std::once_flag once;
+    holdHeapLockDuringForks();
     std::call_once(once, pthread_atfork, [] {
         TRY_VOID(!isForking && lastAttached && (attached || lastAttached->runtime->threads.size() == 1));
         (done = attached ? Prepared : Resumed) == Resumed ? resumeThread(lastAttached) : void();
@@ -961,13 +1145,9 @@ void threadsDidFork()
     ownNativeID = 0;
     rt().globalLock = new Runtime::GlobalLock { .holder = currentRuntime, .lastHolder = rt().thread->nativeID = nativeThreadID() };
     new (&spareStackLock) Lock, new (&staticResultLock) RecursiveLock, spareStack = { };
-    rt().hasLostEventLoop = rt().usesEventLoop;
     for (RecursiveMutex* lock : { rt().importLock, rt().warningsLock })
         lock->isOwned() ? void(lock->mutex.firstWaiter = nullptr) : void(*lock = { });
-    rt().runningLoop.clear(), rt().runningTask.clear();
-    if (rt().ownerOfEventLoop != rt().thread)
-        rt().ownerOfEventLoop = nullptr, rt().turnsOfEventLoop = 0, rt().isRunningMain = true;
-    std::ranges::for_each(rt().threads, &PyThread::dropBell);
+    setInEventLoop(false), rt().runningTask.clear();
     vm().orderedScopeCount = vm().orderedScopeOfThread;
     if (std::exchange(rt().identOfMainThread, currentThreadIdent()) != currentThreadIdent())
         rt().threads[0]->threadHandle = mainThreadHandle();
@@ -979,6 +1159,7 @@ void threadsDidFork()
             as<PyThreadHandle>(thread->threadHandle)->running = { };
         forget(thread, *thread);
     }
+    renewEventLoop();
 }
 
 PY_STRUCT(ExceptHookArgs, "_thread._ExceptHookArgs", exc_type, exc_value, exc_traceback, thread)
@@ -1022,6 +1203,8 @@ DEF(thread, interrupt_main)(const Args& args)
 {
     int signal = SIGINT;
     TRY(parseTuple("signum", args, 0, signal));
+    if (ASSERT_ENABLED && Options::stressPythonInterrupts() && signal <= 0)
+        return pyBool(std::exchange(rt().expectsInterrupt, !!signal));
     return tripSignal(signal) ? noneIf(checkSignals()) : valueError("signal number out of range");
 }
 DEF(thread, get_ident)() { return pyInt(currentThreadIdent()); }

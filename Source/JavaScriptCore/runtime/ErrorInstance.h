@@ -158,7 +158,10 @@ public:
     PY_FIELDS(Py::PyTuple*, args, Py::PyTraceback*, traceback, Py::PyException*, context, Py::PyException*, cause)
     IGNORE_WARNINGS_END
     bool suppressContext { false };
-    bool isUnseen { false }; // No code has got hold of it yet.
+    bool owesTraceback { true }; // For its stack.
+    bool isAsynchronous : 1 { false };
+    bool hasStoppedEventLoop : 1 { false };
+    String framesAsString(VM&);
 
 protected:
     JS_EXPORT_PRIVATE explicit ErrorInstance(VM&, Structure*, ErrorType);

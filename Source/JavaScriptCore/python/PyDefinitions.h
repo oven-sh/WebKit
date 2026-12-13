@@ -133,7 +133,7 @@ bool convert(JSValue, WritableBuffer&, Parameter);
 bool convert(JSValue, TextOrBuffer&, Parameter);
 bool convert(JSValue, ReadOnlyText&, Parameter);
 bool convert(JSValue, FileDescriptor&, Parameter);
-bool checkParameterType(JSValue, PyType*, Parameter);
+bool checkParameterType(JSValue&, PyType*, Parameter);
 
 template<std::integral T> requires(sizeof(T) == 8) bool convert(JSValue value, T& result, Parameter, const char* cType = "ssize_t")
 {
@@ -165,7 +165,7 @@ template<typename T> T castSelf(JSValue self)
 }
 template<typename T> bool convert(JSValue value, T*& result, Parameter parameter)
 {
-    TRY(checkParameterType(value, typeFor<T>(), parameter));
+    TRY_KEEPING(checkParameterType(value, typeFor<T>(), parameter));
     result = castSelf<T*>(value);
     return true;
 }

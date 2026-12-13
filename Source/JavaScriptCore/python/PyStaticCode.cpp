@@ -143,6 +143,7 @@ const void* staticEntry(CallFrame* callFrame, unsigned bytecodeOffset)
 {
     auto* function = TRY(staticFunctionOf(callFrame->codeBlock()));
     callFrame->uncheckedR(vmRegister()) = JSValue();
+    vm().writeBarrier(callFrame->codeBlock()); // The interpreter fills its profiles.
     auto entry = std::ranges::find(function->entries(), bytecodeOffset, &StaticFunction::Entry::bytecodeOffset);
     TRY(entry != function->entries().end() && reinterpret_cast<uint8_t*>(callFrame) - function->frameSize >= vm().softStackLimit());
     return tagCodePtr<JSEntryPtrTag>(function->code() + entry->offset);

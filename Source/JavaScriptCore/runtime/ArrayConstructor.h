@@ -62,7 +62,7 @@ JSArray* tryCreateArrayFromIterableFast(JSGlobalObject*, JSValue items);
 JSC_DECLARE_HOST_FUNCTION(arrayConstructorIsArray);
 JSC_DECLARE_HOST_FUNCTION(arrayConstructorPrivateFromFastWithoutMapFn);
 JSC_DECLARE_HOST_FUNCTION(arrayConstructorPrivateFuncIsArraySlow);
-bool isArraySlow(JSGlobalObject*, ProxyObject* argument);
+JS_EXPORT_PRIVATE bool isArraySlow(JSGlobalObject*, JSObject* argument);
 
 // ES6 7.2.2
 // https://tc39.github.io/ecma262/#sec-isarray
@@ -75,9 +75,7 @@ inline bool isArray(JSGlobalObject* globalObject, JSValue argumentValue)
     if (JSTypeRange { FirstArrayType, DerivedArrayType }.contains(argument->type()))
         return true;
 
-    if (argument->type() != ProxyObjectType)
-        return false;
-    return isArraySlow(globalObject, uncheckedDowncast<ProxyObject>(argument));
+    return mayPassForArray(argument->type()) && isArraySlow(globalObject, argument);
 }
 
 } // namespace JSC

@@ -1470,8 +1470,7 @@ bool JSArray::setLength(JSGlobalObject* globalObject, unsigned newLength, bool t
         return true;
     }
         
-    case ArrayWithArrayStorage:
-    case ArrayWithSlowPutArrayStorage:
+    case ALL_ARRAY_STORAGE_INDEXING_TYPES:
         if (structure()->isImmutableProperty(vm.propertyNames->length.impl())) [[unlikely]]
             return typeError(globalObject, scope, throwException, ReadonlyPropertyWriteError);
         RELEASE_AND_RETURN(scope, setLengthWithArrayStorage(globalObject, newLength, throwException, arrayStorage()));
@@ -1543,7 +1542,7 @@ JSValue JSArray::pop(JSGlobalObject* globalObject)
         break;
     }
         
-    case ARRAY_WITH_ARRAY_STORAGE_INDEXING_TYPES: {
+    case ALL_ARRAY_STORAGE_INDEXING_TYPES: {
         ArrayStorage* storage = butterfly->arrayStorage();
     
         unsigned length = storage->length();
@@ -1974,8 +1973,7 @@ bool JSArray::shiftCountWithAnyIndexingType(JSGlobalObject* globalObject, unsign
         return true;
     }
         
-    case ArrayWithArrayStorage:
-    case ArrayWithSlowPutArrayStorage:
+    case ALL_ARRAY_STORAGE_INDEXING_TYPES:
         return shiftCountWithArrayStorage(vm, startIndex, count, arrayStorage());
         
     default:
@@ -2192,8 +2190,7 @@ bool JSArray::unshiftCountWithAnyIndexingType(JSGlobalObject* globalObject, unsi
         return true;
     }
         
-    case ArrayWithArrayStorage:
-    case ArrayWithSlowPutArrayStorage:
+    case ALL_ARRAY_STORAGE_INDEXING_TYPES:
         RELEASE_AND_RETURN(scope, unshiftCountWithArrayStorage(globalObject, startIndex, count, arrayStorage()));
         
     default:
@@ -2242,7 +2239,7 @@ void JSArray::fillArgList(JSGlobalObject* globalObject, MarkedArgumentBuffer& ar
         break;
     }
 
-    case ARRAY_WITH_ARRAY_STORAGE_INDEXING_TYPES: {
+    case ALL_ARRAY_STORAGE_INDEXING_TYPES: {
         ArrayStorage* storage = butterfly->arrayStorage();
 
         vector = storage->m_vector;
@@ -2336,7 +2333,7 @@ void JSArray::copyToArguments(JSGlobalObject* globalObject, JSValue* firstElemen
         break;
     }
         
-    case ARRAY_WITH_ARRAY_STORAGE_INDEXING_TYPES: {
+    case ALL_ARRAY_STORAGE_INDEXING_TYPES: {
         ArrayStorage* storage = butterfly->arrayStorage();
         vector = storage->m_vector;
         vectorEnd = std::min(length, storage->vectorLength());
@@ -2476,6 +2473,13 @@ JSArray* constructArrayNegativeIndexed(JSGlobalObject* globalObject, Structure* 
     for (int i = 0; i < static_cast<int>(length); ++i)
         array->initializeIndex(scope, i, values[-i]);
     return array;
+}
+
+unsigned lengthOfFormerArray(JSObject* object)
+{
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(object->vm());
+    uint64_t length = toLength(object->realm(), object);
+    return scope.exception() ? 0 : std::min<uint64_t>(length, MAX_ARRAY_INDEX);
 }
 
 JSArray* constructArrayPair(JSGlobalObject* globalObject, JSValue first, JSValue second)
@@ -2665,7 +2669,7 @@ static uint64_t calculateFlattenedLength(JSGlobalObject* globalObject, JSArray* 
             } else {
                 if (element.isObject()) {
                     JSType type = asObject(element)->type();
-                    if (type == ProxyObjectType || type == DerivedArrayType) [[unlikely]]
+                    if (mayPassForArray(type) || type == DerivedArrayType) [[unlikely]]
                         return std::numeric_limits<uint64_t>::max();
                 }
                 resultLength++;

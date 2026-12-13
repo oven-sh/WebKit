@@ -2211,8 +2211,7 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
         GPRReg propertyGPR = m_propertyCache.propertyGPR();
 
         fallThrough.append(jit.branch8(CCallHelpers::NotEqual, CCallHelpers::Address(baseGPR, JSCell::typeInfoTypeOffset()), CCallHelpers::TrustedImm32(typeForTypedArrayType(type))));
-        if (!isResizableOrGrowableShared)
-            fallThrough.append(jit.branchTest8(CCallHelpers::NonZero, CCallHelpers::Address(baseGPR, JSArrayBufferView::offsetOfMode()), CCallHelpers::TrustedImm32(isResizableOrGrowableSharedMode)));
+        fallThrough.append(jit.branchTest8(CCallHelpers::NonZero, CCallHelpers::Address(baseGPR, JSArrayBufferView::offsetOfMode()), CCallHelpers::TrustedImm32(isInterceptedMode | (isResizableOrGrowableShared ? 0 : isResizableOrGrowableSharedMode))));
 
         auto allocator = makeDefaultScratchAllocator(scratchGPR);
         GPRReg scratch2GPR = allocator.allocateScratchGPR();
@@ -2317,11 +2316,12 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
         isOutOfBounds.link(&jit);
         if (m_propertyCache.arrayProfileGPR() != InvalidGPRReg)
             jit.or32(CCallHelpers::TrustedImm32(static_cast<uint32_t>(ArrayProfileFlag::OutOfBounds)), CCallHelpers::Address(m_propertyCache.arrayProfileGPR(), ArrayProfile::offsetOfArrayProfileFlags()));
+        allocator.restoreReusedRegistersByPopping(jit, preservedState);
+        m_failAndIgnore.append(jit.branchTest8(CCallHelpers::NonZero, CCallHelpers::Address(baseGPR, JSCell::typeInfoFlagsOffset()), CCallHelpers::TrustedImm32(MayOverrideGetPrototype)));
         if (forInBy(accessCase.m_type))
             jit.moveTrustedValue(jsBoolean(false), valueGPR);
         else
             jit.moveTrustedValue(jsUndefined(), valueGPR);
-        allocator.restoreReusedRegistersByPopping(jit, preservedState);
         succeed();
         return;
     }
@@ -2691,7 +2691,7 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
         GPRReg propertyGPR = m_propertyCache.propertyGPR();
 
         fallThrough.append(jit.branch8(CCallHelpers::NotEqual, CCallHelpers::Address(baseGPR, JSCell::typeInfoTypeOffset()), CCallHelpers::TrustedImm32(typeForTypedArrayType(type))));
-        fallThrough.append(jit.branchTest8(CCallHelpers::NonZero, CCallHelpers::Address(baseGPR, JSArrayBufferView::offsetOfMode()), CCallHelpers::TrustedImm32(isImmutableMode | (isResizableOrGrowableShared ? 0 : isResizableOrGrowableSharedMode))));
+        fallThrough.append(jit.branchTest8(CCallHelpers::NonZero, CCallHelpers::Address(baseGPR, JSArrayBufferView::offsetOfMode()), CCallHelpers::TrustedImm32(isImmutableMode | isInterceptedMode | (isResizableOrGrowableShared ? 0 : isResizableOrGrowableSharedMode))));
 
         if (isInt(type))
             m_failAndRepatch.append(jit.branchIfNotInt32(valueGPR));
@@ -2804,8 +2804,12 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
             break;
         }
         default:
+            allocator.restoreReusedRegistersByPopping(jit, preservedState);
+            succeed();
+
             outOfBoundsAfterSave.link(&jit);
             allocator.restoreReusedRegistersByPopping(jit, preservedState);
+            m_failAndIgnore.append(jit.branchTest8(CCallHelpers::NonZero, CCallHelpers::Address(baseGPR, JSCell::typeInfoFlagsOffset()), CCallHelpers::TrustedImm32(MayOverrideGetPrototype)));
             succeed();
             break;
         }
@@ -3250,6 +3254,17 @@ void InlineCacheCompiler::generateAccessCase(unsigned index, AccessCase& accessC
             storageGPR = scratchGPR;
         }
 
+        if (accessCase.isInPythonObject()) {
+            jit.loadValue(CCallHelpers::Address(storageGPR, offsetRelativeToBase(accessCase.m_offset)), scratchGPR);
+            CCallHelpers::JumpList needsNoLoan { jit.branchIfNotCell(scratchGPR) };
+            needsNoLoan.append(jit.branchTest8(CCallHelpers::Zero, CCallHelpers::Address(scratchGPR, JSCell::typeInfoFlagsOffset()), CCallHelpers::TrustedImm32(CountsReferences)));
+            m_failAndIgnore.append(jit.branchTest8(CCallHelpers::Zero, CCallHelpers::Address(scratchGPR, JSCell::typeInfoFlagsOffset()), CCallHelpers::TrustedImm32(OverridesGetOwnPropertySlot)));
+            needsNoLoan.link(&jit);
+            jit.move(scratchGPR, valueGPR);
+            succeed();
+            return;
+        }
+
         jit.loadValue(CCallHelpers::Address(storageGPR, offsetRelativeToBase(accessCase.m_offset)), valueGPR);
         succeed();
         return;
@@ -3596,6 +3611,17 @@ void InlineCacheCompiler::generateAccessCase(unsigned index, AccessCase& accessC
         if (accessCase.viaGlobalProxy()) {
             // This aint pretty, but the path that structure checks loads the real base into scratchGPR.
             base = scratchGPR;
+        }
+
+        if (accessCase.isInPythonObject()) {
+            if (!isInlineOffset(accessCase.m_offset))
+                jit.loadPtr(CCallHelpers::Address(baseGPR, JSObject::butterflyOffset()), scratchGPR);
+            jit.loadValue(CCallHelpers::Address(isInlineOffset(accessCase.m_offset) ? baseGPR : scratchGPR, offsetRelativeToBase(accessCase.m_offset)), scratchGPR);
+            for (GPRReg gpr : { scratchGPR, valueGPR }) {
+                auto isNotCell = jit.branchIfNotCell(gpr);
+                m_failAndIgnore.append(jit.branchTest8(CCallHelpers::NonZero, CCallHelpers::Address(gpr, JSCell::typeInfoFlagsOffset()), CCallHelpers::TrustedImm32(CountsReferences)));
+                isNotCell.link(&jit);
+            }
         }
 
         if (isInlineOffset(accessCase.m_offset)) {
@@ -7239,7 +7265,7 @@ AccessGenerationResult InlineCacheCompiler::compileOneAccessCaseHandler(const Ve
             return finishPreCompiledCodeGeneration(stub.releaseNonNull());
         }
     } else {
-        if (!accessCase.usesPolyProto()) {
+        if (!accessCase.usesPolyProto() && !accessCase.isInPythonObject()) {
             Vector<ObjectPropertyCondition, 64> watchedConditions;
             Vector<ObjectPropertyCondition, 64> checkingConditions;
             switch (m_propertyCache.accessType) {

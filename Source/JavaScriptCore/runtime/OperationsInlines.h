@@ -597,6 +597,20 @@ ALWAYS_INLINE JSValue jsDec(JSGlobalObject* globalObject, JSValue v)
     RELEASE_AND_RETURN(scope, JSBigInt::dec(globalObject, operandNumeric.asHeapBigInt()));
 }
 
+ALWAYS_INLINE JSValue jsNegate(JSGlobalObject* globalObject, JSValue v)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    auto operandNumeric = v.toNumeric(globalObject);
+    RETURN_IF_EXCEPTION(scope, { });
+
+    if (operandNumeric.isNumber())
+        return jsNumber(-operandNumeric.asNumber());
+
+    RELEASE_AND_RETURN(scope, JSBigInt::unaryMinus(globalObject, operandNumeric.asHeapBigInt()));
+}
+
 ALWAYS_INLINE JSValue jsBitwiseNot(JSGlobalObject* globalObject, JSValue v)
 {
     VM& vm = globalObject->vm();

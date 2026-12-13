@@ -61,17 +61,29 @@ ALWAYS_INLINE bool isExactly(JSValue value, PyType* type) { return typeOf(value)
 ALWAYS_INLINE bool cellHasFlag(JSValue value, unsigned long flag) { return value.isCell() && typeOf(value.asCell())->has(flag); }
 
 inline bool isExactStr(JSValue value) { return value.isString(); }
-inline bool isStr(JSValue value) { return value.isString() || (hasJSType(value, PyObjectType) && cellHasFlag(value, UnicodeSubclass)); }
-inline JSString* asStr(JSValue value) { return as<JSString>(value.asCell()->isString() ? value : as<PyBox>(value)->value.get()); }
+inline bool isStr(JSValue value) { return value.isString() || (hasJSType(value, PyObjectType) && cellHasFlag(value, UnicodeSubclass)) || hasJSType(value, StringObjectType, DerivedStringObjectType) || (hasJSType(value, ProxyObjectType) && isProxyOfStr(asObject(value))); }
+inline JSString* asStr(JSValue value)
+{
+    while (!value.asCell()->isString())
+        value = as<PyBox>(value)->value.get(); // Or the target of a proxy.
+    return as<JSString>(value);
+}
+inline JSValue identityOf(JSValue value) { return hasJSType(value, ProxyObjectType) && standsForPythonObject(asObject(value)) ? unproxied(asObject(value)) : value; }
 inline bool isExactInt(JSValue value) { return isSmallInt(value) || value.isHeapBigInt(); }
 inline bool isInt(JSValue value) { return value.isInt32() || typeOf(value)->has(LongSubclass); }
 inline bool isExactFloat(JSValue value) { return value.isCell() ? hasJSType(value, PyObjectType) && isExactly(value, ty().float_) : isUnboxedFloat(value); }
 inline bool isFloat(JSValue value) { return value.isCell() ? isLaidOutAs<PyFloatBox>(value) && isInstanceOf(value, ty().float_) : isUnboxedFloat(value); }
 inline bool isComplex(JSValue value) { return isLaidOutAs<PyComplex>(value) && isInstanceOf(value, ty().complex); }
 inline bool isExactTuple(JSValue value) { return hasJSType(value, PyTupleType); }
-inline bool isTuple(JSValue value) { return hasJSType(value, PyTupleType, PyDerivedTupleType); }
+inline bool isTuple(JSValue value) { return hasJSType(value, PyTupleType, PyDerivedTupleType) || (hasJSType(value, PyObjectType) && cellHasFlag(value, TupleSubclass)); }
 inline bool isExactList(JSValue value) { return hasJSType(value, ArrayType) && (isPrivate(value.asCell()) || isExactly(value, ty().list)); }
-inline bool isList(JSValue value) { return hasJSType(value, ArrayType, DerivedArrayType) && cellHasFlag(value, ListSubclass); }
+inline bool isList(JSValue value) { return (hasJSType(value, ArrayType, DerivedArrayType) || hasJSType(value, PyObjectType)) && cellHasFlag(value, ListSubclass); }
+ALWAYS_INLINE void showWhatCWrote(std::span<const uintptr_t> to = { }) { rt().life.debts.copied ? showWhatCWroteSlow(to) : void(); }
+inline bool isArrayLike(JSValue value) { return rt().arrayLike && isInstanceOf(value, rt().arrayLike); }
+inline bool givesList(JSValue& value) { return isList(value) || (isArrayLike(value) && isList(value = elementsOf(value) ?: (deferError(), None))); } // To be read.
+inline PyType* shown(PyType* type) { return type->shownAs ?: type; }
+inline PyType* shownTypeOf(JSValue value) { return shown(typeOf(value)); }
+inline PyType* typeForC(JSValue value) { return hasJSType(value, ProxyObjectType) ? isArrayLike(value) ? shownTypeOf(value) : typeOf(value) : typeOf(value)->tp_call ? typeOf(value) : shownTypeOf(value); }
 inline bool mayBeForeignDict(JSValue value)
 {
     JSType type = value.isCell() ? value.asCell()->type() : CellType;
@@ -83,7 +95,7 @@ inline bool isDict(JSValue value) { return hasJSType(value, PyDictType, PyDerive
 inline bool isFrozenDict(JSValue value) { return hasJSType(value, PyFrozenDictType); }
 inline bool isAnyDict(JSValue value) { return isNativeDict(value) || (mayBeForeignDict(value) && cellHasFlag(value, DictSubclass)); }
 inline bool isExactAnyDict(JSValue value) { return isExactDict(value) || (isFrozenDict(value) && isExactly(value, ty().frozendict)); }
-inline bool isAnySet(JSValue value) { return hasJSType(value, PySetType) || (hasJSType(value, JSSetType) && isInstanceOf(value, ty().set)); }
+inline bool isAnySet(JSValue value) { return hasJSType(value, PySetType) || ((hasJSType(value, JSSetType) || hasJSType(value, ProxyObjectType)) && isInstanceOf(value, ty().set)); }
 inline bool isSet(JSValue value) { return isAnySet(value) && isInstanceOf(value, ty().set); }
 inline bool isFrozenSet(JSValue value) { return isAnySet(value) && isInstanceOf(value, ty().frozenset); }
 inline bool isExactSet(JSValue value) { return isAnySet(value) && isExactly(value, ty().set); }
@@ -91,13 +103,15 @@ inline bool isExactFrozenSet(JSValue value) { return isAnySet(value) && isExactl
 inline bool isExactAnySet(JSValue value) { return isExactSet(value) || isExactFrozenSet(value); }
 inline bool isBytes(JSValue value) { return hasJSType(value, Uint8ArrayType) && cellHasFlag(value, BytesSubclass); }
 inline bool isExactBytes(JSValue value) { return hasJSType(value, Uint8ArrayType) && isExactly(value, ty().bytes); }
-inline bool isSubtypeForC(PyType* type, PyType* other) { return type->isSubtypeOf(other) && !(type->involvesJS && other == ty().bytearray); } // No zero follows the contents of a Uint8Array.
 inline bool isByteArray(JSValue value) { return hasJSType(value, Uint8ArrayType) && isInstanceOf(value, ty().bytearray); }
 inline bool isSlice(JSValue value) { return isLaidOutAs<PySlice>(value); }
 inline bool isTypeCell(JSValue value) { return isLaidOutAs<PyType>(value); }
 inline bool mayBeForeignClass(JSValue value) { return hasJSType(value, JSFunctionType, InternalFunctionType) || hasJSType(value, SlimClosureWithPropertiesType); }
-inline bool isType(JSValue value) { return isTypeCell(value) || (mayBeForeignClass(value) && typeBehind(value.asCell())); }
+inline bool isType(JSValue value) { return isTypeCell(value) || ((mayBeForeignClass(value) || hasJSType(value, ProxyObjectType)) && typeBehind(value.asCell())); }
+inline bool standsForType(JSValue value) { return !isTypeCell(value) && isType(value) && typeBehind(value.asCell())->face != value.asCell(); } // A proxy, or a function that has its prototype.
+inline bool isProperType(JSValue value) { return isType(value) && !standsForType(value); }
 inline PyType* asType(JSValue value) { ASSERT(isType(value)); return value.asCell()->type() == PyCallableType ? as<PyType>(value) : typeBehind(value.asCell()); }
+inline JSValue properType(JSValue value) { return standsForType(value) ? asType(value) : value; }
 inline JSValue faceOf(JSValue value) { return isTypeCell(value) ? as<PyType>(value) : value; }
 inline bool isFunction(JSValue value) { return hasJSType(value, PyCallableType) && PyType::of(value.asCell()->structure()) == ty().function; }
 inline bool isMethod(JSValue value) { return isLaidOutAs<PyMethod>(value); }
@@ -111,9 +125,10 @@ inline bool isExceptionClass(JSValue value) { return isType(value) && asType(val
 inline bool hasIndex(JSValue value) { return value.isInt32() || typeOf(value)->nb_index; }
 inline bool isDataDescriptor(JSValue value) { return !!typeOf(value)->tp_descr_set; }
 inline PyTuple* asTuple(JSValue value) { ASSERT(isTuple(value)); return as<PyTuple>(value); }
-inline PyList* asList(JSValue value) { ASSERT(hasJSType(value, ArrayType, DerivedArrayType)); return as<PyList>(value); }
+inline PyList* asList(JSValue value) { ASSERT(hasJSType(value, ArrayType, DerivedArrayType) || isList(value)); return as<PyList>(value); }
 inline PyDict* asDict(JSValue value) { ASSERT(isNativeDict(value) || mayBeForeignDict(value)); return as<PyDict>(value); }
 inline PyBytes* asBytesObject(JSValue value) { ASSERT(isBytes(value)); return as<PyBytes>(value); }
+inline PyTuple* properTypes(PyTuple* types) { return std::ranges::any_of(*types, standsForType) ? newTuple(WTF::map(types->span(), properType).span()) : types; }
 inline JSValue canonical(JSValue value) { return isExactInt(value) ? exactInt(value) : value.isNull() ? None : value; }
 
 // The type that a native function means by a parameter of a C++ class.
@@ -190,7 +205,7 @@ inline JSValue boxUnless(bool isExact, PyType* type, JSValue value)
 }
 template<typename T> JSString* newUninitializedStr(size_t atLeastTwo, std::span<T>& characters)
 {
-    RefPtr impl = atLeastTwo < 64 * KB || !hasLimitOnMemory || hasRoomFor(vm(), atLeastTwo * sizeof(T)) ? StringImpl::tryCreateUninitialized(atLeastTwo, characters) : nullptr;
+    RefPtr impl = atLeastTwo < (hasLimitOnMemory ? 64 * KB : hugeSize) || hasRoomFor(vm(), atLeastTwo * sizeof(T)) ? StringImpl::tryCreateUninitialized(atLeastTwo, characters) : nullptr;
     return impl ? jsNontrivialString(vm(), String(impl.releaseNonNull())) : memoryError();
 }
 inline void* allocateAuxiliary(size_t size)
@@ -311,6 +326,7 @@ ALWAYS_INLINE ssize mixHash(uint64_t hash)
     return hash == ~0ULL ? -2 : hash;
 }
 ALWAYS_INLINE ssize hashStr(JSString* string) { return !rt().hashSeed ? reproducibleHash(string) : string->length() ? mixHash(implOf(string)->hash()) : 0; }
+inline bool isSameObject(JSValue a, JSValue b) { return isSame(identityOf(a), identityOf(b)); }
 ALWAYS_INLINE ssize hashPointer(const void* pointer) { return std::rotr(std::bit_cast<uintptr_t>(pointer), 4); }
 ALWAYS_INLINE Size hash(JSValue value)
 {
@@ -383,6 +399,7 @@ inline Maybe next(JSValue iterator)
     return item || !hasError() || swallow(ty().StopIteration) ? Maybe(item) : std::nullopt;
 }
 
+inline bool iteratesByIndex(JSValue value) { return isExactTuple(value) || isExactList(value) || (isList(value) ? typeOf(value)->tp_iter == ty().list->tp_iter : isTuple(value) && typeOf(value)->tp_iter == ty().tuple->tp_iter); }
 // Goes through lists and tuples without making an iterator. What has been noted during a step has to be noted again to outlive the next.
 class Iteration {
 public:
@@ -390,12 +407,12 @@ public:
     {
         if (isIterator)
             return Iteration { iterable, -1 };
-        if (isExactTuple(iterable) || isExactList(iterable))
+        if (iteratesByIndex(iterable))
             return Iteration { iterable, 0 };
         JSValue iterator = TRY(iter(iterable));
         return Iteration { iterator, iterator == iterable ? -1 : ownsIterator };
     }
-    static std::optional<Iteration> untilReturn(JSValue iterable) { return isExactList(iterable) || isExactTuple(iterable) ? of(iterable) : of(TRY(iter(iterable)), true); } // The iterator outlasts its last item.
+    static std::optional<Iteration> untilReturn(JSValue iterable) { return iteratesByIndex(iterable) ? of(iterable) : of(TRY(iter(iterable)), true); } // The iterator outlasts its last item.
     JSValue object() const { return m_object; }
     JSValue adopt(JSValue value) { return m_mark = { }, noteOwned(value); }
     Maybe next(auto... kept)
@@ -404,12 +421,11 @@ public:
         m_mark.resetFromStart();
         m_mark = { };
         (noteOwned(kept), ...);
-        if (m_index < 0) {
-            settle();
+        if (settle(); m_index < 0) {
             Maybe item = Py::next(m_object);
             return m_index == ownsIterator && !item.value_or(JSValue()) ? forget(m_object), item : item;
         }
-        if (isExactTuple(m_object))
+        if (isTuple(m_object))
             return m_index < as<PyTuple>(m_object)->size() ? as<PyTuple>(m_object)->at(m_index++) : JSValue();
         return m_index < as<PyList>(m_object)->size() ? noted(as<PyList>(m_object)->at(m_index++)) : JSValue();
     }

@@ -310,6 +310,7 @@ struct SummaryOperator {
     int8_t step { 0 };
     uint8_t steppedOperand { 0 };
     bool stepsNonZero { false };
+    OverloadedOperator overloaded { OverloadedOperator::No };
 
     bool isConversionByEquality() const { return opcode == Opcode::Eq; }
 };

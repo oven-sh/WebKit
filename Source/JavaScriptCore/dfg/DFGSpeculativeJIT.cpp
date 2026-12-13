@@ -4643,7 +4643,11 @@ void SpeculativeJIT::compileArrayIsArray(Node* node)
     load8(Address(valueGPR, JSCell::typeInfoTypeOffset()), resultGPR);
     sub32(TrustedImm32(FirstArrayType), resultGPR);
     Jump isArrayOrDerived = branch32(BelowOrEqual, resultGPR, TrustedImm32(DerivedArrayType - FirstArrayType));
-    Jump isProxy = branch32(Equal, resultGPR, TrustedImm32(ProxyObjectType - FirstArrayType));
+    JumpList isProxy;
+    isProxy.append(branch32(Equal, resultGPR, TrustedImm32(ProxyObjectType - FirstArrayType)));
+    isProxy.append(branch32(Equal, resultGPR, TrustedImm32(PyRangeType - FirstArrayType)));
+    add32(TrustedImm32(FirstArrayType - PyObjectType), resultGPR);
+    isProxy.append(branch32(BelowOrEqual, resultGPR, TrustedImm32(PyInstanceType - PyObjectType)));
 
     isNotCell.link(this);
     move(TrustedImm32(0), resultGPR);
@@ -16840,7 +16844,7 @@ void SpeculativeJIT::compileGetPrototypeOf(Node* node)
 
         JumpList slowCases;
         emitLoadPrototype(vm(), objectGPR, resultGPR, slowCases);
-        addSlowPathGenerator(slowPathCall(slowCases, this, operationGetPrototypeOfObject,
+        addSlowPathGenerator(slowPathCall(slowCases, this, node->asksPythonForBaseOfSuper() ? operationGetBaseOfSuper : operationGetPrototypeOfObject,
             resultGPR, LinkableConstant::globalObject(*this, node), objectGPR));
 
         jsValueResult(resultGPR, node);

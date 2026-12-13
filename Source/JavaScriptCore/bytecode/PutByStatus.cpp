@@ -227,7 +227,7 @@ PutByStatus PutByStatus::computeForPropertyInlineCache(const ConcurrentJSLocker&
             const AccessCase& access = *list.at(i);
             bool viaGlobalProxy = access.viaGlobalProxy();
 
-            if (access.usesPolyProto())
+            if (access.usesPolyProto() || access.hasLostAdditionalSet())
                 return PutByStatus(JSC::slowVersion(summary), *propertyCache);
             
             switch (access.type()) {
@@ -412,7 +412,7 @@ PutByStatus PutByStatus::computeFor(JSGlobalObject* globalObject, const Structur
             }
 
             WatchpointSet* replaceSet = structure->propertyReplacementWatchpointSet(offset);
-            if (!replaceSet || replaceSet->isStillValid()) {
+            if (!replaceSet || replaceSet->isStillValid() || (structure->mayBePrototype() && vm.pythonRuntime)) {
                 // When this executes, it'll create, and fire, this replacement watchpoint set.
                 // That means that  this has probably never executed or that something fishy is
                 // going on. Also, we cannot create or fire the watchpoint set from the concurrent

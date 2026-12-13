@@ -138,7 +138,7 @@ JSValue numberFromStringWithUnderscores(std::string_view text, const char* what,
 JSValue floatFromString(JSValue object)
 {
     Buffer buffer;
-    if (!isStr(object) && !buffer.acquire(isByteArray(object) ? TRY(newBytes(as<PyByteArray>(object)->span())) : object))
+    if (!isStr(object) && !buffer.acquire(isByteArray(object) ? TRY(newBytes(as<PyByteArray>(object)->span())) : isBytes(object) ? TRY(newBytes(as<PyBytes>(object)->span())) : object))
         return typeError("float() argument must be a string or a real number, not '%.200s'", object);
     return numberFromStringWithUnderscores(buffer ? textOf(buffer.span()) : asciiView(digitsAndSpacesToASCII(asStr(object))), "float", object, [&](std::string_view text) {
         size_t parsedLength;
@@ -305,7 +305,7 @@ DEF(float_, __round__)(JSValue self, JSValue digitsObject)
     size_t parsedLength;
     if (digits >= 0)
         return pyFloat(parseDouble(doubleToString(x, 'f', digits, 0), parsedLength));
-    JSValue unit = power(jsNumber(10), pyInt(-digits));
+    JSValue unit = TRY(power(jsNumber(10), pyInt(-digits)));
     JSValue twice = add(intShiftLeft(intFromDouble(std::abs(x)), 1), jsNumber(x != trunc(x)));
     auto rounded = intToDouble(multiply(intDivmodNear(twice, intShiftLeft(unit, 1))->at(0), unit));
     return rounded ? pyFloat(copysign(*rounded, x)) : overflowError("rounded value too large to represent");

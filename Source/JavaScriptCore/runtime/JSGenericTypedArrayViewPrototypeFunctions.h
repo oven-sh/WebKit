@@ -997,9 +997,11 @@ inline EncodedJSValue genericTypedArrayViewProtoFuncFilter(VM& vm, JSGlobalObjec
 
             JSValue result = cachedCall.callWithArguments(globalObject, thisArg, element, jsNumber(index), thisObject);
             RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, IterationStatus::Done);
+            bool isSelected = Py::isTruthy(globalObject, result);
+            RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, IterationStatus::Done);
 
             scope.release();
-            if (result.toBoolean(globalObject))
+            if (isSelected)
                 kept.append(nativeValue);
             return IterationStatus::Continue;
         });
@@ -1016,9 +1018,11 @@ inline EncodedJSValue genericTypedArrayViewProtoFuncFilter(VM& vm, JSGlobalObjec
 
             JSValue result = call(globalObject, functorValue, callData, thisArg, ArgList { args.data(), args.size() });
             RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, IterationStatus::Done);
+            bool isSelected = Py::isTruthy(globalObject, result);
+            RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, IterationStatus::Done);
 
             scope.release();
-            if (result.toBoolean(globalObject))
+            if (isSelected)
                 kept.append(nativeValue);
             return IterationStatus::Continue;
         });
@@ -1082,9 +1086,11 @@ inline EncodedJSValue genericTypedArrayViewProtoFuncFind(VM& vm, JSGlobalObject*
 
             JSValue result = cachedCall.callWithArguments(globalObject, thisArg, element, jsNumber(index), thisObject);
             RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, { });
+            bool isSelected = Py::isTruthy(globalObject, result);
+            RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, { });
 
             scope.release();
-            if (result.toBoolean(globalObject)) {
+            if (isSelected) {
                 found = element;
                 return IterationStatus::Done;
             }
@@ -1107,9 +1113,11 @@ inline EncodedJSValue genericTypedArrayViewProtoFuncFind(VM& vm, JSGlobalObject*
 
         JSValue result = call(globalObject, functorValue, callData, thisArg, ArgList { args.data(), args.size() });
         RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, { });
+        bool isSelected = Py::isTruthy(globalObject, result);
+        RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, { });
 
         scope.release();
-        if (result.toBoolean(globalObject)) {
+        if (isSelected) {
             found = element;
             return IterationStatus::Done;
         }
@@ -1149,9 +1157,11 @@ inline EncodedJSValue genericTypedArrayViewProtoFuncFindIndex(VM& vm, JSGlobalOb
 
             JSValue result = cachedCall.callWithArguments(globalObject, thisArg, element, jsNumber(index), thisObject);
             RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, { });
+            bool isSelected = Py::isTruthy(globalObject, result);
+            RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, { });
 
             scope.release();
-            if (result.toBoolean(globalObject)) {
+            if (isSelected) {
                 found = jsNumber(index);
                 return IterationStatus::Done;
             }
@@ -1174,9 +1184,11 @@ inline EncodedJSValue genericTypedArrayViewProtoFuncFindIndex(VM& vm, JSGlobalOb
 
         JSValue result = call(globalObject, functorValue, callData, thisArg, ArgList { args.data(), args.size() });
         RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, { });
+        bool isSelected = Py::isTruthy(globalObject, result);
+        RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, { });
 
         scope.release();
-        if (result.toBoolean(globalObject)) {
+        if (isSelected) {
             found = jsNumber(index);
             return IterationStatus::Done;
         }
@@ -1216,9 +1228,11 @@ inline EncodedJSValue genericTypedArrayViewProtoFuncFindLast(VM& vm, JSGlobalObj
 
             JSValue result = cachedCall.callWithArguments(globalObject, thisArg, element, jsNumber(index), thisObject);
             RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, { });
+            bool isSelected = Py::isTruthy(globalObject, result);
+            RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, { });
 
             scope.release();
-            if (result.toBoolean(globalObject)) {
+            if (isSelected) {
                 found = element;
                 return IterationStatus::Done;
             }
@@ -1241,9 +1255,11 @@ inline EncodedJSValue genericTypedArrayViewProtoFuncFindLast(VM& vm, JSGlobalObj
 
         JSValue result = call(globalObject, functorValue, callData, thisArg, ArgList { args.data(), args.size() });
         RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, { });
+        bool isSelected = Py::isTruthy(globalObject, result);
+        RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, { });
 
         scope.release();
-        if (result.toBoolean(globalObject)) {
+        if (isSelected) {
             found = element;
             return IterationStatus::Done;
         }
@@ -1283,9 +1299,11 @@ inline EncodedJSValue genericTypedArrayViewProtoFuncFindLastIndex(VM& vm, JSGlob
 
             JSValue result = cachedCall.callWithArguments(globalObject, thisArg, element, jsNumber(index), thisObject);
             RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, { });
+            bool isSelected = Py::isTruthy(globalObject, result);
+            RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, { });
 
             scope.release();
-            if (result.toBoolean(globalObject)) {
+            if (isSelected) {
                 found = jsNumber(index);
                 return IterationStatus::Done;
             }
@@ -1308,9 +1326,11 @@ inline EncodedJSValue genericTypedArrayViewProtoFuncFindLastIndex(VM& vm, JSGlob
 
         JSValue result = call(globalObject, functorValue, callData, thisArg, ArgList { args.data(), args.size() });
         RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, { });
+        bool isSelected = Py::isTruthy(globalObject, result);
+        RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, { });
 
         scope.release();
-        if (result.toBoolean(globalObject)) {
+        if (isSelected) {
             found = jsNumber(index);
             return IterationStatus::Done;
         }
@@ -1350,9 +1370,11 @@ inline EncodedJSValue genericTypedArrayViewProtoFuncEvery(VM& vm, JSGlobalObject
 
             JSValue result = cachedCall.callWithArguments(globalObject, thisArg, element, jsNumber(index), thisObject);
             RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, { });
+            bool isSelected = Py::isTruthy(globalObject, result);
+            RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, { });
 
             scope.release();
-            if (!result.toBoolean(globalObject)) {
+            if (!isSelected) {
                 condition = jsBoolean(false);
                 return IterationStatus::Done;
             }
@@ -1375,9 +1397,11 @@ inline EncodedJSValue genericTypedArrayViewProtoFuncEvery(VM& vm, JSGlobalObject
 
         JSValue result = call(globalObject, functorValue, callData, thisArg, ArgList { args.data(), args.size() });
         RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, { });
+        bool isSelected = Py::isTruthy(globalObject, result);
+        RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, { });
 
         scope.release();
-        if (!result.toBoolean(globalObject)) {
+        if (!isSelected) {
             condition = jsBoolean(false);
             return IterationStatus::Done;
         }
@@ -1417,9 +1441,11 @@ inline EncodedJSValue genericTypedArrayViewProtoFuncSome(VM& vm, JSGlobalObject*
 
             JSValue result = cachedCall.callWithArguments(globalObject, thisArg, element, jsNumber(index), thisObject);
             RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, { });
+            bool isSelected = Py::isTruthy(globalObject, result);
+            RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, { });
 
             scope.release();
-            if (result.toBoolean(globalObject)) {
+            if (isSelected) {
                 condition = jsBoolean(true);
                 return IterationStatus::Done;
             }
@@ -1442,9 +1468,11 @@ inline EncodedJSValue genericTypedArrayViewProtoFuncSome(VM& vm, JSGlobalObject*
 
         JSValue result = call(globalObject, functorValue, callData, thisArg, ArgList { args.data(), args.size() });
         RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, { });
+        bool isSelected = Py::isTruthy(globalObject, result);
+        RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, { });
 
         scope.release();
-        if (result.toBoolean(globalObject)) {
+        if (isSelected) {
             condition = jsBoolean(true);
             return IterationStatus::Done;
         }

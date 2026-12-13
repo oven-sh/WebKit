@@ -16,6 +16,7 @@
 #include "AOTGenerator.h"
 #include "AOTImage.h"
 #include "AOTInstance.h"
+#include "AOTObjectModel.h"
 #include "AOTProgramStatics.h"
 #include "AOTRuntimeCheckFailure.h"
 #include "AOTState.h"
@@ -156,6 +157,15 @@ bool acceptsHasInstanceOfHost(InternalFunction* constructor, PropertyName name, 
         return false;
     auto* function = dynamicDowncast<JSFunction>(method);
     return function && function->isBuiltinFunction() && isBinaryDataClass(realm, constructor);
+}
+
+void didChangeFlagsOfStructures(VM& vm)
+{
+    for (Instance* instance : vm.aotState().instances) {
+        zeroSpan(asMutableByteSpan(instance->builtins.objects.objectCreate));
+        if (instance->state && instance->state->objects)
+            instance->state->objects->structures.refreshCellHeaders();
+    }
 }
 
 void crashOnHavingABadTime()

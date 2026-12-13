@@ -17,6 +17,7 @@ using Entry = PyAttributeCache::Entry;
 using enum AttributeCell::Kind;
 using enum AttributeCell::Flavor;
 static_assert(offsetOfGlobalValue == AttributeCell::valueOffset::get() && offsetOfAttributeCellAfter == AttributeCell::afterOffset::get());
+static_assert(offsetOfTypeBoolSlot == OBJECT_OFFSETOF(PyType, nb_bool));
 static_assert(offsetOfMethodSelf == PyMethod::selfOffset::get() && offsetOfMethodForm == PyMethod::formOffset::get() && offsetOfTypeCallCell == PyType::callCellOffset::get());
 extern TypeSpec tuplegetter_spec;
 
@@ -25,31 +26,47 @@ extern TypeSpec tuplegetter_spec;
 constexpr unsigned bucketCount = 16;
 static unsigned bucketOf(StringImpl* name) { return (std::bit_cast<uintptr_t>(name) >> 4) % bucketCount; }
 
-static uint64_t bitOf(JSString* name) { return 1ULL << (std::bit_cast<uintptr_t>(atomOf(name)) * 0x9e3779b97f4a7c15 >> 58); }
+static uint64_t bitOf(StringImpl* name) { return 1ULL << (std::bit_cast<uintptr_t>(name) * 0x9e3779b97f4a7c15 >> 58); }
+static uint64_t bitOf(JSString* name) { return bitOf(atomOf(name)); }
 static bool isFickle(JSValue found) { return found && (typeOf(found)->hasInstancesInClasses = true) && typeOf(found)->changesOfInstances >= 2; }
 
-AttributeCell* AttributeCell::find(PyType* type, StringImpl* name, unsigned flavor, PyType* after)
+PyType* AttributeCell::guarantorOf(Structure* structure) { return structure->typeInfo().isPythonObject() ? PyType::of(structure) : structure->isObject() && structure->typeInfo().type() != ArrayType ? structure->vm().pythonRuntime->guarantorOfBoundary : nullptr; }
+AttributeCell* AttributeCell::find(PyType* type, StringImpl* name, unsigned flavor, PyType* after, PropertyOffset offset)
 {
     auto* cell = as<AttributeCell>(TRY(type->attributeCells.get())->data()[bucketOf(name)]);
-    while (cell && (cell->name->tryGetValueImpl() != name || cell->flavor != flavor || cell->after != after))
+    while (cell && (cell->name->tryGetValueImpl() != name || cell->flavor != flavor || cell->after != after || ((flavor & IsProperty) && cell->offset != offset)))
         cell = cell->next;
     return cell;
 }
 
 static JSValue lookupAfter(PyType* type, PyType* after, JSString* name)
 {
-    for (JSValue base : type->mro->span() | std::views::drop_while([&](JSValue base) { return base != after; }) | std::views::drop(1)) {
+    for (JSValue base : type->order() | std::views::drop_while([&](JSValue base) { return base != after; }) | std::views::drop(1)) {
         if (JSValue result = asType(base)->dict()->get(name))
             return result;
     }
     return { };
 }
 
+// A getter that fails tells which object it was called for.
+static bool keepsSelf(JSValue getter)
+{
+    using enum Op;
+    PyCode* code = TRY(getter && isFunction(getter) ? as<PyFunction>(getter)->code() : nullptr);
+    for (int unit = 0; unit < code->unitCount();) {
+        auto [op, arg, last, next] = code->instructionAt(unit);
+        TRY(op == STORE_FAST_STORE_FAST ? arg >> 4 && arg & 15 : op == STORE_FAST_LOAD_FAST ? arg >> 4 : arg || !std::ranges::contains(std::array { STORE_FAST, DELETE_FAST, STORE_DEREF, DELETE_DEREF }, op));
+        unit = next;
+    }
+    return code->argCount;
+}
 static std::pair<AttributeCell::Kind, JSValue> describe(PyType* type, JSString* name, unsigned flavor, PyType* after)
 {
     if (flavor & IsInDict)
         return { InDict, flavor & IsPut ? nullptr : AttributeCell::ensure(type, name, flavor ^ IsInDict) };
     JSValue found = after ? lookupAfter(type, after, name) : type->lookup(name);
+    if (bool isAccessor; JSObject* holder = found && !after && !(flavor & ~IsMethod) ? holderOfMember(found, isAccessor) : nullptr)
+        return { isAccessor ? InheritedGetter : Inherited, holder };
     if (type->involvesJS ? !found || (flavor & OfClass) || isForeignMember(found) : found && (flavor & OfClass) && isForeignMember(found))
         return { Generic, { } };
     if ((flavor & OfClass) && !after) {
@@ -60,7 +77,7 @@ static std::pair<AttributeCell::Kind, JSValue> describe(PyType* type, JSString* 
             return describe(type->metatype, name, flavor ^ OfClass, nullptr);
     }
     if (JSValue hook = found || after ? JSValue() : type->lookup(ID(__getattr__)); !found)
-        return hook && isFunction(hook) ? std::pair { Hook, JSValue(as<PyFunction>(hook)->methodForm()) } : std::pair { Missing, JSValue() };
+        return keepsSelf(hook) ? std::pair { Hook, JSValue(as<PyFunction>(hook)->methodForm()) } : std::pair { Missing, JSValue() };
     PyType* kind = typeOf(found);
     if (isFickle(found))
         return { Generic, { } };
@@ -74,7 +91,7 @@ static std::pair<AttributeCell::Kind, JSValue> describe(PyType* type, JSString* 
         return { Value, found };
     if (kind == ty().staticmethod)
         return { Value, as<PyMethodDecorator>(found)->callable };
-    if (JSValue getter = isProperty ? as<PyProperty>(found)->getter : JSValue(); getter && isFunction(getter))
+    if (JSValue getter = isProperty ? as<PyProperty>(found)->getter : JSValue(); keepsSelf(getter))
         return { Accessor, as<PyFunction>(getter)->methodForm() };
     if (flavor & IsMethod) {
         if (JSValue callable = kind == ty().classmethod ? as<PyMethodDecorator>(found)->callable : JSValue())
@@ -93,7 +110,7 @@ static std::pair<AttributeCell::Kind, JSValue> describe(PyType* type, JSString* 
 
 static void dependOn(PyType* type, uint64_t names)
 {
-    for (JSValue base : *type->mro)
+    for (JSValue base : type->order())
         asType(base)->hasDependentCaches = true, asType(base)->namesInCaches |= names;
 }
 static void dependOnMetatype(PyType* type, uint64_t names)
@@ -127,11 +144,11 @@ void PyType::visitMoreReferences(ReferenceVisitor& visitor)
     }
 }
 
-AttributeCell* AttributeCell::ensure(PyType* type, JSString* name, unsigned flavor, PyType* after)
+AttributeCell* AttributeCell::ensure(PyType* type, JSString* name, unsigned flavor, PyType* after, PropertyOffset offset)
 {
-    if (AttributeCell* existing = find(type, atomOf(name), flavor, after))
+    if (AttributeCell* existing = find(type, atomOf(name), flavor, after, offset))
         return existing;
-    auto [kind, value] = flavor & IsMember ? std::pair { Own, JSValue() } : describe(type, name, flavor, after);
+    auto [kind, value] = flavor & (IsMember | IsProperty) ? std::pair { flavor & IsMember ? Own : Property, JSValue() } : describe(type, name, flavor, after);
     dependOn(type, bitOf(name)), flavor & OfClass ? dependOnMetatype(type, bitOf(name)) : void();
     AttributeCell* cell = newAttributeCell(kind);
     kind == Value ? cell->setValue(type, value) : void(cell->target = value);
@@ -139,6 +156,7 @@ AttributeCell* AttributeCell::ensure(PyType* type, JSString* name, unsigned flav
     cell->hash = hashStr(name);
     cell->after = after;
     cell->flavor = flavor;
+    cell->offset = offset;
     if (!type->attributeCells)
         type->attributeCells = ValueArray::create(bucketCount);
     unsigned bucket = bucketOf(atomOf(name));
@@ -153,7 +171,7 @@ static AttributeCell* ownCellOf(PyType* type)
 {
     if (type->ownCell)
         return type->ownCell;
-    type->tellsItsClass = inheritsFromObject(type, ID(__class__)) && (type->tp_getattro == genericGetAttr || inheritsFromObject(type, ID(__getattribute__)));
+    type->tellsItsClass = !imitatedBy(type) && inheritsFromObject(type, ID(__class__)) && (type->tp_getattro == genericGetAttr || inheritsFromObject(type, ID(__getattribute__)));
     WTF::storeStoreFence();
     return dependOn(type, 0), type->ownCell = newAttributeCell(Own);
 }
@@ -272,6 +290,12 @@ static Vector<CodeBlock*>& usersOfOwnCellOf(PyType* type)
 
 void invalidateAttributeCaches(PyType* type, JSValue name)
 {
+    if (uint64_t& seen = type->namesInSights) [[unlikely]] {
+        bool isSpecial = !name || view(asStr(name)).startsWith("__"_s) || std::ranges::contains(std::array { ID(close), ID(send), ID(throw), ID(aclose), ID(athrow) }, asStr(name));
+        uint64_t changed = type->spec ? 0 : isSpecial ? seen : bitOf(asStr(name));
+        if (auto& [once, twice] = type->namesChangedInSight; isSpecial || (seen & changed))
+            twice |= once & changed, once |= changed, seen = 0, invalidateAttributeCaches(rt().guarantorOfBoundary, { });
+    }
     TRY_VOID(type->hasDependentCaches);
     DeferGC deferGC(vm());
     type = type == ty().type ? ty().object : type;
@@ -281,6 +305,8 @@ void invalidateAttributeCaches(PyType* type, JSValue name)
     invalidation.of(type);
     if (invalidation.typesToSweep.containsIf([](PyType* swept) { return swept->isInSharedCache; }))
         std::ranges::fill(rt().sharedAttributeCache, Runtime::SharedCacheEntry { });
+    if (invalidation.typesToSweep.contains(rt().guarantorOfBoundary))
+        forgetSights();
     if (type == ty().object)
         vm().heap.forEachCodeBlockIgnoringJITPlans(Locker { vm().heap.codeBlockSet().getLock() }, [](CodeBlock* codeBlock) { sweep(codeBlock); });
     for (PyType* swept : invalidation.typesToSweep)
@@ -364,9 +390,47 @@ static PyMemberDescriptor* memberOf(PyType* type, JSValue found) { return typeOf
 static AttributeCell* genericCell() { return as<AttributeCell>(LAZY(newAttributeCell(Generic))); }
 static std::optional<Entry> unlessMissing(StructureID structureID, AttributeCell* cell) { return cell->kind == Missing || (cell->kind == Generic && cell->after) ? std::nullopt : std::optional(Entry { structureID, 0, { cell->kind == Generic ? genericCell() : cell } }); }
 
+bool watchForJS(JSObject* object, PropertyName name)
+{
+    auto watch = [&](PyType* type) {
+        return (isCacheable(type, name.isSymbol() ? ID(__class__) : jsString(vm(), String(name.uid())))) && std::ranges::all_of(type->order(), [&](PyType* base) { return base->namesInSights |= bitOf(name.uid()), !(base->namesChangedInSight[1] & bitOf(name.uid())); }, asType);
+    };
+    TRY(tellsType(object->structure()) && watchPrototypesOf(object) && watch(typeOf(object)));
+    return (!isTypeCell(object) || (watch(asType(object)) && uniqueStructureOf(asType(object)))) && ownCellOf(rt().guarantorOfBoundary);
+}
+
+static bool isOrdinary(JSObject* base)
+{
+    Structure* structure = base->structure();
+    return !structure->isDictionary() && !structure->mayBePrototype() && !structure->isCompiledStructure() && !structure->typeInfo().overridesGetOwnPropertySlot() && !structure->typeInfo().overridesPut() && !structure->hasNonReifiedStaticProperties()
+        && structure->propertyAccessesAreCacheable() && structure->propertyAccessesAreCacheableForAbsence() && !structure->needImpurePropertyWatchpoint() && !base->isCallable() && base->type() != JSDateType;
+}
+static std::optional<Entry> resolveForeign(JSObject* base, PyType* type, JSString* name, unsigned flavor)
+{
+    Structure* structure = base->structure();
+    Entry generic { structure->id(), 0, { genericCell() } };
+    if (!isOrdinary(base) || !isCacheable(type, name) || (flavor & IsPut ? type->tp_setattro != genericSetAttr : type->tp_getattro != genericGetAttr) || parseIndex(*atomOf(name)) || !watchPrototypesOf(base))
+        return generic;
+    ownCellOf(rt().guarantorOfBoundary);
+    unsigned attributes;
+    PropertyOffset offset = structure->get(vm(), atomOf(name), attributes);
+    JSValue found = type->lookup(name);
+    if (offset == invalidOffset)
+        return found && (!(flavor & IsPut) || isDataDescriptor(found)) ? unlessMissing(structure->id(), AttributeCell::ensure(type, name, flavor)) : generic;
+    if ((attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue) || (found && (!isForeignMember(found) || isDataDescriptor(found))))
+        return generic;
+    if (PutPropertySlot slot(base); (flavor & IsPut) && !(JSObject::put(base, global(), atomOf(name), base->getDirect(offset), slot) && slot.isCacheablePut() && slot.type() == slot.ExistingProperty))
+        return generic;
+    flavor & IsPut ? structure->didCachePropertyReplacement(vm(), offset) : structure->startWatchingPropertyForReplacements(vm(), offset);
+    return Entry { structure->id(), 0, { AttributeCell::ensure(type, name, flavor | IsProperty, nullptr, offset) } };
+}
+static bool hasProperties(JSCell* base) { return rt().seesJavaScript && isForeign(base) && base->type() != ArrayType; }
+
 static std::optional<Entry> resolveGet(JSCell* base, JSString* name, unsigned flavor)
 {
     PyType* type = typeOf(base);
+    if (hasProperties(base))
+        return resolveForeign(asObject(base), type, name, flavor);
     bool isRegular = isCacheable(type, name) && tellsType(base->structure()) && !(base->isObject() && isGuarded(asObject(base)));
     auto slot = type->tp_getattro;
     if (isTypeCell(base))
@@ -398,12 +462,12 @@ static std::optional<Entry> resolveGet(JSCell* base, JSString* name, unsigned fl
         return own(offsetInBytes(offset));
     AttributeCell* cell = AttributeCell::ensure(type, name, flavor);
     auto kind = (cell->kind == InDict ? as<AttributeCell>(cell->target) : cell)->kind;
-    return unlessMissing(structure->id(), slot == genericGetAttr || kind == Value || kind == Hook ? cell : genericCell());
+    return unlessMissing(structure->id(), (kind == InheritedGetter ? !hasMaterializedDict(asObject(base)) && !isValidOffset(structure->get(vm(), atomOf(name))) && slot == genericGetAttr : slot == genericGetAttr || kind == Value || kind == Hook) ? cell : genericCell());
 }
 
 static std::optional<Entry> resolveSuper(JSCell* self, PyType* after, JSString* name, unsigned flavor)
 {
-    bool isClass = isType(self) && asType(self)->isSubtypeOf(after);
+    bool isClass = isProperType(self) && asType(self)->isSubtypeOf(after);
     PyType* type = isClass ? asType(self) : typeOf(self);
     TRY(type->isSubtypeOf(after) && isCacheable(type, name) && tellsType(self->structure()));
     return unlessMissing(isType(self) ? uniqueStructureOf(asType(self)) : self->structureID(), AttributeCell::ensure(type, name, flavor | isClass * OfClass, after));
@@ -414,6 +478,8 @@ static std::optional<Entry> resolvePut(JSCell* base, Structure* old, JSString* n
 {
     PyType* type = typeOf(base);
     Structure* structure = base->structure();
+    if (hasProperties(base))
+        return old == structure ? resolveForeign(asObject(base), type, name, IsPut) : Entry { old->id(), 0, { genericCell() } };
     if (type->tp_setattro != genericSetAttr || !isCacheable(type, name) || !tellsType(structure) || name == ID(__class__) || isGuarded(asObject(base)))
         return Entry { structure->id(), 0, { genericCell() } };
     TRY(tellsType(old) && PyType::of(old) == type);
@@ -444,6 +510,19 @@ static std::optional<Entry> resolvePut(JSCell* base, Structure* old, JSString* n
 
 static PyDict* dictOf(JSCell* base) { return dictAtHand(base) ?: instanceDict(asObject(base)); }
 
+static JSValue propertyOf(JSCell* base, AttributeCell* cell)
+{
+    if (JSValue result = cell->property(base))
+        return result;
+    unsigned attributes;
+    Structure* structure = cell->target->asCell()->structure();
+    PropertyOffset offset = structure->get(vm(), atomOf(cell->name), attributes);
+    TRY(isValidOffset(offset) && !(attributes & PropertyAttribute::CustomAccessorOrValue) && !(attributes & PropertyAttribute::Accessor) == (cell->kind == Inherited));
+    if (!structure->isDictionary())
+        structure->startWatchingPropertyForReplacements(vm(), cell->offset = offset), cell->structureOfTarget = structure->id();
+    return asObject(cell->target)->getDirect(offset);
+}
+
 // Empty if the entry cannot tell.
 static Maybe getByCell(JSCell* base, AttributeCell* cell)
 {
@@ -466,13 +545,20 @@ static Maybe getByCell(JSCell* base, AttributeCell* cell)
         break;
     case BindsFunction:
         return newMethod(cell->target, base);
+    case Property: case Inherited:
+        result = noted(propertyOf(base, cell));
+        return !(cell->flavor & IsMethod) ? bindThis(result, base) : cell->kind == Property || (isForeign(result) && result.isCallable()) ? result : JSValue();
+    case InheritedGetter:
+        result = callGetter(TRY_OR(return JSValue(), propertyOf(base, cell)), base);
+        break;
     case InDict:
+        TRY_OR(return JSValue(), dictOf(base)->isNative() && dictOf(base)->table->hasOnlyStringKeys);
         result = TRY(dictOf(base)->find(cell->name, cell->hash));
-        return result || cell->kind != InDict ? result : getByCell(base, as<AttributeCell>(cell->target));
+        return result ? result : getByCell(base, as<AttributeCell>(cell->target));
     default:
         return result;
     }
-    return result ? Maybe(result) : cell->after ? Failure() : setAttributeErrorContext(base, cell->name);
+    return result ? Maybe(result) : cell->after || ((cell->flavor & IsMethod) && typeOf(base)->tp_getattro == genericGetAttr) ? Failure() : setAttributeErrorContext(base, cell->name);
 }
 
 static Maybe getByEntry(JSCell* base, const Entry& entry)
@@ -490,6 +576,8 @@ static Truth putByEntry(JSCell* base, const Entry& entry, JSValue value)
     if (auto* cell = entry.offset ? nullptr : static_cast<AttributeCell*>(entry.cell)) {
         if (cell->kind == Invalid || cell->kind == Generic || rt().watchedKinds)
             return false;
+        if (cell->kind == Property)
+            return asObject(base)->putDirectOffset(vm(), cell->offset, lent(value)), true;
         return TRY(cell->kind == InDict ? dictOf(base)->set(cell->name, cell->hash, value) : cell->kind == Accessor ? !!callFunction(as<PyCallee>(cell->target)->function, base, { value }) : typeOf(cell->target)->tp_descr_set(cell->target, base, value));
     }
     if (std::optional<DeferGCForAWhile> keepsEntry; entry.offset & 1)
@@ -507,7 +595,7 @@ static Truth putByEntry(JSCell* base, const Entry& entry, JSValue value)
 static void share(uintptr_t key, Entry entry)
 {
     if (Structure* structure = entry.structureID.decode(); AttributeCell::ownCellOf(structure))
-        PyType::of(structure)->isInSharedCache = true;
+        AttributeCell::guarantorOf(structure)->isInSharedCache = true;
     sharedEntry(entry.structureID, key) = { key, entry };
 }
 
@@ -521,6 +609,14 @@ template<unsigned flavor> static JSValue getThroughSharedCache(JSValue base, JSV
             share(JSValue::encode(name) | flavor, *entry);
     }
     return flavor ? loadMethod(base, name) : getAttr(base, name);
+}
+JSValue cachedProperty(JSCell* base, JSString* name)
+{
+    if (auto entry = TRY(hasProperties(base)) && sharedEntryFor(base, name, IsMethod) ? std::nullopt : resolveGet(base, name, IsMethod))
+        share(JSValue::encode(name) | IsMethod, *entry);
+    auto* entry = TRY(sharedEntryFor(base, name, IsMethod));
+    auto* cell = static_cast<AttributeCell*>(entry->cell);
+    return cell->kind == Property || cell->kind == Inherited ? propertyOf(base, cell) : JSValue();
 }
 JSValue cachedGetAttr(JSValue base, JSValue name) { return getThroughSharedCache<0>(base, name); }
 JSValue cachedLoadMethod(JSValue base, JSValue name) { return getThroughSharedCache<IsMethod>(base, name); }
@@ -544,12 +640,12 @@ bool cachedSetAttr(JSValue base, JSValue name, JSValue value)
 
 static void remember(CodeBlock* codeBlock, PyAttributeCache& cache, std::optional<Entry> entry)
 {
-    if (!entry)
+    if (!entry || (cache.moreAndFlags & PyAttributeCache::IsMegamorphic))
         return void(cache.moreAndFlags |= PyAttributeCache::TookSlowPath);
     if (Structure* structure = entry->structureID.decode(); AttributeCell::ownCellOf(structure)) {
-        auto& users = PyType::of(structure)->usersOfOwnCell;
+        auto& users = AttributeCell::guarantorOf(structure)->usersOfOwnCell;
         if (users.size() >= 16 && users.size() == users.capacity())
-            users.reserveCapacity(usersOfOwnCellOf(PyType::of(structure)).size() * 2);
+            users.reserveCapacity(usersOfOwnCellOf(AttributeCell::guarantorOf(structure)).size() * 2);
         if (users.isEmpty() || users.last() != codeBlock)
             users.append(codeBlock);
     }
@@ -701,7 +797,7 @@ Ending endingOf(F operation, JSString* method)
     case F::toBool: return initial == 'l' ? Ending::NonZeroLength : Ending::Boolean;
     case F::length: return Ending::Length;
     case F::getIter: return Ending::Iterator;
-    default: return operation == F::getItem || operation > F::testGE ? Ending::None : operation >= F::testLT ? Ending::Boolean : Ending::Implemented;
+    default: return operation == F::getItem || operation > F::testGE ? Ending::None : operation >= F::testLT ? Ending::Boolean : operation >= F::inPlaceAdd && operation <= F::inPlaceBitXor && initial != 'i' ? Ending::ImplementedBySubstitute : Ending::Implemented;
     }
 }
 
@@ -713,13 +809,30 @@ static int32_t shapesOf(JSValue object)
     return sources.size() > 4 ? static_cast<int>(Shape::Atomic) : std::accumulate(sources.rbegin(), sources.rend(), 0, [](int rest, JSValue item) { return (rest | static_cast<int>(shapeOf(item))) << 4; }) | static_cast<int>(shape);
 }
 
+static ALWAYS_INLINE CallFrame* frameToProfile(JSCell* self)
+{
+    CallFrame* callFrame = TRY_KEEPING(profiledFrame());
+    std::pair site { static_cast<const uint8_t*>(callFrame->codeBlock()->instructionsRawPointer()) + callFrame->callSiteIndex().bytecodeIndex().offset(), self->structureID() };
+    return std::exchange(rt().profiledSites[(std::bit_cast<uintptr_t>(site.first) ^ site.second.bits()) * hashMultiplier >> 56], site) != site && !hasError() ? callFrame : nullptr;
+}
+
+void profileItem(JSObject* self, JSValue key)
+{
+    CallFrame* callFrame = TRY_VOID(frameToProfile(self));
+    Operands operands = TRY_VOID(Operands::of(callFrame));
+    TRY_VOID(operands.lhs == self && operands.rhs == key && (operands.operation == F::getItem || operands.operation == F::setItem));
+    Structure* structure = self->structure();
+    PropertyOffset offset = structure->get(vm(), atomOf(asString(key)));
+    bool isReliable = isValidOffset(offset) && !structure->hasBeenDictionary() && typeOf(self) == ty().dict && isOrdinary(self) && watchPrototypesOf(self);
+    if (isReliable && operands.operation == F::setItem)
+        structure->didCachePropertyReplacement(vm(), offset);
+    remember(callFrame->codeBlock(), profileOf(callFrame->codeBlock(), callFrame->bytecodeIndex()), isReliable ? std::optional(Entry { structure->id(), ItemInProperty | offset << 4, { ownCellOf(rt().guarantorOfBoundary) } }) : std::nullopt);
+}
+
 void profileSite(JSValue self, JSString* name)
 {
-    CallFrame* callFrame = TRY_VOID(self.isCell() ? profiledFrame() : nullptr);
+    CallFrame* callFrame = TRY_VOID(self.isCell() ? frameToProfile(self.asCell()) : nullptr);
     Structure* structure = self.asCell()->structure();
-    std::pair site { static_cast<const uint8_t*>(callFrame->codeBlock()->instructionsRawPointer()) + callFrame->callSiteIndex().bytecodeIndex().offset(), structure->id() };
-    TRY_VOID(std::exchange(rt().profiledSites[(std::bit_cast<uintptr_t>(site.first) ^ site.second.bits()) * hashMultiplier >> 56], site) != site);
-    TRY_VOID(!hasError());
     Operands operands = TRY_VOID(Operands::of(callFrame));
     PyType* type = typeOf(self);
     bool isReflected = operands.lhs != self;
@@ -733,6 +846,7 @@ void profileSite(JSValue self, JSString* name)
     type->hasNoSubclasses = type->subclasses.isEmpty();
     PyType* owner = cell && cell->value && isBuiltin(cell->value) && (cell->value->asCell()->structureID() == vm().pythonFormStructures[1]) && !isCounting(cell->value) ? as<PyDescriptor>(as<PyBuiltin>(cell->value)->self)->owner : nullptr;
     bool isInherited = owner && operands.operation != F::loadSpecial && (owner == ty().list || owner == ty().tuple || owner == ty().dict || owner->spec == &array_spec) && equalStrings(as<PyDescriptor>(as<PyBuiltin>(cell->value)->self)->name, name);
+    TRY_VOID(!isInherited || owner != ty().list || !asList(self)->isOpaque());
     int32_t kind = isInherited ? InheritedMethod | (owner->spec == &array_spec ? as<PyArrayFields>(self)->code << 4 : 0) : isReflected ? ReflectedMethod : SpecialMethod;
     remember(callFrame->codeBlock(), cache, cell && cell->value ? std::optional(Entry { structure->id(), kind, { cell } }) : std::nullopt);
 }
@@ -755,7 +869,7 @@ void willLinkCall(CodeBlock* caller, BytecodeIndex index, JSValue callee)
     remember(caller, cache, !cache.first.structureID || cache.first.cell == entry.cell ? std::optional(entry) : std::nullopt);
 }
 
-static JSValue resultOfSpecialCall(CallFrame* callFrame, CallFrame* arguments, JSValue result)
+static JSValue resultOfSpecialCall(CallFrame* callFrame, CallFrame* arguments, JSValue result, bool wasSubstitute)
 {
     auto operands = Operands::of(callFrame);
     if (auto instruction = callFrame->codeBlock()->instructions().at(callFrame->bytecodeIndex()); !operands && arguments && isTypeCell(arguments->jsCallee())) {
@@ -767,12 +881,12 @@ static JSValue resultOfSpecialCall(CallFrame* callFrame, CallFrame* arguments, J
         return release(result), None;
     if (!operands || endingOf(operands->operation, ID(__len__)) == Ending::None)
         return result;
-    if (Ending ending = endingOf(operands->operation, ID(__eq__)); result == NotImplemented || (ending == Ending::Length ? !result.isInt32() : ending != Ending::Implemented && ending != Ending::Iterator && !result.isBoolean()))
+    if (Ending ending = endingOf(operands->operation, ID(__eq__)); result == NotImplemented || (ending == Ending::Length ? !result.isInt32() : ending > Ending::ImplementedBySubstitute && ending != Ending::Iterator && !result.isBoolean()))
         remember(callFrame->codeBlock(), profileOf(callFrame->codeBlock(), callFrame->bytecodeIndex()), { });
-    return replay(operands->operation, { result }, operands->lhs, operands->rhs).value;
+    return extractFromPool(unlessDeferred(conclude(operands->operation, wasSubstitute, { result }, operands->lhs, operands->rhs)));
 }
 
-bool completeSpecialCall(JSValue result)
+static bool complete(JSValue result, bool wasSubstitute)
 {
     CallFrame* callFrame = vm().topCallFrame;
     CallFrame* arguments = nullptr;
@@ -780,7 +894,7 @@ bool completeSpecialCall(JSValue result)
     MarkedArgumentBuffer unmapped;
     auto keep = [&](VirtualRegister reg) { unmapped.appendWithCrashOnOverflow(callFrame->r(reg).jsValue()); };
     if (completed == Runtime::isToCome())
-        return computeUsesForBytecodeIndexImpl(callFrame->currentVPC(), noCheckpoints, keep), settleSlow(), true;
+        return computeUsesForBytecodeIndexImpl(callFrame->currentVPC(), noCheckpoints, keep), rt().framesBeforeInstruction.append(callFrame), settleSlow(), rt().framesBeforeInstruction.removeFirst(callFrame);
     if (completed == Runtime::isStored())
         return computeDefsForBytecodeIndexImpl(0, callFrame->currentVPC(), noCheckpoints, keep), settleSlow(), completeInstruction(completed);
     if (auto instruction = callFrame->codeBlock()->instructions().at(callFrame->bytecodeIndex()); instruction->is<OpCall>()) {
@@ -788,10 +902,12 @@ bool completeSpecialCall(JSValue result)
         arguments->setArgumentCountIncludingThis(instruction->as<OpCall>().m_argc);
         arguments->uncheckedR(VirtualRegister(CallFrameSlot::callee)) = callFrame->r(instruction->as<OpCall>().m_callee);
     }
-    result = !completed ? resultOfSpecialCall(callFrame, arguments, result) : completed == rt().dictSymbol ? JSValue() : completed;
+    result = !completed ? resultOfSpecialCall(callFrame, arguments, result, wasSubstitute) : completed == rt().dictSymbol ? JSValue() : completed;
     vm().topCallFrame = callFrame;
     arguments ? releaseArguments(arguments) : void(), settleSlow();
     return completeInstruction(result);
 }
+bool completeSpecialCall(JSValue result) { return complete(result, false); }
+bool completeSubstituteCall(JSValue result) { return complete(result, true); }
 
 } // namespace JSC::Py

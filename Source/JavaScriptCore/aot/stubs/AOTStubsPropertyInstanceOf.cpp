@@ -351,7 +351,7 @@ void generateInstanceOf(StubAssembler& jit)
     isNotDefaultMethod.link(&jit);
     const GPRReg argument = jit.reuseScratch(StubRegister::A0);
     RELEASE_ASSERT(method == calleeGPR && argument == argumentGPR(0));
-    miss.append(jit.branchIfNotCell(method));
+    miss.append(jit.options().hasPython ? jit.jump() : jit.branchIfNotCell(method));
     miss.append(branchIfNotFunctionType(jit, method, current));
     jit.emitFunctionPrologue();
     jit.recordClobbers(RegisterSet { thisGPR });

@@ -46,6 +46,7 @@ JITWorklist::JITWorklist()
     : m_lock(Box<Lock>::create())
     , m_planEnqueued(AutomaticThreadCondition::create())
 {
+    Thread::holdDuringFork(m_suspensionLock);
     m_maximumNumberOfConcurrentCompilationsPerTier = {
         Options::numberOfBaselineCompilerThreads(),
         Options::numberOfDFGCompilerThreads(),

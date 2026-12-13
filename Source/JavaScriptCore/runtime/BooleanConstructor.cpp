@@ -23,6 +23,7 @@
 
 #include "BooleanPrototype.h"
 #include "JSCInlines.h"
+#include "PyHooks.h"
 
 namespace JSC {
 
@@ -37,7 +38,7 @@ static JSC_DECLARE_HOST_FUNCTION(constructWithBooleanConstructor);
 // ECMA 15.6.1
 JSC_DEFINE_HOST_FUNCTION(callBooleanConstructor, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
-    return JSValue::encode(jsBoolean(callFrame->argument(0).toBoolean(globalObject)));
+    return JSValue::encode(jsBoolean(Py::isTruthy(globalObject, callFrame->argument(0))));
 }
 
 // ECMA 15.6.2
@@ -45,7 +46,8 @@ JSC_DEFINE_HOST_FUNCTION(constructWithBooleanConstructor, (JSGlobalObject* globa
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
-    JSValue boolean = jsBoolean(callFrame->argument(0).toBoolean(globalObject));
+    JSValue boolean = jsBoolean(Py::isTruthy(globalObject, callFrame->argument(0)));
+    RETURN_IF_EXCEPTION(scope, { });
 
     JSObject* newTarget = asObject(callFrame->newTarget());
     Structure* booleanStructure = JSC_GET_DERIVED_STRUCTURE(vm, booleanObjectStructure, newTarget, callFrame->jsCallee());

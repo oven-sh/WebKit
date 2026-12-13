@@ -176,17 +176,7 @@ JSC_DEFINE_HOST_FUNCTION(objectProtoFuncIsPrototypeOf, (JSGlobalObject* globalOb
     if (!thisObj) [[unlikely]]
         return encodedJSValue();
 
-    JSValue v = asObject(callFrame->argument(0))->getPrototype(globalObject);
-    RETURN_IF_EXCEPTION(scope, encodedJSValue());
-
-    while (true) {
-        if (!v.isObject())
-            return JSValue::encode(jsBoolean(false));
-        if (v == thisObj)
-            return JSValue::encode(jsBoolean(true));
-        v = asObject(v)->getPrototype(globalObject);
-        RETURN_IF_EXCEPTION(scope, encodedJSValue());
-    }
+    RELEASE_AND_RETURN(scope, JSValue::encode(jsBoolean(JSObject::defaultHasInstance(globalObject, callFrame->argument(0), thisObj))));
 }
 
 JSC_DEFINE_HOST_FUNCTION(objectProtoFuncDefineGetter, (JSGlobalObject* globalObject, CallFrame* callFrame))

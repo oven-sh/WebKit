@@ -26,7 +26,7 @@ ALWAYS_INLINE bool isCounting(JSCell* cell) { return lifeOf(cell) & CountsRefere
 ALWAYS_INLINE bool isCounting(JSValue value) { return value.isCell() && value && isCounting(value.asCell()); }
 ALWAYS_INLINE bool isPrivate(JSCell* cell) { return (lifeOf(cell) & (CountsReferences | Life::isLent)) == CountsReferences; }
 inline bool isLent(JSCell* cell) { return isCounting(cell) && !isPrivate(cell); }
-ALWAYS_INLINE bool ownsItems(JSCell* list) { return !(lifeOf(list) & Life::isLent); } // JavaScript does not ask for them. All items of the other arrays are lent.
+ALWAYS_INLINE bool ownsItems(JSCell* list) { return !(lifeOf(list) & Life::isLent) || list->type() == PyObjectType; } // JavaScript does not ask for them. All items of the other arrays are lent.
 inline bool isDead(JSCell* cell) { return lifeOf(cell) == Life::dead || (lifeOf(cell) | Life::isSpecial) == (CountsReferences | Life::isSpecial); }
 template<typename T> T* neverCount(T* newCell) { return isTupleType(newCell->JSCell::type()) ? exposeTuple(newCell) : void(), lifeOf(newCell) = inlineFlagsOfPythonObjects, newCell; } // It refers to nothing that counts, or programs cannot get hold of it.
 
@@ -189,7 +189,7 @@ struct Owners {
     uint64_t birthsWhenMeasured { 0 };
     long faultsWhenMeasured { 0 };
     int loansUntilMeasuring { 0 }, stride { 1 };
-    bool isToldOfEdges { false };
+    bool isToldOfEdges { false }, isClearingLoans { false };
     bool hasChangedClasses { false };
     size_t firstLarge[3] { };
 };
@@ -225,6 +225,9 @@ struct Debts {
     };
     UncheckedKeyHashMap<JSCell*, Debt> all;
     unsigned stolenCount { 0 };
+    struct Copied {
+        Vector<JSCell*> all, fresh; // Only C has run since.
+    }* copied { nullptr };
 };
 
 struct ThreadLife {

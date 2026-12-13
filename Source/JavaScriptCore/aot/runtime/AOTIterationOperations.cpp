@@ -114,7 +114,7 @@ static bool isIteratedAsListsAre(JSArray* list)
         PropertySlot slot(object, PropertySlot::InternalMethodType::VMInquiry, &vm);
         bool isFound = object->methodTable()->getOwnPropertySlot(object, realm, vm.propertyNames->iteratorSymbol, slot);
         scope.assertNoException();
-        if (isFound)
+        if (isFound || slot.isTaintedByOpaqueObject())
             return false;
         above = object->getPrototypeDirect();
     }
@@ -328,11 +328,11 @@ bool IterationInRunTime::tryDrainUnobserved(MarkedArgumentBuffer& values)
     if (m_stepper != Stepper::ArrayIterator)
         return false;
     auto* iterator = uncheckedDowncast<JSArrayIterator>(m_iterator.asCell());
-    auto* array = uncheckedDowncast<JSArray>(iterator->iteratedObject());
+    auto* array = arrayBeingIterated(iterator->iteratedObject());
     IterationKind kind = iterator->kind();
     int64_t first = iterator->index();
     uint32_t end = array->length();
-    if (kind == IterationKind::Entries || first == JSArrayIterator::doneIndex || first >= end)
+    if (kind == IterationKind::Entries || first == JSArrayIterator::doneIndex || first >= end || !isJSArray(array))
         return false;
     if (kind == IterationKind::Values) {
         for (uint32_t index = first; index < end; ++index) {

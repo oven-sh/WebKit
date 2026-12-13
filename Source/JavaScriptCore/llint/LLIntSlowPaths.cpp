@@ -1345,7 +1345,9 @@ LLINT_SLOW_PATH_DECL(slow_path_iterator_next_get_value)
     Register& valueRegister = callFrame->uncheckedR(bytecode.m_value);
     JSValue iteratorReturn = valueRegister.jsValue();
 
-    if (callFrame->uncheckedR(bytecode.m_done).jsValue().toBoolean(globalObject))
+    Register& doneRegister = callFrame->uncheckedR(bytecode.m_done);
+    doneRegister = jsBoolean(doneRegister.jsValue().toBoolean(globalObject));
+    if (doneRegister.jsValue().isTrue())
         LLINT_END();
 
     JSValue result = performLLIntGetByID(codeBlock->bytecodeIndex(pc).withCheckpoint(OpIteratorNext::getValue), codeBlock, globalObject, iteratorReturn, vm.propertyNames->value, metadata.m_valueModeMetadata);
@@ -1607,6 +1609,8 @@ static ALWAYS_INLINE JSValue getByVal(VM& vm, JSGlobalObject* globalObject, Code
 
     baseValue.requireObjectCoercible(globalObject);
     RETURN_IF_EXCEPTION(scope, JSValue());
+    if (auto result = Py::subscriptHere(vm, Py::Operator::GetItem, baseValue, subscript)) [[unlikely]]
+        RELEASE_AND_RETURN(scope, *result);
     auto property = subscript.toPropertyKey(globalObject);
     RETURN_IF_EXCEPTION(scope, JSValue());
     scope.release();
@@ -1709,6 +1713,8 @@ LLINT_SLOW_PATH_DECL(slow_path_put_by_val)
             LLINT_END();
     }
 #endif
+    if (Py::subscriptHere(vm, Py::Operator::SetItem, baseValue, subscript, value, isStrictMode)) [[unlikely]]
+        LLINT_END();
     auto property = subscript.toPropertyKey(globalObject);
     LLINT_CHECK_EXCEPTION();
     PutPropertySlot slot(baseValue, isStrictMode);
@@ -1930,6 +1936,9 @@ LLINT_SLOW_PATH_DECL(slow_path_del_by_val)
 
     JSValue subscript = getOperand(callFrame, bytecode.m_property);
     
+    if (auto result = Py::deleteHere(vm, baseValue, subscript, bytecode.m_ecmaMode.isStrict())) [[unlikely]]
+        LLINT_RETURN(*result);
+
     bool couldDelete;
     
     uint32_t i;
@@ -1958,6 +1967,8 @@ LLINT_SLOW_PATH_DECL(slow_path_in_by_id)
     if (!baseValue.isObject())
         LLINT_THROW(createInvalidInParameterError(globalObject, baseValue));
 
+    if (auto overloaded = Py::containsHere(vm, baseValue, codeBlock->identifier(bytecode.m_property).impl())) [[unlikely]]
+        LLINT_RETURN(*overloaded);
     LLINT_RETURN(jsBoolean(asObject(baseValue)->hasProperty(globalObject, codeBlock->identifier(bytecode.m_property))));
 }
 
@@ -1966,6 +1977,8 @@ LLINT_SLOW_PATH_DECL(slow_path_in_by_val)
     LLINT_BEGIN();
     auto bytecode = pc->as<OpInByVal>();
     auto& metadata = bytecode.metadata(codeBlock);
+    if (auto overloaded = Py::containsHere(vm, getOperand(callFrame, bytecode.m_base), getOperand(callFrame, bytecode.m_property))) [[unlikely]]
+        LLINT_RETURN(*overloaded);
     LLINT_RETURN(jsBoolean(CommonSlowPaths::opInByVal(globalObject, getOperand(callFrame, bytecode.m_base), getOperand(callFrame, bytecode.m_property), &metadata.m_arrayProfile)));
 }
 
@@ -2206,6 +2219,8 @@ LLINT_SLOW_PATH_DECL(slow_path_jtrue)
 {
     LLINT_BEGIN();
     auto bytecode = pc->as<OpJtrue>();
+    if (auto overloaded = Py::overloadedHere(vm, getOperand(callFrame, bytecode.m_condition))) [[unlikely]]
+        LLINT_BRANCH(overloaded->isTrue());
     LLINT_BRANCH(getOperand(callFrame, bytecode.m_condition).toBoolean(globalObject));
 }
 
@@ -2213,6 +2228,8 @@ LLINT_SLOW_PATH_DECL(slow_path_jfalse)
 {
     LLINT_BEGIN();
     auto bytecode = pc->as<OpJfalse>();
+    if (auto overloaded = Py::overloadedHere(vm, getOperand(callFrame, bytecode.m_condition))) [[unlikely]]
+        LLINT_BRANCH(overloaded->isFalse());
     LLINT_BRANCH(!getOperand(callFrame, bytecode.m_condition).toBoolean(globalObject));
 }
 
@@ -2220,6 +2237,8 @@ LLINT_SLOW_PATH_DECL(slow_path_less)
 {
     LLINT_BEGIN();
     auto bytecode = pc->as<OpLess>();
+    if (auto overloaded = Py::overloadedHere(vm, getOperand(callFrame, bytecode.m_lhs), getOperand(callFrame, bytecode.m_rhs))) [[unlikely]]
+        LLINT_RETURN(*overloaded);
     LLINT_RETURN(jsBoolean(jsLess<true>(globalObject, getOperand(callFrame, bytecode.m_lhs), getOperand(callFrame, bytecode.m_rhs))));
 }
 
@@ -2227,6 +2246,8 @@ LLINT_SLOW_PATH_DECL(slow_path_lesseq)
 {
     LLINT_BEGIN();
     auto bytecode = pc->as<OpLesseq>();
+    if (auto overloaded = Py::overloadedHere(vm, getOperand(callFrame, bytecode.m_lhs), getOperand(callFrame, bytecode.m_rhs))) [[unlikely]]
+        LLINT_RETURN(*overloaded);
     LLINT_RETURN(jsBoolean(jsLessEq<true>(globalObject, getOperand(callFrame, bytecode.m_lhs), getOperand(callFrame, bytecode.m_rhs))));
 }
 
@@ -2234,6 +2255,8 @@ LLINT_SLOW_PATH_DECL(slow_path_greater)
 {
     LLINT_BEGIN();
     auto bytecode = pc->as<OpGreater>();
+    if (auto overloaded = Py::overloadedHere(vm, getOperand(callFrame, bytecode.m_lhs), getOperand(callFrame, bytecode.m_rhs))) [[unlikely]]
+        LLINT_RETURN(*overloaded);
     LLINT_RETURN(jsBoolean(jsLess<false>(globalObject, getOperand(callFrame, bytecode.m_rhs), getOperand(callFrame, bytecode.m_lhs))));
 }
 
@@ -2241,6 +2264,8 @@ LLINT_SLOW_PATH_DECL(slow_path_greatereq)
 {
     LLINT_BEGIN();
     auto bytecode = pc->as<OpGreatereq>();
+    if (auto overloaded = Py::overloadedHere(vm, getOperand(callFrame, bytecode.m_lhs), getOperand(callFrame, bytecode.m_rhs))) [[unlikely]]
+        LLINT_RETURN(*overloaded);
     LLINT_RETURN(jsBoolean(jsLessEq<false>(globalObject, getOperand(callFrame, bytecode.m_rhs), getOperand(callFrame, bytecode.m_lhs))));
 }
 
@@ -2248,6 +2273,8 @@ LLINT_SLOW_PATH_DECL(slow_path_jless)
 {
     LLINT_BEGIN();
     auto bytecode = pc->as<OpJless>();
+    if (auto overloaded = Py::overloadedHere(vm, getOperand(callFrame, bytecode.m_lhs), getOperand(callFrame, bytecode.m_rhs))) [[unlikely]]
+        LLINT_BRANCH(overloaded->isTrue());
     LLINT_BRANCH(jsLess<true>(globalObject, getOperand(callFrame, bytecode.m_lhs), getOperand(callFrame, bytecode.m_rhs)));
 }
 
@@ -2255,6 +2282,8 @@ LLINT_SLOW_PATH_DECL(slow_path_jnless)
 {
     LLINT_BEGIN();
     auto bytecode = pc->as<OpJnless>();
+    if (auto overloaded = Py::overloadedHere(vm, getOperand(callFrame, bytecode.m_lhs), getOperand(callFrame, bytecode.m_rhs))) [[unlikely]]
+        LLINT_BRANCH(overloaded->isFalse());
     LLINT_BRANCH(!jsLess<true>(globalObject, getOperand(callFrame, bytecode.m_lhs), getOperand(callFrame, bytecode.m_rhs)));
 }
 
@@ -2262,6 +2291,8 @@ LLINT_SLOW_PATH_DECL(slow_path_jgreater)
 {
     LLINT_BEGIN();
     auto bytecode = pc->as<OpJgreater>();
+    if (auto overloaded = Py::overloadedHere(vm, getOperand(callFrame, bytecode.m_lhs), getOperand(callFrame, bytecode.m_rhs))) [[unlikely]]
+        LLINT_BRANCH(overloaded->isTrue());
     LLINT_BRANCH(jsLess<false>(globalObject, getOperand(callFrame, bytecode.m_rhs), getOperand(callFrame, bytecode.m_lhs)));
 }
 
@@ -2269,6 +2300,8 @@ LLINT_SLOW_PATH_DECL(slow_path_jngreater)
 {
     LLINT_BEGIN();
     auto bytecode = pc->as<OpJngreater>();
+    if (auto overloaded = Py::overloadedHere(vm, getOperand(callFrame, bytecode.m_lhs), getOperand(callFrame, bytecode.m_rhs))) [[unlikely]]
+        LLINT_BRANCH(overloaded->isFalse());
     LLINT_BRANCH(!jsLess<false>(globalObject, getOperand(callFrame, bytecode.m_rhs), getOperand(callFrame, bytecode.m_lhs)));
 }
 
@@ -2276,6 +2309,8 @@ LLINT_SLOW_PATH_DECL(slow_path_jlesseq)
 {
     LLINT_BEGIN();
     auto bytecode = pc->as<OpJlesseq>();
+    if (auto overloaded = Py::overloadedHere(vm, getOperand(callFrame, bytecode.m_lhs), getOperand(callFrame, bytecode.m_rhs))) [[unlikely]]
+        LLINT_BRANCH(overloaded->isTrue());
     LLINT_BRANCH(jsLessEq<true>(globalObject, getOperand(callFrame, bytecode.m_lhs), getOperand(callFrame, bytecode.m_rhs)));
 }
 
@@ -2283,6 +2318,8 @@ LLINT_SLOW_PATH_DECL(slow_path_jnlesseq)
 {
     LLINT_BEGIN();
     auto bytecode = pc->as<OpJnlesseq>();
+    if (auto overloaded = Py::overloadedHere(vm, getOperand(callFrame, bytecode.m_lhs), getOperand(callFrame, bytecode.m_rhs))) [[unlikely]]
+        LLINT_BRANCH(overloaded->isFalse());
     LLINT_BRANCH(!jsLessEq<true>(globalObject, getOperand(callFrame, bytecode.m_lhs), getOperand(callFrame, bytecode.m_rhs)));
 }
 
@@ -2290,6 +2327,8 @@ LLINT_SLOW_PATH_DECL(slow_path_jgreatereq)
 {
     LLINT_BEGIN();
     auto bytecode = pc->as<OpJgreatereq>();
+    if (auto overloaded = Py::overloadedHere(vm, getOperand(callFrame, bytecode.m_lhs), getOperand(callFrame, bytecode.m_rhs))) [[unlikely]]
+        LLINT_BRANCH(overloaded->isTrue());
     LLINT_BRANCH(jsLessEq<false>(globalObject, getOperand(callFrame, bytecode.m_rhs), getOperand(callFrame, bytecode.m_lhs)));
 }
 
@@ -2297,13 +2336,35 @@ LLINT_SLOW_PATH_DECL(slow_path_jngreatereq)
 {
     LLINT_BEGIN();
     auto bytecode = pc->as<OpJngreatereq>();
+    if (auto overloaded = Py::overloadedHere(vm, getOperand(callFrame, bytecode.m_lhs), getOperand(callFrame, bytecode.m_rhs))) [[unlikely]]
+        LLINT_BRANCH(overloaded->isFalse());
     LLINT_BRANCH(!jsLessEq<false>(globalObject, getOperand(callFrame, bytecode.m_rhs), getOperand(callFrame, bytecode.m_lhs)));
+}
+
+LLINT_SLOW_PATH_DECL(slow_path_jeq_null)
+{
+    LLINT_BEGIN();
+    auto bytecode = pc->as<OpJeqNull>();
+    if (auto overloaded = Py::overloadedHere(vm, getOperand(callFrame, bytecode.m_value), jsNull())) [[unlikely]]
+        LLINT_BRANCH(overloaded->isTrue() != bytecode.m_comesFromNeq);
+    LLINT_BRANCH(JSValue::equal(globalObject, getOperand(callFrame, bytecode.m_value), jsNull()));
+}
+
+LLINT_SLOW_PATH_DECL(slow_path_jneq_null)
+{
+    LLINT_BEGIN();
+    auto bytecode = pc->as<OpJneqNull>();
+    if (auto overloaded = Py::overloadedHere(vm, getOperand(callFrame, bytecode.m_value), jsNull())) [[unlikely]]
+        LLINT_BRANCH(overloaded->isTrue() == bytecode.m_comesFromNeq);
+    LLINT_BRANCH(!JSValue::equal(globalObject, getOperand(callFrame, bytecode.m_value), jsNull()));
 }
 
 LLINT_SLOW_PATH_DECL(slow_path_jeq)
 {
     LLINT_BEGIN();
     auto bytecode = pc->as<OpJeq>();
+    if (auto overloaded = Py::overloadedHere(vm, getOperand(callFrame, bytecode.m_lhs), getOperand(callFrame, bytecode.m_rhs))) [[unlikely]]
+        LLINT_BRANCH(overloaded->isTrue() != bytecode.m_comesFromNeq);
     LLINT_BRANCH(JSValue::equal(globalObject, getOperand(callFrame, bytecode.m_lhs), getOperand(callFrame, bytecode.m_rhs)));
 }
 
@@ -2311,6 +2372,8 @@ LLINT_SLOW_PATH_DECL(slow_path_jneq)
 {
     LLINT_BEGIN();
     auto bytecode = pc->as<OpJneq>();
+    if (auto overloaded = Py::overloadedHere(vm, getOperand(callFrame, bytecode.m_lhs), getOperand(callFrame, bytecode.m_rhs))) [[unlikely]]
+        LLINT_BRANCH(overloaded->isTrue() == bytecode.m_comesFromNeq);
     LLINT_BRANCH(!JSValue::equal(globalObject, getOperand(callFrame, bytecode.m_lhs), getOperand(callFrame, bytecode.m_rhs)));
 }
 
@@ -2448,7 +2511,7 @@ LLINT_SLOW_PATH_DECL(slow_path_aot_to_string)
     JSValue operand = getOperand(callFrame, bytecode.m_operand);
     if (operand.isInt32())
         LLINT_RETURN(stringFromInteger(vm, operand.asInt32()));
-    LLINT_RETURN(operand.toString(globalObject));
+    LLINT_RETURN(Py::sumIn(operand) ?: operand.toString(globalObject));
 }
 
 LLINT_SLOW_PATH_DECL(slow_path_aot_enumerator_put_by_val)
@@ -2949,6 +3012,8 @@ LLINT_SLOW_PATH_DECL(slow_path_strcat)
 {
     LLINT_BEGIN();
     auto bytecode = pc->as<OpStrcat>();
+    if (auto sum = vm.pythonRuntime ? Py::sumHere(&callFrame->uncheckedR(bytecode.m_src), bytecode.m_count) : std::nullopt) [[unlikely]]
+        LLINT_RETURN(*sum);
     LLINT_RETURN(jsStringFromRegisterArray(globalObject, &callFrame->uncheckedR(bytecode.m_src), bytecode.m_count));
 }
 
@@ -2956,6 +3021,10 @@ LLINT_SLOW_PATH_DECL(slow_path_to_primitive)
 {
     LLINT_BEGIN();
     auto bytecode = pc->as<OpToPrimitive>();
+    if (bytecode.m_term == Term::Flag)
+        LLINT_RETURN(jsBoolean(getOperand(callFrame, bytecode.m_src).toBoolean(globalObject)));
+    if (auto term = vm.pythonRuntime ? Py::termHere(bytecode) : std::nullopt) [[unlikely]]
+        LLINT_RETURN(*term);
     LLINT_RETURN(getOperand(callFrame, bytecode.m_src).toPrimitive(globalObject));
 }
 
@@ -3336,9 +3405,10 @@ static void handleIteratorNextCheckpoint(VM& vm, CallFrame* callFrame, JSGlobalO
         RETURN_IF_EXCEPTION(scope, void());
     }
 
+    doneRegister = jsBoolean(doneRegister.jsValue().toBoolean(globalObject));
     scope.release();
     auto& valueRegister = callFrame->uncheckedR(bytecode.m_value);
-    if (doneRegister.jsValue().toBoolean(globalObject))
+    if (doneRegister.jsValue().isTrue())
         valueRegister = jsUndefined();
     else
         valueRegister = iteratorResultObject.get(globalObject, vm.propertyNames->value);
@@ -3470,7 +3540,8 @@ extern "C" UGPRPair SYSV_ABI llint_slow_path_checkpoint_osr_exit_from_inlined_ca
             const auto& bytecode = pc->as<OpIteratorNext>();
             auto& doneRegister = callFrame->uncheckedR(bytecode.m_done);
             auto& valueRegister = callFrame->uncheckedR(bytecode.m_value);
-            if (doneRegister.jsValue().toBoolean(globalObject))
+            doneRegister = jsBoolean(doneRegister.jsValue().toBoolean(globalObject));
+            if (doneRegister.jsValue().isTrue())
                 valueRegister = jsUndefined();
             else {
                 auto iteratorResultObject = sideState->tmps[OpIteratorNext::nextResult];

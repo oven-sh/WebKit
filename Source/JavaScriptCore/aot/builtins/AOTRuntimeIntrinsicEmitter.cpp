@@ -15,6 +15,7 @@
 #include "AOTInstance.h"
 #include "AOTTypeTable.h"
 #include "LinkTimeConstant.h"
+#include "PyHooks.h"
 
 namespace JSC { namespace AOT { namespace Typed {
 
@@ -35,7 +36,12 @@ void RuntimeIntrinsicEmitter::generateNativeBinding(const ValueContext& value)
 
 void RuntimeIntrinsicEmitter::generateLinkTimeConstant(const ValueContext& value)
 {
-    uint32_t constant = static_cast<uint32_t>(toLinkTimeConstant(value->constant()));
+    defineLinkTimeConstant(value, toLinkTimeConstant(value->constant()));
+}
+
+void RuntimeIntrinsicEmitter::defineLinkTimeConstant(const ValueContext& value, LinkTimeConstant named)
+{
+    uint32_t constant = static_cast<uint32_t>(named);
     Integer fetched(m_out.load64(instanceField(m_heaps.AOTInstance_fieldsFilledOnce, AOT_INSTANCE_OFFSET(realm.linkTimeConstants) + constant * sizeof(EncodedJSValue))));
     defineAs(value, boxCell(either<CellPointer>(isNotZero(fetched), [&] {
         return CellPointer(fetched.value());
@@ -70,6 +76,57 @@ void RuntimeIntrinsicEmitter::generateHasJSType(const ValueContext& value)
     }, [&] {
         return boolean(false);
     }), m_program.at(TypeTable::boolean));
+}
+
+void RuntimeIntrinsicEmitter::generateMayOverload(const ValueContext& value)
+{
+    static_assert(static_cast<uint8_t>(OverloadedOperator::Not) == Py::Operator::Not && static_cast<uint8_t>(UseOfOperator::IsFlag) == Py::Operator::IsFlag);
+    OverloadedOperator overloaded = value->overloaded();
+    ValueID left = value->leftOperand();
+    ValueID right = value->rightOperand();
+    defineTestByBranching(value, [&](BranchTargets targets) {
+        LBasicBlock asksRunTime = newBlock();
+        auto lookAt = [&](ValueID operand, BlockEdge otherwise) {
+            Boxed boxed = boxedOperand(value, operand);
+            if (uint16_t primitives = typeOf(operand).primitives; primitives & ~cellPrimitives) {
+                LBasicBlock cellCase = newBlock();
+                branch(primitives & Primitive::Absent ? isCellAndNotEmpty(boxed) : isCellAmong(boxed, primitives), { normalEdge(cellCase), otherwise });
+                m_out.appendToContinuation(cellCase);
+            }
+            CellPointer cell = unboxCell(boxed);
+            LBasicBlock isOdd = newBlock();
+            auto flags = loadByte(cell, m_heaps.JSCell_typeInfoFlags);
+            branch(hasBits(flags, MayOverrideGetPrototype), { unlikelyEdge(isOdd), otherwise });
+            m_out.appendToContinuation(isOdd);
+            Condition isList = hasCellType(cell, ArrayType);
+            branch(isSubscript(overloaded) && overloaded != OverloadedOperator::Contains ? isList : logicalAnd(isList, hasBits(flags, IsPristine)), { otherwise, normalEdge(asksRunTime) });
+        };
+        bool looksAtRight = right != left && !isSubscript(overloaded) && typeOf(right).hasObjects();
+        if (typeOf(left).hasObjects()) {
+            LBasicBlock next = looksAtRight ? newBlock() : nullptr;
+            ScopeFork fork = m_out.forkScope();
+            lookAt(left, next ? normalEdge(next) : targets.notTaken);
+            if (next)
+                m_out.appendToJoin(next, fork);
+        } else if (!looksAtRight) {
+            branch(boolean(false), targets);
+            return;
+        }
+        if (looksAtRight)
+            lookAt(right, targets.notTaken);
+        m_out.appendTo(asksRunTime);
+        branch(callWithoutSite<Condition>(RuntimeOperation::MayOverload, { boxedOperand(value, left), boxedOperand(value, right), word32(bitsOfOperator(overloaded, value->usedAs())) }, { .isOnRarePath = true }), targets);
+    });
+}
+
+void RuntimeIntrinsicEmitter::generateOverloader(const ValueContext& value)
+{
+    defineLinkTimeConstant(value, LinkTimeConstant::overloader);
+}
+
+void RuntimeIntrinsicEmitter::generateOverloading(const ValueContext& value)
+{
+    defineAs(value, boxedOperand(value, value->valueOperand()), typeOf(value.id()));
 }
 
 void RuntimeIntrinsicEmitter::generateFindsDeclaredMember(const ValueContext& value)

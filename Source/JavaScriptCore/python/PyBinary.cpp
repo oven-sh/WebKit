@@ -154,15 +154,16 @@ MEMBER(Struct, format, format, ReadOnly | MayBeUnset)
 MEMBER(Struct, size, size)
 NEW(Struct)(PyType* type, const Args& args)
 {
-    auto* self = make<PyStruct>(type);
     if (type->tp_new != TYPE(Struct)->tp_new) {
         BIND_ARGUMENTS(values, args, "Struct", 1, "format");
+        auto* self = make<PyStruct>(type);
         return self->setFormat(values[0]) ? self : nullptr;
     }
     bool overridesInit = type->tp_init != TYPE(Struct)->tp_init;
-    if (JSValue format = args.all().size() != 1 ? JSValue() : args.get(0) ?: args.keyword(ID(format)))
+    JSValue format = args.all().size() != 1 ? JSValue() : args.get(0) ?: args.keyword(ID(format));
+    if (auto* self = format ? make<PyStruct>(type) : nullptr)
         return self->setFormat(format) || (overridesInit && deprecationWarning("Invalid 'format' argument for Struct.__new__(): %S", takeError())) ? self : nullptr;
-    return !overridesInit || deprecationWarning(args.all().size() > 1 ? "Struct() takes at most 1 argument (%zd given)" : "Struct() missing required argument 'format' (pos 1)", args.all().size()) ? self : nullptr;
+    return !overridesInit || deprecationWarning(args.all().size() > 1 ? "Struct() takes at most 1 argument (%zd given)" : "Struct() missing required argument 'format' (pos 1)", args.all().size()) ? make<PyStruct>(type) : nullptr;
 }
 INIT(Struct)(PyStruct* self, const Args& args)
 {
@@ -218,6 +219,7 @@ DEF(struct, _clearcache)() { return structCache()->clear(), None; }
 
 // array
 
+// Or a typed array, which has none of the fields.
 struct PyArray : PyArrayFields {
     PY_CELL(PyArray, PyArrayFields)
     static PyArray* create(PyType* type, const Scalar& scalar, ssize size)
@@ -229,25 +231,30 @@ struct PyArray : PyArrayFields {
         self->size = size;
         return self;
     }
-    uint8_t* pointer(ssize i) { return storage->data() + i * scalar->size; }
-    std::span<uint8_t> bytes() { return { pointer(0), pointer(size) }; }
-    JSValue at(ssize i) { return code == 'd' ? pyFloat(*reinterpret_cast<double*>(pointer(i))) : code == 'B' ? jsNumber(*pointer(i)) : scalar->load(pointer(i)); }
-    bool canResize() { return (!hasArrayBuffer() || mayHaveEffects()) && (holdsWithoutLoans([&, oldSize = size] { return !exports && !isPinned() && size == oldSize; }) || bufferError("cannot resize an array that is exporting buffers")); }
+    bool isNative() { return !isForeign(this); }
+    ssize count() { return isNative() ? size : length(); }
+    const Scalar* kind() { return isNative() ? scalar : scalars + "\0\1\1\4\5\6\7\14\15\16\12\13"[toIndex(typedArrayType(JSCell::type()))]; }
+    bool canWrite() { return isNative() || !isImmutable() || typeError("cannot modify read-only memory"); }
+    uint8_t* pointer(ssize i) { return (isNative() ? storage->data() : static_cast<uint8_t*>(vector() ?: const_cast<char*>(""))) + i * kind()->size; }
+    std::span<uint8_t> bytes() { return { pointer(0), pointer(count()) }; }
+    JSValue at(ssize i) { return *kind()->code == 'd' ? pyFloat(*reinterpret_cast<double*>(pointer(i))) : *kind()->code == 'B' ? jsNumber(*pointer(i)) : kind()->load(pointer(i)); }
+    bool canResize() { return (isNative() || bufferError("a typed array cannot be re-sized")) && (!hasArrayBuffer() || mayHaveEffects()) && (holdsWithoutLoans([&, oldSize = size] { return !exports && !isPinned() && size == oldSize; }) || bufferError("cannot resize an array that is exporting buffers")); }
     bool resize(ssize newSize)
     {
-        TRY(newSize == size || canResize());
-        if (newSize > storage->size() / scalar->size || size >= newSize + 16) {
-            storage = TRY(newSize < ssizeMax / 32 ? replacementFor(storage, bytes(), (newSize / (size && size < newSize && newSize > 100000 ? 2 : 16) + (size < 8 ? 3 : 7) + newSize) * scalar->size * !!newSize) : memoryError());
+        TRY(newSize == count() || canResize());
+        TRY_OR(return true, isNative());
+        if (newSize > storage->size() / kind()->size || size >= newSize + 16) {
+            storage = TRY(newSize < ssizeMax / 32 ? replacementFor(storage, bytes(), (newSize / (size && size < newSize && newSize > 100000 ? 2 : 16) + (size < 8 ? 3 : 7) + newSize) * kind()->size * !!newSize) : memoryError());
         }
         size = newSize;
         return hasArrayBuffer() ? expose() : void(), true;
     }
     bool replace(ssize start, ssize stop, Bytes items)
     {
-        ssize oldSize = size, end = start + items.size() / scalar->size;
-        TRY(end > stop ? resize(size + end - stop) : end == stop || canResize());
-        memmove(pointer(end), pointer(stop), (oldSize - stop) * scalar->size);
-        memcpy(pointer(start), items.data(), items.size());
+        ssize oldSize = count(), end = start + items.size() / kind()->size;
+        TRY(end > stop ? resize(count() + end - stop) : end == stop ? canWrite() : canResize());
+        memmove(pointer(end), pointer(stop), (oldSize - stop) * kind()->size);
+        memmove(pointer(start), items.data(), items.size());
         return resize(oldSize + end - stop);
     }
     bool encode(JSValue value, uint8_t* data)
@@ -255,48 +262,49 @@ struct PyArray : PyArrayFields {
         auto as = [&]<typename T>(T item, const char* narrowType = nullptr, T min = { }, T max = { }) {
             return parseTuple(nullptr, { value }, 1, item) && (!narrowType || (item >= min && item <= max) || overflowError("%s is %s", narrowType, item < min ? "less than minimum" : "greater than maximum")) && store(data, item);
         };
-        switch (*scalar->code) {
+        switch (*kind()->code) {
         case 'b': return as.operator()<short>(0, "signed char", INT8_MIN, INT8_MAX);
         case 'B': return as(uint8_t { });
         case 'h': return as(short { });
         case 'H': return as(0, "unsigned short", 0, UINT16_MAX);
         case 'i': return as(0);
-        case 'l': case 'q': return store(data, TRY(toInt64(value, *scalar->code == 'l' ? "long" : "long long")));
+        case 'l': case 'q': return store(data, TRY(toInt64(value, *kind()->code == 'l' ? "long" : "long long")));
         case 'I': case 'L': case 'Q':
-            store(data, TRY(toUInt64(TRY(toIndex(value)), *scalar->code == 'Q' ? "unsigned long long" : "unsigned long")));
-            return scalar->size == 8 || !(data[4] | data[5] | data[6] | data[7]) || overflowError("unsigned int is greater than maximum");
+            store(data, TRY(toUInt64(TRY(toIndex(value)), *kind()->code == 'Q' ? "unsigned long long" : "unsigned long")));
+            return kind()->size == 8 || !(data[4] | data[5] | data[6] | data[7]) || overflowError("unsigned int is greater than maximum");
         case 'e': return packFloat(static_cast<float>(TRY(toDouble(value))), data, 2, true);
         case 'f': return as(0.0f);
         case 'd': return as(0.0);
-        case 'Z': return scalar->size == 8 ? store(data, std::complex<float>(TRY(toComplex(value)))) : store(data, TRY(toComplex(value)));
+        case 'Z': return kind()->size == 8 ? store(data, std::complex<float>(TRY(toComplex(value)))) : store(data, TRY(toComplex(value)));
         }
         Str text = TRY(isStr(value) ? value : typeError("array item must be a unicode character, not %T", value));
         return text.size() == 1 ? store(data, text[0]) : typeError("array item must be a unicode character, not a string of length %zd", text.size());
     }
-    bool checkIndex(ssize i) { return isValidIndex(i, size) || indexError("array assignment index out of range"); }
+    bool checkIndex(ssize i) { return isValidIndex(i, count()) || indexError("array assignment index out of range"); }
     bool set(ssize i, JSValue value)
     {
-        if (code == 'd' && isUnboxedFloat(value))
+        if (TRY(canWrite()) && *kind()->code == 'd' && isUnboxedFloat(value) && isValidIndex(i, count()))
             return store(pointer(i), floatValue(value));
         uint8_t item[16];
-        return encode(value, item) && checkIndex(i) && memcpy(pointer(i), item, scalar->size);
+        return encode(value, item) && (i < 0 || (checkIndex(i) && memcpy(pointer(i), item, kind()->size)));
     }
     bool insert(ssize i, JSValue value)
     {
         uint8_t item[16] { };
-        TRY(code == 'e' ? !!toDouble(value) : encode(value, item));
-        i = std::clamp<ssize>(i + (i < 0 ? size : 0), 0, size);
-        return replace(i, i, { item, scalar->size }) && ((!value.isObject() && code != 'e') || set(i, value));
+        ssize oldSize = count();
+        TRY((*kind()->code == 'e' ? !!toDouble(value) : encode(value, item)) && (count() <= oldSize || replace(oldSize, count(), { })));
+        i = std::clamp<ssize>(i + (i < 0 ? count() : 0), 0, count());
+        return replace(i, i, { item, kind()->size }) && ((!value.isObject() && *kind()->code != 'e') || set(i, value));
     }
     Size find(JSValue value, ssize start = 0, ssize stop = ssizeMax)
     {
-        for (; start < stop && start < size; ++start) {
+        for (; start < stop && start < count(); ++start) {
             if (TRY(equals(TRY(at(start)), value)))
                 return start;
         }
         return -1;
     }
-    bool isText(const char* method = nullptr) { return scalar->kind == Scalar::Character || (method && valueError("%s() may only be called on unicode type arrays ('u' or 'w')", method)); }
+    bool isText(const char* method = nullptr) { return kind()->kind == Scalar::Character || (method && valueError("%s() may only be called on unicode type arrays ('u' or 'w')", method)); }
     const Scalar* scalar;
     ssize exports { 0 };
 };
@@ -304,15 +312,15 @@ ONLY_WRITES(Struct, Nothing, pack, unpack, unpack_from)
 ONLY_WRITES(array, Tables, append, pop)
 PY_TYPE(array, "array.array", PyArray, object)
 PY_TYPE(arrayiterator, "array.arrayiterator", PyIndexIterator, object)
-static bool isArray(JSValue value) { return isInstanceOf(value, TYPE(array)); }
+static bool isArray(JSValue& value) { return isInstanceOf(identityOf(value), TYPE(array)) && (value = identityOf(value)); }
 bool resizeArray(JSCell* array, ssize byteCount)
 {
     ssize kept = std::min<ssize>(as<PyArray>(array)->bytes().size(), byteCount);
-    return as<PyArray>(array)->resize(byteCount / as<PyArray>(array)->scalar->size) && (zeroSpan(as<PyArray>(array)->bytes().subspan(kept)), true);
+    return as<PyArray>(array)->resize(byteCount / as<PyArray>(array)->kind()->size) && (zeroSpan(as<PyArray>(array)->bytes().subspan(kept)), true);
 }
 static PyArray* ofSameKind(PyArray* self, JSValue other, const char* message)
 {
-    return !isArray(other) ? typeError(message, other) : as<PyArray>(other)->scalar == self->scalar ? as<PyArray>(other) : typeError("bad argument type for built-in operation");
+    return !isArray(other) ? typeError(message, other) : as<PyArray>(other)->kind() == self->kind() ? as<PyArray>(other) : typeError("bad argument type for built-in operation");
 }
 static bool appendEach(PyArray* self, JSValue iterable)
 {
@@ -321,53 +329,58 @@ static bool appendEach(PyArray* self, JSValue iterable)
     return true;
 }
 
-SLOT(array, sq_length)(PyArray* self) { return profileSite(self, ID(__len__)), self->size; }
+SLOT(array, sq_length)(PyArray* self) { return profileSite(self, ID(__len__)), self->count(); }
 USE_SLOT(array, mp_length, array_sq_length)
-SLOT(array, sq_item)(PyArray* self, ssize i) { return isValidIndex(i, self->size) ? self->at(i) : indexError("array index out of range"); }
+SLOT(array, sq_item)(PyArray* self, ssize i) { return isValidIndex(i, self->count()) ? self->at(i) : indexError("array index out of range"); }
 SLOT(array, sq_ass_item)(PyArray* self, ssize i, JSValue value) { return self->checkIndex(i) && (value ? self->set(i, value) : self->replace(i, i + 1, { })); }
 SLOT(array, sq_contains)(PyArray* self, JSValue value) { return TRY(self->find(value)) >= 0; }
 SLOT(array, sq_repeat)(PyArray* self, ssize count)
 {
-    PyArray* result = TRY(count <= ssizeMax / (self->size ?: 1) ? PyArray::create(TYPE(array), *self->scalar, self->size * std::max<ssize>(count, 0)) : memoryError());
-    if (result->size)
-        repeatInPlace(static_cast<uint8_t*>(memcpy(result->pointer(0), self->pointer(0), self->bytes().size())), self->bytes().size(), result->bytes().size());
+    ssize size = self->count(), byteCount = size * self->kind()->size;
+    PyArray* result = TRY(count <= ssizeMax / (size ?: 1) ? PyArray::create(TYPE(array), *self->kind(), size * std::max<ssize>(count, 0)) : memoryError());
+    if (result->count())
+        repeatInPlace(static_cast<uint8_t*>(memcpy(result->pointer(0), self->pointer(0), byteCount)), byteCount, result->bytes().size());
     return result;
 }
-SLOT(array, sq_inplace_repeat)(PyArray* self, ssize count) { return self->replace(0, self->size, as<PyArray>(TRY(array_sq_repeat(self, count)))->bytes()) ? self : nullptr; }
+SLOT(array, sq_inplace_repeat)(PyArray* self, ssize count)
+{
+    TRY(count == 1 || !self->count() || count > ssizeMax / std::ssize(self->bytes()) || self->canResize());
+    return self->replace(0, self->count(), as<PyArray>(TRY(array_sq_repeat(self, count)))->bytes()) ? self : nullptr;
+}
 DEF(array, __copy__)(PyArray* self) { return array_sq_repeat(self, 1); }
 DEF(array, __deepcopy__)(PyArray* self, JSValue) { return array_sq_repeat(self, 1); }
 DEF(array, extend)(PyArray* self, JSValue other)
 {
-    return noneIf(!isArray(other) ? appendEach(self, other) : as<PyArray>(other)->scalar == self->scalar ? self->replace(self->size, self->size, as<PyArray>(other)->bytes()) : typeError("can only extend with array of same kind"));
+    return noneIf(!isArray(other) ? appendEach(self, other) : as<PyArray>(other)->kind() == self->kind() ? self->replace(self->count(), self->count(), as<PyArray>(isForeign(other) ? TRY(array_sq_repeat(as<PyArray>(other), 1)) : other)->bytes()) : typeError("can only extend with array of same kind"));
 }
 SLOT(array, sq_inplace_concat)(PyArray* self, JSValue other) { return !isArray(other) ? typeError("can only extend array with array (not \"%.200s\")", other) : array_extend(self, other) ? self : nullptr; }
 SLOT(array, sq_concat)(PyArray* self, JSValue other) { return array_sq_inplace_concat(as<PyArray>(TRY(array___copy__(self))), TRY(ofSameKind(self, other, "can only append array (not \"%.200s\") to array"))); }
 SLOT(array, mp_subscript)(PyArray* self, JSValue key)
 {
     if (ssize i = hasIndex(key) ? TRY(toSize(key, ty().IndexError)) : 0; hasIndex(key))
-        return profileSite(self, ID(__getitem__)), array_sq_item(self, i + (i < 0 ? self->size : 0));
+        return profileSite(self, ID(__getitem__)), array_sq_item(self, i + (i < 0 ? self->count() : 0));
     auto range = TRY(isSlice(key) ? as<PySlice>(key)->unpack() : typeError("array indices must be integers"));
-    PyArray* result = TRY(PyArray::create(TYPE(array), *self->scalar, range.adjust(self->size)));
-    for (ssize i = 0, count = range.step == 1 ? result->size : 1; i < result->size; i += count)
-        memcpy(result->pointer(i), self->pointer(range.start + i * range.step), count * self->scalar->size);
+    PyArray* result = TRY(PyArray::create(TYPE(array), *self->kind(), range.adjust(self->count())));
+    for (ssize i = 0, count = range.step == 1 ? result->count() : 1; i < result->count(); i += count)
+        memcpy(result->pointer(i), self->pointer(range.start + i * range.step), count * self->kind()->size);
     return result;
 }
 SLOT(array, mp_ass_subscript)(PyArray* self, JSValue key, JSValue value)
 {
     if (ssize i = hasIndex(key) ? TRY(toSize(key, ty().IndexError)) : 0; hasIndex(key))
-        return profileSite(self, ID(__setitem__)), array_sq_ass_item(self, i + (i < 0 ? self->size : 0), value);
+        return profileSite(self, ID(__setitem__)), array_sq_ass_item(self, i + (i < 0 ? self->count() : 0), value);
     auto range = TRY(isSlice(key) ? as<PySlice>(key)->unpack() : typeError("array indices must be integers"));
-    ssize count = range.adjust(self->size);
-    PyArray* other = TRY(ofSameKind(self, value && value != self ? value : TRY(array_sq_repeat(self, !!value)), "can only assign array (not \"%.200s\") to array slice"));
-    TRY((other->size && other->size == count) || self->canResize());
+    ssize count = range.adjust(self->count());
+    PyArray* other = TRY(ofSameKind(self, value && !(isArray(value) && (value == self || isForeign(value) || isForeign(self))) ? value : TRY(array_sq_repeat(as<PyArray>(value ?: self), !!value)), "can only assign array (not \"%.200s\") to array slice"));
+    TRY(other->count() == count && (count || !self->isNative()) ? self->canWrite() : self->canResize());
     if (range.step == 1)
         return self->replace(range.start, range.start + count, other->bytes());
-    TRY(!other->size || other->size == count || valueError("attempt to assign array of size %zd to extended slice of size %zd", other->size, count));
-    for (ssize i = 0; i < other->size; ++i)
-        memcpy(self->pointer(range.start + i * range.step), other->pointer(i), self->scalar->size);
-    for (ssize i = 0, step = std::abs(range.step), removed = std::min(range.start, range.start + range.step * (count - 1)); !other->size && i < count; removed += ++i < count ? step : 0)
-        memmove(self->pointer(removed - i), self->pointer(removed + 1), (i + 1 < count ? step - 1 : self->size - removed - 1) * self->scalar->size);
-    return self->resize(self->size - count + other->size);
+    TRY(!other->count() || other->count() == count || valueError("attempt to assign array of size %zd to extended slice of size %zd", other->count(), count));
+    for (ssize i = 0; i < other->count(); ++i)
+        memcpy(self->pointer(range.start + i * range.step), other->pointer(i), self->kind()->size);
+    for (ssize i = 0, step = std::abs(range.step), removed = std::min(range.start, range.start + range.step * (count - 1)); !other->count() && i < count; removed += ++i < count ? step : 0)
+        memmove(self->pointer(removed - i), self->pointer(removed + 1), (i + 1 < count ? step - 1 : self->count() - removed - 1) * self->kind()->size);
+    return self->resize(self->count() - count + other->count());
 }
 SLOT(array, tp_richcompare)(PyArray* self, JSValue value, CompareOp op)
 {
@@ -375,46 +388,48 @@ SLOT(array, tp_richcompare)(PyArray* self, JSValue value, CompareOp op)
         return NotImplemented;
     auto* other = as<PyArray>(value);
     ssize first = 0;
-    if (auto* scalar = self->scalar; scalar == other->scalar && scalar->kind != Scalar::Float && scalar->kind != Scalar::ComplexFloat) {
+    if (auto* scalar = self->kind(); scalar == other->kind() && scalar->kind != Scalar::Float && scalar->kind != Scalar::ComplexFloat) {
         first = (std::ranges::mismatch(self->bytes(), other->bytes()).in1 - self->bytes().begin()) / scalar->size;
-        if (Scalar code { "", 4, *scalar->code == 'u' && std::is_signed_v<wchar_t> ? Scalar::Signed : Scalar::Unsigned }; self->isText() && first < std::min(self->size, other->size))
+        if (Scalar code { "", 4, *scalar->code == 'u' && std::is_signed_v<wchar_t> ? Scalar::Signed : Scalar::Unsigned }; self->isText() && first < std::min(self->count(), other->count()))
             return richCompare(code.load(self->pointer(first)), code.load(other->pointer(first)), op);
     }
-    for (ssize i = first; i < std::min(self->size, other->size) && (self->size == other->size || (op != EQ && op != NE)); ++i) {
+    for (ssize i = first; i < std::min(self->count(), other->count()) && (self->count() == other->count() || (op != EQ && op != NE)); ++i) {
         if (JSValue a = TRY(self->at(i)), b = TRY(other->at(i)); !TRY(equals(a, b)))
             return richCompare(a, b, op);
     }
-    return pyBool(compareWith(op, self->size, other->size));
+    return pyBool(compareWith(op, self->count(), other->count()));
 }
 SLOT(array, bf_getbuffer)(PyArray* self, Buffer& buffer, int flags)
 {
+    if (!self->isNative())
+        return exportForeignBuffer(self, buffer, flags);
     buffer.fill(self, self->pointer(0), self->bytes().size(), false, flags | PyBUF_WRITABLE);
-    buffer.itemSize = self->scalar->size;
+    buffer.itemSize = self->kind()->size;
     buffer.shape = buffer.shape ? &self->size : nullptr;
-    buffer.format = !buffer.format ? nullptr : self->isText() ? "w" : self->scalar->code;
+    buffer.format = !buffer.format ? nullptr : self->isText() ? "w" : self->kind()->code;
     return ++self->exports;
 }
-SLOT(array, bf_releasebuffer)(PyArray* self, Buffer&) { --self->exports; }
+SLOT(array, bf_releasebuffer)(PyArray* self, Buffer&) { self->isNative() ? void(--self->exports) : void(); }
 SLOT(array, tp_iter)(JSValue self) { return PyIndexIterator::create(TYPE(arrayiterator), self); }
-SLOT(arrayiterator, tp_iternext)(PyIndexIterator* self) { return self->sequence && self->index < as<PyArray>(self->sequence)->size ? as<PyArray>(self->sequence)->at(self->index++) : self->finish(); }
+SLOT(arrayiterator, tp_iternext)(PyIndexIterator* self) { return self->sequence && self->index < as<PyArray>(self->sequence)->count() ? as<PyArray>(self->sequence)->at(self->index++) : self->finish(); }
 DEF(arrayiterator, __reduce__)(PyIndexIterator* self) { return self->reduce(ID(iter), emptyTuple()); }
-DEF(arrayiterator, __setstate__)(PyIndexIterator* self, JSValue state) { return self->setState(state, 0, [&] { return as<PyArray>(self->sequence)->size; }); }
-GETTER(array, typecode)(PyArray* self) { return intern(self->scalar->code); }
-GETTER(array, itemsize)(PyArray* self) { return pyInt(self->scalar->size); }
+DEF(arrayiterator, __setstate__)(PyIndexIterator* self, JSValue state) { return self->setState(state, 0, [&] { return as<PyArray>(self->sequence)->count(); }); }
+GETTER(array, typecode)(PyArray* self) { return intern(self->kind()->code); }
+GETTER(array, itemsize)(PyArray* self) { return pyInt(self->kind()->size); }
 DEF(array, append)(PyArray* self, JSValue value) { return noneIf(self->insert(ssizeMax, value)); }
 DEF(array, insert)(PyArray* self, ssize i, JSValue value) { return noneIf(self->insert(i, value)); }
 DEF(array, clear)(PyArray* self) { return noneIf(self->resize(0)); }
-DEF(array, buffer_info)(PyArray* self) { return tupleOf(pyInt(self->storage->size() ? std::bit_cast<uintptr_t>(self->pointer(0)) : 0), pyInt(self->size)); }
+DEF(array, buffer_info)(PyArray* self) { return tupleOf(pyInt((self->isNative() ? self->storage->size() : !!self->possiblySharedBuffer()) ? std::bit_cast<uintptr_t>(self->pointer(0)) : 0), pyInt(self->count())); }
 DEF(array, byteswap)(PyArray* self)
 {
-    for (auto rest = self->bytes(); !rest.empty();)
-        std::ranges::reverse(consumeSpan(rest, self->scalar->alignment()));
+    for (auto rest = (TRY(self->canWrite()), self->bytes()); !rest.empty();)
+        std::ranges::reverse(consumeSpan(rest, self->kind()->alignment()));
     return None;
 }
 DEF(array, reverse)(PyArray* self)
 {
-    for (ssize i = 0; i < self->size / 2; ++i)
-        std::swap_ranges(self->pointer(i), self->pointer(i + 1), self->pointer(self->size - i - 1));
+    for (ssize i = 0; TRY(self->canWrite()) && i < self->count() / 2; ++i)
+        std::swap_ranges(self->pointer(i), self->pointer(i + 1), self->pointer(self->count() - i - 1));
     return None;
 }
 DEF(array, count)(PyArray* self, JSValue value)
@@ -426,27 +441,27 @@ DEF(array, count)(PyArray* self, JSValue value)
 }
 DEF(array, index)(PyArray* self, JSValue value, SliceIndexNotNone start, SliceIndexNotNone stop)
 {
-    ssize i = TRY(self->find(value, start < 0 ? std::max<ssize>(start + self->size, 0) : +start, stop + (stop < 0 ? self->size : 0)));
+    ssize i = TRY(self->find(value, start < 0 ? std::max<ssize>(start + self->count(), 0) : +start, stop + (stop < 0 ? self->count() : 0)));
     return i >= 0 ? pyInt(i) : valueError("array.index(x): x not in array");
 }
 DEF(array, remove)(PyArray* self, JSValue value)
 {
     ssize i = TRY(self->find(value));
-    return i >= 0 ? noneIf(i >= self->size || self->replace(i, i + 1, { })) : valueError("array.remove(x): x not in array");
+    return i >= 0 ? noneIf(i >= self->count() || self->replace(i, i + 1, { })) : valueError("array.remove(x): x not in array");
 }
 DEF(array, pop)(PyArray* self, ssize i)
 {
-    JSValue item = TRY(isValidIndex(i += i < 0 ? self->size : 0, self->size) ? self->at(i) : indexError(self->size ? "pop index out of range" : "pop from empty array"));
+    JSValue item = TRY(isValidIndex(i += i < 0 ? self->count() : 0, self->count()) ? self->at(i) : indexError(self->count() ? "pop index out of range" : "pop from empty array"));
     return self->replace(i, i + 1, { }) ? item : JSValue();
 }
-static JSValue appendBytes(PyArray* self, Bytes bytes) { return bytes.size() % self->scalar->size ? valueError("bytes length not a multiple of item size") : noneIf(self->replace(self->size, self->size, bytes)); }
+static JSValue appendBytes(PyArray* self, Bytes bytes) { return bytes.size() % self->kind()->size ? valueError("bytes length not a multiple of item size") : noneIf(self->replace(self->count(), self->count(), bytes)); }
 DEF(array, frombytes)(PyArray* self, Buffer& buffer) { return buffer.itemSize == 1 ? appendBytes(self, buffer.span()) : typeError("a bytes-like object is required"); }
 DEF(array, tobytes)(PyArray* self) { return newBytes(self->bytes()); }
 DEF(array, fromfile)(PyArray* self, JSValue file, NonNegative count)
 {
-    JSValue data = TRY(count <= ssizeMax / self->scalar->size ? callAttr(file, ID(read), pyInt(count * self->scalar->size)) : memoryError());
-    TRY(!!(isBytes(data) ? appendBytes(self, asBytesObject(data)->span()) : typeError("read() didn't return bytes")));
-    return asBytesObject(data)->size() == count * self->scalar->size ? None : raise(ty().EOFError, "read() didn't return enough bytes");
+    JSValue data = TRY(count <= ssizeMax / self->kind()->size ? callAttr(file, ID(read), pyInt(count * self->kind()->size)) : memoryError());
+    TRY(!!(isBytes(data) ? call(TYPE(array)->lookup(ID(frombytes)), self, data) : typeError("read() didn't return bytes")));
+    return asBytesObject(data)->size() == count * self->kind()->size ? None : raise(ty().EOFError, "read() didn't return enough bytes");
 }
 DEF(array, tofile)(PyArray* self, JSValue file)
 {
@@ -456,33 +471,34 @@ DEF(array, tofile)(PyArray* self, JSValue file)
 }
 DEF(array, fromlist)(PyArray* self, JSValue value)
 {
-    PyList* list = TRY(isList(value) ? asList(value) : typeError("arg must be list"));
-    ssize oldSize = self->size, count = list->size();
+    PyList* list = TRY(givesList(value) ? asList(value) : typeError("arg must be list"));
+    ssize oldSize = self->count(), count = list->size();
     TRY(self->resize(oldSize + count));
-    memset(self->pointer(oldSize), 0, count * self->scalar->size);
+    memset(self->pointer(oldSize), 0, count * self->kind()->size);
     for (ssize i = 0; i < count; ++i)
-        TRY_OR(return (self->resize(oldSize), JSValue()), self->set(self->size - count + i, list->at(i)) && (count == list->size() || runtimeError("list changed size during iteration")));
+        TRY_OR(return (self->resize(oldSize), JSValue()), self->set(self->count() - count + i, list->at(i)) && (count == list->size() || runtimeError("list changed size during iteration")));
     return None;
 }
 DEF(array, tolist)(PyArray* self) { return toList(array_tp_iter(self)); }
 DEF(array, fromunicode)(PyArray* self, JSString* text) { return self->isText("fromunicode") ? appendBytes(self, TRY(encodeUTF32(text, "surrogatepass", -1))->span()) : JSValue(); }
 DEF(array, tounicode)(PyArray* self)
 {
-    if (TRY(self->isText("tounicode")) && *self->scalar->code == 'w')
+    if (TRY(self->isText("tounicode")) && *self->kind()->code == 'w')
         return decode(self->bytes(), "utf-32", nullptr);
     auto characters = spanReinterpretCast<const char32_t>(self->bytes());
     auto invalid = std::ranges::find_if(characters, [](char32_t c) { return c > maxCodePoint; });
     return invalid == characters.end() ? newStr(characters) : valueError("character U+%x is not in range [U+0000; U+10ffff]", *invalid);
 }
-SLOT(array, tp_repr)(PyArray* self) { return format(self->size ? "%s('%s', %R)" : "%s('%s')", typeOf(self)->shortName(), self->scalar->code, TRY(self->isText() ? array_tounicode(self) : array_tolist(self))); }
-DEF(array, __sizeof__)(PyArray* self) { return pyInt(typeOf(self)->basicSize + self->storage->size()); }
+SLOT(array, tp_repr)(PyArray* self) { return format(self->count() ? "%s('%s', %R)" : "%s('%s')", typeOf(self)->shortName(), self->kind()->code, TRY(self->isText() ? array_tounicode(self) : array_tolist(self))); }
+DEF(array, __sizeof__)(PyArray* self) { return pyInt(typeOf(self)->basicSize + (self->isNative() ? self->storage->size() : self->bytes().size())); }
 DEF(array, __reduce_ex__)(PyArray* self, JSValue value)
 {
+    JSValue reconstructor = TRY(STATE(importAttr(ID(array), ID(_array_reconstructor))));
     int64_t protocol = TRY(isInt(value) ? toInt64(value) : typeError("__reduce_ex__ argument should be an integer"));
     JSValue dict = orNone(TRY(getOptionalAttr(self, ID(__dict__))));
     if (protocol < 3)
         return tupleOf(typeOf(self), tupleOf(array_get_typecode(self), TRY(array_tolist(self))), dict);
-    return tupleOf(TRY(STATE(importAttr(ID(array), ID(_array_reconstructor)))), tupleOf(typeOf(self), array_get_typecode(self), pyInt(self->scalar->machineFormat), TRY(array_tobytes(self))), dict);
+    return tupleOf(reconstructor, tupleOf(typeOf(self), array_get_typecode(self), pyInt(self->kind()->machineFormat), TRY(array_tobytes(self))), dict);
 }
 static JSValue newArray(PyType* type, const CString& code, JSValue initial)
 {
@@ -495,9 +511,9 @@ static JSValue newArray(PyType* type, const CString& code, JSValue initial)
     TRY(scalar != arrayScalars.end() || valueError("bad typecode (must be b, B, u, w, h, H, i, I, l, L, q, Q, e, f, d, Zf or Zd)"));
     bool isSized = !initial || isList(initial) || isTuple(initial);
     PyArray* self = TRY(PyArray::create(type, *scalar, initial && isSized ? FastSequence(initial).size() : 0));
-    for (ssize i = 0; i < self->size; ++i)
+    for (ssize i = 0; i < self->count(); ++i)
         TRY(self->set(i, TRY(sequenceItem(initial, i))));
-    if (Buffer buffer; !isSized && (isBytes(initial) || isByteArray(initial) || (isArray(initial) && as<PyArray>(initial)->scalar == self->scalar)))
+    if (Buffer buffer; !isSized && (isBytes(initial) || isByteArray(initial) || (isArray(initial) && as<PyArray>(initial)->kind() == self->kind())))
         return buffer.acquire(initial) && appendBytes(self, buffer.span()) ? self : nullptr;
     if (!isSized && isStr(initial))
         return self->storage = OWN(TRY(encodeUTF32(initial, "surrogatepass", -1))), self->size = self->storage->size() / 4, self;

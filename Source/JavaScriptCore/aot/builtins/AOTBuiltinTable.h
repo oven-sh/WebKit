@@ -905,6 +905,7 @@ struct BuiltinTableData {
     BuiltinTableAttachments attachments { };
     BuiltinTableRuntime runtime { };
     std::span<const OptionSet<AnswerAboutBuiltinClass>> answersAboutClasses { };
+    bool admitsPython { false };
 };
 
 extern const BuiltinTableData builtinTableData;
@@ -1128,6 +1129,7 @@ public:
     explicit BuiltinTableOfBuild(const BuiltinTable&);
 
     const BuiltinTable& table() const LIFETIME_BOUND { return m_table; }
+    void admitPython() { m_data.admitsPython = true; }
     void unlock(std::span<const BuiltinID> members, std::span<const BuiltinID> holdersOfNewNames);
     std::span<const BuiltinID> unlockedMembers() const LIFETIME_BOUND { return m_unlockedMembers.span(); }
     bool isUnlocked(BuiltinID member) const { return m_isUnlocked.get(member.index()); }

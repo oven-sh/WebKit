@@ -27,14 +27,18 @@ function forEach(callback /*, thisArg */)
 {
     "use strict";
 
-    if (!@isSet(this))
-        @throwTypeError("Set operation called on non-Set object");
+    var set = this;
+    if (!@isSet(set)) {
+        if (!@isObject(set))
+            @throwTypeError("Set operation called on non-Set object");
+        set = new @Set(@Set.prototype.@values.@call(set));
+    }
 
     if (!@isCallable(callback))
         @throwTypeError("Set.prototype.forEach callback must be a function");
 
     var thisArg = @argument(1);
-    var storage = @setStorage(this);
+    var storage = @setStorage(set);
     var entry = 0;
 
     do {

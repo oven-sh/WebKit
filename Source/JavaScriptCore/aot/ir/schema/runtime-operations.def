@@ -140,6 +140,7 @@ runtime ToBoolean : size_t (EncodedJSValue) ; reads(all)
 runtime ToObject : JSCell* (EncodedJSValue value, uint32_t message) ; reads(all) writes(AllocatorState, RuntimeState) throws collects
 runtime ToThis : EncodedJSValue (EncodedJSValue value) ; RuntimeAllocates
 runtime TypeOf : JSCell* (EncodedJSValue) ; reads(all)
+runtime MayOverload : size_t (EncodedJSValue left, EncodedJSValue right, uint32_t bits) ; reads(all)
 runtime IsCallable : size_t (JSCell*) ; reads(all)
 runtime CompareLess, CompareLessEq, CompareGreater, CompareGreaterEq, CompareEq : size_t (EncodedJSValue, EncodedJSValue) ; unknownCode
 runtime CompareStrictEq : size_t (EncodedJSValue, EncodedJSValue) ; RuntimeCreatesString

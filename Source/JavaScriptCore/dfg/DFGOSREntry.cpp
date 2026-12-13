@@ -293,9 +293,10 @@ void* prepareOSREntry(VM& vm, CallFrame* callFrame, CodeBlock* codeBlock, Byteco
     //    into a less-likely path. So, the wisest course of action is to simply not
     //    OSR at this time.
     
+    auto isUnexpectedInt = [&](JSValue value, const AbstractValue& expected) { return isPython && value == jsDoubleNumber(-0.0) && !(expected.m_type & SpecAnyIntAsDouble); };
     for (size_t argument = 0; argument < expectedValues.numberOfArguments(); ++argument) {
         JSValue value = callFrame->r(virtualRegisterForArgumentIncludingThis(argument)).asanUnsafeJSValue();
-        if (!expectedValues.argument(argument).validateOSREntryValue(value, FlushedJSValue)) {
+        if (!expectedValues.argument(argument).validateOSREntryValue(value, FlushedJSValue) || isUnexpectedInt(value, expectedValues.argument(argument))) {
             dataLogLnIf(Options::verboseOSR(),
                 "    OSR failed because argument ", argument, " is ", value,
                 ", expected ", expectedValues.argument(argument));
@@ -335,7 +336,7 @@ void* prepareOSREntry(VM& vm, CallFrame* callFrame, CodeBlock* codeBlock, Byteco
             }
         }
 
-        if (!abstractValue.validateOSREntryValue(value, format)) {
+        if (!abstractValue.validateOSREntryValue(value, format) || (format == FlushedJSValue && isUnexpectedInt(value, abstractValue))) {
             dataLogLnIf(Options::verboseOSR(),
                 "    OSR failed because variable ", VirtualRegister(localOffset), " is ", value, ", with format ", format, ", expected ", expectedValues.local(local), ".");
             return nullptr;

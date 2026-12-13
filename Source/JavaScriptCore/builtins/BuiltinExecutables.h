@@ -74,6 +74,8 @@ SourceCode name##Source();
     BuiltinCode codeFor(BuiltinCodeIndex, Intrinsic);
     FunctionExecutable* linkFromText(BuiltinCodeIndex, Intrinsic);
 
+    bool owns(const SourceCode& source) const { return source.provider() == m_combinedSourceProvider.ptr(); }
+
     static SourceCode defaultConstructorSourceCode(ConstructorKind);
     UnlinkedFunctionExecutable* createDefaultConstructor(ConstructorKind, const Identifier& name, NeedsClassFieldInitializer, PrivateBrandRequirement);
 

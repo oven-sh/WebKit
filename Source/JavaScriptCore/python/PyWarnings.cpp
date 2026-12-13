@@ -127,18 +127,20 @@ static bool warnSkipping(JSValue category, JSValue message, ssize level, JSValue
 {
     for (JSValue prefix : prefixes)
         TRY(isStr(prefix) || typeError("Found non-str '%s' in skip_file_prefixes.", prefix));
-    auto filenameOf = [](auto& frame) { return view(asStr(frame->code->filename)); };
-    auto isInternal = [&](auto& frame) { return filenameOf(frame).contains("importlib"_s) && filenameOf(frame).contains("_bootstrap"_s); };
-    auto frame = frameInfoAt();
-    for (bool skips = frame && !isInternal(frame); --level > 0 && frame;) {
-        do
-            frame = frame->caller();
-        while (skips && frame && (isInternal(frame) || std::ranges::any_of(prefixes, [&](JSValue prefix) { return filenameOf(frame).startsWith(view(asStr(prefix))); })));
-    }
-    PyDict* globals = frame ? frame->function->globals.get() : rt().sys;
+    PyDict* globals = rt().sys;
+    JSValue filename = STR("<sys>");
+    int line = 0;
+    std::optional<bool> skips;
+    forEachShownFrame(0, [&](PyFunction* function, PyCode* code, int lasti) {
+        StringView file = view(asStr(code->filename));
+        bool isInternal = file.contains("importlib"_s) && file.contains("_bootstrap"_s);
+        if ((skips == true && (isInternal || std::ranges::any_of(prefixes, [&](JSValue prefix) { return file.startsWith(view(asStr(prefix))); }))) || --level > 0)
+            return skips = skips.value_or(!isInternal), true;
+        return globals = function->globals, filename = code->filename, line = code->lineAt(lasti), false;
+    });
     JSValue registry = TRY(TRY(globals->find(ID(__warningregistry__))) ?: isDict(globals) ? globals->setDefault(ID(__warningregistry__), newDict()) : typeError("frozendict object does not support item assignment"));
     JSValue module = TRY(globals->find(ID(__name__)));
-    return issue(category, message, frame ? frame->code->filename.get() : STR("<sys>"), frame ? frame->code->lineAt(frame->lasti) : 0, module && (isNone(module) || isStr(module)) ? module : STR("<string>"), registry, { }, source);
+    return issue(category, message, filename, line, module && (isNone(module) || isStr(module)) ? module : STR("<string>"), registry, { }, source);
 }
 
 bool warn(JSValue category, JSString* message, ssize level, JSValue source) { return TRY(message && mayHaveEffects() && warnSkipping(category, message, level, source, { })); }

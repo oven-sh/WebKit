@@ -64,6 +64,8 @@ public:
 #endif
     void execute(JSGlobalObject*, JSPromise* = nullptr);
     void executeAsync(JSGlobalObject*);
+    JSPromise* completion(JSGlobalObject*); // Of this module, rather than the root of its cycle.
+    void reopenIfPartial();
     void asyncExecutionFulfilled(JSGlobalObject*);
     void asyncExecutionRejected(JSGlobalObject*, JSValue);
 
@@ -98,6 +100,7 @@ protected:
     unsigned m_dfsAncestorIndex { 0 };
     Status m_status { Status::New };
     bool m_initialized { false };
+    bool m_importsFromPython { false };
 };
 
 } // namespace JSC

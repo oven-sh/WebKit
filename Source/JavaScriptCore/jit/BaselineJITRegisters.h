@@ -105,6 +105,7 @@ namespace JFalse {
 }
 
 namespace JTrue {
+    static constexpr GPRReg bytecodeOffsetGPR { GPRInfo::regT4 };
     static constexpr GPRReg valueGPR { GPRInfo::regT2 };
     static constexpr GPRReg scratch1GPR { GPRInfo::regT1 };
     static_assert(noOverlap(valueGPR, scratch1GPR));

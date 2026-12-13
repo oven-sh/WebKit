@@ -37,6 +37,7 @@
 #include "ModuleLoadingContext.h"
 #include "ModuleRegistryEntry.h"
 #include "ObjectConstructor.h"
+#include "PyHooks.h"
 #include "TopExceptionScope.h"
 #include "VMInlines.h"
 #include <algorithm>
@@ -371,10 +372,21 @@ void Modules::innerModuleEvaluation(ModuleID root, EvaluationContext& context)
     auto didEvaluateRequiredModule = [&](CyclicModuleRecord* required) {
         if (!required)
             return;
+        auto waitFor = [&](CyclicModuleRecord* awaited) {
+            ModuleRecord* record = recordOfImporter();
+            record->setPendingAsyncDependencies(*record->pendingAsyncDependencies() + 1);
+            awaited->appendAsyncParentModule(vm, record);
+        };
+        auto waitForMemberOfCycle = [&, member = required] {
+            bool waits = Py::waitsForMemberOfCycle(member, context.importPromise);
+            RETURN_IF_EXCEPTION(scope, void());
+            if (waits)
+                waitFor(member);
+        };
         if (required->status() == CyclicModuleRecord::Status::Evaluating) {
             auto* compiled = dynamicDowncast<ModuleRecord>(required);
             if (compiled ? !compiled->isOnStack(context.stack) : !context.stack.contains(required))
-                return;
+                return waitForMemberOfCycle();
             ModuleRecord* record = recordOfImporter();
             record->setDFSAncestorIndex(std::min(record->dfsAncestorIndex(), required->dfsAncestorIndex()));
         } else {
@@ -387,13 +399,15 @@ void Modules::innerModuleEvaluation(ModuleID root, EvaluationContext& context)
         }
 
         AbstractModuleRecord::AsyncEvaluationOrder order = required->asyncEvaluationOrder();
-        if (!order.hasOrder() || order.order() == context.referrerAsyncOrder)
+        if (!order.hasOrder())
             return;
-        if (context.importPromise && AbstractModuleRecord::importPromiseGatesAsyncDependency(context.importPromise, required))
-            return;
-        ModuleRecord* record = recordOfImporter();
-        record->setPendingAsyncDependencies(*record->pendingAsyncDependencies() + 1);
-        required->appendAsyncParentModule(vm, record);
+        if (order.order() == context.referrerAsyncOrder || (context.importPromise && AbstractModuleRecord::importPromiseGatesAsyncDependency(context.importPromise, required)))
+            return waitForMemberOfCycle();
+        bool isTakenAsItIs = required->status() != CyclicModuleRecord::Status::Evaluating && Py::isTakenAsItIs(required, context.importPromise);
+        RETURN_IF_EXCEPTION(scope, void());
+        if (isTakenAsItIs)
+            return waitForMemberOfCycle();
+        waitFor(required);
     };
 
     auto evaluateUncompiledRecord = [&](AbstractModuleRecord* required) {
@@ -402,6 +416,8 @@ void Modules::innerModuleEvaluation(ModuleID root, EvaluationContext& context)
             required->link(realm, nullptr);
             RETURN_IF_EXCEPTION(scope, void());
         }
+        if (cyclic)
+            cyclic->reopenIfPartial();
         if (cyclic && cyclic->status() == CyclicModuleRecord::Status::Linked) {
             unsigned inserted = 0;
             for (EvaluationFrame& frame : frames) {
@@ -679,6 +695,10 @@ auto Modules::noteModulesThatMayBeginUnder(uint32_t mark, ModuleID root) -> Vect
 JSValue Modules::callBodyUnderOwnMark(ModuleID module, bool bodyStoresStatus, bool runsImportedFilesAlone)
 {
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
+    if (m_instance.vm->pythonRuntime && data(module).reachesUncompiledCode() && !runsImportedFilesAlone) [[unlikely]] {
+        checkImportsFromPython(module);
+        RETURN_IF_EXCEPTION(scope, { });
+    }
     ASSERT(!bodyStoresStatus || data(module).evaluatesItself());
     if (std::optional<ModuleID> file = m_table.moduleBehindFacade(module)) {
         detachFailedModuleObject(*file);

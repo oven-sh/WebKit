@@ -1450,6 +1450,18 @@ static Structure* structureOf(const AllocationSiteRecord& record)
     return WTF::opaque(std::bit_cast<StructureID>(static_cast<uint32_t>(record.header)).decode());
 }
 
+void StructureTable::refreshCellHeaders()
+{
+    m_state.objects->classes.forgetInstancesBelowPrototypes();
+    m_state.objects->classes.forgetTemplatesOfHeirs();
+    for (auto& grown : m_grownCells.values())
+        grown->allocatorAndMark = 0;
+    for (AllocationSiteRecord& record : std::span { m_state.instance.objects.emptyAllocationSite() - m_numberOfAllocationSiteRecords, m_numberOfAllocationSiteRecords }) {
+        if (record.header && structureOf(record)->typeInfo().isBelowPython())
+            record.header = cellHeaderFor(structureOf(record));
+    }
+}
+
 bool StructureTable::takeFirstObjectOf(uint32_t number)
 {
     const AllocationData allocation = m_tables.allocations().checkedAt(number);

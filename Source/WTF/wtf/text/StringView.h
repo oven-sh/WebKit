@@ -213,6 +213,7 @@ public:
     double toDouble(bool& isValid) const;
 
     static void invalidate(const StringImpl&);
+    WTF_EXPORT_PRIVATE static Lock& lockOfUnderlyingStrings();
 
     struct UnderlyingString;
 

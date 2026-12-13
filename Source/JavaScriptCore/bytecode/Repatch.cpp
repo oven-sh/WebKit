@@ -488,6 +488,10 @@ static InlineCacheAction tryCacheGetBy(JSGlobalObject* globalObject, CodeBlock* 
     VM& vm = globalObject->vm();
     AccessGenerationResult result;
 
+    std::optional<Py::CachedAccess> python;
+    if (baseValue.isObject() && baseValue.asCell()->structure()->typeInfo().isPythonObject() && (kind == GetByKind::ById || kind == GetByKind::ByVal) && !isNonStringPrimitiveKey) [[unlikely]]
+        python = Py::planToCacheGet(codeBlock, propertyCache.codeOrigin, asObject(baseValue), propertyName.uid(), slot);
+
     {
         GCSafeConcurrentJSLocker locker(codeBlock->m_lock, globalObject->vm());
 
@@ -570,6 +574,18 @@ static InlineCacheAction tryCacheGetBy(JSGlobalObject* globalObject, CodeBlock* 
             default:
                 break;
             }
+        }
+
+        if (!newCase && python) {
+            ObjectPropertyConditionSet conditionSet;
+            if (python->holder)
+                conditionSet = ObjectPropertyConditionSet::create(Vector { ObjectPropertyCondition::presence(vm, codeBlock, python->holder, propertyName.uid(), python->offset, python->attributes) });
+            if (python->isInDict)
+                newCase = GetterSetterAccessCase::create(vm, codeBlock, AccessCase::CustomAccessorGetter, propertyName, invalidOffset, baseCell->structure(), conditionSet, false, nullptr, GetValueFunc { Py::getFromDict }, python->holder, std::nullopt, nullptr);
+            else if (python->attributes & PropertyAttribute::Accessor)
+                newCase = GetterSetterAccessCase::create(vm, codeBlock, AccessCase::Getter, propertyName, python->offset, baseCell->structure(), conditionSet, false, python->guarantee, { }, nullptr, std::nullopt, nullptr);
+            else
+                newCase = ProxyableAccessCase::create(vm, codeBlock, AccessCase::Load, propertyName, python->offset, baseCell->structure(), conditionSet, false, python->guarantee);
         }
 
         if (!newCase) {
@@ -813,6 +829,9 @@ static InlineCacheAction tryCacheArrayGetByVal(JSGlobalObject* globalObject, Cod
     if (!baseValue.isCell() || forceICFailure(globalObject))
         return GiveUpOnCache;
 
+    if (auto* view = dynamicDowncast<JSArrayBufferView>(baseValue); view && view->isIntercepted())
+        return GiveUpOnCache;
+
     if (!index.isInt32())
         return RetryCacheLater;
 
@@ -1047,7 +1066,8 @@ static InlineCacheAction tryCachePutBy(JSGlobalObject* globalObject, CodeBlock* 
     VM& vm = globalObject->vm();
     AccessGenerationResult result;
     Identifier ident = Identifier::fromUid(vm, propertyName.uid());
-    if (oldStructure->mayHaveImmutableProperties() || (baseValue.isCell() && baseValue.asCell()->structure()->mayHaveImmutableProperties()))
+    bool isPythonObject = oldStructure->typeInfo().isPythonObject();
+    if (!isPythonObject && (oldStructure->mayHaveImmutableProperties() || (baseValue.isCell() && baseValue.asCell()->structure()->mayHaveImmutableProperties())))
         return GiveUpOnCache;
     {
         GCSafeConcurrentJSLocker locker(codeBlock->m_lock, globalObject->vm());
@@ -1068,6 +1088,14 @@ static InlineCacheAction tryCachePutBy(JSGlobalObject* globalObject, CodeBlock* 
         } else if (propertyName == vm.propertyNames->lastIndex) {
             if (is<RegExpObject>(baseCell))
                 newCase = AccessCase::create(vm, codeBlock, AccessCase::RegExpLastIndexStore, propertyName);
+        }
+
+        if (isPythonObject) [[unlikely]] {
+            bool isOrdinary = putByKind == PutByKind::ByIdStrict || putByKind == PutByKind::ByIdSloppy || putByKind == PutByKind::ByValStrict || putByKind == PutByKind::ByValSloppy;
+            auto python = isOrdinary && !isNonStringPrimitiveKey && baseCell->structure() == oldStructure ? Py::planToCachePut(asObject(baseCell), propertyName.uid()) : std::nullopt;
+            if (!python)
+                return GiveUpOnCache;
+            newCase = AccessCase::createReplace(vm, codeBlock, propertyName, python->offset, oldStructure, false, python->guarantee);
         }
 
         bool isProxyObject = baseCell->type() == ProxyObjectType;
@@ -1392,7 +1420,7 @@ static InlineCacheAction tryCacheArrayPutByVal(JSGlobalObject* globalObject, Cod
     if (baseValue.asCell()->structure()->hasImmutableIndexedProperties())
         return GiveUpOnCache;
 
-    if (auto* view = dynamicDowncast<JSArrayBufferView>(baseValue); view && view->isImmutable())
+    if (auto* view = dynamicDowncast<JSArrayBufferView>(baseValue); view && (view->isImmutable() || view->isIntercepted()))
         return GiveUpOnCache;
 
     if (!index.isInt32())
@@ -1543,7 +1571,7 @@ static InlineCacheAction tryCacheDeleteBy(JSGlobalObject* globalObject, CodeBloc
         if (!baseValue.isObject() || !oldStructure->propertyAccessesAreCacheable() || oldStructure->isProxy())
             return GiveUpOnCache;
 
-        if (!slot.isCacheableDelete())
+        if (!slot.isCacheableDelete() || (!slot.isDeleteHit() && oldStructure->typeInfo().isBelowPython()))
             return GiveUpOnCache;
 
         if (baseValue.asCell()->structure()->isDictionary()) {
@@ -1957,7 +1985,7 @@ static InlineCacheAction tryCacheInstanceOf(JSGlobalObject* globalObject, CodeBl
                 newCase = InstanceOfAccessCase::create(
                     vm, codeBlock, AccessCase::InstanceOfMiss, structure, ObjectPropertyConditionSet(),
                     prototype);
-            } else if (structure->prototypeQueriesAreCacheable()) {
+            } else if (structure->prototypeQueriesAreCacheable() && !structure->typeInfo().involvesPython()) {
                 // FIXME: Teach this to do poly proto.
                 // https://bugs.webkit.org/show_bug.cgi?id=185663
                 prepareChainForCaching(globalObject, value, nullptr, wasFound ? prototype : nullptr);
@@ -1995,6 +2023,9 @@ static InlineCacheAction tryCacheArrayInByVal(JSGlobalObject* globalObject, Code
     ASSERT(baseValue.isCell());
 
     if (forceICFailure(globalObject))
+        return GiveUpOnCache;
+
+    if (auto* view = dynamicDowncast<JSArrayBufferView>(baseValue); view && view->isIntercepted())
         return GiveUpOnCache;
 
     if (!index.isInt32())

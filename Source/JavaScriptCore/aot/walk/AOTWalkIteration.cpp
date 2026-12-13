@@ -2482,9 +2482,7 @@ private:
     {
         if (value && value.isRecord() && m_walker.types().isSubset(m_walker.typeOf(value), TypeTable::boolean))
             return value;
-        Draft conversion = draft(Opcode::ToBoolean);
-        conversion.setValueOperand(value);
-        return build(WTF::move(conversion));
+        return truthOfFlag(m_walker, value, m_origin);
     }
 
     bool isProvenObject(Reference value) const { return value && value.isValue() && m_walker.types().isSubset(m_walker.typeOf(value), TypeTable::object); }
@@ -3349,9 +3347,7 @@ private:
             stepWhereNextIsAsExpected(iteration, after);
             stepWhereNextIsAsWritten(iteration, after);
             Reference answer = requireObject(call(iteration.next, iteration.iterator), RuntimeErrorKind::IteratorResultNotObject);
-            Draft conversion = draft(Opcode::ToBoolean);
-            conversion.setValueOperand(read(answer, BuiltinNames::done));
-            endStepByProtocolOnTwoWays(iteration, after, build(WTF::move(conversion)), [&] { return read(answer, BuiltinNames::value); });
+            endStepByProtocolOnTwoWays(iteration, after, truthOfFlag(m_walker, read(answer, BuiltinNames::done), m_origin), [&] { return read(answer, BuiltinNames::value); });
             return;
         }
 

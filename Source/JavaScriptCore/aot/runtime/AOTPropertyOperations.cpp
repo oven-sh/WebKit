@@ -127,7 +127,7 @@ static bool tryReplaceValueThatIsNoCellOnObjectOfSomeChain(VM& vm, JSValue base,
     JSValue held = object->getDirect(offset);
     if (held == value)
         return true;
-    if (held.isCell())
+    if (held.isCell() || Py::watchesMembers(vm, object))
         return false;
     structure->didReplaceProperty(offset);
     object->putDirectOffset(vm, offset, value);
@@ -354,7 +354,7 @@ static ALWAYS_INLINE EncodedJSValue baseOfSuper(Instance* instance, VM& vm, Enco
     }
     if (homeObject->structure()->typeInfo().overridesGetPrototype()) [[unlikely]]
         crashOnWrongOperand(entry);
-    return JSValue::encode(homeObject->getPrototypeDirect());
+    return JSValue::encode(Py::baseOfSuper(vm, homeObject));
 }
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTGetSuperBase, EncodedJSValue, (Instance* instance, EncodedJSValue home, uint32_t homeKind))

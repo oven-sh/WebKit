@@ -1,5 +1,5 @@
 #include "config.h"
-#include "Py.h"
+#include "PyInterop.h"
 
 namespace JSC::Py {
 
@@ -52,6 +52,8 @@ static JSValue moduleNameOf(JSValue global, JSValue name, PyList* path)
     if (std::ranges::any_of(path->span(), [](JSValue piece) { return equalStrings(asStr(piece), "<locals>"); }))
         return raise(picklingError(), "Can't pickle local object %R", global);
     JSValue moduleName = unlessNone(TRY(getOptionalAttr(global, ID(__module__))));
+    if (moduleName == ID(js) && rt().seesJavaScript)
+        moduleName = TRY(getAttr(TRY(call(supportAttr(ID(find_home)), global)), ID(__module__)));
     if (!moduleName) {
         auto defines = [&](JSValue candidate, JSValue module) -> Truth {
             return !isNone(module) && !(isStr(candidate) && (equalStrings(asStr(candidate), "__main__") || equalStrings(asStr(candidate), "__mp_main__"))) && isSame(TRY(follow(module, path, false)), global);
@@ -75,7 +77,7 @@ static JSValue moduleNameOf(JSValue global, JSValue name, PyList* path)
     Maybe actual = follow(module, path, true);
     if (!actual)
         return errorMatches(ty().AttributeError) ? replaceError(picklingError(), "Can't pickle %R: it's not found as %S.%S", global, moduleName, name) : Failure();
-    return isSame(*actual, global) ? moduleName : raise(picklingError(), "Can't pickle %R: it's not the same object as %S.%S", global, moduleName, name);
+    return isSameObject(properType(*actual), properType(global)) ? moduleName : raise(picklingError(), "Can't pickle %R: it's not the same object as %S.%S", global, moduleName, name);
 }
 static Values itemsOf(ValueArray* array) { return array ? Values { array->data(), static_cast<size_t>(array->size) } : Values { }; }
 static void replaceArray(JSCell* owner, auto& field, ValueArray* replacement)
@@ -311,10 +313,10 @@ struct PyPickler : PyObject {
         }
         return true;
     }
-    bool saveList(PyList* list)
+    bool saveList(PyList* list, JSValue original = { })
     {
         ssize i = -1;
-        TRY((isBinary ? emit(EMPTY_LIST) : emit(MARK, LIST, 1)) && memoize(list));
+        TRY((isBinary ? emit(EMPTY_LIST) : emit(MARK, LIST, 1)) && memoize(original ? identityOf(original) : list));
         if (!protocol)
             return !list->size() || saveIterated(iter(list), list, false);
         return saveInBatches("list", APPEND, APPENDS, [&] { return list->size(); }, [&]() -> Truth { return ++i < list->size() && TRY(saveItem(noted(list->at(i)), list, i)); });
@@ -322,7 +324,7 @@ struct PyPickler : PyObject {
     bool saveDict(PyDict* dict)
     {
         auto entries = dict->begin();
-        TRY((isBinary ? emit(EMPTY_DICT) : emit(MARK, DICT, 1)) && memoize(dict));
+        TRY((isBinary ? emit(EMPTY_DICT) : emit(MARK, DICT, 1)) && memoize(identityOf(dict)));
         if (!protocol)
             return !dict->size() || saveIterated(TRY(iter(callMethod(dict, ID(items)))), dict, true);
         return saveInBatches("dictionary", SETITEM, SETITEMS, [&] { return dict->size(); }, [&]() -> Truth { return entries != nullptr && TRY(saveEntry(entries.entry.key, entries.entry.value, dict)); });
@@ -335,7 +337,7 @@ struct PyPickler : PyObject {
         ssize position = 0;
         auto saveNext = [&]() -> Truth { return set->next(position, entry) && TRY(savePart(noted(entry.key), set, "element")); };
         if (!isFrozen)
-            return emit(EMPTY_SET) && memoize(set) && saveInBatches("set", 0, ADDITEMS, [&] { return set->size(); }, saveNext);
+            return emit(EMPTY_SET) && memoize(identityOf(set)) && saveInBatches("set", 0, ADDITEMS, [&] { return set->size(); }, saveNext);
         for (TRY(emit(MARK)); TRY(saveNext());) { }
         return isMemoized(set) ? emit(POP_MARK) && emitGet(set) : emit(FROZENSET) && memoize(set);
     }
@@ -363,7 +365,7 @@ struct PyPickler : PyObject {
             return code <= 0 || code > INT32_MAX ? runtimeError("extension code %ld is out of range", code) : code >> 16 ? emit(EXT4, code, 4) : code >> 8 ? emit(EXT2, code, 2) : emit(EXT1, code, 1);
         }
         if (protocol >= 4)
-            return save(module) && save(name) && emit(STACK_GLOBAL) && memoize(object);
+            return save(module) && save(name) && emit(STACK_GLOBAL) && memoize(identityOf(object));
         for (ssize i = 1; i < path->size(); ++i)
             TRY((name = path->at(0)) && save(stateAt(GetAttr)) && (protocol >= 2 || emit(MARK)));
         TRY_KEEPING(emit(GLOBAL) && (!fixesImports || mapNames(ReverseNameMapping, module, name)));
@@ -375,7 +377,7 @@ struct PyPickler : PyObject {
         }
         for (ssize i = 1; i < path->size(); ++i)
             TRY(save(path->at(i)) && emit(protocol < 2 ? TUPLE : TUPLE2, REDUCE, 1));
-        return memoize(object);
+        return memoize(identityOf(object));
     }
     bool saveCall(JSValue object, JSValue callable, PyTuple* arguments) { return saveReduced(tupleOf(callable, arguments), object); }
     bool saveReduced(PyTuple* reduced, JSValue object)
@@ -412,10 +414,10 @@ struct PyPickler : PyObject {
             TRY(savePart(arguments->at(0), object, "class") && savePart(arguments->slice(1, arguments->size()), object, "__new__ arguments") && emit(NEWOBJ));
         } else
             TRY(savePart(callable, object, "reconstructor") && savePart(arguments, object, "reconstructor arguments") && emit(REDUCE));
-        if (isMemoized(object))
-            return emit(POP) && emitGet(object);
-        TRY(memoize(object) && (!listItems || saveIterated(listItems, object, false)) && (!dictItems || saveIterated(dictItems, object, true)));
-        if (!state || !setter)
+        if (isMemoized(identityOf(object)))
+            return emit(POP) && emitGet(identityOf(object));
+        TRY(memoize(identityOf(object)) && (!listItems || saveIterated(listItems, object, false)) && (!dictItems || saveIterated(dictItems, object, true)));
+        if (settle(); !state || !setter)
             return !state || (savePart(state, object, "state") && emit(BUILD));
         return savePart(setter, object, "state setter") && save(object) && savePart(state, object, "state") && emit(TUPLE2, REDUCE | POP << 8, 2);
     }
@@ -479,14 +481,18 @@ struct PyPickler : PyObject {
         if (auto* bytes = as<PyBytes>(object); type == ty().bytes)
             return protocol >= 3 ? saveData(bytes, bytes->span(), true) : bytes->size() ? saveCall(bytes, stateAt(Encode), tupleOf(TRY(decodeLatin1(bytes->span())), ID(latin1))) : saveCall(bytes, type, emptyTuple());
         TRY(checkStack(" while pickling an object"));
+        if (JSValue target = identityOf(object); target != object && isMemoized(target))
+            return emitGet(target);
         if (type == ty().tuple)
             return saveTuple(asTuple(object));
-        if (type == ty().set)
+        if (type == rt().arrayLike)
+            return guarded(object, [&] -> bool { return saveList(TRY(toList(object)), object); });
+        if (type == ty().set && (as<PySet>(object)->isNative() || hash(TRY(toTuple(object))) || !TRY(swallow(ty().TypeError))))
             return saveSet(as<PySet>(object), false);
         if (type == ty().dict || type == ty().list || type == ty().frozenset)
             return guarded(object, [&] { return type == ty().dict ? saveDict(asDict(object)) : type == ty().list ? saveList(asList(object)) : saveSet(as<PySet>(object), true); });
-        if (auto* bytes = as<PyByteArray>(object); type == ty().bytearray)
-            return protocol >= 5 ? saveData(bytes, bytes->span(), false) : saveCall(bytes, type, bytes->size() ? tupleOf(TRY(newBytes(bytes->span()))) : emptyTuple());
+        if (auto* bytes = as<PyByteArray>(object); isByteArray(object) && shown(type) == ty().bytearray)
+            return protocol >= 5 ? saveData(bytes, bytes->span(), false) : saveCall(bytes, ty().bytearray, bytes->size() ? tupleOf(TRY(newBytes(bytes->span()))) : emptyTuple());
         if (type == TYPE(pickleBuffer))
             return saveBuffer(object);
         JSValue reduced = reducerOverride ? TRY(call(reducerOverride, object)) : NotImplemented;
@@ -495,9 +501,9 @@ struct PyPickler : PyObject {
                 if (object == typeOf(singleton))
                     return saveCall(object, type, tupleOf(singleton));
             }
-            if (type == ty().type || type == ty().function)
+            if (type == ty().type || shown(type) == ty().function)
                 return saveGlobal(object);
-            if (JSValue function = TRY(getOptionalItem(dispatchTable ?: stateAt(DispatchTable), type)))
+            if (JSValue function = TRY(getOptionalItem(dispatchTable ?: stateAt(DispatchTable), shown(type))))
                 reduced = call(function, object);
             else if (isType(object))
                 return saveGlobal(object);
@@ -510,7 +516,7 @@ struct PyPickler : PyObject {
         }
         if (isStr(TRY(reduced)))
             return saveGlobal(object, reduced);
-        return (isTuple(reduced) ? saveReduced(asTuple(reduced), object) : raise(picklingError(), "__reduce__ must return a string or tuple, not %T", reduced)) || noteError("when serializing %T object", object);
+        return (isTuple(identityOf(reduced)) ? saveReduced(asTuple(identityOf(reduced)), object) : raise(picklingError(), "__reduce__ must return a string or tuple, not %T", reduced)) || noteError("when serializing %T object", object);
     }
     bool dump(JSValue object)
     {

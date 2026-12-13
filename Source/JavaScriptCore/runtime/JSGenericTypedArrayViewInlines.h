@@ -34,6 +34,7 @@
 #include "JSGenericTypedArrayView.h"
 #include "JSGenericTypedArrayViewInlinesLight.h"
 #include "ToNativeFromValue.h"
+#include "PyHooks.h"
 #include "TypeError.h"
 #include "TypedArrays.h"
 #include <JavaScriptCore/JSGenericTypedArrayViewConstructor.h>
@@ -684,6 +685,9 @@ bool JSGenericTypedArrayView<Adaptor>::getOwnPropertySlotByIndex(
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSGenericTypedArrayView* thisObject = uncheckedDowncast<JSGenericTypedArrayView>(object);
 
+    if (auto isFound = thisObject->isIntercepted() ? Py::getElementOfHeir(object, propertyName, slot) : std::nullopt) [[unlikely]]
+        RELEASE_AND_RETURN(scope, *isFound);
+
     if (thisObject->isDetached() || !thisObject->inBounds(propertyName))
         return false;
 
@@ -709,6 +713,8 @@ bool JSGenericTypedArrayView<Adaptor>::putByIndex(
         auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
         return typeError(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError);
     }
+    if (auto isStored = thisObject->isIntercepted() ? Py::putElementOfHeir(thisObject, propertyName, value) : std::nullopt) [[unlikely]]
+        return *isStored;
     thisObject->setIndex(globalObject, propertyName, value);
     return true;
 }

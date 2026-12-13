@@ -97,7 +97,8 @@ struct PyType : PyCallee, Slots {
     PY_CELL(PyType, PyCallee)
     PY_FIELDS(AttributeCell*, callCell, PyType*, metatype, Structure*, structureIfMade, PyType*, base, PyTuple*, bases, PyTuple*, mro, PyDict*, dictIfFilled, Untraversed<JSValue>, heapName, Untraversed<JSValue>, qualname, PyTuple*, slotNames, Unowned<PyTuple*>, staticAttributes, Untraversed<PyList*>, slotNamesOfSubclasses, JSValue, module,
         ValueArray*, attributeCells, AttributeCell*, ownCell, AttributeCell*, newCell /* If calling the type only takes __new__. */, JSObject*, jsPrototype, PyList*, mirroredNames /* Of properties. */, PyDict*, variants /* With more bases. */,
-        AttributeCell*, getItemCell, AttributeCell*, setItemCell /* If they are functions. */, JSObject*, storageInfo /* Of ctypes. */, Untraversed<JSValue>, refFromBases, Structure*, structureOfStandIns, Structure*, structureWithDict /* And nothing else. */)
+        AttributeCell*, getItemCell, AttributeCell*, setItemCell /* If they are functions. */, Unowned<PyType*>, shownAs /* By type(). */, JSObject*, storageInfo /* Of ctypes. */, Untraversed<JSValue>, refFromBases, Structure*, structureOfStandIns, Structure*, structureWithDict /* And nothing else. */,
+        Unowned<PyType*>, follows /* In an order whose rest it stands for. */, PyDict*, rests /* By the classes that they follow. */)
 
     static PyType* create(TypeSpec&);
     static CallData getConstructData(JSCell*);
@@ -111,6 +112,8 @@ struct PyType : PyCallee, Slots {
     bool hasDict() const { return dictOffset; }
     PyDict* dict() { return dictIfFilled ? dictIfFilled.get() : fillDict(); }
     bool isSubtypeOf(PyType* other) { return this == other || isSubtypeOfSlow(other); }
+    Values order(); // Empty while the class is being made.
+    Values keptOrder();
     bool isSubtypeOfSlow(PyType*); // The MRO can lack the type itself.
     inline JSValue lookup(JSValue name); // Through the MRO. Never raises.
     static PyType* of(const Structure* structure) { return static_cast<PyType*>(structure->pythonType()); }
@@ -151,9 +154,10 @@ struct PyType : PyCallee, Slots {
     unsigned long flags { 0 };
     unsigned version { 0 }; // Keys the method cache. 0: to be assigned.
     bool isUncacheable { false };
-    bool isDefinedInJS { false }, involvesJS { false }; // Itself, or any class in the MRO.
-    bool isHidden { false };
-    bool isStale { false }; // The prototype has changed.
+    bool isDefinedInJS { false }, isVariant { false }, involvesJS { false }; // Itself, for what an object owns, or any class in the MRO.
+    bool isHidden { false }, isPartOfSupport { false };
+    bool hidesItems { false }; // JavaScript has to ask the methods of this heir of a built-in sequence.
+    bool isStale { false }, waitsToRunCode { false }; // The prototype has changed.
     bool slotsFollowDict { false }; // Made by type.__new__.
     bool hasDependentCaches { false };
     bool isKnownToMetatype { false };
@@ -161,12 +165,14 @@ struct PyType : PyCallee, Slots {
     bool hasInstancesInClasses { false };
     uint8_t changesOfInstances { 0 }; // Of what they do as descriptors.
     uint64_t namesInCaches { 0 }; // A Bloom filter.
+    uint64_t namesInSights { 0 }, namesChangedInSight[2] { }; // Once and twice.
     uint64_t lastInvalidation { 0 };
     bool hasUniqueStructure { false };
     bool triedToConstructDirectly { false };
     bool hasNoSubclasses { false }; // As long as any cell is valid.
     bool tellsItsClass { false }; // `__class__` is the type. As long as the own cell is valid.
     const char* fullName { nullptr };
+    const char* registeredAs { nullptr }; // An abstract class that JavaScript has a counterpart of.
     CString ownedName;
     CString ownedDoc;
     const TypeSpec* spec { nullptr };

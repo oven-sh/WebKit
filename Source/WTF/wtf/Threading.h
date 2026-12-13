@@ -144,6 +144,7 @@ public:
     // A process that runs ahead-of-time compiled code starts its threads late, when a limit on threads may have been reached. There create() waits a little for room,
     // and crashes with a line that names the thread and the error; and a thread that the work gets done without (AutomaticThread::isOptional()) is left out.
     static bool survivesFailedCreation() { return s_survivesFailedCreation; }
+    WTF_EXPORT_PRIVATE static void holdDuringFork(Lock&); // For locks that last as long as the process.
     WTF_EXPORT_PRIVATE static void setSurvivesFailedCreation();
 #endif
     // Returns nullptr if thread creation failed: the limit on threads is reached, or there is no memory for a stack. errno says which.
@@ -382,6 +383,7 @@ protected:
     friend class AutomaticThread;
     void didExit();
     static WordLock s_exitLock; // A fork waits for those that are leaving their groups.
+    static std::span<Lock*> locksOfProcess();
     static void willFork();
     static void didFork(bool isChild);
     void didJoin() { m_joinableState = Joined; }

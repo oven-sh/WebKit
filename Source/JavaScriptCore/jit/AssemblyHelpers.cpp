@@ -41,6 +41,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include "MathCommon.h"
 #include "MaxFrameExtentForSlowPathCall.h"
 #include "MegamorphicCache.h"
+#include "ProxyObject.h"
 #include "SuperSampler.h"
 #include "ThunkGenerators.h"
 #include "UnlinkedCodeBlock.h"
@@ -1525,6 +1526,38 @@ void AssemblyHelpers::emitConvertValueToBoolean(VM& vm, GPRReg value, GPRReg res
     compare64(invert ? NotEqual : Equal, value, TrustedImm32(JSValue::ValueTrue), result);
 
     done.link(this);
+}
+
+AssemblyHelpers::JumpList AssemblyHelpers::branchIfMayBeFalsyPythonObject(GPRReg value, GPRReg scratch)
+{
+    JumpList result;
+    JumpList done;
+    done.append(branchIfNotCell(value));
+    done.append(branchTest8(Zero, Address(value, JSCell::typeInfoFlagsOffset()), TrustedImm32(MayOverrideGetPrototype)));
+    move(value, scratch);
+    Label again = label();
+    Jump isNoProxy = branchIfNotType(scratch, ProxyObjectType);
+    loadPtr(Address(scratch, ProxyObject::offsetOfInternalField(std::to_underlying(ProxyObject::Field::Target))), scratch);
+    jump().linkTo(again, this);
+    isNoProxy.link(this);
+    emitLoadStructure(scratch, scratch);
+    result.append(branchTest8(NonZero, Address(scratch, Structure::outOfLineTypeFlagsOffset()), TrustedImm32(IsBelowPython >> numberOfInlineBits)));
+    done.append(branchTest8(Zero, Address(scratch, Structure::outOfLineTypeFlagsOffset() + 1), TrustedImm32(IsPythonObject >> (numberOfInlineBits + 8))));
+    loadPtr(Address(scratch, Structure::pythonTypeOffset()), scratch);
+    result.append(branchTestPtr(Zero, scratch));
+    result.append(branchTestPtr(NonZero, Address(scratch, Py::offsetOfTypeBoolSlot)));
+    done.link(this);
+    return result;
+}
+
+AssemblyHelpers::Jump AssemblyHelpers::branchIfInvolvesPython(GPRReg cell, GPRReg scratch)
+{
+    Jump isOrdinary = branchTest8(Zero, Address(cell, JSCell::typeInfoFlagsOffset()), TrustedImm32(MayOverrideGetPrototype));
+    emitLoadStructure(cell, scratch);
+    load16(Address(scratch, Structure::outOfLineTypeFlagsOffset()), scratch);
+    Jump result = branchTest32(NonZero, scratch, TrustedImm32((IsPythonObject | IsBelowPython) >> numberOfInlineBits));
+    isOrdinary.link(this);
+    return result;
 }
 
 AssemblyHelpers::JumpList AssemblyHelpers::branchIfValue(VM& vm, GPRReg value, GPRReg scratch, GPRReg scratchIfShouldCheckMasqueradesAsUndefined, FPRReg valueAsFPR, FPRReg tempFPR, bool shouldCheckMasqueradesAsUndefined, Variant<JSGlobalObject*, GPRReg, LazyGlobalObjectLoadTag> globalObject, bool invert)

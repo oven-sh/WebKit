@@ -268,6 +268,7 @@ pyBinaryOp(py_put_global, OpPyPutGlobal, macro (get, dispatch, return, slow)
     loadq PyCellValue[t0], t3
     btqz t3, slow
     branchIfInlineWatchpointSetIsStillValid((constexpr Py::offsetOfGlobalIsConstant)[t0], t3, slow)
+    btpnz (constexpr Py::offsetOfGlobalBindings)[t0], slow
     btqnz t1, notCellMask, .isNotLazy
     bbeq JSCell::m_type[t1], constexpr PyLazyImportType, slow
 .isNotLazy:
@@ -469,7 +470,7 @@ op(py_virtual_call_trampoline, macro ()
     loadb JSCell::m_type[t0], t4
     subi PyCallableType, t4
     btiz t4, .isFunction
-    bia t4, constexpr (LastPythonType - PyCallableType), .slow
+    bia t4, constexpr (LastPythonType - PyCallableType), .isForeign
     loadStructureWithScratch(t0, t4, t5)
     loadp Structure::m_cachedPrototypeChainOrPythonType[t4], t4
     loadp (constexpr Py::offsetOfTypeCallCell)[t4], t4
@@ -489,6 +490,17 @@ op(py_virtual_call_trampoline, macro ()
     jumpToFunction(ExecutableBase::m_jitCodeForCallWithArityCheck, FunctionExecutable::m_codeBlockForCall, .slow)
 .slow:
     linkFor(_llint_virtual_call)
+.isForeign:
+    bbneq JSCell::m_type[t0], JSFunctionType, .slow
+    functionPrologue()
+    storep 0, CodeBlock[cfr]
+    loadp CallerFrame[cfr], t1
+    loadp CodeBlock[t1], t5
+    loadp CodeBlock::m_vm[t5], t5
+    move constexpr Py::Operation::callFunctionOfJS, t3
+    pyCallOperationOfVM()
+    btqz r0, _llint_throw_from_slow_path_trampoline
+    jmp .done
 .keepArguments: # In a frame like that of a native function.
     loadp ExecutableBase::m_jitCodeForCallWithArityCheck[t5], t3
     btpz t3, .slow
@@ -534,17 +546,25 @@ op(py_arity_check, macro ()
     jmp _llint_function_for_call_arity_check
 end)
 
-op(py_call_from_js_trampoline, macro ()
+macro pyEnterFromJS(operation)
     functionPrologue()
     storep 0, CodeBlock[cfr]
     loadp Callee[cfr], t5
     loadp JSCallee::m_scope[t5], t5
     loadp JSGlobalObject::m_vm[t5], t5
-    move constexpr Py::Operation::callFromJS, t3
+    move operation, t3
     pyCallOperationOfVM()
     btqz r0, _llint_throw_from_slow_path_trampoline
     functionEpilogue()
     ret
+end
+
+op(py_call_from_js_trampoline, macro ()
+    pyEnterFromJS(constexpr Py::Operation::callFromJS)
+end)
+
+op(py_construct_from_js_trampoline, macro ()
+    pyEnterFromJS(constexpr Py::Operation::constructFromJS)
 end)
 
 macro pyTernaryOp(opcodeName, opcodeStruct, fastPath)
@@ -742,9 +762,14 @@ op(py_complete_special_call_trampoline, macro ()
     pyComplete(constexpr Py::Operation::completeSpecialCall)
 end)
 
+op(py_complete_substitute_call_trampoline, macro ()
+    pyComplete(constexpr Py::Operation::completeSubstituteCall)
+end)
+
 op(py_reload_frame_trampoline, macro ()
     restoreStackPointerAfterCall()
     loadp CodeBlock[cfr], PB
+    writeBarrierOnCellWithReload(PB, macro () end)
     loadp CodeBlock::m_metadata[PB], metadataTable
     loadp CodeBlock::m_instructionsRawPointer[PB], PB
     loadPC()

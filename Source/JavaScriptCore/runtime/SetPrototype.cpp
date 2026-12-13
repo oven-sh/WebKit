@@ -32,8 +32,10 @@
 #include "GetterSetter.h"
 #include "IteratorOperations.h"
 #include "JSCInlines.h"
+#include "PyHooks.h"
 #include "JSSet.h"
 #include "JSSetIterator.h"
+#include "ProxyObject.h"
 #include "SetPrototypeInlines.h"
 #include "VMEntryScopeInlines.h"
 
@@ -112,6 +114,16 @@ void SetPrototype::finishCreation(VM& vm, JSGlobalObject* globalObject)
     globalObject->installSetPrototypeWatchpoint(this);
 }
 
+static ALWAYS_INLINE JSCell* pythonSetBehind(JSValue value)
+{
+    if (!value.isCell())
+        return nullptr;
+    JSCell* cell = value.asCell();
+    while (cell->type() == ProxyObjectType && !uncheckedDowncast<ProxyObject>(cell)->isRevoked())
+        cell = uncheckedDowncast<ProxyObject>(cell)->target();
+    return cell->type() != JSSetType && Py::apparentType(cell) == JSSetType ? cell : nullptr;
+}
+
 ALWAYS_INLINE static JSSet* getSet(JSGlobalObject* globalObject, JSValue thisValue)
 {
     VM& vm = globalObject->vm();
@@ -123,12 +135,20 @@ ALWAYS_INLINE static JSSet* getSet(JSGlobalObject* globalObject, JSValue thisVal
     }
     if (auto* set = dynamicDowncast<JSSet>(thisValue.asCell())) [[likely]]
         return set;
+    if (JSCell* set = pythonSetBehind(thisValue))
+        thisValue = Py::genuine(set);
+    RETURN_IF_EXCEPTION(scope, nullptr);
+    if (auto* set = dynamicDowncast<JSSet>(thisValue))
+        return set;
     throwTypeError(globalObject, scope, "Set operation called on non-Set object"_s);
     return nullptr;
 }
 
 JSC_DEFINE_HOST_FUNCTION(setProtoFuncAdd, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    if (pythonSetBehind(callFrame->thisValue())) [[unlikely]]
+        return Py::perform(Py::SetOperation::Add, callFrame);
+
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -143,6 +163,9 @@ JSC_DEFINE_HOST_FUNCTION(setProtoFuncAdd, (JSGlobalObject* globalObject, CallFra
 
 JSC_DEFINE_HOST_FUNCTION(setProtoFuncClear, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    if (pythonSetBehind(callFrame->thisValue())) [[unlikely]]
+        return Py::perform(Py::SetOperation::Clear, callFrame);
+
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -156,6 +179,9 @@ JSC_DEFINE_HOST_FUNCTION(setProtoFuncClear, (JSGlobalObject* globalObject, CallF
 
 JSC_DEFINE_HOST_FUNCTION(setProtoFuncDelete, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    if (pythonSetBehind(callFrame->thisValue())) [[unlikely]]
+        return Py::perform(Py::SetOperation::Delete, callFrame);
+
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -167,6 +193,9 @@ JSC_DEFINE_HOST_FUNCTION(setProtoFuncDelete, (JSGlobalObject* globalObject, Call
 
 JSC_DEFINE_HOST_FUNCTION(setProtoFuncHas, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    if (pythonSetBehind(callFrame->thisValue())) [[unlikely]]
+        return Py::perform(Py::SetOperation::Has, callFrame);
+
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -178,6 +207,9 @@ JSC_DEFINE_HOST_FUNCTION(setProtoFuncHas, (JSGlobalObject* globalObject, CallFra
 
 JSC_DEFINE_HOST_FUNCTION(setProtoFuncSize, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    if (pythonSetBehind(callFrame->thisValue())) [[unlikely]]
+        return Py::perform(Py::SetOperation::Size, callFrame);
+
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 

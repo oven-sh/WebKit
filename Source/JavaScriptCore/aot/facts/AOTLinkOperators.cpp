@@ -157,8 +157,33 @@ static bool makesEqualityConvertObjects(const LinkType& type)
     return type.primitives & primitives & ~Primitive::UndefinedOrNull;
 }
 
+void LinkFlow::overloaderObserved(FunctionID function, const SummaryOperator& operation)
+{
+    LinkType left = typeAt(nodeOf(function, operation.operands[0]));
+    LinkType right = typeAt(nodeOf(function, operation.operands[1]));
+    auto mayOverload = [&](const LinkType& type, uint32_t foundAbove) {
+        if (type.hasUnknownObjects || (type.classes != LinkType::Classes::None && !namesClassesOf(type)))
+            return true;
+        bool mayBeProxy = false;
+        bool mayAskAbove = !isSubscript(operation.overloaded) || operation.overloaded == OverloadedOperator::Contains || type.objects != LinkType::Objects::None || type.functions != LinkType::Functions::None || type.builtin;
+        if (type.classes != LinkType::Classes::None) {
+            forEachClassOf(type, [&](const LinkType& instances) {
+                mayBeProxy |= instances.builtinClass == BuiltinClasses::Proxy;
+                mayAskAbove |= instances.builtinClass != BuiltinClasses::Array && !isTypedView(program.builtins().typedArrayTypeOf(instances.builtinClass));
+            });
+        }
+        return mayBeProxy || (mayAskAbove && foundAbove != noSummaryNode && typeAt(nodeOf(function, foundAbove)).hasUnknownObjects);
+    };
+    if (mayOverload(left, operation.converted[0]) || (!isSubscript(operation.overloaded) && mayOverload(right, operation.converted[1])))
+        arrive(nodeOf(function, operation.result), fromTypeID(TypeTable::object).asEscapeOnly());
+}
+
 void LinkFlow::operatorObserved(const FlowObserver& observer, const LinkType& now)
 {
+    if (const SummaryOperator& operation = summaries.at(observer.function).operators[observer.record]; operation.opcode == Opcode::Overloader) {
+        overloaderObserved(observer.function, operation);
+        return;
+    }
     if (const SummaryOperator& compared = summaries.at(observer.function).operators[observer.record]; compared.isConversionByEquality()) {
         if (!makesEqualityConvertObjects(now) || makesEqualityConvertObjects(typeObservedBefore()))
             return;

@@ -4,8 +4,6 @@
 
 namespace JSC::Py {
 
-void invalidateAttributeCaches(PyType*, JSValue nameOrEmpty);
-
 // Docstrings
 
 static const char* findSignature(const char* name, const char* doc)
@@ -77,7 +75,7 @@ JSString* PyType::fullyQualifiedName(char separator)
     return asStr(qualnameObject());
 }
 
-static bool setName(PyType* type, JSValue name)
+bool setName(PyType* type, JSValue name)
 {
     CString text = TRY(utf8(name));
     if (strlen(text) != text.length())
@@ -109,7 +107,13 @@ static bool isInBaseChain(PyType* a, PyType* b)
     return b == ty().object;
 }
 
-bool PyType::isSubtypeOfSlow(PyType* other) { return std::ranges::contains(TRY_KEEPING_OR(return isInBaseChain(this, other), mro.get())->span(), JSValue(other)); }
+Values PyType::order() { return mro ? mro->span() : Values { }; }
+Values PyType::keptOrder() { return noted(mro.get()), order(); }
+bool PyType::isSubtypeOfSlow(PyType* other)
+{
+    Values order = TRY_KEEPING_OR(return isInBaseChain(this, other), mro.get())->span();
+    return std::ranges::contains(order, JSValue(other)) || (other->follows.get() && std::ranges::all_of(*other->bases.get(), [&](JSValue base) { return std::ranges::contains(order, base); }));
+}
 
 static void clearVersion(PyType* type, Vector<PyType*, 8>& cleared)
 {
@@ -123,7 +127,7 @@ void PyType::modified(JSValue name)
 {
     Vector<PyType*, 8> cleared;
     clearVersion(this, cleared);
-    rt().epochOfPrototypes += rt().seesJavaScript && (!name || view(asStr(name)).startsWith("__"_s));
+    rt().epochOfPrototypes += rt().seesJavaScript && (!name || view(asStr(name)).startsWith("__"_s) || layout.classInfo == PySet::info());
     invalidateAttributeCaches(this, name);
     if (!name)
         didChangeForC();
@@ -144,7 +148,7 @@ bool assignVersion(PyType* type)
 JSValue PyType::findInMRO(JSValue name, bool* failed)
 {
     Size nameHash = hash(name);
-    if (PyTuple* order = nameHash && (mro || (!has(Readying) && base && ready(false))) ? mro.get() : nullptr; noted(order)) {
+    if (PyTuple* order = nameHash && (mro || (!has(Readying) && base && !Departure::current() && !rt().isFindingType && ready(false))) ? mro.get() : nullptr; noted(order)) {
         Maybe result;
         for (JSValue base : *order) {
             result = asType(base)->dict()->find(name, *nameHash);
@@ -229,7 +233,12 @@ static PyList* linearize(PyType* type)
         remaining.removeAllMatching([](Values list) { return list.empty(); });
         if (remaining.isEmpty())
             return std::stable_partition(result->data(), result->data() + result->size() - 1, [](JSValue base) { return !base.inherits<ObjectConstructor>(); }), result;
-        size_t index = remaining.findIf([&](Values list) { return std::ranges::none_of(remaining, [&](Values other) { return std::ranges::contains(other.subspan(1), list[0]); }); });
+        auto hasToWait = [&](Values list, const JSValue* exceptForEnd = nullptr) { return std::ranges::any_of(remaining, [&](Values other) { return &other.back() != exceptForEnd && std::ranges::contains(other.subspan(1), list[0]); }); };
+        if (auto mixin = std::ranges::find_if(remaining, [&](Values list) { return rt().seesJavaScript && standsIn(asType(list[0])) && hasToWait(list, &bases->span().back()); }); mixin != remaining.end()) {
+            *mixin = mixin->subspan(1); // It holds up nothing.
+            continue;
+        }
+        size_t index = remaining.findIf([&](Values list) { return !hasToWait(list); });
         if (index == notFound)
             break;
         JSValue candidate = remaining[index][0];
@@ -262,9 +271,11 @@ static PyType* solidBase(PyType* type)
 
 static PyTuple* invokeMRO(PyType* type)
 {
+    if (PyList* order = type->follows && type->bases->size() > 1 ? listOf(type) : nullptr)
+        return order->extend(type->bases->span()) ? order->toTuple() : nullptr;
     if (typeOf(type) == ty().type || type->isHidden)
         return toTuple(linearize(type));
-    PyTuple* mro = TRY(toTuple(applyRequiredSpecial(type, ID(mro), { })));
+    PyTuple* mro = properTypes(TRY(toTuple(applyRequiredSpecial(type, ID(mro), { }))));
     if (!mro->size())
         return typeError("type MRO must not be empty");
     PyType* solid = solidBase(type);
@@ -277,6 +288,16 @@ static PyTuple* invokeMRO(PyType* type)
     return mro;
 }
 
+static void setMRO(PyType* type, PyTuple* mro)
+{
+    type->mro = mro;
+    type->involvesJS = rt().seesJavaScript && std::ranges::any_of(type->order(), [](JSValue base) { return asType(base)->isDefinedInJS || asType(base)->isVariant; });
+    if (!isPrivate(type))
+        lendClasses(type);
+    findRestsOfOrder(type);
+    if (type->jsPrototype)
+        updatePrototype(type);
+}
 // False if mro() reentered and set it already.
 static Truth updateMRO(PyType* type)
 {
@@ -286,10 +307,7 @@ static Truth updateMRO(PyType* type)
     if (type->mro != old)
         return false;
     type->modified();
-    type->mro = mro;
-    type->involvesJS = rt().seesJavaScript && std::ranges::any_of(*mro, [](JSValue base) { return asType(base)->isDefinedInJS; });
-    if (type->jsPrototype)
-        updatePrototype(type);
+    setMRO(type, mro);
     auto isIrregular = [&](JSValue base) { return asType(base)->isUncacheable || !type->isSubtypeOf(asType(base)); };
     if ((typeOf(type) != ty().type && typeOf(type)->lookup(ID(mro)) != ty().type->lookup(ID(mro))) || std::ranges::any_of(*mro, isIrregular) || std::ranges::any_of(*type->bases, isIrregular))
         type->isUncacheable = true;
@@ -297,7 +315,7 @@ static Truth updateMRO(PyType* type)
 }
 
 bool finishProvisionalType(PyType*);
-PyType* bestBase(PyTuple* bases)
+PyType* bestBase(PyTuple* bases, bool mayBeFinal)
 {
     PyType* base = nullptr;
     PyType* winner = nullptr;
@@ -305,10 +323,10 @@ PyType* bestBase(PyTuple* bases)
         if (!isType(item))
             return typeError("bases must be types; got '%T'", item);
         TRY(asType(item)->has(Ready) || finishProvisionalType(asType(item)));
-        if (!asType(item)->has(BaseType))
+        if (!asType(item)->has(BaseType) && !mayBeFinal)
             return typeError("type '%.100s' is not an acceptable base type", asType(item));
         PyType* candidate = solidBase(asType(item));
-        if (winner && winner->isSubtypeOf(candidate) && (winner != candidate || base->involvesJS || !asType(item)->involvesJS))
+        if (winner && winner->isSubtypeOf(candidate) && (winner != candidate || base->involvesJS || !(asType(item)->involvesJS || (rt().seesJavaScript && standsIn(base) && !standsIn(asType(item))))))
             continue;
         if (winner && !candidate->isSubtypeOf(winner))
             return typeError("multiple bases have instance lay-out conflict");
@@ -479,6 +497,14 @@ bool PyType::ready(bool isClassStatement, const ScopedLambda<bool()>& addDescrip
     return didChangeForC(), true;
 }
 
+template<typename T> static const ClassInfo* infoOfOpaque()
+{
+    struct Opaque : T {
+        static bool getOwnPropertySlotByIndex(JSObject* object, JSGlobalObject* global, unsigned index, PropertySlot& slot) { return JSView::getOwnPropertySlotByIndex(object, global, index, slot); }
+    };
+    static constinit const PyClassInfo info = { { T::cellName, parentClassInfo<PyObject::Base>, nullptr, nullptr, CREATE_METHOD_TABLE(Opaque) }, visitReferences<T>, nullptr, nullptr, nullptr, false };
+    return &info;
+}
 Structure* PyType::makeInstanceStructure()
 {
     unsigned inlineCapacity = 0;
@@ -498,10 +524,13 @@ Structure* PyType::makeInstanceStructure()
         inlineCapacity = std::min<unsigned>(roundUpToMultipleOf<2>(inlineCapacity), JSFinalObject::maxInlineCapacity);
     }
     bool isExact = spec && (!base || base->layout.classInfo != layout.classInfo);
-    structureIfMade = newStructure(TypeInfo(isExact ? layout.exactJSType : layout.derivedJSType, isTupleType(layout.derivedJSType) ? PyTuple::structureFlags : JSView::structureFlags), layout.classInfo, layout.indexingType, inlineCapacity);
+    if ((hidesItems = hasSayInItems(this)) && layout.indexingType)
+        structureIfMade = newStructure(TypeInfo(PyObjectType, JSView::structureFlags), has(ListSubclass) ? infoOfOpaque<PyList>() : layout.classInfo == PyTuple::info() ? infoOfOpaque<PyTuple>() : infoOfOpaque<PyStructSequence>());
+    else
+        structureIfMade = newStructure(TypeInfo(isExact ? layout.exactJSType : layout.derivedJSType, isTupleType(layout.derivedJSType) ? PyTuple::structureFlags : JSView::structureFlags), layout.classInfo, layout.indexingType, inlineCapacity);
     if (native && native->dictOffset)
         structureIfMade->setContainsReadOnlyProperties();
-    if (!hasDict() && !slotNames && (has(TupleSubclass) || this == ty().frozenset || this == ty().frozendict || this == ty().range))
+    if (!hasDict() && !slotNames && (has(TupleSubclass) || this == ty().frozenset || this == ty().bytes || this == ty().frozendict || this == ty().range))
         structureIfMade->setDidPreventExtensions(true);
     return structureIfMade;
 }
@@ -605,6 +634,16 @@ static bool fillCell(PyDict* dict, JSString* name, JSValue value)
     return dict->remove(name);
 }
 
+PyType* newRestOfOrder(PyType* follows, PyTuple* classes)
+{
+    PyType* base = TRY(bestBase(classes, true));
+    PyType* type = TRY(allocateAs<PyType>(ty().type));
+    type->flags = HeapType | HaveGC | ImmutableType | DisallowInstantiation;
+    type->isHidden = true;
+    type->follows = follows, type->bases = classes, type->base = base, type->layout = base->layout, type->native = base->native, type->dictIfFilled = newDict();
+    TRY(setName(type, type->qualname = base->nameObject()) && type->ready(true));
+    return type->dict()->clear(), type->modified(), type;
+}
 static JSValue newClass(PyType* metatype, const Args&, bool isHidden);
 static JSValue typeNew(PyType* metatype, const Args& args) { return newClass(metatype, args, false); }
 PyType* newHiddenType(JSValue name, PyTuple* bases, PyDict* dict) { return asType(TRY(dict->setDefault(ID(__module__), ID(js)) ? newClass(ty().type, { name, bases, dict }, true) : JSValue())); }
@@ -621,14 +660,16 @@ static JSValue newClass(PyType* metatype, const Args& args, bool isHidden)
     PyType* base = ty().object;
     if (bases->size()) {
         for (JSValue item : *bases) {
-            if (!isType(item) && TRY(hasAttr(item, ID(__mro_entries__))))
+            if (!isType(item) && !isConstructorOfJS(item) && TRY(hasAttr(item, ID(__mro_entries__))))
                 return typeError("type() doesn't support MRO entry resolution; use types.new_class()");
         }
+        if (std::ranges::any_of(*bases, isForeign) && !(bases = TRY(resolveBases(bases)))->size())
+            bases = tupleOf(base);
         PyType* winner = TRY(calculateMetaclass(metatype, bases));
         if (isHidden ? !!winner->native : winner != metatype && winner->tp_new != typeNew)
             return winner->tp_new && !isHidden ? winner->tp_new(winner, args) : typeError("cannot create '%.400s' instances", winner);
         metatype = winner;
-        base = TRY(bestBase(bases));
+        base = TRY(bestBase(bases, isHidden));
     } else
         bases = tupleOf(base);
 
@@ -638,7 +679,7 @@ static JSValue newClass(PyType* metatype, const Args& args, bool isHidden)
     PyList* kept = newList();
     PyTuple* slotNames = asOrNull<PyTuple>(TRY(processSlots(asStr(args[0]), bases, base, dict, kept, addDict, addWeak)));
     PyType* type = TRY(allocateAs<PyType>(metatype));
-    type->flags = HeapType | BaseType | HaveGC;
+    type->flags = HeapType | HaveGC | (base->flags & BaseType);
     type->isHidden = isHidden;
     type->bases = bases;
     type->base = base;
@@ -647,10 +688,11 @@ static JSValue newClass(PyType* metatype, const Args& args, bool isHidden)
     type->dictIfFilled = dict;
     type->slotNames = slotNames, type->slotNamesOfSubclasses = kept->size() ? kept : nullptr;
     TRY(setName(type, args[0]));
-    if (PyDict* globals = TRY(dict->contains(ID(__module__))) ? nullptr : currentGlobals()) {
+    if (PyDict* globals = TRY(dict->contains(ID(__module__))) ? nullptr : shownGlobals()) {
         if (JSValue module = TRY(globals->find(ID(__name__))))
             TRY(dict->set(ID(__module__), module));
     }
+    type->isPartOfSupport = rt().seesJavaScript && dict->get(ID(__module__)) == ID(js) && (isHidden || rt().isUnobserved || (frameInfoAt() && isPartOfSupport(frameInfoAt()->function)));
     JSValue qualname = TRY(dict->pop(ID(__qualname__)));
     if (qualname && !isStr(qualname))
         return typeError("type __qualname__ must be a str, not %s", qualname);
@@ -688,7 +730,9 @@ static JSValue newClass(PyType* metatype, const Args& args, bool isHidden)
             break;
         }
     }
-    for (auto [key, value] : *TRY(dict->copy())) {
+    PyDict* members = TRY(dict->copy());
+    TRY(!type->isDefinedInJS || publishMembers(type));
+    for (auto [key, value] : *members) {
         JSValue setNameMethod = TRY(lookupSpecial(value, ID(__set_name__)));
         if (setNameMethod && !callOnce(setNameMethod, type, key))
             return noteError("Error calling __set_name__ on '%.100s' instance %R in '%.100s'", value, key, type);
@@ -725,7 +769,7 @@ JSValue typeCall(JSValue self, const Args& args)
 JSValue typeCallThroughSlots(PyType* type, const Args& args)
 {
     if (type == ty().type && args.size() != 3)
-        return args.size() == 1 && !args.keywords ? typeOf(args[0]) : typeError("type() takes 1 or 3 arguments");
+        return args.size() == 1 && !args.keywords ? shownTypeOf(args[0]) : typeError("type() takes 1 or 3 arguments");
     if (JSValue result = type->involvesJS ? TRY(constructWithJS(type, args)) : JSValue()) [[unlikely]]
         return result;
     if (!type->triedToConstructDirectly)
@@ -746,16 +790,17 @@ JSValue initializeInstance(PyType* type, JSValue object, const Args& args)
 
 // Changing __class__ and __bases__
 
+extern TypeSpec tzinfo_spec;
 static bool isCompatibleForAssignment(PyType* original, PyType* newType, const char* attribute, bool isSettingClass)
 {
     PyType* oldType = isSettingClass ? original : original->base.get();
     auto isBare = [](PyType* type) { return solidBase(type) == ty().object && !type->native; };
-    if ((newType->involvesJS || oldType->involvesJS) && isBare(newType) && isBare(oldType) && original->hasDict() && (newType->hasDict() || !isSettingClass))
+    if ((derivesFromObjectOfJS(newType) || derivesFromObjectOfJS(oldType)) && isBare(newType) && isBare(oldType) && original->hasDict() && (newType->hasDict() || !isSettingClass))
         return true;
     if (isSettingClass && newType->has(HaveGC) != oldType->has(HaveGC))
         return typeError("%s assignment: '%s' deallocator differs from '%s'", attribute, newType, oldType);
     auto layoutRoot = [](PyType* type) {
-        while (type->base && !shapeDiffers(type, type->base) && (type->slotsFollowDict || type->has(BaseExceptionSubclass) || (type->native && !hasOwnDeallocator(type))))
+        while (type->base && !shapeDiffers(type, type->base) && (type->slotsFollowDict || type->has(BaseExceptionSubclass) || type->spec == &tzinfo_spec || (type->native && !hasOwnDeallocator(type))))
             type = type->base;
         return type;
     };
@@ -869,6 +914,10 @@ SLOT(type, tp_setattro)(JSValue self, JSValue nameObject, JSValue value)
     JSString* name = intern(asStr(nameObject));
     if (JSValue descriptor = typeOf(type)->lookup(name); descriptor && isDataDescriptor(descriptor))
         return typeOf(descriptor)->tp_descr_set(descriptor, type, value);
+    return setMember(type, name, value);
+}
+bool setMember(PyType* type, JSString* name, JSValue value)
+{
     if (type->isDefinedInJS ? TRY(setInForeignClass(type, name, value)) : type->dict()->isGuarded() && TRY(setConcealedAttr(type, name, value)))
         return true;
     if (value)
@@ -877,9 +926,7 @@ SLOT(type, tp_setattro)(JSValue self, JSValue nameObject, JSValue value)
         attributeError("type object '%.50s' has no attribute '%U'", type, name);
         return setAttributeErrorContext(type, name);
     }
-    if (view(name).startsWith("__"_s))
-        updateSlot(type, name);
-    return true;
+    return updateSlot(type, name), !rt().seesJavaScript || uncover(type, name);
 }
 
 static JSValue bindToType(PyType* type, JSValue value)
@@ -893,7 +940,7 @@ SETTER(type, __name__)(PyType* type, JSValue value)
 {
     TRY(checkSetSpecial(type, value, "__name__"));
     type->qualname = type->qualnameObject();
-    return isStr(value) ? setName(type, value) : typeError("can only assign string to %s.__name__, not '%s'", type, value);
+    return isStr(value) ? setName(type, value) && (!type->isDefinedInJS || publishName(type)) : typeError("can only assign string to %s.__name__, not '%s'", type, value);
 }
 
 GETTER(type, __qualname__)(PyType* type) { return type->qualnameObject(); }
@@ -926,14 +973,14 @@ SETTER(type, __abstractmethods__)(PyType* type, JSValue value)
 }
 
 GETTER(type, __mro__)(PyType* type) { return orNone(type->mro); }
-GETTER(type, __dict__)(PyType* type) { return newMappingProxy(type->isDefinedInJS ? TRY(dictOfForeignClass(type)) : type->dict()); }
+GETTER(type, __dict__)(PyType* type) { return viewOfDict(type); }
 GETTER(type, __bases__)(PyType* type) { return orNone(type->bases); }
 SETTER(type, __bases__)(PyType* type, JSValue value)
 {
     TRY(checkSetSpecial(type, value, "__bases__"));
     if (!isTuple(value))
         return typeError("can only assign tuple to %s.__bases__, not %s", type, value);
-    PyTuple* newBases = asTuple(value);
+    PyTuple* newBases = properTypes(asTuple(value));
     if (!newBases->size())
         return typeError("can only assign non-empty tuple to %s.__bases__, not ()", type);
     for (JSValue base : *newBases) {
@@ -942,21 +989,25 @@ SETTER(type, __bases__)(PyType* type, JSValue value)
         if (asType(base)->isSubtypeOf(type) || (asType(base)->mro && isInBaseChain(asType(base), type)))
             return typeError("a __bases__ item causes an inheritance cycle");
     }
+    return (type->isDefinedInJS && TRY(isCompatibleForAssignment(type, TRY(bestBase(newBases)), "__bases__", false)) && TRY(setBasesOfForeignClass(type, newBases))) || assignBases(type, newBases);
+}
+bool assignBases(PyType* type, PyTuple* newBases)
+{
     PyType* newBase = TRY(bestBase(newBases));
     TRY(isCompatibleForAssignment(type, newBase, "__bases__", false));
-
     PyTuple* oldBases = type->bases.exchange(newBases);
     PyType* oldBase = type->base.exchange(newBase);
     PyList* undo = newList();
-    if (!updateMROHierarchy(type, undo)) {
+    if (isPrivate(type) ? void() : lendClasses(type); !updateMROHierarchy(type, undo)) {
+        if (type->bases == newBases)
+            type->bases = oldBases, type->base = oldBase;
+        ErrorSaver saver;
         for (JSValue item : undo->span() | std::views::reverse) {
             if (PyType* cls = asType(asTuple(item)->at(0)); cls->mro == asTuple(item)->at(1))
-                cls->mro = asOrNull<PyTuple>(asTuple(item)->at(2));
+                setMRO(cls, asOrNull<PyTuple>(asTuple(item)->at(2)));
         }
-        if (type->bases == newBases) {
-            type->bases = oldBases;
-            type->base = oldBase;
-        }
+        for (JSValue item : undo->span())
+            findRestsOfOrder(asType(asTuple(item)->at(0)));
         type->modified();
         return false;
     }
@@ -1093,7 +1144,7 @@ bool objectInit(JSValue self, const Args& args)
 {
     if (args.isEmpty())
         return true;
-    PyType* type = typeOf(self);
+    PyType* type = shownTypeOf(self);
     if (type->tp_init != objectInit)
         return typeError("object.__init__() takes exactly one argument (the instance to initialize)");
     return type->tp_new != objectNew || typeError("%.200s.__init__() takes exactly one argument (the instance to initialize)", type);
@@ -1115,20 +1166,20 @@ JSValue objectNew(PyType* type, const Args& args)
     return type->allocate();
 }
 
-SLOT(object, tp_repr)(JSValue self) { return format("<%U object at %p>", TRY(nameForRepr(typeOf(self))), self); }
+SLOT(object, tp_repr)(JSValue self) { return format("<%U object at %p>", TRY(nameForRepr(shownTypeOf(self))), identityOf(self)); }
 SLOT(object, tp_str)(JSValue self) { return typeOf(self)->tp_repr ? typeOf(self)->tp_repr(self) : object_tp_repr(self); }
 
 JSValue objectRichCompare(JSValue self, JSValue other, CompareOp op)
 {
     if (op == EQ)
-        return isSame(self, other) ? True : NotImplemented;
+        return isSameObject(self, other) ? True : NotImplemented;
     if (op != NE || !typeOf(self)->tp_richcompare)
         return NotImplemented;
     JSValue result = TRY(typeOf(self)->tp_richcompare(self, other, EQ));
     return result == NotImplemented ? result : pyBool(!TRY(isTrue(result)));
 }
 
-GETTER(object, __class__)(JSValue self) { return typeOf(self); }
+GETTER(object, __class__)(JSValue self) { return shownTypeOf(self); }
 SETTER(object, __class__)(JSValue self, JSValue value)
 {
     if (!value)
@@ -1160,6 +1211,8 @@ bool setClass(JSObject* object, PyType* newType)
         object->setStructure(vm(), structureWithDict(newType));
     } else if (JSValue prototype = newType != oldType ? prototypeOfInstances(newType, object->type(), object->classInfo()) : JSValue())
         object->setPrototypeDirect(vm(), object->mayBePrototype() && leadsTo(prototype, object) ? jsNull() : prototype, newType);
+    if (newType->instanceStructure(), newType->hidesItems)
+        hideItems(object);
     if (!isPrivate(object))
         lendClasses(object);
     if (oldType->tp_descr_get != newType->tp_descr_get || oldType->tp_descr_set != newType->tp_descr_set || newType->changesOfInstances)
@@ -1181,9 +1234,9 @@ static JSValue copyreg()
 static JSValue slotNamesForPickling(PyType* type)
 {
     if (JSValue names = TRY(type->dict()->find(ID(__slotnames__))))
-        return isNone(names) || isList(names) ? names : typeError("%.200s.__slotnames__ should be a list or None, not %.200s", type, names);
+        return isNone(names) || givesList(names) ? names : typeError("%.200s.__slotnames__ should be a list or None, not %.200s", type, names);
     JSValue names = TRY(callMethod(TRY(copyreg()), ID(_slotnames), type));
-    return isNone(names) || isList(names) ? names : typeError("copyreg._slotnames didn't return a list or None");
+    return isNone(names) || givesList(names) ? names : typeError("copyreg._slotnames didn't return a list or None");
 }
 
 static JSValue defaultState(JSValue object, bool isRequired)
@@ -1251,14 +1304,14 @@ static JSValue reduce(JSValue object, int protocol)
     return tupleOf(constructor, newArgs, state, listItems, dictItems);
 }
 
-DEF(object, __getstate__)(JSValue self) { return defaultState(self, false); }
+DEF(object, __getstate__)(JSValue self) { return defaultState(selfForNativeCode(self), false); }
 DEF(object, __reduce__)(JSValue self) { return reduce(self, 0); }
 DEF(object, __reduce_ex__)(JSValue self, int protocol)
 {
     JSValue method = TRY(getOptionalAttr(self, ID(__reduce__)));
-    if (method && SUCCEEDS(TRY(getAttr(typeOf(self), ID(__reduce__))) != ty().object->lookup(ID(__reduce__))))
+    if (method && SUCCEEDS(TRY(getAttr(typeOf(selfForNativeCode(self)), ID(__reduce__))) != ty().object->lookup(ID(__reduce__))))
         return call(method);
-    return forgetOnce(method), reduce(self, protocol);
+    return forgetOnce(method), reduce(selfForNativeCode(self), protocol);
 }
 CLASSMETHOD(object, __subclasshook__)(JSValue, JSValue) { return NotImplemented; }
 CLASSMETHOD(object, __init_subclass__)(JSValue) { return None; }
@@ -1287,7 +1340,8 @@ static Maybe lookupAfter(PyType* thisClass, JSValue self, PyType* selfClass, JSV
 {
     if (!selfClass || !selfClass->mro)
         return JSValue();
-    if (JSValue property = selfClass->involvesJS && self == selfClass ? TRY(staticProperty(selfClass, name, thisClass)) : JSValue())
+    bool isClass = self && properType(self) == selfClass;
+    if (JSValue property = selfClass->involvesJS && isClass ? TRY(staticProperty(selfClass, name, thisClass)) : JSValue())
         return property;
     bool isAfter = false;
     for (JSValue base : *asTuple(noted(selfClass->mro))) {
@@ -1295,7 +1349,7 @@ static Maybe lookupAfter(PyType* thisClass, JSValue self, PyType* selfClass, JSV
             PyType* type = typeOf(result);
             if (isMethod && (*isMethod = type->has(MethodDescriptor)))
                 return result;
-            return type->tp_descr_get ? TRY(type->tp_descr_get(result, self == selfClass ? JSValue() : self, selfClass)) : result;
+            return type->tp_descr_get ? TRY(type->tp_descr_get(result, isClass ? JSValue() : self, selfClass)) : result;
         }
         isAfter |= base == thisClass;
     }
@@ -1315,7 +1369,7 @@ static PyType* superCheck(PyType* type, JSValue object)
 
 JSValue superLookup(PyType* type, JSValue self, JSValue name, bool* isMethod)
 {
-    JSValue result = TRY(lookupAfter(type, self, TRY(superCheck(type, self)), name, isMethod));
+    JSValue result = isNone(self) ? JSValue() : TRY(lookupAfter(type, self, TRY(superCheck(type, self)), name, isMethod));
     return result ? result : genericGetAttr(TRY(call(ty().super, type, self)), name);
 }
 
@@ -1378,9 +1432,10 @@ INIT(super)(PySuper* self, const Args& args)
             return runtimeError("super(): __class__ cell not found");
     }
     object = unlessNone(object);
-    self->selfClass = object ? TRY(superCheck(asType(type), object)) : nullptr;
-    self->thisClass = asType(type);
-    self->self = object;
+    PyType* selfClass = object ? TRY(superCheck(asType(type), object)) : nullptr;
+    noted(selfClass), noted(object), self->thisClass = asType(type), settle();
+    self->self = object, settle();
+    self->selfClass = selfClass;
     return true;
 }
 

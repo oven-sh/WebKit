@@ -154,6 +154,11 @@ NODELETE ARC4RandomNumberGenerator& sharedRandomNumberGenerator()
 
 }
 
+void forgetCryptographicallyRandomState()
+{
+    new (NotNull, &sharedRandomNumberGenerator()) ARC4RandomNumberGenerator;
+}
+
 template<> uint8_t cryptographicallyRandomNumber<uint8_t>()
 {
     return sharedRandomNumberGenerator().randomNumber<uint8_t>();

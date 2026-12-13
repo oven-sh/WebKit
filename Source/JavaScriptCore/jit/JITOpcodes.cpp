@@ -266,6 +266,13 @@ void JIT::emit_op_to_primitive(const JSInstruction* currentInstruction)
     VirtualRegister dst = bytecode.m_dst;
     VirtualRegister src = bytecode.m_src;
 
+    if (bytecode.m_previous != src) {
+        emitGetVirtualRegister(bytecode.m_previous, regT0);
+        Jump followsImm = branchIfNotCell(regT0);
+        addSlowCase(branchIfObject(regT0));
+        followsImm.link(this);
+    }
+
     emitGetVirtualRegister(src, regT0);
     
     Jump isImm = branchIfNotCell(regT0);
@@ -363,9 +370,22 @@ void JIT::emit_op_jfalse(const JSInstruction* currentInstruction)
     isNotInt32.link(this);
     addJump(branchIfOther(valueGPR, scratch1GPR), target);
 
+    move(TrustedImm32(m_bytecodeIndex.offset()), BaselineJITRegisters::JTrue::bytecodeOffsetGPR);
     nearCallThunk(CodeLocationLabel { vm().getCTIStub(valueIsFalseyGenerator).retaggedCode<NoPtrTag>() });
     addJump(branchTest32(NonZero, regT0), target);
     fallThrough.link(this);
+}
+
+static void emitAskObjectForTruthiness(CCallHelpers& jit, VM& vm, bool invert)
+{
+    jit.emitCTIThunkPrologue(/* returnAddressAlreadyTagged: */ true);
+    jit.store32(BaselineJITRegisters::JTrue::bytecodeOffsetGPR, CCallHelpers::highWordFor(CallFrameSlot::argumentCountIncludingThis));
+    jit.prepareCallOperation(vm);
+    jit.setupArguments<decltype(operationObjectIsTruthy)>(CCallHelpers::TrustedImmPtr(&vm), BaselineJITRegisters::JTrue::valueGPR);
+    jit.callOperation<OperationPtrTag>(operationObjectIsTruthy);
+    jit.xor32(CCallHelpers::TrustedImm32(invert), GPRInfo::returnValueGPR);
+    jit.emitCTIThunkEpilogue();
+    jit.jumpThunk(CodeLocationLabel { vm.getCTIStub(CommonJITThunkID::CheckException).retaggedCode<NoPtrTag>() });
 }
 
 MacroAssemblerCodeRef<JITThunkPtrTag> JIT::valueIsFalseyGenerator(VM& vm)
@@ -386,11 +406,15 @@ MacroAssemblerCodeRef<JITThunkPtrTag> JIT::valueIsFalseyGenerator(VM& vm)
 
     jit.tagReturnAddress();
 
+    auto mayBeFalsy = jit.branchIfMayBeFalsyPythonObject(valueGPR, scratch1GPR);
     jit.move(TrustedImm32(1), regT0);
     auto isFalsey = jit.branchIfFalsey(vm, valueGPR, scratch1GPR, scratch2GPR, fpRegT0, fpRegT1, shouldCheckMasqueradesAsUndefined, CCallHelpers::LazyBaselineGlobalObject);
     jit.move(TrustedImm32(0), regT0);
     isFalsey.link(&jit);
     jit.ret();
+
+    mayBeFalsy.link(&jit);
+    emitAskObjectForTruthiness(jit, vm, true);
 
     LinkBuffer patchBuffer(jit, GLOBAL_THUNK_ID, LinkBuffer::Profile::ExtraCTIThunk);
     return FINALIZE_THUNK(patchBuffer, JITThunkPtrTag, "valueIsFalsey"_s, "Baseline: valueIsFalsey");
@@ -405,20 +429,15 @@ void JIT::emit_op_jeq_null(const JSInstruction* currentInstruction)
     emitGetVirtualRegister(src, regT0);
     Jump isImmediate = branchIfNotCell(regT0);
 
-    // First, handle JSCell cases - check MasqueradesAsUndefined bit on the structure.
-    Jump isNotMasqueradesAsUndefined = branch8(NotEqual, Address(regT0, JSCell::typeInfoFlagsOffset()), TrustedImm32(inlineFlagsOfMasqueraders));
-    emitLoadStructure(vm(), regT0, regT2);
-    loadGlobalObject(regT0);
-    addJump(branchPtr(Equal, Address(regT2, Structure::realmOffset()), regT0), target);
-    Jump masqueradesGlobalObjectIsForeign = jump();
+    addSlowCase(branchTest8(NonZero, Address(regT0, JSCell::typeInfoFlagsOffset()), TrustedImm32(MayOverrideGetPrototype)));
+    Jump wasNotImmediate = jump();
 
     // Now handle the immediate cases - undefined & null
     isImmediate.link(this);
     emitTurnUndefinedIntoNull(regT0);
     addJump(branchIfNull(regT0), target);
 
-    isNotMasqueradesAsUndefined.link(this);
-    masqueradesGlobalObjectIsForeign.link(this);
+    wasNotImmediate.link(this);
 }
 
 void JIT::emit_op_jneq_null(const JSInstruction* currentInstruction)
@@ -430,19 +449,13 @@ void JIT::emit_op_jneq_null(const JSInstruction* currentInstruction)
     emitGetVirtualRegister(src, regT0);
     Jump isImmediate = branchIfNotCell(regT0);
 
-    // First, handle JSCell cases - check MasqueradesAsUndefined bit on the structure.
-    addJump(branch8(NotEqual, Address(regT0, JSCell::typeInfoFlagsOffset()), TrustedImm32(inlineFlagsOfMasqueraders)), target);
-    emitLoadStructure(vm(), regT0, regT2);
-    loadGlobalObject(regT0);
-    addJump(branchPtr(NotEqual, Address(regT2, Structure::realmOffset()), regT0), target);
-    Jump wasNotImmediate = jump();
+    addSlowCase(branchTest8(NonZero, Address(regT0, JSCell::typeInfoFlagsOffset()), TrustedImm32(MayOverrideGetPrototype)));
+    addJump(jump(), target);
 
     // Now handle the immediate cases - undefined & null
     isImmediate.link(this);
     emitTurnUndefinedIntoNull(regT0);
     addJump(branchIfNotNull(regT0), target);
-
-    wasNotImmediate.link(this);
 }
 
 void JIT::emit_op_jundefined_or_null(const JSInstruction* currentInstruction)
@@ -539,6 +552,7 @@ void JIT::emit_op_jtrue(const JSInstruction* currentInstruction)
     isNotInt32.link(this);
     fallThrough.append(branchIfOther(valueGPR, scratch1GPR));
 
+    move(TrustedImm32(m_bytecodeIndex.offset()), BaselineJITRegisters::JTrue::bytecodeOffsetGPR);
     nearCallThunk(CodeLocationLabel { vm().getCTIStub(valueIsTruthyGenerator).retaggedCode<NoPtrTag>() });
     addJump(branchTest32(NonZero, regT0), target);
     fallThrough.link(this);
@@ -562,11 +576,15 @@ MacroAssemblerCodeRef<JITThunkPtrTag> JIT::valueIsTruthyGenerator(VM& vm)
 
     jit.tagReturnAddress();
 
+    auto mayBeFalsy = jit.branchIfMayBeFalsyPythonObject(valueGPR, scratch1GPR);
     jit.move(TrustedImm32(1), regT0);
     auto isTruthy = jit.branchIfTruthy(vm, valueGPR, scratch1GPR, scratch2GPR, fpRegT0, fpRegT1, shouldCheckMasqueradesAsUndefined, CCallHelpers::LazyBaselineGlobalObject);
     jit.move(TrustedImm32(0), regT0);
     isTruthy.link(&jit);
     jit.ret();
+
+    mayBeFalsy.link(&jit);
+    emitAskObjectForTruthiness(jit, vm, false);
 
     LinkBuffer patchBuffer(jit, GLOBAL_THUNK_ID, LinkBuffer::Profile::ExtraCTIThunk);
     return FINALIZE_THUNK(patchBuffer, JITThunkPtrTag, "valueIsTruthy"_s, "Baseline: valueIsTruthy");
@@ -1261,15 +1279,8 @@ void JIT::emit_op_eq_null(const JSInstruction* currentInstruction)
     emitGetVirtualRegister(src1, regT0);
     Jump isImmediate = branchIfNotCell(regT0);
 
-    Jump isMasqueradesAsUndefined = branch8(Equal, Address(regT0, JSCell::typeInfoFlagsOffset()), TrustedImm32(inlineFlagsOfMasqueraders));
+    addSlowCase(branchTest8(NonZero, Address(regT0, JSCell::typeInfoFlagsOffset()), TrustedImm32(MayOverrideGetPrototype)));
     move(TrustedImm32(0), regT0);
-    Jump wasNotMasqueradesAsUndefined = jump();
-
-    isMasqueradesAsUndefined.link(this);
-    emitLoadStructure(vm(), regT0, regT2);
-    loadGlobalObject(regT0);
-    loadPtr(Address(regT2, Structure::realmOffset()), regT2);
-    comparePtr(Equal, regT0, regT2, regT0);
     Jump wasNotImmediate = jump();
 
     isImmediate.link(this);
@@ -1278,7 +1289,6 @@ void JIT::emit_op_eq_null(const JSInstruction* currentInstruction)
     isNull(regT0, regT0);
 
     wasNotImmediate.link(this);
-    wasNotMasqueradesAsUndefined.link(this);
 
     boxBoolean(regT0, regT0);
     emitPutVirtualRegister(dst, regT0);
@@ -1293,15 +1303,8 @@ void JIT::emit_op_neq_null(const JSInstruction* currentInstruction)
     emitGetVirtualRegister(src1, regT0);
     Jump isImmediate = branchIfNotCell(regT0);
 
-    Jump isMasqueradesAsUndefined = branch8(Equal, Address(regT0, JSCell::typeInfoFlagsOffset()), TrustedImm32(inlineFlagsOfMasqueraders));
+    addSlowCase(branchTest8(NonZero, Address(regT0, JSCell::typeInfoFlagsOffset()), TrustedImm32(MayOverrideGetPrototype)));
     move(TrustedImm32(1), regT0);
-    Jump wasNotMasqueradesAsUndefined = jump();
-
-    isMasqueradesAsUndefined.link(this);
-    emitLoadStructure(vm(), regT0, regT2);
-    loadGlobalObject(regT0);
-    loadPtr(Address(regT2, Structure::realmOffset()), regT2);
-    comparePtr(NotEqual, regT0, regT2, regT0);
     Jump wasNotImmediate = jump();
 
     isImmediate.link(this);
@@ -1310,7 +1313,6 @@ void JIT::emit_op_neq_null(const JSInstruction* currentInstruction)
     isNotNull(regT0, regT0);
 
     wasNotImmediate.link(this);
-    wasNotMasqueradesAsUndefined.link(this);
 
     boxBoolean(regT0, regT0);
     emitPutVirtualRegister(dst, regT0);
@@ -1548,7 +1550,7 @@ void JIT::emitSlow_op_eq(const JSInstruction* currentInstruction, Vector<SlowCas
     auto bytecode = currentInstruction->as<OpEq>();
     loadGlobalObject(regT2);
     callOperation(operationCompareEq, regT2, regT0, regT1);
-    boxBoolean(returnValueGPR, returnValueGPR);
+    xor64(TrustedImm32(JSValue::ValueFalse), returnValueGPR);
     emitPutVirtualRegister(bytecode.m_dst, returnValueGPR);
 }
 
@@ -1558,32 +1560,45 @@ void JIT::emitSlow_op_neq(const JSInstruction* currentInstruction, Vector<SlowCa
 
     auto bytecode = currentInstruction->as<OpNeq>();
     loadGlobalObject(regT2);
-    callOperation(operationCompareEq, regT2, regT0, regT1);
-    xor32(TrustedImm32(0x1), regT0);
-    boxBoolean(returnValueGPR, returnValueGPR);
+    callOperation(operationCompareNotEq, regT2, regT0, regT1);
+    xor64(TrustedImm32(JSValue::ValueFalse), returnValueGPR);
     emitPutVirtualRegister(bytecode.m_dst, returnValueGPR);
+}
+
+template<typename Op>
+void JIT::emitSlowEqualityJump(const JSInstruction* currentInstruction, bool jumpsIfEqual)
+{
+    auto bytecode = currentInstruction->as<Op>();
+    unsigned target = jumpTarget(currentInstruction, bytecode.m_targetLabel);
+    loadGlobalObject(regT2);
+    callOperation(bytecode.m_comesFromNeq ? operationCompareNotEq : operationCompareEq, regT2, regT0, regT1);
+    emitJumpSlowToHot(branchTest32(bytecode.m_comesFromNeq == jumpsIfEqual ? Zero : NonZero, returnValueGPR), target);
+}
+
+void JIT::emitSlow_op_jeq_null(const JSInstruction* currentInstruction, Vector<SlowCaseEntry>::iterator& iter)
+{
+    linkAllSlowCases(iter);
+    moveTrustedValue(jsNull(), regT1);
+    emitSlowEqualityJump<OpJeqNull>(currentInstruction, true);
+}
+
+void JIT::emitSlow_op_jneq_null(const JSInstruction* currentInstruction, Vector<SlowCaseEntry>::iterator& iter)
+{
+    linkAllSlowCases(iter);
+    moveTrustedValue(jsNull(), regT1);
+    emitSlowEqualityJump<OpJneqNull>(currentInstruction, false);
 }
 
 void JIT::emitSlow_op_jeq(const JSInstruction* currentInstruction, Vector<SlowCaseEntry>::iterator& iter)
 {
     linkAllSlowCases(iter);
-
-    auto bytecode = currentInstruction->as<OpJeq>();
-    unsigned target = jumpTarget(currentInstruction, bytecode.m_targetLabel);
-    loadGlobalObject(regT2);
-    callOperation(operationCompareEq, regT2, regT0, regT1);
-    emitJumpSlowToHot(branchTest32(NonZero, returnValueGPR), target);
+    emitSlowEqualityJump<OpJeq>(currentInstruction, true);
 }
 
 void JIT::emitSlow_op_jneq(const JSInstruction* currentInstruction, Vector<SlowCaseEntry>::iterator& iter)
 {
     linkAllSlowCases(iter);
-
-    auto bytecode = currentInstruction->as<OpJneq>();
-    unsigned target = jumpTarget(currentInstruction, bytecode.m_targetLabel);
-    loadGlobalObject(regT2);
-    callOperation(operationCompareEq, regT2, regT0, regT1);
-    emitJumpSlowToHot(branchTest32(Zero, returnValueGPR), target);
+    emitSlowEqualityJump<OpJneq>(currentInstruction, false);
 }
 
 void JIT::emit_op_debug(const JSInstruction* currentInstruction)

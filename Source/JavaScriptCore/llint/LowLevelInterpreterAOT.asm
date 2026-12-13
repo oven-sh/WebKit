@@ -1031,7 +1031,7 @@ aotOp(op_get_by_val, OpGetByVal, macro (size, get, dispatch, metadata, return)
 .mayBeTypedArray:
     subi FirstTypedArrayType, t2
     biaeq t2, NumberOfTypedArrayTypesExcludingBigIntArraysAndDataView, .otherAccess
-    btbnz JSArrayBufferView::m_mode[t0], (constexpr isResizableOrGrowableSharedMode), .otherAccess
+    btbnz JSArrayBufferView::m_mode[t0], constexpr (isResizableOrGrowableSharedMode | isInterceptedMode), .otherAccess
     sxi2q t3, t3
     if LARGE_TYPED_ARRAYS
         bqaeq t3, JSArrayBufferView::m_length[t0], .isNoElement
@@ -1094,6 +1094,7 @@ aotOp(op_get_by_val, OpGetByVal, macro (size, get, dispatch, metadata, return)
     jmp .isDoubleElement
 
 .isNoElement:
+    btbnz JSCell::m_flags[t0], constexpr MayOverrideGetPrototype, .otherAccess
     move ValueUndefined, t0
     return(t0)
 
@@ -1174,6 +1175,7 @@ aotOp(op_in_by_id, OpInById, macro (size, get, dispatch, metadata, return)
 .hasBase:
     btqnz t3, notCellMask, .slow
     bbb JSCell::m_type[t3], ObjectType, .slow
+    btbnz JSCell::m_flags[t3], constexpr MayOverrideGetPrototype, .slow
     loadIdentifier(size, OpInById, m_property, t1, t0)
     testPresenceInObject(.slow, .true, .false)
 
@@ -1195,6 +1197,7 @@ aotOp(op_in_by_val, OpInByVal, macro (size, get, dispatch, metadata, return)
     get(m_base, t0)
     loadConstantOrVariableCell(size, t0, t3, .slow)
     bbb JSCell::m_type[t3], ObjectType, .slow
+    btbnz JSCell::m_flags[t3], constexpr MayOverrideGetPrototype, .slow
     get(m_property, t0)
     loadConstantOrVariable(size, t0, t2)
     bqaeq t2, numberTag, .isIndex
@@ -2045,7 +2048,7 @@ aotOp(op_put_by_val, OpPutByVal, macro (size, get, dispatch, metadata, return)
     # A number of the kind that the array holds. The index and the value of what is left are loaded anew.
 .isNoArray:
     sxi2q t3, t3
-    loadTypedArrayVector(t0, t3, NumberOfTypedArrayTypesExcludingBigIntArraysAndDataView, constexpr (isResizableOrGrowableSharedMode | isImmutableMode), macro (scratch) end, t1, .ordinary)
+    loadTypedArrayVector(t0, t3, NumberOfTypedArrayTypesExcludingBigIntArraysAndDataView, constexpr (isResizableOrGrowableSharedMode | isImmutableMode | isInterceptedMode), macro (scratch) end, t1, .ordinary)
     loadConstantOrVariable(size, t5, t0)
     bia t2, Uint32ArrayType - FirstTypedArrayType, .storesFloat
     bqb t0, numberTag, .ordinary
@@ -3540,7 +3543,8 @@ macro aotJumpOnTruthiness(opcodeName, opcodeStruct, ifTruthy, ifFalsy)
         loadb JSCell::m_type[t0], t1
         bbeq t1, StringType, .string
         bbbeq t1, constexpr LastValueCompareCellType, .slow
-        bbneq JSCell::m_flags[t0], constexpr inlineFlagsOfMasqueraders, .truthy
+        branchIfObjectMayBeFalsy(t0, .slow)
+        jmp .truthy
     .slow:
         callSlowPath(_llint_slow_path_%opcodeName%)
         nextInstruction()

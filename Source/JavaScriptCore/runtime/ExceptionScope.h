@@ -83,6 +83,9 @@ protected:
     ExceptionScope* m_previousScope;
     ExceptionEventLocation m_location;
     unsigned m_recursionDepth;
+
+public:
+    bool isBelowPython { false }; // Which goes by results.
 };
 
 #else // not ENABLE(EXCEPTION_SCOPE_VERIFICATION)

@@ -56,7 +56,7 @@ struct PyDeque : PyObject {
     }
     bool extend(bool toLeft, JSValue iterable)
     {
-        FOR_EACH(item, iterable == this ? TRY(toList(iterable)) : iterable)
+        FOR_EACH(item, identityOf(iterable) == this ? TRY(toList(iterable)) : iterable)
             TRY(push(toLeft, item));
         return true;
     }
@@ -200,7 +200,7 @@ SLOT(deque, tp_repr)(PyDeque* self)
 }
 SLOT(deque, tp_richcompare)(PyDeque* self, JSValue other, CompareOp op)
 {
-    if (!isInstanceOf(other, TYPE(deque)))
+    if (!isInstanceOf(other = identityOf(other), TYPE(deque)))
         return NotImplemented;
     if ((op == EQ || op == NE) && (other == self || self->size != as<PyDeque>(other)->size))
         return pyBool((other == self) == (op == EQ));
@@ -226,8 +226,12 @@ SLOT(deque, sq_inplace_repeat)(PyDeque* self, ssize count)
     if (count <= 0 || !size)
         return self->clear(), self;
     TRY(size <= ssizeMax / count || memoryError());
+    PyList* items = size > 1 && count > 1 && typeOf(self)->tp_iter != TYPE(deque)->tp_iter ? TRY(toList(self)) : nullptr;
     if (self->maxSize >= 0)
         count = std::min(count, (self->maxSize + size - 1) / size);
+    while (items && --count > 0)
+        TRY(deque_extend(self, items));
+    TRY_OR(return self, !items);
     TRY(self->reserve(size * count));
     for (ssize i = size * (count - 1); i--;)
         self->push(false, self->at(self->size - size));
@@ -350,12 +354,12 @@ SLOT(odict_iterator, tp_iternext)(PyOrderedIterator* self)
     self->dict = dict;
     if (self->size != dict->size())
         return self->size = -1, runtimeError("OrderedDict changed size during iteration");
-    auto find = [&] -> JSValue { return TRY_OR(return (self->dict.clear(), hasError() ? Failure() : raiseObject(ty().KeyError, key)), dict->find(key).value_or(JSValue())); };
-    JSValue value = TRY(find());
+    auto check = [&](Maybe found) -> JSValue { return TRY_OR(return (self->dict.clear(), hasError() ? Failure() : raiseObject(ty().KeyError, key)), found.value_or(JSValue())); };
+    JSValue value = TRY(check(hash(key).and_then([&](ssize hashOfKey) { return dict->find(key, hashOfKey); })));
     self->node = self->node->neighbor(self->kind & Reversed);
     self->nextKey = self->node->key;
     if (key.isObject() && (self->kind & OfValues))
-        value = TRY(find());
+        value = TRY(check(dict->find(key)));
     return !(self->kind & OfValues) ? key : self->kind & OfKeys ? recyclePair(self->lent, key, value) : value;
 }
 DEF(odict_iterator, __reduce__)(PyOrderedIterator* self)
@@ -401,13 +405,16 @@ static bool updateFrom(JSValue self, JSValue other)
 DEF(OrderedDict, update)(JSValue self, const Args& args)
 {
     TRY(args.size() > 1 ? typeError("update() takes at most 1 positional argument (%zd given)", args.size()) : !args.size() || updateFrom(self, args[0]));
-    return noneIf(!args.keywords || updateFrom(self, args.keywordsAsDict()));
+    return noneIf(!args.keywords || updateFrom(self, TRY(args.keywordsAsDict())));
 }
 INIT(OrderedDict)(JSValue self, const Args& args) { return args.size() > 1 ? typeError("expected at most 1 argument, got %zd", args.size()) : !!OrderedDict_update(self, args); }
 static bool setOrdered(PyOrderedDict* self, JSValue key, ssize keyHash, JSValue value)
 {
     TRY(self->set(key, keyHash, value));
-    if (!TRY(self->nodes->find(key, keyHash))) {
+    Maybe node = self->nodes->find(key, keyHash);
+    if (PyException* error = node ? nullptr : takeError())
+        return SUCCEEDS(self->pop(key, keyHash).value_or(None)) || keyError(key), chainError(error);
+    if (!*node) {
         self->link(OrderNode::create(key, keyHash), self->root->previous);
         self->nodes->insertNew(key, keyHash, self->root->previous);
     }
@@ -427,7 +434,7 @@ SLOT(OrderedDict, tp_repr)(PyDict* self)
 SLOT(OrderedDict, tp_richcompare)(PyOrderedDict* self, JSValue value, CompareOp op)
 {
     JSValue result = TRY(ty().dict->tp_richcompare(self, value, op));
-    if (result != pyBool(op == EQ) || !isInstanceOf(value, TYPE(OrderedDict)))
+    if (result != pyBool(op == EQ) || !isInstanceOf(value = identityOf(value), TYPE(OrderedDict)))
         return result;
     auto* other = as<PyOrderedDict>(value);
     size_t state = self->state, otherState = other->state;
@@ -539,7 +546,7 @@ DEF(SimpleQueue, put)(PySimpleQueue* self, JSValue item, bool, JSValue) { return
 DEF(SimpleQueue, get)(PySimpleQueue* self, bool blocks, JSValue seconds)
 {
     Nanoseconds timeout = !blocks || isNone(seconds) ? -blocks : TRY(timeFromSeconds(seconds, Round::Ceiling));
-    TRY(timeout < 0 && !isNone(seconds) ? valueError("'timeout' must be a non-negative number") : self->size > 1 || (TRY(self->isEmpty.lock(timeout, Mutex::AsEvent)) ? self->size == 1 || (self->isEmpty.unlock(), true) : raiseObject(emptyError())));
+    TRY(timeout < 0 && !isNone(seconds) ? valueError("'timeout' must be a non-negative number") : self->size > 1 || (TRY(self->isEmpty.lock(timeout)) ? self->size == 1 || (self->isEmpty.unlock(), true) : raiseObject(emptyError())));
     return self->take(true);
 }
 DEF(SimpleQueue, get_nowait)(PySimpleQueue* self) { return SimpleQueue_get(self, false, None); }

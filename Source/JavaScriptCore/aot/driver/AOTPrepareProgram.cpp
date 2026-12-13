@@ -185,6 +185,16 @@ bool prepareProgram(PreparedProgram& prepared, BuildContext& build)
     return true;
 }
 
+Vector<Wire::OverloadRecord> findOverloads(PreparedProgram& prepared, BuildContext& build)
+{
+    std::unique_ptr<Typed::BodyIndexTable> bodyIndexes;
+    if (!verifyProgramToPrepare(*prepared.program, build, bodyIndexes))
+        return { };
+    PhaseTimes times(build, Stage::AnalyzeFlow);
+    CurrentWorkScope work("overloads"_s);
+    return Typed::findOverloads(*prepared.program, build, factsRequestForPreparedProgram(build.options(), prepared.mechanisms), WTF::move(bodyIndexes));
+}
+
 void checkPlanOfPreparedProgram(const PreparedProgram& prepared, BuildContext& build)
 {
     RELEASE_ASSERT(prepared.checkOfPlan == CheckOfPlan::LeftToCaller && prepared.compileInputs);

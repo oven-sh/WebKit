@@ -107,6 +107,7 @@ class StructureMemoryManager {
 public:
     StructureMemoryManager()
     {
+        Thread::holdDuringFork(m_lock);
         size_t preferredStructureHeapSize = computePreferredStructureHeapReservationSize();
         if (Options::structureHeapSizeInKB())
             preferredStructureHeapSize = static_cast<size_t>(Options::structureHeapSizeInKB()) * KB;

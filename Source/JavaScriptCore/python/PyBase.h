@@ -263,6 +263,7 @@ struct ReferenceVisitor {
     unsigned releasesFrom { UINT_MAX }; // Without calling the function.
     bool traverses { false };
     bool isForPrograms { false };
+    bool releases { false };
 };
 template<typename T> concept HasOwnOrder = requires(T cell, ReferenceVisitor& visitor) { cell.visitAllReferences(visitor); };
 template<typename T> void visitReferences(JSCell* cell, ReferenceVisitor& visitor)
@@ -293,7 +294,7 @@ template<typename T> requires requires(T cell) { cell.clearBeforeWeakRefs(); } c
 template<typename T> constexpr bool (*needsFinalizingOf)(JSCell*) = nullptr;
 template<typename T> requires requires(T cell) { cell.needsFinalizing(); } constexpr bool (*needsFinalizingOf<T>)(JSCell*) = [](JSCell* cell) { return static_cast<T*>(cell)->needsFinalizing(); };
 template<typename T> struct ClassInfoOf { static const PyClassInfo info; };
-template<typename T> constinit const PyClassInfo ClassInfoOf<T>::info = { { T::cellName, parentClassInfo<typename T::Base>, nullptr, nullptr, CREATE_METHOD_TABLE(T) }, visitReferences<T>, willDieOf<T>, clearBeforeWeakRefsOf<T>, needsFinalizingOf<T>, HasOwnOrder<T> };
+template<typename T> constinit const PyClassInfo ClassInfoOf<T>::info = { { T::cellName, parentClassInfo<typename T::Base>, nullptr, nullptr, CREATE_METHOD_TABLE(T) }, visitReferences<T>, willDieOf<T>, clearBeforeWeakRefsOf<T>, needsFinalizingOf<T>, HasOwnOrder<T> || requires { T::visitsProperties; } };
 struct LazySlot { unsigned index { 0 }; };
 template<typename T> inline constinit LazySlot isoSubspaceSlotOf;
 GCClient::IsoSubspace* isoSubspace(LazySlot&, const ClassInfo*);
@@ -331,6 +332,7 @@ template<typename T, typename Visitor> void visitCell(JSCell* cell, Visitor& vis
 // How JavaScript sees any Python object. See PyInterop.cpp.
 struct JSView {
     static CallData getCallData(JSCell*);
+    static CallData getConstructData(JSCell*);
     static bool getOwnPropertySlot(JSObject*, JSGlobalObject*, PropertyName, PropertySlot&);
     static bool getOwnPropertySlotByIndex(JSObject*, JSGlobalObject*, unsigned, PropertySlot&);
     static bool put(JSCell*, JSGlobalObject*, PropertyName, JSValue, PutPropertySlot&);
@@ -355,7 +357,7 @@ struct PyObjectOn : JSClass {
     static constexpr JSType derivedJSType = type;
     static constexpr IndexingType initialIndexingType = NonArray;
 #define PY_FORWARD(method) template<typename... Arguments> static auto method(Arguments... arguments) { return JSView::method(arguments...); }
-    PY_FORWARD(getCallData) PY_FORWARD(getOwnPropertySlot) PY_FORWARD(getOwnPropertySlotByIndex) PY_FORWARD(put) PY_FORWARD(putByIndex) PY_FORWARD(deleteProperty)
+    PY_FORWARD(getCallData) PY_FORWARD(getConstructData) PY_FORWARD(getOwnPropertySlot) PY_FORWARD(getOwnPropertySlotByIndex) PY_FORWARD(put) PY_FORWARD(putByIndex) PY_FORWARD(deleteProperty)
     PY_FORWARD(deletePropertyByIndex) PY_FORWARD(defineOwnProperty) PY_FORWARD(getOwnPropertyNames) PY_FORWARD(customHasInstance) PY_FORWARD(preventExtensions)
     PY_FORWARD(setPrototype) PY_FORWARD(getPrototype)
 #undef PY_FORWARD
@@ -382,7 +384,6 @@ struct PyCallable : PyObjectOn<JSFunction, PyCallableType> {
     inline PyCallable(VM&, Structure*);
     PyCallable(VM& vm, Structure* structure, NativeExecutable* executable) : Base(vm, executable, global(), structure) { }
     PyCallable(VM& vm, Structure* structure, FunctionExecutable* executable) : Base(vm, executable, global(), structure) { }
-    static CallData getConstructData(JSCell*) { return { }; }
 };
 
 // The callee of every Python frame.

@@ -5487,12 +5487,8 @@ template <typename TreeBuilder, typename ParserType>
 static inline void recordCallOrApplyDepth(ParserType* parser, VM& vm, std::optional<typename ParserType::CallOrApplyDepthScope>& callOrApplyDepthScope, typename TreeBuilder::Expression expression)
 {
     if constexpr (std::is_same_v<TreeBuilder, ASTBuilder>) {
-        if (expression->isDotAccessorNode()) {
-            DotAccessorNode* dot = static_cast<DotAccessorNode*>(expression);
-            bool isCallOrApply = dot->identifier() == vm.propertyNames->builtinNames().callPublicName() || dot->identifier() == vm.propertyNames->builtinNames().applyPublicName();
-            if (isCallOrApply)
-                callOrApplyDepthScope.emplace(parser);
-        }
+        if (ASTBuilder::namesCallOrApply(vm, expression))
+            callOrApplyDepthScope.emplace(parser);
     }
 }
 IGNORE_GCC_WARNINGS_END

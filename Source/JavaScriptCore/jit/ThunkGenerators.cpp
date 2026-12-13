@@ -312,10 +312,8 @@ static MacroAssemblerCodeRef<JITThunkPtrTag> virtualThunkFor(VM& vm, CallMode mo
 
     // NullSetterFunctionType does not get the fast path support. But it is OK since using NullSetterFunctionType is extremely rare.
     notJSFunction.link(&jit);
-    if (isCall(kind)) {
-        jit.move(CCallHelpers::TrustedImmPtr(LLInt::getCodePtr<JSEntryPtrTag>(py_call_from_js_trampoline).taggedPtr()), GPRInfo::regT4);
-        jit.branchIfType(GPRInfo::regT0, PyCallableType).linkTo(dispatchLabel, &jit);
-    }
+    jit.move(CCallHelpers::TrustedImmPtr(LLInt::getCodePtr<JSEntryPtrTag>(isCall(kind) ? py_call_from_js_trampoline : py_construct_from_js_trampoline).taggedPtr()), GPRInfo::regT4);
+    jit.branchIfType(GPRInfo::regT0, PyCallableType).linkTo(dispatchLabel, &jit);
     slowCase.append(jit.branchIfNotType(GPRInfo::regT0, InternalFunctionType));
     void* executableAddress = vm.getCTIInternalFunctionTrampolineFor(kind).taggedPtr();
     jit.move(CCallHelpers::TrustedImmPtr(executableAddress), GPRInfo::regT4);

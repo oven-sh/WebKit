@@ -74,7 +74,7 @@ public:
     void setPythonCode(std::span<const uint8_t> bytes)
     {
         m_pythonCode = bytes;
-        m_options.recorded.hasPython = m_assemblerPolicy.decodesPythonFloats = !bytes.empty();
+        m_options.recorded.hasPython = m_assemblerPolicy.decodesPythonFloats = !bytes.empty() || m_options.action == Wire::CompileAction::FindOverloads;
     }
     std::span<const uint32_t> startRanks() const { return m_startRanks.span(); }
     void setStartRanks(Vector<uint32_t>&& ranks) { m_startRanks = WTF::move(ranks); }

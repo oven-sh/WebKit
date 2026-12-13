@@ -339,7 +339,8 @@ static void didChangeClassHolder(VM& vm, State& state, JSObject* changed, Unique
     if (changed->isFrozen(vm)) {
         classes.didLayWhatSeesAccesses(vm, *layout, side);
         classes.didFreezeHolder(vm, *layout, side, changed);
-        return;
+        if (change != ChangeOfChainObject::SetsPrototype)
+            return;
     }
     if (change != ChangeOfChainObject::SetsPrototype || isCompiledObject(changed))
         classes.didChangeEveryMember(*layout, side);

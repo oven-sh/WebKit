@@ -19,6 +19,9 @@ public:
     void generateNativeBinding(const ValueContext&);
     void generateLinkTimeConstant(const ValueContext&);
     void generateHasJSType(const ValueContext&);
+    void generateMayOverload(const ValueContext&);
+    void generateOverloader(const ValueContext&);
+    void generateOverloading(const ValueContext&);
     void generateFindsDeclaredMember(const ValueContext&);
     void generateIsPlainInstanceOf(const ValueContext&);
     void generateIsPlainHeirOf(const ValueContext&);
@@ -30,6 +33,7 @@ public:
     void generatePutInternalField(const ValueContext&);
 
 private:
+    void defineLinkTimeConstant(const ValueContext&, LinkTimeConstant);
     Condition hasJSType(const Operation&, CellPointer);
     TypedPointer internalField(const Operation&);
 };

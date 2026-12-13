@@ -495,6 +495,7 @@ struct JIT::Python {
         slowIf(jit.branchTest64(Zero, Address(lhsGPR, Py::offsetOfGlobalValue)));
         jit.addPtr(TrustedImm32(Py::offsetOfGlobalIsConstant), lhsGPR, scratchGPR);
         slowIf(jit.branchIfInlineWatchpointSetIsStillValid(scratchGPR));
+        slowIf(jit.branchTest64(NonZero, Address(lhsGPR, Py::offsetOfGlobalBindings)));
         auto isNoCell = jit.branchIfNotCell(rhsGPR);
         slowIf(jit.branchIfType(rhsGPR, PyLazyImportType));
         isNoCell.link(&jit);

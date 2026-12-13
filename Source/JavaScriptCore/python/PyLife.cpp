@@ -11,6 +11,7 @@
 #include <sys/resource.h>
 #include <wtf/MemoryFootprint.h>
 #include "MarkedBlockInlines.h"
+#include "VMEntryRecord.h"
 
 #undef TRY_OR
 #define TRY_OR TRY_KEEPING_OR
@@ -65,10 +66,16 @@ void willAllocateIn(MarkedBlock& memory, const FreeList& freeList, bool isResume
     else if (!isResumed)
         *std::ranges::find(fresh, block, &Owners::Fresh::block) = entry;
 }
+#if ASAN_ENABLED
+extern "C" int __asan_address_is_poisoned(const volatile void*);
+constexpr auto isRedZone = __asan_address_is_poisoned;
+#else
+static bool isRedZone(void*) { return false; }
+#endif
 void Owners::discover()
 {
     auto& space = vm().heap.objectSpace();
-    auto isAlive = [](void* cell) { return isCounting(static_cast<JSCell*>(cell)) && lifeOf(static_cast<JSCell*>(cell)) >= one && static_cast<JSCell*>(cell)->type() != CompiledEnvironmentType; };
+    auto isAlive = [](void* cell) { return !isRedZone(cell) && isCounting(static_cast<JSCell*>(cell)) && lifeOf(static_cast<JSCell*>(cell)) >= one && static_cast<JSCell*>(cell)->type() != CompiledEnvironmentType; };
     fresh.removeAllMatching([&](Fresh& entry) {
         bool isInUse = entry.block->isFreshForPython() = entry.block->isFreeListed();
         char* end = (isInUse ? entry.freeList->cursor() : nullptr) ?: static_cast<char*>(entry.block->end());
@@ -117,7 +124,7 @@ void Owners::promote(int upTo, int generation)
 ssize Owners::countYoungContainers()
 {
     discover();
-    auto isContainer = [](JSCell* cell) { return cell->isObject() && typeOf(cell)->has(HaveGC); };
+    auto isContainer = [](JSCell* cell) { return cell->isObject() && nativeTypeOf(cell)->has(HaveGC); };
     ssize count = std::ranges::count_if(large.subspan(firstLarge[0]), [&](JSCell* cell) { return stateOfLarge(cell) == 1 && isOwner(cell) && isContainer(cell); });
     touched[0].removeAllMatching([&](unsigned index) {
         auto& entry = blocks[index];
@@ -217,23 +224,22 @@ void Owners::forEachUnmarked(bool isFinal, const ScopedLambda<void(JSCell*)>& fu
 
 // References
 
-void ReferenceVisitor::properties(JSObject* object) { forEachProperty(object, object->structure(), std::ref(*this)); }
-
 // Slots, from the most derived class, then the attributes that the compiler has seen, then the others.
 void findOrder(Structure* structure, PyType* type, Runtime::PropertyOrder& result)
 {
     Vector<std::pair<ssize, PropertyOffset>, 16> ranks;
+    uint8_t slotCount = 0;
     structure->forEachPropertyConcurrently([&](const auto& entry) {
         ssize rank = 0;
         auto isIn = [&](PyTuple* names) { return std::ranges::any_of(*names, [&](JSValue name) { return ++rank, name.isString() && asStr(name)->tryGetValueImpl() == entry.key(); }); };
         PyType* base = type;
         while (base && !(base->slotNames && isIn(base->slotNames)))
             base = base->base;
-        return ranks.append({ base || (type->staticAttributes && isIn(type->staticAttributes)) ? rank : rank + 1, entry.offset() }), true;
+        return slotCount += !!base, ranks.append({ base || (type->staticAttributes && isIn(type->staticAttributes)) ? rank : rank + 1, entry.offset() }), true;
     });
     std::ranges::sort(ranks);
-    bool isNatural = ranks.size() > std::size(result.offsets) || structure->maxOffset() > UINT8_MAX || std::ranges::is_sorted(ranks, { }, &std::pair<ssize, PropertyOffset>::second);
-    result = { structure->isDictionary() ? StructureID() : structure->id(), static_cast<uint8_t>(isNatural ? 0 : ranks.size()) };
+    bool isNatural = ranks.size() > std::size(result.offsets) || structure->maxOffset() > UINT8_MAX || ((!slotCount || structure->typeInfo().type() == PyInstanceType) && std::ranges::is_sorted(ranks, { }, &std::pair<ssize, PropertyOffset>::second));
+    result = { structure->isDictionary() ? StructureID() : structure->id(), static_cast<uint8_t>(isNatural ? 0 : ranks.size()), slotCount };
     std::ranges::copy(ranks.span().first(result.count) | std::views::values, result.offsets);
 }
 
@@ -274,7 +280,7 @@ static ALWAYS_INLINE bool decrement(JSCell* cell)
     return count >= 2 * one ? count -= one : mayHaveSpilled(cell) && refill(cell);
 }
 
-static const char* nameOf(JSCell* cell) { return cell->isObject() ? typeOf(cell)->name() : cell->classInfo()->className.characters(); }
+static const char* nameOf(JSCell* cell) { return cell->isObject() ? nativeTypeOf(cell)->name() : cell->classInfo()->className.characters(); }
 [[noreturn]] static NEVER_INLINE void crash(const char* message)
 {
     for (auto** frame = static_cast<void**>(__builtin_frame_address(0)); int i : std::views::iota(0, 14))
@@ -367,7 +373,12 @@ static ALWAYS_INLINE void recordLoan(JSCell* cell)
 }
 void lendClasses(JSCell* cell)
 {
-    for (PyType* type = cell->structure()->typeInfo().isPythonObject() ? PyType::of(cell->structure()) ?: static_cast<PyType*>(cell)->base.get() : nullptr; type && isPrivate(type) && rt().seesJavaScript; type = type->base)
+    auto lendBases = [](PyType* type) { // The prototype may lead to any of them.
+        for (JSValue base : type->involvesJS ? type->order() : Values { })
+            base != type && isPrivate(base.asCell()) ? retain(base), recordLoan(base.asCell()) : void();
+        return type->base.get();
+    };
+    for (PyType* type = cell->structure()->typeInfo().isPythonObject() ? PyType::of(cell->structure()) ?: lendBases(static_cast<PyType*>(cell)) : nullptr; type && isPrivate(type) && rt().seesJavaScript; type = lendBases(type))
         retain(type), recordLoan(type);
 }
 static ALWAYS_INLINE void handOver(JSCell* cell)
@@ -460,7 +471,7 @@ void didFindEdge(SlotVisitor& visitor, JSCell* from, JSCell* to)
 {
     TRY_VOID(isInQuestion(to) && !(from && (belongsToPython(from) ? from->type() != StructureType || static_cast<Structure*>(from)->storedPrototype() != to : isInQuestion(from))));
     if (setSeen(to); isArray(to) && visitor.isMarked(to))
-        to->setCellState(CellState::PossiblyGrey), visitor.mutatorMarkStack().append(to);
+        to->setCellState(CellState::PossiblyGrey), visitor.mutatorMarkStack().append(to), visitor.addToVisitCount(1);
 }
 void didVisit(SlotVisitor& visitor, const JSCell* cell)
 {
@@ -571,7 +582,7 @@ void declareDead(JSCell* cell, bool mayBeSeen)
 {
     if (mayHaveSpilled(cell))
         rt().spilledCounts.remove(cell);
-    lifeOf(cell) = isStressed() && !mayBeSeen && isPrivate(cell) ? CountsReferences | isSpecial : dead;
+    lifeOf(cell) = isStressed() && !mayBeSeen && !rt().owners.isClearingLoans && isPrivate(cell) ? CountsReferences | isSpecial : dead;
 }
 
 static size_t muchStorage() { return unlessStressed(256 * KB); }
@@ -657,7 +668,7 @@ static ALWAYS_INLINE bool diesPlainly(JSCell* cell) { return lifeOf(cell) == Lif
 
 // Once something has to wait, so has all that comes after it.
 struct Releaser : ReferenceVisitor {
-    Releaser() : ReferenceVisitor { [](ReferenceVisitor& self, JSValue value) { static_cast<Releaser&>(self).releaseLast(value.asCell()); }, false, 2 * one } { }
+    Releaser() : ReferenceVisitor { [](ReferenceVisitor& self, JSValue value) { static_cast<Releaser&>(self).releaseLast(value.asCell()); }, false, 2 * one, false, false, true } { }
     ALWAYS_INLINE void release(JSCell* cell) { lifeOf(cell) >= releasesFrom ? void(lifeOf(cell) -= one) : releaseLast(cell); }
     ALWAYS_INLINE void release(JSValue value) { isCounting(value) ? release(value.asCell()) : void(); }
     NEVER_INLINE void releaseLast(JSCell* cell)
@@ -667,12 +678,15 @@ struct Releaser : ReferenceVisitor {
         else if (hasToWait() || !mayHaveSpilled(cell) || !refill(cell))
             putAside(cell), releasesFrom = UINT_MAX;
     }
-    NEVER_INLINE void releasePropertiesInOrder(JSCell* cell, Structure* structure)
+    NEVER_INLINE void releasePropertiesInOrder(JSCell* cell, Structure* structure, bool wantsSlots = true, bool wantsOthers = true)
     {
         auto& order = rt().propertyOrders[(structure->id().bits() >> 7) % std::size(rt().propertyOrders)];
         if (order.structureID != structure->id())
             findOrder(structure, typeOf(cell), order);
-        order.count ? void(std::for_each_n(auto(order).offsets, order.count, [&](uint8_t offset) { release(asObject(cell)->getDirect(offset)); })) : forEachProperty(cell, structure, [&](JSValue value) { release(value); });
+        if (auto copy = order; order.count)
+            std::for_each(copy.offsets + (wantsSlots ? 0 : copy.slotCount), copy.offsets + (wantsOthers ? copy.count : copy.slotCount), [&](uint8_t offset) { release(asObject(cell)->getDirect(offset)); });
+        else if (wantsOthers)
+            forEachProperty(cell, structure, [&](JSValue value) { release(value); });
     }
     // The order does not matter if nothing dies.
     ALWAYS_INLINE void releaseProperties(JSCell* cell, Structure* structure)
@@ -703,8 +717,8 @@ struct Releaser : ReferenceVisitor {
             release(asDict(cell)->absentCells.bits());
         } else if (Structure* structure = cell->structure(); type == CellType || structure->typeInfo().isPythonObject()) {
             auto* info = static_cast<const PyClassInfo*>(structure->classInfoForCells());
-            if (structure->maxOffset() != invalidOffset && !info->visitsProperties)
-                releasePropertiesInOrder(cell, structure);
+            if (structure->maxOffset() != invalidOffset)
+                releasePropertiesInOrder(cell, structure, true, !info->visitsProperties);
             info->visitReferences(cell, *this);
         }
         didDie(cell);
@@ -712,6 +726,11 @@ struct Releaser : ReferenceVisitor {
     bool hasToWait() { return releasesFrom == UINT_MAX; }
     unsigned depth { 0 };
 };
+void ReferenceVisitor::properties(JSObject* object)
+{
+    if (Structure* structure = object->structure(); structure->maxOffset() != invalidOffset)
+        releases ? static_cast<Releaser*>(this)->releasePropertiesInOrder(object, structure, false) : forEachProperty(object, structure, std::ref(*this));
+}
 static NEVER_INLINE void releaseContents(JSCell* cell) { Releaser().releaseContents(cell); }
 
 static bool livesOnInOtherForm(JSCell* cell)
@@ -732,9 +751,11 @@ static void runCode(JSCell* cell, Tag next, void (*function)(JSCell*))
     SetForScope poolBase(pool.base, pool.size);
     SetForScope topCallFrame(vm().topCallFrame, vm().topCallFrame);
     Reraising reraising(vm().topCallFrame, rt().reraiseLasti >= 0 ? frameLayoutOf(vm().topCallFrame) : nullptr, rt().reraiseLasti);
-    SetForScope reraiseLasti(rt().reraiseLasti, Runtime::notReraising);
+    SetForScope<ErrorInFlight> inFlight(rt(), ErrorInFlight { });
     ErrorSaver saver;
-    ++life().finalizingDepth, function(cell);
+    auto deferAgain = makeScopeExit([error = retained(rt().deferredError.get())] { rt().deferredError.adopt(error); });
+    rt().deferredError.clear();
+    ++life().finalizingDepth, function(cell), rt().deferredError.clear();
     clearError(), drainPool(), settle();
     if ((!--life().finalizingDepth || room >= 3 * stackMargin) && !life().postponed.isEmpty())
         std::ranges::for_each(life().postponed | std::views::reverse, addWork), life().postponed.clear();
@@ -755,7 +776,7 @@ template<bool isQuiet> static bool letGo(JSCell* cell, Tag tag)
     if (tag == Plain && cell->type() == PyCallableType && livesOnInOtherForm(cell))
         return true;
     if (tag == Plain && needsFinalizing(cell)) {
-        bool finalizes = hasFinalizer(cell) && !hasOwnDeallocator(typeOf(cell)) && !isOnlyFinalizedInCycles(cell);
+        bool finalizes = hasFinalizer(cell) && !hasOwnDeallocator(nativeTypeOf(cell)) && !isOnlyFinalizedInCycles(cell);
         if (isQuiet && (finalizes || needsToBeTold(cell)))
             return false;
         if (finalizes)
@@ -792,6 +813,7 @@ void settleSlow()
     vm().pythonHasToSettle = false;
     noteDeath(PyDeath), doWork<false>();
 }
+void settleFromOutside() { SetForScope(life().departure, nullptr), SetForScope(rt().depthBelowJS, rt().depthBelowJS + 1), SetForScope(rt().unseenCallers, std::max(rt().unseenCallers, Callers::Native)), settleSlow(); }
 void releaseNow(JSValue value)
 {
     noteDeath(PyDeath);
@@ -975,8 +997,9 @@ void forEachValueOnStacks(const ScopedLambda<void(JSValue)>& visit, const Scoped
             OpcodeID opcode = frameLayoutOf(callFrame)->codeBlock->instructions().at(index)->opcodeID();
             CallFrame* unlessExact = opcode == op_py_build || (opcode == op_py_leave && isOptimized(callFrame) && !index.checkpoint()) ? callFrame : nullptr;
             auto& saved = *callFrame->codeBlock()->jitCode()->calleeSaveRegisters();
-            advance(std::max(bottomOf(callFrame), address(callee)), callFrame), advance(address(callFrame) + saved.at(0).offset(), unlessExact);
-            advance(address(callFrame) + saved.at(0).offset() + saved.sizeOfAreaInBytes(), callFrame), advance(address(callFrame->addressOfArgumentsStart() + callFrame->argumentCount()), unlessExact);
+            uintptr_t firstSaved = address(callFrame) + (saved.registerCount() ? saved.at(0).offset() : 0);
+            advance(std::max(bottomOf(callFrame), address(callee)), callFrame), advance(firstSaved, unlessExact);
+            advance(firstSaved + saved.sizeOfAreaInBytes(), callFrame), advance(address(callFrame->addressOfArgumentsStart() + callFrame->argumentCount()), unlessExact);
             for (const FrameLayout* layout = frameLayoutOf(callFrame); layout; layout = layout->caller.get()) {
                 bool isUnwound = unwinding && unwinding->callFrame == callFrame && unwinding->layout->origin == layout->origin;
                 for (auto& place : isUnwound ? std::exchange(unwinding, unwinding->previous)->temporaries : layout->temporaries())
@@ -1002,6 +1025,10 @@ NEVER_INLINE void clearUnusedParts()
 {
     TRY_VOID(rt().reliesOnMarker);
     EntryFrame* entryFrame = vm().topEntryFrame;
+    bool mayBeThrowing = rt().unwindingDepth || vm().topJSPIContext;
+    vm().forEachDebugger([&](Debugger&) { mayBeThrowing = true; });
+    for (EntryFrame* entry = entryFrame; entry && !mayBeThrowing; entry = vmEntryRecord(entry)->prevTopEntryFrame())
+        mayBeCompiled(entry) || std::ranges::fill(vmEntryRecord(entry)->calleeSaveRegistersBuffer, 0);
     for (CallFrame *callFrame = readableFrom(vm().topCallFrame, entryFrame), *callee = nullptr; callFrame; callFrame = callerOf(callee = callFrame, entryFrame)) {
         CodeBlock* codeBlock = TRY_OR(continue, callee && isPython(callFrame) && !isOptimized(callFrame) && !isInstrumented(callFrame->codeBlock()) && callFrame->currentVPC()->is<OpCall>() ? callFrame->codeBlock() : nullptr);
         auto live = codeBlock->livenessAnalysis().getLivenessInfoAtInstruction(codeBlock, callFrame->bytecodeIndex());
@@ -1032,7 +1059,7 @@ ssize referenceCount(JSValue value)
         if (other && other.isObject() && lifeOf(other.asCell()) == inlineFlagsOfPythonObjects && (isTuple(other) || isAnySet(other) || isSlice(other)) && constants.add(other.asCell()).isNewEntry)
             visitValues(other.asCell(), [&](JSValue item) { self(item); });
     };
-    rt().owners.forEach(3, [&](JSCell* cell) { count += cell->isObject() && typeOf(cell) == value, visitValues(cell, [&](JSValue item) { visit(item); }); });
+    rt().owners.forEach(3, [&](JSCell* cell) { count += cell->isObject() && nativeTypeOf(cell) == value, visitValues(cell, [&](JSValue item) { visit(item); }); });
     std::ranges::for_each(rt().roots(), visit);
     forEachThreadState([&](ThreadState& thread) { std::ranges::for_each(thread.threadRoots(), visit); });
     forEachValueOnStacks([&](JSValue item) { visit(item); }, [](std::span<const uintptr_t>, CallFrame*) { });
@@ -1042,10 +1069,10 @@ ssize referenceCount(JSValue value)
 bool isOperandOfCurrentInstruction(JSValue value)
 {
     bool result = false;
-    CallFrame* callFrame = TRY(vm().topCallFrame);
+    CallFrame* callFrame = TRY(vm().topJSCallFrame());
     if (isPython(callFrame))
         return std::ranges::any_of(frameLayoutOf(callFrame)->temporaries(), [&](auto& place) { return place.in(callFrame) == value; });
-    return isCalledByPython(callFrame) && (forEachOwnedArgument(callFrame, [&](JSValue argument) { result |= argument == value; }), result);
+    return !callFrame->codeBlock() && !mayBeCompiled() && isCalledByPython(callFrame) && isPython(callFrame->callerFrame()) && (forEachOwnedArgument(callFrame, [&](JSValue argument) { result |= argument == value; }), result);
 }
 
 void stressLoans(JSValue thisValue, Values args)

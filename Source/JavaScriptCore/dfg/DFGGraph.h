@@ -1688,7 +1688,7 @@ private:
         if (doubleImmediate < -twoToThe48 || doubleImmediate > twoToThe48)
             return DontSpeculateInt32;
         
-        if (bytecodeCanTruncateInteger(add->arithNodeFlags())) {
+        if (bytecodeCanTruncateInteger(add->arithNodeFlags()) && !(add->flags() & NodeMayReachOverload)) {
             // This function is called from attemptToMakeIntegerAdd. If we return SpeculateInt32AndTruncateConstants
             // both operands will be truncated to integers. If int32 + double, then we should not speculate this add
             // node with int32 type. Because ToInt32(int32 + double) is not always equivalent to int32 + ToInt32(double).

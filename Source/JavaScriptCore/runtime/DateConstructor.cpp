@@ -26,6 +26,7 @@
 #include "DateInstance.h"
 #include "DatePrototype.h"
 #include "JSCInlines.h"
+#include "PyHooks.h"
 #include "JSDateMath.h"
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -110,7 +111,8 @@ JSObject* constructDate(JSGlobalObject* globalObject, JSValue newTarget, const A
         // new Date() ECMA 15.9.3.3
         value = globalObject->jsDateNow();
      else if (numArgs == 1) {
-        JSValue arg0 = args.at(0);
+        JSValue arg0 = Py::genuineIf(JSDateType, args.at(0));
+        RETURN_IF_EXCEPTION(scope, nullptr);
         if (auto* dateInstance = dynamicDowncast<DateInstance>(arg0))
             value = dateInstance->internalNumber();
         else {

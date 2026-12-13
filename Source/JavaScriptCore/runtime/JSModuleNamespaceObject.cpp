@@ -32,6 +32,7 @@
 #include "ExceptionHelpers.h"
 #include "JSCInlines.h"
 #include "JSModuleEnvironment.h"
+#include "PyHooks.h"
 #include "JSModuleRecord.h"
 #if USE(BUN_JSC_ADDITIONS)
 #include "SyntheticModuleRecord.h"
@@ -199,6 +200,12 @@ bool JSModuleNamespaceObject::getOwnPropertySlotCommon(JSGlobalObject* globalObj
     auto iterator = m_exports.find(propertyName.uid());
     if (iterator == m_exports.end()) {
 #if USE(BUN_JSC_ADDITIONS)
+        if (m_reachesPython) [[unlikely]] {
+            bool isFound = Py::getExport(this, moduleRecord(), propertyName, slot);
+            RETURN_IF_EXCEPTION(scope, false);
+            if (isFound)
+                return true;
+        }
         if (propertyName == vm.propertyNames->__esModule) {
             return Base::getOwnPropertySlot(this, globalObject, propertyName, slot);
         }
@@ -448,6 +455,8 @@ bool JSModuleNamespaceObject::deleteProperty(JSCell* cell, JSGlobalObject* globa
         DeletePropertySlot sourceSlot;
         RELEASE_AND_RETURN(scope, source->methodTable()->deleteProperty(source, globalObject, propertyName, sourceSlot));
     }
+    if (thisObject->m_reachesPython) [[unlikely]]
+        RELEASE_AND_RETURN(scope, !thisObject->hasProperty(globalObject, propertyName));
 #endif
 
     return !thisObject->m_exports.contains(propertyName.uid());
@@ -497,6 +506,16 @@ void JSModuleNamespaceObject::getOwnPropertyNames(JSObject* cell, JSGlobalObject
             thisObject->getOwnNonIndexPropertyNames(globalObject, propertyNames, mode);
         }
         return;
+    }
+    if (thisObject->m_reachesPython) [[unlikely]] {
+        Vector<Identifier> names;
+        Py::addExportedNames(thisObject->moduleRecord(), names);
+        RETURN_IF_EXCEPTION(scope, void());
+        for (const auto& name : thisObject->m_exports.keys())
+            names.append(Identifier::fromUid(vm, name.get()));
+        std::ranges::sort(names, WTF::codePointCompareLessThan, [](const auto& name) { return StringView(name.impl()); });
+        for (const auto& name : names)
+            propertyNames.add(name);
     }
 #endif
     for (const auto& [name, exportEntry] : thisObject->m_exports) {
@@ -673,6 +692,8 @@ bool JSModuleNamespaceObject::overrideExportValue(JSGlobalObject* globalObject, 
     }
 
     auto* record = resolution.moduleRecord;
+    if (record->isPythonBinding())
+        RELEASE_AND_RETURN(scope, Py::replaceExport(record, value));
 #if ENABLE(AOT)
     if (record->isCompiledOriginal())
         RELEASE_AND_RETURN(scope, AOT::tryReplaceExport(record->liveExportsSource(), resolution.localName.impl(), value));

@@ -399,7 +399,11 @@ bool JSFunction::getOwnPropertySlot(JSObject* object, JSGlobalObject* globalObje
     thisObject->reifyLazyPropertyIfNeeded<JSFunction::SetHasModifiedLengthOrName::No>(vm, globalObject, propertyName);
     RETURN_IF_EXCEPTION(scope, false);
 
-    RELEASE_AND_RETURN(scope, Base::getOwnPropertySlot(thisObject, globalObject, propertyName, slot));
+    scope.release();
+    bool isFound = Base::getOwnPropertySlot(thisObject, globalObject, propertyName, slot);
+    if (isFound && slot.isAccessor() && object->structure()->typeInfo().isBelowPython()) [[unlikely]]
+        return Py::describeAccessorOfClass(object, propertyName, slot);
+    return isFound;
 }
 
 void JSFunction::getOwnSpecialPropertyNames(JSObject* object, JSGlobalObject* globalObject, PropertyNameArrayBuilder& propertyNames, DontEnumPropertiesMode mode)
@@ -451,6 +455,10 @@ static NEVER_INLINE bool rejectsNewProperty(VM& vm, JSFunction* function, Proper
 
 bool JSFunction::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
 {
+    if (cell->structure()->typeInfo().isBelowPython() && slot.thisValue() == cell && Py::isUpToMetaclass(asObject(cell), propertyName, value)) [[unlikely]] {
+        slot.disableCaching();
+        return Py::changeClass(asObject(cell), propertyName, value, slot.isStrictMode());
+    }
     if (!isThisValueAltered(slot, asObject(cell)) && cell->structure()->isImmutableProperty(propertyName.uid())) [[unlikely]]
         return JSObject::put(cell, globalObject, propertyName, value, slot);
     VM& vm = globalObject->vm();
@@ -463,7 +471,7 @@ bool JSFunction::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName pr
         if (FunctionRareData* rareData = thisObject->rareData())
             rareData->clear("Store to prototype property of a function");
         if (vm.pythonRuntime) [[unlikely]]
-            Py::didChangeClass(vm, thisObject);
+            Py::willSetPrototypeOfInstances(vm, thisObject, value);
         if (thisObject->mayHaveNonReifiedPrototype()) {
             if (!isValidOffset(thisObject->getDirectOffset(vm, propertyName))) {
                 // For class constructors, prototype object is initialized from bytecode via defineOwnProperty().
@@ -494,6 +502,10 @@ bool JSFunction::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName pr
 
 bool JSFunction::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, PropertyName propertyName, DeletePropertySlot& slot)
 {
+    if (cell->structure()->typeInfo().isBelowPython() && Py::isUpToMetaclass(asObject(cell), propertyName, { })) [[unlikely]] {
+        slot.disableCaching();
+        return Py::changeClass(asObject(cell), propertyName, { }, false);
+    }
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSFunction* thisObject = uncheckedDowncast<JSFunction>(cell);
@@ -507,6 +519,10 @@ bool JSFunction::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, Prop
 
 bool JSFunction::defineOwnProperty(JSObject* object, JSGlobalObject* globalObject, PropertyName propertyName, const PropertyDescriptor& descriptor, bool throwException)
 {
+    if (object->structure()->typeInfo().isBelowPython()) [[unlikely]] {
+        if (auto result = Py::defineInClass(object, propertyName, descriptor, throwException))
+            return *result;
+    }
     if (object->structure()->isImmutableProperty(propertyName.uid())) [[unlikely]]
         return JSObject::defineOwnProperty(object, globalObject, propertyName, descriptor, throwException);
     VM& vm = globalObject->vm();
@@ -518,7 +534,7 @@ bool JSFunction::defineOwnProperty(JSObject* object, JSGlobalObject* globalObjec
         if (FunctionRareData* rareData = thisObject->rareData())
             rareData->clear("Store to prototype property of a function");
         if (vm.pythonRuntime) [[unlikely]]
-            Py::didChangeClass(vm, thisObject);
+            Py::willSetPrototypeOfInstances(vm, thisObject, descriptor.value());
     }
 
     if (propertyName == vm.propertyNames->prototype && thisObject->mayHaveNonReifiedPrototype()) {

@@ -560,10 +560,6 @@ bool AbstractValue::validateOSREntryValue(JSValue value, FlushFormat format) con
     if (isBytecodeTop())
         return true;
 
-    // Python takes it for an int.
-    if (format == FlushedJSValue && value == jsDoubleNumber(-0.0) && !(m_type & SpecAnyIntAsDouble))
-        return false;
-
     if (format == FlushedInt52) {
         if (!isInt52Any())
             return false;

@@ -249,9 +249,7 @@ public:
 
     void readAnswerOfStep(Reference answer, const MeetingOfStep& after)
     {
-        Draft conversion = draft(Opcode::ToBoolean);
-        conversion.setValueOperand(read(answer, BuiltinNames::done));
-        Reference done = build(WTF::move(conversion));
+        Reference done = truthOfFlag(m_walker, read(answer, BuiltinNames::done), m_origin);
 
         BlockID last = addBlock();
         BlockID further = addBlock();

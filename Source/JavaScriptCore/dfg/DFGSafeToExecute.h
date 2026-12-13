@@ -460,6 +460,8 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     case PyTry:
     case PyTryVarargs:
     case PyIntrinsic:
+        if (node->isPyIntrinsic(Py::Intrinsic::CheckNotOverloaded))
+            return !((state.forNode(node->child1()).m_type | state.forNode(node->child2() ?: node->child1()).m_type) & SpecEmpty);
         return node->op() == PyTryVarargs || !node->child1() || (node->child1().useKind() != KnownCellUse && (node->op() == PyTry || node->pyData().intrinsic() != Py::Intrinsic::LastValue));
 
     // We can make them non conservative by checking the condition safely.

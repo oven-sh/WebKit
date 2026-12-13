@@ -146,12 +146,12 @@ static_assert(sizeof(CodeMonitoring) == offsetOfMonitoredUnits);
 JSCell* monitoringIfInstrumented(PyCode* code)
 {
     bool isNeeded = hasEverMonitored() && !(code->flags & CO_NO_MONITORING_EVENTS) && (needInstrumentedCode(rt().monitors) || (code->monitoring && needInstrumentedCode(code->monitoring->local)));
-    return isNeeded ? CodeMonitoring::of(code) : nullptr;
+    return isNeeded || code == rt().codeToInstrument ? CodeMonitoring::of(code) : nullptr;
 }
 
 // Moving between plain and instrumented code
 
-static std::span<const int> table(CodeBlock* codeBlock, LinkedCode::Table table) { return spanReinterpretCast<const int>(LinkedCode::table(codeBlock, table)->span()); }
+static std::span<const int> table(auto* codeBlock, LinkedCode::Table table) { return spanReinterpretCast<const int>(LinkedCode::table(codeBlock, table)->span()); }
 bool isInstrumented(const CodeBlock* codeBlock) { return LinkedCode::table(codeBlock, LinkedCode::Sites); }
 static Register& previousSite(CallFrame* callFrame) { return callFrame->uncheckedR(callFrame->codeBlock()->scopeRegister()); }
 static bool goTo(CallFrame* callFrame, unsigned offset) { return callFrame->setCallSiteIndex(CallSiteIndex(BytecodeIndex(offset))), true; }
@@ -173,7 +173,7 @@ static CodeBlock* replacementFor(CodeBlock* old)
         dropIfOfTheWrongKind(installed);
     CodeBlock* result;
     executable->prepareForExecution<FunctionExecutable>(vm(), newCallee(LinkedCode::of(old), LinkedCode::of(old)->formOf(executable), nullptr), global(), CodeSpecializationKind::CodeForCall, result);
-    return result->baselineAlternative();
+    return vm().writeBarrier(result->baselineAlternative()), result->baselineAlternative();
 }
 
 void returnToInterpreter(CallFrame* callee)
@@ -181,22 +181,48 @@ void returnToInterpreter(CallFrame* callee)
     setReturnPC(callee, LLInt::getCodePtr<JSEntryPtrTag>(frameLayoutOf(callee->callerFrame())->frameOfCallee ? py_complete_instruction_trampoline : py_complete_special_call_trampoline).untaggedPtr());
 }
 
-// The index of the instruction that the frame is at, if it has moved.
-static std::optional<size_t> moveToInstrumentedCode(CallFrame* callFrame, CallFrame* callee)
+static auto copiesAt(auto* codeBlock, unsigned offset) { return std::ranges::equal_range(spanReinterpretCast<const LinkedCode::Copy>(LinkedCode::table(codeBlock, LinkedCode::Copies)->span()), offset, { }, &LinkedCode::Copy::offset); }
+static bool goToWithCopies(CallFrame* callFrame, unsigned offset)
+{
+    for (auto& entry : copiesAt(callFrame->codeBlock(), offset))
+        callFrame->uncheckedR(entry.copy) = callFrame->uncheckedR(entry.variable);
+    return goTo(callFrame, offset);
+}
+static size_t indexOfInstruction(CallFrame* callFrame)
+{
+    size_t index = 0;
+    for (auto instruction = callFrame->codeBlock()->instructions().at(0); instruction.offset() < callFrame->bytecodeIndex().offset(); instruction = instruction.next())
+        ++index;
+    return index;
+}
+static unsigned startOfSite(UnlinkedCodeBlock* codeBlock, size_t index)
+{
+    auto sites = table(codeBlock, LinkedCode::Sites);
+    auto instruction = codeBlock->instructions().at(sites[index - 1]).next();
+    unsigned result = instruction.offset();
+    for (; static_cast<int>(instruction.offset()) < sites[index]; instruction = instruction.next())
+        result = instruction->is<OpPyInstrument>() || instruction->is<OpMov>() || instruction->is<OpPyJis>() ? result : instruction.next().offset();
+    return result;
+}
+
+static bool moveToInstrumentedCode(CallFrame* callFrame, CallFrame* callee)
 {
     CodeBlock* old = callFrame->codeBlock();
     PyCode* code = LinkedCode::of(old)->code;
     CodeMonitoring::of(code)->updateIfOutdated();
     TRY(!isInstrumented(old) && !JITCode::isOptimizingJIT(old->jitType()) && monitoringIfInstrumented(code));
-    size_t index = 0;
-    for (auto instruction = old->instructions().at(0); instruction.offset() < callFrame->bytecodeIndex().offset(); instruction = instruction.next())
-        ++index;
+    size_t index = indexOfInstruction(callFrame);
     previousSite(callFrame) = JSValue(old); // What the frame is in the middle of may still use it.
     callFrame->setCodeBlock(replacementFor(old));
-    goTo(callFrame, table(callFrame->codeBlock(), LinkedCode::Sites)[index]);
-    if (callee && returnPCOf(callee) != LLInt::getCodePtr<JSEntryPtrTag>(py_complete_special_call_trampoline).untaggedPtr())
+    auto sites = table(callFrame->codeBlock(), LinkedCode::Sites);
+    if (index && rt().framesBeforeInstruction.contains(callFrame)) {
+        previousSite(callFrame) = jsNumber(std::max(lastiAt(LinkedCode::table(callFrame->codeBlock(), LinkedCode::Locations)->span(), sites[index - 1]), 0) * 2);
+        return goToWithCopies(callFrame, startOfSite(callFrame->codeBlock()->unlinkedCodeBlock(), index));
+    }
+    goToWithCopies(callFrame, sites[index]);
+    if (callee && !completesSpecialCall(callee))
         returnToInterpreter(callee);
-    return index;
+    return true;
 }
 
 bool instrumentAfterExit(CallFrame* callFrame, CallFrame* callee)
@@ -204,26 +230,37 @@ bool instrumentAfterExit(CallFrame* callFrame, CallFrame* callee)
     TRY(hasEverMonitored());
     Exception* exception = vm().exceptionForInspection();
     rt().clearException();
-    auto index = moveToInstrumentedCode(callFrame, callee);
-    if (exception)
-        rt().setException(exception);
-    TRY(index.value_or(0) && !callee);
-    auto& instructions = callFrame->codeBlock()->instructions();
-    auto sites = table(callFrame->codeBlock(), LinkedCode::Sites);
-    unsigned target = sites[*index];
-    if (exception) {
-        vm().targetInterpreterPCForThrow = instructions.at(target).ptr();
-        previousSite(callFrame) = jsNumber(rt().caughtLasti * 2);
-        return true;
-    }
-    goTo(callFrame, sites[*index - 1]);
-    if (auto info = frameInfoAt(); info && info->callFrame == callFrame)
-        previousSite(callFrame) = jsNumber(info->lasti * 2);
-    for (auto instruction = instructions.at(sites[*index - 1]); instruction.offset() < target; instruction = instruction.next()) {
-        if (!instruction->is<OpPyInstrument>())
-            goTo(callFrame, instruction.next().offset());
-    }
+    bool didMove = moveToInstrumentedCode(callFrame, callee);
+    TRY(exception);
+    rt().setException(exception);
+    TRY(didMove && !callee);
+    vm().targetInterpreterPCForThrow = callFrame->currentVPC();
+    previousSite(callFrame) = jsNumber(rt().caughtLasti * 2);
     return true;
+}
+
+void willAssignVariable(CallFrame* target, VirtualRegister variable)
+{
+    CodeBlock* old = target->codeBlock();
+    LinkedCode* linked = LinkedCode::of(old);
+    TRY_VOID(!isInstrumented(old) && !(linked->code->flags & CO_NO_MONITORING_EVENTS) && !target->currentVPC()->is<OpCatch>());
+    for (Unwinding* unwinding = rt().life.unwinding; unwinding; unwinding = unwinding->previous)
+        TRY_VOID(unwinding->callFrame != target);
+    DeferGC deferGC(vm());
+    auto restore = makeScopeExit([exception = vm().exceptionForInspection()] { exception ? rt().setException(exception) : clearError(); });
+    rt().clearException();
+    CodeBlock* installed = old->replacement();
+    {
+        SetForScope forces(rt().codeToInstrument, linked->code.get());
+        auto* translation = TRY_VOID(translate(linked, linked->formOf(old->ownerExecutable())));
+        linked->keepTranslation(linked->formOf(old->ownerExecutable()), true, translation);
+        size_t index = indexOfInstruction(target);
+        unsigned offset = index && rt().framesBeforeInstruction.contains(target) ? startOfSite(translation, index) : table(translation, LinkedCode::Sites)[index];
+        TRY_VOID(std::ranges::contains(copiesAt(translation, offset), variable, &LinkedCode::Copy::variable));
+        linked->code->monitoring->update();
+        forEachRunningFrame([&](CallFrame* callFrame, CallFrame* callee) { callFrame == target && moveToInstrumentedCode(callFrame, callee); });
+    }
+    installed ? old->ownerExecutable()->installCode(installed->baselineAlternative()) : dropIfOfTheWrongKind(target->codeBlock());
 }
 
 static bool eventsDidChange(bool isMoreCodeInstrumented, void (*visit)(CodeBlock*) = dropIfOfTheWrongKind)
@@ -245,7 +282,13 @@ static bool eventsDidChange(bool isMoreCodeInstrumented, void (*visit)(CodeBlock
     return true;
 }
 
-bool isUnwindingMonitored(PyCode* code) { return hasEverMonitored() && !rt().tracingDepth && (rt().monitors[PY_UNWIND] || (code->monitoring && code->monitoring->local[PY_UNWIND])); }
+// Code learns of tools when it runs.
+void willRunGenerator(PyCode* code) { hasEverMonitored() ? CodeMonitoring::of(code)->updateIfOutdated() : void(); }
+bool isUnwindingMonitored(PyCode* code)
+{
+    auto* data = code->monitoring.get();
+    return hasEverMonitored() && !rt().tracingDepth && (data && data->version && needInstrumentedCode(rt().monitors) ? data->active[PY_UNWIND] : rt().monitors[PY_UNWIND] || (data && data->local[PY_UNWIND]));
+}
 void instrumentationDidChange(bool mayBeMore) { eventsDidChange(++rt().monitoringVersion && mayBeMore); }
 
 // Names for machine code
@@ -574,6 +617,14 @@ void monitorError(Event event, const FrameInfo& info)
         restoreError(error);
 }
 
+bool monitorWait(JSValue yielded)
+{
+    FrameInfo info = TRY_OR(return true, hasEverMonitored() && !rt().tracingDepth ? frameInfoAt() : std::nullopt);
+    auto* data = CodeMonitoring::of(info.code);
+    uint8_t tools = (data->updateIfOutdated(), data->active[yielded ? PY_YIELD : PY_RESUME]);
+    return yielded ? fire(data, PY_YIELD, tools, info.lasti, yielded) : fire(data, PY_RESUME, tools, info.lasti);
+}
+
 static bool fireCall(CodeMonitoring* data, const PyCode::Instruction& instruction, const State& state)
 {
     JSValue callable, argument = missing();
@@ -689,7 +740,8 @@ bool instrument(CodeMonitoring* data, int site)
         return !goTo(callFrame, culprit.data[0]);
     }
     data->updateIfOutdated();
-    if (!needInstrumentedCode(data->active) && !isConditionalJump(data->code->instructionAt(unit).op)) {
+    auto isUpToDate = [&](auto& entry) { return callFrame->uncheckedR(entry.copy).jsValue() == callFrame->uncheckedR(entry.variable).jsValue(); };
+    if (!needInstrumentedCode(data->active) && !isConditionalJump(data->code->instructionAt(unit).op) && std::ranges::all_of(copiesAt(codeBlock, callFrame->bytecodeIndex().offset()), isUpToDate)) {
         auto sites = table(codeBlock, LinkedCode::Sites);
         callFrame->setCodeBlock(replacementFor(codeBlock));
         auto instruction = callFrame->codeBlock()->instructions().at(0);
@@ -708,7 +760,7 @@ bool instrument(CodeMonitoring* data, int site)
     bool success = site % 4 == Before ? fireBefore(data, unit, previousUnit, state, destination) : fireAfter(data, unit, static_cast<Phase>(site % 4), previous, state);
     PyFrame* jumping = frameIfJumping(callFrame);
     int targetUnit = jumping ? std::exchange(jumping->lastiOverride, -1) / 2 : unit;
-    if (!success && destination && table(codeBlock, LinkedCode::States)[destination] && !vm().hasPendingTerminationException()) {
+    if (!success && destination && table(codeBlock, LinkedCode::States)[destination] && !isTerminating()) {
         addTraceback(currentError(), currentFrame(), unit * 2);
         if (PyException* error = takeError(); fire(data, RAISE, data->active[RAISE], destination * 2, JSValue(error)))
             restoreError(error);
@@ -724,7 +776,7 @@ bool instrument(CodeMonitoring* data, int site)
     State target(callFrame, targetUnit);
     state.moveTo(target, target.depth());
     previousSite(callFrame) = jsNumber(targetUnit * 4);
-    return goTo(callFrame, target.data[0]);
+    return goToWithCopies(callFrame, target.data[0]);
 }
 
 // f_lineno
@@ -809,7 +861,7 @@ bool setFrameLine(PyFrame* frame, JSValue value)
     auto info = frame->running();
     if (!isExactInt(value) || event < 0)
         return valueError(isExactInt(value) ? "f_lineno can only be set in a trace function" : "lineno must be an integer");
-    if (!(setOf(PY_RESUME, JUMP, BRANCH_LEFT, BRANCH_RIGHT, LINE, PY_YIELD) >> event & 1) || !info || !info->callFrame->currentVPC()->is<OpPyInstrument>())
+    if (!(setOf(PY_RESUME, JUMP, BRANCH_LEFT, BRANCH_RIGHT, LINE, PY_YIELD) >> event & 1))
         return valueError(event == PY_START ? "can't jump from the 'call' trace event of a new frame" : event == CALL || event == C_RETURN ? "can't jump during a call" : "can only jump from a 'line' trace event");
     if (value = exactInt(value); !value.isInt32() || value.asInt32() < code->firstLine)
         return valueError(value.isInt32() ? "line %S comes before the current code block" : "lineno out of range", value);
@@ -821,6 +873,8 @@ bool setFrameLine(PyFrame* frame, JSValue value)
     }
     if (starts.isEmpty())
         return valueError("line %S comes after the current code block", value);
+    if (!info || !info->callFrame->currentVPC()->is<OpPyInstrument>())
+        return valueError("can only jump from a 'line' trace event");
     auto stacks = markStacks(code);
     Stack from = stacks[frame->lasti() / 2];
     int best = -1;
@@ -915,8 +969,7 @@ DEF(monitoring, clear_tool_id)(Tool tool)
     for (int event = 0; event < numberOfEvents; ++event)
         callbacks()->set(tool * numberOfEvents + event, { });
     changeEvents(rt().monitors, tool, 0);
-    rt().toolVersions[tool] = ++rt().monitoringVersion;
-    return noneIf(eventsDidChange(false));
+    return noneIf(eventsDidChange((rt().toolVersions[tool] = ++rt().monitoringVersion) == 1));
 }
 DEF(monitoring, free_tool_id)(Tool tool) { return monitoring_clear_tool_id(tool), toolNames()->set(tool, { }), None; }
 DEF(monitoring, get_tool)(Tool tool) { return orNone(toolNames()->data()[tool]); }
@@ -939,7 +992,7 @@ DEF(monitoring, set_local_events)(int tool, JSValue code, int events)
 {
     return isValidIndex(events = TRY(toCode(code) && checkTool(tool) ? ungroup(events) : std::nullopt), 1 << C_RETURN) ? noneIf(setLocalEvents(as<PyCode>(code), tool, events)) : valueError("invalid local event set 0x%x", events + 0U);
 }
-DEF(monitoring, restart_events)() { return noneIf(eventsDidChange(!(rt().lastRestartVersion = (rt().monitoringVersion += 2) - 1))); }
+DEF(monitoring, restart_events)() { return noneIf(eventsDidChange((rt().lastRestartVersion = (rt().monitoringVersion += 2) - 1) == 1)); }
 DEF(monitoring, _all_events)()
 {
     PyDict* result = newDict();

@@ -1,5 +1,6 @@
 #include "config.h"
 #include "Py.h"
+#include "PyCode.h"
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -26,12 +27,16 @@ static PyBytes* expectBytes(JSValue value, PyType* error, const char* message) {
 static ssize lineLength(Bytes bytes) { return textOf(bytes).find('\n') + 1 ?: bytes.size(); }
 static Bytes atMost(Bytes bytes, ssize limit) { return bytes.first(std::min<size_t>(bytes.size(), limit)); }
 static bool usesOwnMethod(JSValue object, const ClassInfo* info, JSString* name) { return typeOf(object)->spec && typeOf(object)->layout.classInfo == info && instanceAttr(asObject(object), name) == JSValue(); }
-static JSValue reprWithName(JSValue self, const auto& function)
+static Maybe nameOfStream(JSValue self) { return getOptionalAttr(self, ID(name)) ?: swallow(ty().ValueError) ? Maybe(JSValue()) : std::nullopt; }
+static JSValue unlessReentered(JSValue self, const auto& function)
 {
     ReprGuard guard(self);
-    Maybe name = getOptionalAttr(self, ID(name));
-    TRY(name || swallow(ty().ValueError));
-    return guard.isRecursive ? runtimeError("reentrant call inside %.100s.__repr__", self) : JSValue(function(name.value_or(JSValue())));
+    return guard.isRecursive ? runtimeError("reentrant call inside %.100s.__repr__", self) : JSValue(function());
+}
+static JSValue reprWithName(JSValue self, const auto& function)
+{
+    JSValue name = TRY(nameOfStream(self));
+    return name ? unlessReentered(self, std::bind_front(function, name)) : function(name);
 }
 
 
@@ -314,6 +319,8 @@ static Size toOffset(JSValue value) { return int64IfFits(TRY(toIndex(value))) ?:
 struct PyBuffered : PyObject {
     PY_CELL(PyBuffered, PyObject)
     PY_FIELDS(JSValue, raw, Unowned<PyFileIO*>, file, PyBytes*, storage) // `file` is the raw stream, if neither type is a subclass.
+    static constexpr bool visitsProperties = true;
+    void visitMoreReferences(ReferenceVisitor& visitor) { visitor.properties(this); }
     bool needsFinalizing() { return file ? file->file >= 0 : isReady || !typeOf(this)->spec; }
     bool check() { return isReady || (isDetached ? valueError("raw stream has been detached") : uninitialized()); }
     Truth isClosed() { return wasClosed || file ? wasClosed || file->file < 0 : check() ? TIDY(isTrue(getAttr(raw, ID(closed)))) : std::nullopt; }
@@ -323,7 +330,7 @@ struct PyBuffered : PyObject {
     {
         if (lock.isOwned())
             return runtimeError("reentrant call inside %R", this);
-        if (!*lock.lock(rt().isFinalizing ? 1'000'000'000 : -1, Mutex::IgnoreSignals))
+        if (!*lock.lock(rt().isFinalizing ? 1'000'000'000 : -1, Mutex::UntilReleased))
             fatalError(*utf8(format("_enter_buffered_busy: could not acquire lock for %A at interpreter shutdown, possibly due to daemon threads", this)));
         return true;
     }
@@ -564,7 +571,7 @@ DEF(BufferedRandom, close)(PyBuffered* self)
 }
 DEF(BufferedRandom, detach)(PyBuffered* self)
 {
-    TRY(self->check() && flush(self));
+    TRY(self->check() && flush(self) && self->check());
     self->isReady = !(self->isDetached = true);
     return self->raw.take();
 }
@@ -686,7 +693,12 @@ ALIAS(BufferedWriter, __getstate__, FileIO, __getstate__)
 SHARE(BufferedReader, BufferedRandom, ALL_SLOTS, detach, close, seekable, readable, fileno, isatty, _dealloc_warn, read, peek, read1, readinto, readinto1, readline, seek, tell, truncate, __sizeof__, raw, _finalizing, closed, name, mode)
 SHARE(BufferedWriter, BufferedRandom, tp_repr, close, detach, seekable, writable, fileno, isatty, _dealloc_warn, write, truncate, flush, seek, tell, __sizeof__, raw, _finalizing, closed, name, mode)
 
-struct PyBufferedPair : PyObject { PY_CELL(PyBufferedPair, PyObject) PY_FIELDS(JSValue, reader, JSValue, writer) };
+struct PyBufferedPair : PyObject {
+    PY_CELL(PyBufferedPair, PyObject)
+    PY_FIELDS(JSValue, reader, JSValue, writer)
+    static constexpr bool visitsProperties = true;
+    void visitMoreReferences(ReferenceVisitor& visitor) { visitor.properties(this); }
+};
 PY_TYPE(BufferedRWPair, "_io.BufferedRWPair", PyBufferedPair, BufferedIOBase)
 INIT(BufferedRWPair)(PyBufferedPair* self, JSValue reader, JSValue writer, ssize size)
 {
@@ -725,7 +737,7 @@ static bool mayHideMethods(JSObject* stream)
     stream->structure()->forEachPropertyConcurrently([&](const auto& entry) { return !(result = !equal(entry.key(), "name"_s) && !equal(entry.key(), "mode"_s)); });
     return result;
 }
-static JSValue copyOfDict(JSObject* self) { return isInstanceDictEmpty(self) && !hasMaterializedDict(self) ? None : instanceDict(self)->copy(); }
+static JSValue copyOfDict(JSObject* self) { return dictIfAny(self) ? instanceDict(self)->copy() : None; }
 static JSValue restorePositionAndDict(JSObject* self, ssize& position, const JSValue* state, const char* badPosition, const char* badDict)
 {
     ssize value = TRY(isInt(state[0]) ? intToSize(state[0]) : typeError(badPosition, state[0]));
@@ -739,6 +751,7 @@ struct PyBytesIO : PyObject {
     PY_FIELDS(PyBytes*, storage) // Null once closed.
     PyBytesIO(VM& vm, Structure* structure) : Base(vm, structure) { storage = emptyBytes(); }
     bool needsFinalizing() { return exports || !typeOf(this)->spec || mayHideMethods(this); }
+    uint64_t birth { rt().birthCount++ };
     void clearBeforeWeakRefs() { }
     bool checkOpen() { return storage || closedError(); }
     bool canResize() { return holdsWithoutLoans([&, old = storage.get()] { return !exports && storage == old; }) || bufferError("Existing exports of data: object cannot be re-sized"); }
@@ -890,7 +903,7 @@ INIT(NewlineDecoder)(PyNewlineDecoder* self, JSValue decoder, bool translates, J
 DEF(NewlineDecoder, decode)(PyNewlineDecoder* self, JSValue input, bool isFinal)
 {
     TRY(self->check());
-    JSString* output = TRY(expectDecoded(isNone(self->decoder) ? input : callMethod(self->decoder, ID(decode), input, pyBool(isFinal))));
+    JSString* output = TRY(expectDecoded(input = isNone(self->decoder) ? input : callMethod(self->decoder, ID(decode), input, pyBool(isFinal))));
     if ((isFinal || output->length()) && std::exchange(self->hasPendingReturn, false))
         output = concat(STR("\r"), output);
     if (!isFinal && view(output).endsWith('\r') && (self->hasPendingReturn = true))
@@ -898,24 +911,30 @@ DEF(NewlineDecoder, decode)(PyNewlineDecoder* self, JSValue input, bool isFinal)
     StringView text = view(output);
     if (!text.contains('\r')) {
         self->seen |= self->seen & 2 || text.contains('\n') ? 2 : 0;
-        return output;
+        return output == asStr(input) ? input : output;
     }
     for (unsigned i = 0; i < text.length(); ++i)
         self->seen |= text[i] == '\n' ? 2 : text[i] != '\r' ? 0 : i + 1 < text.length() && text[i + 1] == '\n' && ++i ? 4 : 1;
-    return self->translates ? replace(replace(output, STR("\r\n"), STR("\n")), STR("\r"), STR("\n")) : output;
+    return self->translates ? replace(replace(output, STR("\r\n"), STR("\n")), STR("\r"), STR("\n")) : output == asStr(input) ? input : output;
+}
+static std::optional<uint64_t> flagsIn(PyTuple* state)
+{
+    uint64_t result;
+    TRY(TRY(toNativeBytes(state->at(1), reinterpret_cast<uint8_t*>(&result), 8, 3 | 4 | 16)) <= 8 || deprecationWarning("integer value out of range"));
+    return result;
 }
 DEF(NewlineDecoder, getstate)(PyNewlineDecoder* self)
 {
     TRY(self->check());
     PyTuple* state = isNone(self->decoder) ? tupleOf(emptyBytes(), pyInt(0)) : TRY(stateOf(self->decoder, false));
-    return tupleOf(state->at(0), pyInt(TRY(toUInt64Masked(state->at(1))) << 1 | self->hasPendingReturn));
+    return tupleOf(state->at(0), pyInt(TRY(flagsIn(state)) << 1 | self->hasPendingReturn));
 }
 DEF(NewlineDecoder, setstate)(PyNewlineDecoder* self, JSValue state)
 {
     TRY(self->check());
     if (!isTuple(state) || asTuple(state)->size() != 2 || !hasIndex(asTuple(state)->at(1)))
         return typeError(isTuple(state) ? "setstate(): illegal state argument" : "state argument must be a tuple");
-    uint64_t flags = TRY(toUInt64Masked(asTuple(state)->at(1)));
+    uint64_t flags = TRY(flagsIn(asTuple(state)));
     self->hasPendingReturn = flags & 1;
     return isNone(self->decoder) ? None : callAttr(self->decoder, ID(setstate), tupleOf(asTuple(state)->at(0), pyInt(flags >> 1)));
 }
@@ -937,6 +956,8 @@ GETTER(NewlineDecoder, newlines)(PyNewlineDecoder* self)
 struct PyTextStream : PyObject {
     PY_CELL(PyTextStream, PyObject)
     PY_FIELDS(JSString*, newline, JSValue, decoder)
+    static constexpr bool visitsProperties = true;
+    void visitMoreReferences(ReferenceVisitor& visitor) { visitor.properties(this); }
     static bool isValidNewline(const char* text) { return !text || !*text || !strcmp(text, "\n") || !strcmp(text, "\r") || !strcmp(text, "\r\n"); }
     void setNewline(JSValue text) { newline = isNone(text) ? nullptr : intern(utf8(text)->data()); }
     bool isUniversal() { return !newline || !newline->length(); }
@@ -965,6 +986,7 @@ struct PyStringIO : PyTextStream {
     PY_CELL(PyStringIO, PyTextStream)
     PY_FIELDS(JSString*, text, PyBytes*, characters) // A string until something else than appending changes it, then UTF-32.
     bool needsFinalizing() { return !typeOf(this)->spec || mayHideMethods(this); }
+    uint64_t birth { rt().birthCount++ };
     void clearBeforeWeakRefs() { }
     bool checkNotClosed() { return !isClosed || valueError("I/O operation on closed file"); }
     bool check() { return isReady ? checkNotClosed() : uninitialized(); }
@@ -982,8 +1004,10 @@ struct PyStringIO : PyTextStream {
     {
         value = TRY(translateForWriting(decoder ? TRY(decode(value, true)) : value));
         ssize end;
-        if (__builtin_add_overflow(position, strLength(value), &end) || end > ssizeMax / 8)
+        if (__builtin_add_overflow(position, strLength(value), &end))
             return overflowError("new position too large");
+        if (end > ssizeMax / 8)
+            return end > ssizeMax / 2 - 2 ? overflowError("new buffer size too large") : memoryError();
         if (text && position == size && !wasRead)
             text = TRY(concat(text, value));
         else {
@@ -1088,7 +1112,7 @@ struct Cookie {
 struct PyTextIO : PyTextStream {
     PY_CELL(PyTextIO, PyTextStream)
     bool needsFinalizing() { return file ? file->file >= 0 : isReady || !typeOf(this)->spec; }
-    PY_FIELDS(JSValue, buffer, Unowned<PyFileIO*>, file, JSValue, encoding, JSValue, errors, PyBytes*, errorsText, JSValue, encoder, JSString*, decoded, PyBytes*, pending, PyList*, pendingObjects, JSValue, snapshotFlags, PyBytes*, snapshotInput)
+    PY_FIELDS(JSValue, buffer, JSValue, encoding, JSValue, encoder, JSValue, errors, PyFileIO*, file, PyBytes*, errorsText, JSString*, decoded, PyBytes*, pending, PyList*, pendingObjects, JSValue, snapshotFlags, PyBytes*, snapshotInput)
     JSValue attachedBuffer() { return noted(buffer.get()) ?: isReady ? valueError("underlying buffer has been detached") : uninitialized(); }
     bool checkAttached() { return isReady ? !!attachedBuffer() : uninitialized(); }
     bool checkOpen() { return checkAttached() && (file ? file->file >= 0 || closedError() : typeOf(this)->spec ? !TRY(isTrue(TRY(getAttr(attachedBuffer(), ID(closed))))) || closedError() : Py::checkOpen(this)); }
@@ -1248,7 +1272,7 @@ DEF(TextIOWrapper, write)(PyTextIO* self, StrObject given)
         if (PyBytes* old = self->pending.get() ?: emptyBytes(); self->pendingCount + std::ssize(data) >= old->size())
             memcpy((self->pending = TRY(newBytes((self->pendingCount + data.size()) * 2 + 128)))->data(), old->data(), self->pendingCount);
         std::ranges::copy(data, self->pending->data() + self->pendingCount);
-        if (!encoded && given.value.isObject() && text == asStr(given)) [[unlikely]]
+        if (!encoded && given.value.isObject() && text == asStr(given) && !data.empty()) [[unlikely]]
             (self->pendingObjects = self->pendingObjects.get() ?: newList())->append(given);
     }
     TRY(((self->pendingCount += data.size()) < self->chunkSize && !endsLine && !self->writesThrough) || self->flushPending());
@@ -1370,7 +1394,8 @@ DEF(TextIOWrapper, tell)(PyTextIO* self)
 DEF(TextIOWrapper, truncate)(PyTextIO* self, JSValue position) { return self->checkAttached() && flush(self) ? self->forward(ID(truncate), position) : JSValue(); }
 SLOT(TextIOWrapper, tp_repr)(PyTextIO* self)
 {
-    return !self->isReady ? uninitialized() : reprWithName(self, [&](JSValue name) -> JSValue {
+    return !self->isReady ? uninitialized() : unlessReentered(self, [&] -> JSValue {
+        JSValue name = TRY(nameOfStream(self));
         JSString* start = TRY(format(name ? "<%.100s name=%R" : "<%.100s", self, name));
         JSValue mode = TRY(getOptionalAttr(self, ID(mode)));
         return mode ? format("%U mode=%R encoding=%R>", start, mode, self->encoding) : format("%U encoding=%R>", start, self->encoding);
@@ -1470,8 +1495,18 @@ DEF(io, text_encoding)(JSValue encoding, int level) { return unlessNone(encoding
 void didUseSource(JSValue path)
 {
     if (PyBytes* name = rt().ownsVM ? nullptr : fsEncode(path))
-        embedder.watchFile(name->chars(), name->size());
+        rt().loadsAgain |= embedder.watchFile(name->chars(), name->size());
     clearError();
+}
+// A file may change twice in a second. Given a wrong hash, importlib goes by hashes from then on.
+static bool goesByTime(const char* cache)
+{
+    auto caller = frameInfoAt(1);
+    TRY(caller && equalStrings(asStr(caller->code->qualname), "SourceLoader.get_code") && std::string_view(cache).ends_with(".pyc") && !strstr(cache, "/lib/python3") && !strstr(cache, "/site-packages/") && rt().config.checkHashBasedPycs != "never");
+    char header[5] { };
+    int file = open(cache, O_RDONLY | O_CLOEXEC);
+    bool goesByHash = file >= 0 && read(file, header, sizeof(header)) == sizeof(header) && !memcmp(header, &pycMagicNumberToken, 4) && (header[4] & 1);
+    return file >= 0 && close(file), !goesByHash;
 }
 DEF(io, open_code)(StrObject path)
 {
@@ -1482,10 +1517,17 @@ DEF(io, open_code)(StrObject path)
         clearError();
     else if (isEmbedded(name->chars()) && EmbeddedFile(name->chars()).size >= 0)
         return AUDIT("open", path, STR("r"), pyInt(O_CLOEXEC)) ? call(TYPE(BytesIO), TRY(EmbeddedFile(name->chars()).read())) : JSValue();
+    else if (int header[4] { pycMagicNumberToken, 3 }; rt().loadsAgain && goesByTime(name->chars()))
+        return call(TYPE(BytesIO), newBytes(asByteSpan(header)));
     return callMethod(importModule(ID(_io)), ID(open), path.value, STR("rb"));
 }
 
-bool isOnlyFinalizedInCycles(JSCell* cell) { return typeOf(cell)->spec && (cell->inherits<PyBytesIO>() || cell->inherits<PyStringIO>()); }
+bool isOnlyFinalizedInCycles(JSCell* cell) { return typeOf(cell)->spec && (cell->inherits<PyBytesIO>() || cell->inherits<PyStringIO>() || cell->inherits<PyBufferedPair>()); }
+uint64_t* birthOfStream(JSCell* cell)
+{
+    const ClassInfo* info = TRY(cell->type() == PyObjectType ? cell->classInfo() : nullptr);
+    return info == PyBytesIO::info() ? &static_cast<PyBytesIO*>(cell)->birth : info == PyStringIO::info() ? &static_cast<PyStringIO*>(cell)->birth : nullptr;
+}
 bool closesUnnoticed(JSCell* cell)
 {
     auto* buffered = static_cast<PyBuffered*>(cell);

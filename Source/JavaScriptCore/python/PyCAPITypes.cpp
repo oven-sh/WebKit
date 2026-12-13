@@ -262,11 +262,15 @@ static void* hookOfModule(JSObject* object, void* CModuleDef::* hook)
 
 NEVER_INLINE uintptr_t callCWith(void* function, const std::array<uintptr_t, 5>& words)
 {
+#if ASSERT_ENABLED
+    SetForScope wasCalledWithError(rt().wasCalledWithError, false);
+#endif
     Reentry reentry;
     willReturnToC();
     SetForScope isWatched(FloatStatus::isWatched, false);
     Debts outer = std::exchange(rt().life.debts, { });
     uintptr_t result = callPureC(function, words[0], words[1], words[2], words[3], words[4]);
+    didRunC();
     return rt().life.debts = WTF::move(outer), ext().onlyKnownToC = 0, result;
 }
 PY_EXPORT int _Py_WillTestFloatStatus(int flags) { return FloatStatus::isWatched = true, flags; }
@@ -274,7 +278,7 @@ static void noticeChanges(PyType*);
 JSValue checkResult(JSValue callable, uintptr_t newReference)
 {
     JSValue result = decRef(newReference);
-    if (result && isType(result)) [[unlikely]]
+    if (result && isProperType(result)) [[unlikely]]
         tellNews(), noticeChanges(asType(result));
     if (result && result.isCell() && isUnique(result.asCell()) && isExactly(result, ty().bytes))
         neverCount(result.asCell());
@@ -289,7 +293,7 @@ static uintptr_t callWithTuple(void* function, JSValue self, const Args& args)
     PyTuple* given = rt().unpackedArguments;
     PyTuple* tuple = args.size() && given && given->data() == args.values && given->size() == args.size() ? given : newTuple(args.positional());
     auto* call = rt().life.callWithOddKeywords;
-    PyDict* dict = call && &call->args == &args ? call->keywords : args.keywords ? args.keywordsAsDict() : nullptr;
+    PyDict* dict = call && &call->args == &args ? call->keywords : args.keywords ? TRY(args.keywordsAsDict()) : nullptr;
     uintptr_t result = callC(function, toC(self), tuple, dict);
     ensureStillAliveHere(tuple), ensureStillAliveHere(dict);
     return result;
@@ -326,6 +330,7 @@ template<typename Result, typename... Parameters> constexpr auto instantiate(Slo
 #define INSTANTIATE(name, ...) extern const auto name##Extension = instantiate(static_cast<__VA_ARGS__*>(nullptr));
 FOR_EACH_PY_SLOT(INSTANTIATE)
 
+bool isZeroForC(JSObject* scalar) { return !std::bit_cast<int (*)(uintptr_t)>(std::bit_cast<intptr_t>(typeOf(scalar)->nb_bool) & std::numeric_limits<intptr_t>::max())(toC(scalar)); }
 static JSValue vectorcall(void* function, JSValue callable, const Args& args) { return args.checkKeywords() && mayCallC() ? checkResult(callable, callC(function, toC(callable), Translated<Object>(args.all()).items, args.size() | ssizeMin, args.keywords)) : JSValue(); }
 static void* vectorcallOf(JSValue callable) { return at<void*>(callable, TRY(static_cast<NativeType*>(TRY(typeOf(callable)->native))->vectorcallOffset)); }
 static JSValue callInstance(JSValue self, const Args& args) { return vectorcall(TRY_OR(return tp_callExtension(nativeOf(typeOf(self))[Py_tp_call], self, args), vectorcallOf(self)), self, args); }
@@ -401,7 +406,7 @@ static uintptr_t callSlot(decltype(Slots::bf_getbuffer) slot, uintptr_t* words)
 }
 static uintptr_t callSlot(decltype(Slots::bf_releasebuffer) slot, uintptr_t* words) { return slot(fromC(words[0]), *std::bit_cast<Buffer*>(words[1])), 0; }
 using Adapter = uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, void*);
-#define ADAPTER(name, ...) [](uintptr_t a, uintptr_t b, uintptr_t c, void* function) { return CallFromC(), callSlot(std::bit_cast<__VA_ARGS__>(function), std::array { a, b, c }.data()); },
+#define ADAPTER(name, ...) [](uintptr_t a, uintptr_t b, uintptr_t c, void* function) { return CallFromC(), showWhatCWrote(std::array { a, b, c }), callSlot(std::bit_cast<__VA_ARGS__>(function == ty().list->slot(SlotID::name) && a && isArrayLike(fromC(a)) ? rt().arrayLike->slot(SlotID::name) : function), std::array { a, b, c }.data()); },
 static uintptr_t allocateWith(uintptr_t type, uintptr_t count, uintptr_t, void* function);
 static constexpr Adapter adapters[] = { FOR_EACH_PY_SLOT(ADAPTER) allocateWith };
 static std::pair<Adapter, void*> targets[4096];
@@ -474,7 +479,7 @@ bool decRefSlow(JSCell* cell, Surrender surrender)
     if (found != state.counts.end())
         return --found->value || state.counts.remove(found);
     auto& debts = rt().life.debts;
-    TRY(surrender != Surrender::Returned && !isImmortal(cell) && (surrender == Surrender::Stolen || !isType(cell) || debts.all.contains(cell)));
+    TRY(surrender != Surrender::Returned && !isImmortal(cell) && (surrender == Surrender::Stolen || !isProperType(cell) || debts.all.contains(cell)));
     auto& debt = debts.all.add(cell, Debts::Debt { }).iterator->value;
     if (surrender == Surrender::Stolen && !debt.wasStolen)
         debt = { 0, true };
@@ -503,8 +508,8 @@ ssize referenceCountForC(Object object, bool maySearchHeap)
         return isCounting(*object) ? countOf((*object).asCell()) : 1;
     ssize count = isCounted(object.bits) ? countFromC((*object).asCell()) : 3LL << 30;
     if (bool isKnown = (object.bits == ext().onlyKnownToC && !(isStr(*object) && implOf(asStr(*object))->isAtom())) || object.bits == ext().declaredDead;
-        count != isInFreeList && *object != ext().beingDeallocated && (isKnown || (!maySearchHeap && (isType(*object) || (!isCounting(*object) && count != 1)))))
-        return count + (isKnown ? 0 : count > 1 && !isType(*object) && ext().lastCounted.first == object.bits ? ext().lastCounted.second : 1);
+        count != isInFreeList && *object != ext().beingDeallocated && (isKnown || (!maySearchHeap && (isProperType(*object) || (!isCounting(*object) && count != 1)))))
+        return count + (isKnown ? 0 : count > 1 && !isProperType(*object) && ext().lastCounted.first == object.bits ? ext().lastCounted.second : 1);
     return count == isInFreeList ? 0 : *object == ext().beingDeallocated ? (isCounting(*object) ? countOf(ext().beingDeallocated) - 1 : count) : isCounted(object.bits) ? referenceCount(*object) : count;
 }
 static JSObject* takeFromFreeList(JSObject* object, PyType* type)
@@ -531,7 +536,7 @@ static JSObject* objectAt(CObject* memory)
     if (isInHeap(memory))
         return reinterpret_cast<JSObject*>(memory);
     auto* cell = std::bit_cast<JSObject*>(memory->word - CObject::IsNoCell);
-    bool isBound = (memory->word & 7) == CObject::IsNoCell && isInHeap(cell) && cell->structureID() && (isType(cell) ? &asType(cell)->forC->head() : cell->type() == PyStandInType ? as<PyStandIn>(cell)->forC : nullptr) == memory;
+    bool isBound = (memory->word & 7) == CObject::IsNoCell && isInHeap(cell) && cell->structureID() && (isProperType(cell) ? &asType(cell)->forC->head() : cell->type() == PyStandInType ? as<PyStandIn>(cell)->forC : nullptr) == memory;
     return isBound ? cell : nullptr;
 }
 static bool isSymbol(CObject* memory)
@@ -609,10 +614,10 @@ API(_PyObject_GetDictPtr)(JSValue object) -> Object*
 {
     static thread_local Object onlyToBeRead;
     PyType* type = typeOf(object);
-    return type->native && type->native->dictOffset ? &at<Object>(object, type->native->dictOffset) : type->hasDict() && object != ext().beingDeallocated ? &(onlyToBeRead = isType(object) ? asType(object)->dict() : instanceDict(asObject(object))) : nullptr;
+    return type->native && type->native->dictOffset ? &at<Object>(object, type->native->dictOffset) : type->hasDict() && object != ext().beingDeallocated ? &(onlyToBeRead = isProperType(object) ? asType(object)->dict() : instanceDict(asObject(object))) : nullptr;
 }
 static bool isLaidOutByC(Object object) { return unlessCell(object.bits) || (*object).inherits<PyNativeObject>(); }
-API(Py_SIZE)(Object object) { return isLaidOutByC(object) ? at<ssize>(object, sizeof(PyObject)) : isTuple(*object) ? asTuple(*object)->size() : isList(*object) ? asList(*object)->size() : isBytes(*object) ? as<PyBytes>(*object)->size() : typeOf(*object)->sq_length ? length(*object) : 0; }
+API(Py_SIZE)(Object object) { return isLaidOutByC(object) ? at<ssize>(object, sizeof(PyObject)) : isTuple(*object) ? asTuple(*object)->size() : isList(*object) ? asList(*object)->size() : isBytes(*object) ? as<PyBytes>(*object)->size() : typeOf(*object)->sq_length ? length(*object) ?: (deferError(), 0) : 0; }
 API(Py_SET_SIZE)(Object object, ssize size)
 {
     auto* bytes = std::bit_cast<PyBytes*>(object);
@@ -641,14 +646,14 @@ static void abandon(JSObject* object)
     else
         countReferencesFromC(), ext().counts.remove(object) ? release(object) : void();
     ext().untracked.remove(object);
-    if (isType(object))
+    if (isProperType(object))
         return asType(object)->metatype = ty().type, asType(object)->metatypeDidChange();
     if (object->type() == PyStandInType)
         as<PyStandIn>(object)->forC = nullptr;
     PyType* type = typeOf(object);
     PyType* remains = TRY_VOID(typeOfRemains(type));
     DeferredStructureTransitionWatchpointFire deferred(vm(), object->structure());
-    bool isBare = object->structure() == type->instanceStructure() && object->structure()->inlineCapacity() == remains->instanceStructure()->inlineCapacity();
+    bool isBare = object->structure() == type->instanceStructure() && !type->hidesItems && object->structure()->inlineCapacity() == remains->instanceStructure()->inlineCapacity();
     object->setStructure(vm(), isBare ? remains->instanceStructure() : Structure::changePrototypeTransition(vm(), object->structure(), remains->instanceStructure()->storedPrototype(), deferred, remains));
 }
 EXPORT(PyObject_GC_Del, abandon)
@@ -790,7 +795,6 @@ template<typename Visitor> void Runtime::visitExtensions(Visitor& visitor)
             visit(cell);
     };
     std::for_each_n(TRY_VOID(extensions)->log, extensions->logSize, visit);
-    std::ranges::for_each(extensions->staleTypes, visit);
     if constexpr (std::same_as<Visitor, SlotVisitor>) {
         auto newlyCounted = std::exchange(extensions->newlyCounted, { });
         if (std::exchange(extensions->lastFullVisit, visitor.markingVersion()) == visitor.markingVersion())
@@ -807,6 +811,7 @@ void forgetDeadStrings()
     auto& state = *TRY_VOID(rt().extensions);
     VM& vm = Py::vm();
     state.lastPlainTuple = nullptr;
+    state.staleTypes.removeAllMatching([&](JSCell* type) { return !vm.heap.isMarked(type); });
     forEachThreadState([&](ThreadState& thread) { thread.life.debts.all.removeIf([&](auto& entry) { return !entry.value.count || (!vm.heap.isMarked(entry.key) && (thread.life.debts.stolenCount -= entry.value.wasStolen * entry.value.count, true)); }); });
     for (JSCell* string : std::exchange(state.newTexts, { })) {
         if (!vm.heap.isMarked(string))
@@ -836,6 +841,7 @@ static const MethodDef* methodDefFor(CMethodDef* def, PyType* definingClass, Met
     }
     return known;
 }
+ssize argumentCountOfExtensionMethod(const MethodDef& def) { return static_cast<const NativeMethodDef&>(def).copy.flags & METH_O ? 1 : static_cast<const NativeMethodDef&>(def).copy.flags & METH_NOARGS ? 0 : -1; }
 JSValue callExtensionMethod(const MethodDef& base, JSValue callable, JSValue self, const Args& args)
 {
     auto& def = static_cast<const NativeMethodDef&>(base);
@@ -847,7 +853,7 @@ JSValue callExtensionMethod(const MethodDef& base, JSValue callable, JSValue sel
     }
     TRY(mayCallC());
     self = flags & METH_STATIC ? JSValue() : self;
-    auto didCall = makeScopeExit([first = args.get(0)] { first && isType(first) && asType(first)->slotsFollowDict && asType(first)->forC ? noticeChanges(asType(first)) : void(); });
+    auto didCall = makeScopeExit([first = args.get(0)] { first && isProperType(first) && asType(first)->slotsFollowDict && asType(first)->forC ? noticeChanges(asType(first)) : void(); });
     if (!(flags & METH_FASTCALL))
         return checkResult(callable, flags & METH_VARARGS ? callWithTuple(function, self, args) : callC(function, toC(self), toC(args.get(0))));
     Translated<Object> values(args.all());
@@ -1066,6 +1072,7 @@ static JSValue typeFromSlots(CSlot* slots, CTypeSpec* spec, PyType* metatype, JS
     }
     if (bases = bases ?: *table.get<Object>(Py_tp_bases) ?: *table.get<Object>(Py_tp_base) ?: ty().object; !isTuple(bases))
         bases = tupleOf(bases);
+    bases = properTypes(asTuple(bases));
     PyType* base = TRY(bestBase(asTuple(bases)));
     TRY(!(flags & ImmutableType) || checkImmutableBases(name, asTuple(bases)->span()));
     metatype = TRY(calculateMetaclass(metatype ?: asType(*table.get<Object>(Py_tp_metaclass) ?: ty().type), asTuple(bases)));
@@ -1195,7 +1202,7 @@ static JSValue bind(JSObject* object, CObject* memory)
             describedBy = rt().id;
     } else
         memory->word = JSValue::encode(faceOf(object)) | CObject::IsNoCell;
-    if (!isType(object))
+    if (!isProperType(object))
         return as<PyStandIn>(object)->forC = memory, object;
     if (asType(object)->forC = reinterpret_cast<CType*>(memory); describes)
         asType(object)->versionForC = &asType(object)->forC->get<unsigned>(CType::tp_version_tag);
@@ -1280,7 +1287,7 @@ JSValue valueOf(CObject* memory)
         return bind(typeFromSpec(*spec), memory);
     PyType* type = memory->type ? asType(fromC(memory->type)) : ty().type;
     if (ErrorSaver saver; type->has(TypeSubclass))
-        return ready(reinterpret_cast<CType*>(memory), ext().isRunningModule) ? valueOf(memory) : (fatalError("a type that cannot be made ready is being used"), JSValue());
+        return ready(reinterpret_cast<CType*>(memory), ext().isRunningModule) ? valueOf(memory) : (printError(), fatalError("a type that cannot be made ready is being used"), JSValue());
     if (!type->structureOfStandIns) {
         type->structureOfStandIns = type->newStructure(TypeInfo(PyStandInType, JSView::structureFlags), PyStandIn::info());
         type->instanceStructure()->hasReadOnlyOrGetterSetterPropertiesExcludingProto() ? type->structureOfStandIns->setContainsReadOnlyProperties() : void();
@@ -1301,7 +1308,7 @@ JSValue callExtensionWrapper(void* definition, void* wrapped, JSValue self, cons
 {
     auto* def = static_cast<CWrapperDef*>(definition);
     TRY(((def->flags & 1) || !args.keywords || typeError("wrapper %s() takes no keyword arguments", def->name)) && mayCallC());
-    return checkResult(self, callC(def->wrapper, toC(self), newTuple(args.positional()), wrapped, args.keywordsAsDict()));
+    return checkResult(self, callC(def->wrapper, toC(self), newTuple(args.positional()), wrapped, TRY(args.keywordsAsDict())));
 }
 API(PyDescr_NewWrapper)(PyType* type, CWrapperDef* def, void* wrapped) -> JSValue
 {
@@ -1317,13 +1324,15 @@ static CObject* placeFor(PyType* type)
         type->ownedForC.reset(new (calloc(typeOf(type)->sizeForC + sizeof(CMemberDef), 1)) CObject { JSValue::encode(type) | CObject::IsNoCell });
     return static_cast<CObject*>(type->ownedForC.get());
 }
-uintptr_t lastingAddressOf(JSCell* cell) { return rt().extensions || !isType(cell) ? addressOf(cell) : std::bit_cast<uintptr_t>(placeFor(asType(cell))); }
+uintptr_t lastingAddressOf(JSCell* cell) { return standsForType(cell) ? std::bit_cast<uintptr_t>(cell) : rt().extensions || !isType(cell) ? addressOf(cell) : std::bit_cast<uintptr_t>(placeFor(asType(cell))); }
 uintptr_t addressOf(JSCell* cell)
 {
     auto* info = cell->classInfo();
     if (cell->type() == PyStandInType)
         return std::bit_cast<uintptr_t>(as<PyStandIn>(cell)->forC) ?: std::bit_cast<uintptr_t>(cell);
     if (PyType* type = isType(cell) ? asType(cell) : nullptr) {
+        if (type->follows)
+            type = type->base;
         if (!type->forC)
             bind(type, placeFor(type));
         return std::bit_cast<uintptr_t>(type->forC);
@@ -1343,9 +1352,9 @@ uintptr_t addressOf(JSCell* cell)
     }
     return std::bit_cast<uintptr_t>(cell);
 }
-API(Py_TYPE)(uintptr_t bits) { return unlessCell(bits) ? unlessCell(bits)->type : std::bit_cast<uintptr_t>(typeOf(JSValue::decode(bits))->forC) ?: toC(typeOf(JSValue::decode(bits))); }
+API(Py_TYPE)(uintptr_t bits) { return unlessCell(bits) ? unlessCell(bits)->type : std::bit_cast<uintptr_t>(typeForC(JSValue::decode(bits))->forC) ?: toC(typeForC(JSValue::decode(bits))); }
 API(Py_IS_TYPE)(uintptr_t object, uintptr_t type) -> int { return Py_TYPE_(object) == type; }
-API(PyType_IsSubtype)(PyType* type, PyType* other) -> int { return isSubtypeForC(type, other); }
+API(PyType_IsSubtype)(PyType* type, PyType* other) -> int { return type->isSubtypeOf(other); }
 API(PyType_GetFlags)(PyType* type) { return type->flags; }
 API(PyType_GetName)(PyType* type) { return type->nameObject(); }
 API(PyType_GetQualName)(PyType* type) { return type->qualnameObject(); }
@@ -1521,7 +1530,8 @@ static JSValue moduleFromSlots(CSlot* slots, JSValue spec, CModuleDef* original)
     TRY(!original || def.token == original || systemError("module %U: arbitrary Py_mod_token not allowed with PyModuleDef", name));
     TRY(original || table.saw[Py_mod_abi] || systemError("module %U does not define Py_mod_abi, which is mandatory for modules defined from slots only.", name));
     TRY(def.size >= 0 || systemError("module %U: m_size may not be negative for multi-phase initialization", name));
-    TRY(isMainInterpreter() || (table.saw[Py_mod_multiple_interpreters] ? table.get<ssize>(Py_mod_multiple_interpreters) : 1) > rt().config.ownsLock || checkLegacyExtensionIsAllowed(name));
+    ssize support = table.saw[Py_mod_multiple_interpreters] ? table.get<ssize>(Py_mod_multiple_interpreters) : 1;
+    TRY((!rt().isSubinterpreter || support > rt().config.ownsLock || checkLegacyExtensionIsAllowed(name)) && claimLibrary(original ?: static_cast<void*>(slots), name, support > 1 ? WithOthers : support && table.saw[Py_mod_multiple_interpreters] ? ForLife : ForGood));
     JSValue module = table.values[Py_mod_create] ? decRef(callC(table.values[Py_mod_create], toC(spec), original)) : newModule(name);
     TRY(checkOutcome(!!module, "creation of module", name));
     if (!isModule(module) && (def.size || def.traverse || def.clear || def.free))
@@ -1544,6 +1554,7 @@ static bool checkDefinition(CModuleDef* def, JSValue name, int version)
 API(PyModule_FromDefAndSpec2)(CModuleDef* def, JSValue spec, int version) { return checkDefinition(def, getAttr(spec, ID(name)), version) ? moduleFromSlots(def->slots, spec, def) : JSValue(); }
 API(PyModule_Create2)(CModuleDef* def, int version) -> JSValue
 {
+    TRY(!ext().packageContext || claimLibrary(def, newStr(ext().packageContext), ForGood));
     TRY(checkDefinition(def, strFromC(def->name), version));
     TRY(!def->slots || systemError("module %s: PyModule_Create is incompatible with m_slots", def->name));
     const char* dot = strrchr(ext().packageContext ?: "", '.');
@@ -1603,7 +1614,7 @@ struct Extension {
         Locker locker { staticsLock };
         return cache()[std::string(path.view()) + '\0' + name.data()];
     }
-    void inMainInterpreter(const auto& function) { inInterpreter(rt().isSubinterpreter ? mainRuntime : currentRuntime, [&] { prepareForExtensions(), function(); }); }
+    void inMainInterpreter(const auto& function) { inInterpreter(rt().root, [&] { prepareForExtensions(), function(); }); }
     CModuleDef* run(void* hook, JSValue& module)
     {
         SetForScope packageContext(ext().packageContext, name.data());
@@ -1621,8 +1632,9 @@ struct Extension {
     {
         CModuleDef* def;
         JSValue module;
+        TRY(claimLibrary(hook, newStr(name), WithOthers));
         inMainInterpreter([&, origin = currentRuntime] {
-            if ((def = run(hook, module)) && module && isMainInterpreter())
+            if ((def = run(hook, module)) && module)
                 cached() = { def, def->index }, def->size == -1 ? void(std::exchange(def->copy, as<PyModule>(module)->dict->copy()).take()) : void(def->init = hook);
             if (!def && origin != currentRuntime)
                 reportUnraisable("Exception while importing from subinterpreter");
@@ -1630,12 +1642,12 @@ struct Extension {
         TRY(def || (!hasError() && raise(ty().ImportError, "failed to import from subinterpreter due to exception")));
         if (!module || rt().isSubinterpreter)
             return module ? TRY(reload()) : moduleFromSlots(def->slots, spec, def);
-        return checkLegacyExtensionIsAllowed(newStr(name)) && modulesByIndex()->set(pyInt(def->index), module) && setItem(rt().modules, newStr(name), module) ? module : JSValue();
+        return modulesByIndex()->set(pyInt(def->index), module) && setItem(rt().modules, newStr(name), module) ? module : JSValue();
     }
     Maybe reload()
     {
         auto [def, index] = cached();
-        TRY_OR(return JSValue(), def && TRY(checkLegacyExtensionIsAllowed(newStr(name))) && (def->size == -1 ? !!def->copy.bits : !!def->init));
+        TRY_OR(return JSValue(), def && TRY((!rt().isSubinterpreter || checkLegacyExtensionIsAllowed(newStr(name))) && claimLibrary(def, newStr(name), WithOthers)) && (def->size == -1 ? !!def->copy.bits : !!def->init));
         JSValue module;
         TRY_KEEPING(def->size == -1 ? (module = addModule(newStr(name))) && fill(as<PyModule>(module), def) : run(def->init, module) && setItem(rt().modules, newStr(name), module));
         return modulesByIndex()->set(pyInt(index), module), module;
@@ -1643,7 +1655,7 @@ struct Extension {
     // Another interpreter gets what it can have an equivalent of.
     bool fill(PyModule* module, CModuleDef* def)
     {
-        if (isMainInterpreter())
+        if (!rt().isSubinterpreter)
             return module->dict->merge(*def->copy);
         Vector<std::pair<CString, Function<JSValue()>>> items;
         inMainInterpreter([&] {
@@ -1673,7 +1685,7 @@ API(_PyImport_ClearExtension)(JSString* name, JSString* path) -> bool
 API(PyImport_CreateModuleFromInitfunc)(JSValue spec, void* hook) -> JSValue
 {
     JSValue name = TRY(hook ? getAttr(spec, ID(name)) : badInternalCall());
-    return TRY(isStr(name) ? Extension::find(name, { }) : typeError("spec name must be string, not %T", name)) ?: Extension::of(name, { })->load(hook, spec);
+    return TRY(isStr(name) ? Extension::find(name, { }) : typeError("spec name must be string, not %T", name)) ?: TRY(Extension::of(name, { })).load(hook, spec);
 }
 JSValue createModuleWith(void* hook, JSValue spec) { return PyImport_CreateModuleFromInitfunc_(spec, hook); }
 static bool wasFinalized;
@@ -1764,7 +1776,7 @@ void* findSymbol(void* library, const char* name)
 void* openLibrary(const char* path, int flags)
 {
     embedder.willLoadLibrary(), prepareForForksByLibraries();
-    void* library = TRY(withSymbolsShown([&](bool hasRival) { return dlopen(path, hasRival ? (flags & ~RTLD_LAZY) | RTLD_NOW : flags); }));
+    void* library = TRY(withSymbolsShown([&](bool hasRival) { return dlopen(path ? realFile(path).c_str() : path, hasRival ? (flags & ~RTLD_LAZY) | RTLD_NOW : flags); }));
 #if defined(__ELF__) && !OS(ANDROID)
     link_map* object = nullptr;
     for (path && dlsym(library, "uv_version") && dlinfo(library, RTLD_DI_LINKMAP, &object); object; object = object->l_next) {
@@ -1796,12 +1808,12 @@ JSValue createExtensionModule(JSValue spec)
     TRY(AUDIT("import", name, path, None, None, None));
     JSString* last = Str(name).substring(Str(name).reverseFind('.') + 1);
     std::string suffix = TRY(nameInSymbols(last)), file = TRY(fsConvert(path))->chars();
-    void* library = openLibrary((isEmbedded(file.c_str()) ? as<PyBytes>(TRY(call(importAttr(ID(_extract_library), ID(extract)), path)))->chars() : file.contains('/') ? file : "./" + file).c_str(), rt().config.dlopenFlags);
+    void* library = openLibrary((file.contains('/') ? file : "./" + file).c_str(), rt().config.dlopenFlags);
     if (!library)
         return raiseImportError(ty().ImportError, fsDecode(dlerror() ?: "unknown dlopen() error"), last, path);
     if (void* hook = dlsym(library, ("PyModExport" + suffix).c_str())) {
         SetForScope trusts(ext().trustsDefinitions, false);
-        JSString* shown = repr(name);
+        JSString* shown = TRY(repr(name));
         auto* slots = std::bit_cast<CSlot*>(callC(hook));
         JSValue module = TRY(checkOutcome(slots, "module export hook for module", shown) ? moduleFromSlots(slots, spec, nullptr) : JSValue());
         if (NativeModule* native = nativeModuleOf(module))
@@ -1809,7 +1821,7 @@ JSValue createExtensionModule(JSValue spec)
         return module;
     }
     void* hook = dlsym(library, ("PyInit" + suffix).c_str());
-    return hook ? Extension::of(name, path)->load(hook, spec) : raiseImportError(ty().ImportError, format("dynamic module does not define module export function (PyModExport%s or PyInit%s)", suffix, suffix), name, path);
+    return hook ? TRY(Extension::of(name, path)).load(hook, spec) : raiseImportError(ty().ImportError, format("dynamic module does not define module export function (PyModExport%s or PyInit%s)", suffix, suffix), name, path);
 }
 bool isExtensionModule(JSValue module) { return isModule(module) && (as<PyModule>(module)->file || nativeModuleOf(module)); }
 bool executeExtensionModule(JSValue module) { return !nativeModuleOf(module) || nativeModuleOf(module)->state || runModule([&] { return PyModule_Exec_(module); }); }
@@ -1817,7 +1829,7 @@ bool executeExtensionModule(JSValue module) { return !nativeModuleOf(module) || 
 // Threads and the interpreter
 
 API(Py_IsInitialized)() -> int { return mainRuntime && mainRuntime->isInitialized && !mainRuntime->isFinalizing; }
-API(Py_IsFinalizing)() -> int { return mainRuntime ? mainRuntime->isFinalizing : wasFinalized; }
+API(Py_IsFinalizing)() -> int { return mainRuntime ? (currentRuntime ?: mainRuntime)->root->isFinalizing : wasFinalized; }
 API(Py_FatalError)(const char* message) { fatalError(message); }
 API(_Py_FatalErrorFunc)(const char* function, const char* message) { fatalError((function + std::string(": ") + message).c_str()); }
 static void (*exitFunctions[32])();

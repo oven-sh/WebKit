@@ -1128,6 +1128,12 @@ const RuntimeFunctionEntry* findRuntimeFunction(const Program& program, RuntimeF
     return entry != program.runtimeFunctions.end() && entry->id == id ? &*entry : nullptr;
 }
 
+bool isCodeThatRowsSpeakFor(const Program& program, const Function& function)
+{
+    RuntimeFunctionID enclosing = function.enclosingRuntimeFunction;
+    return enclosing && program.builtins().contains(enclosing) && program.builtins().at(enclosing).role != RuntimeFunctionRole::HostBuiltin;
+}
+
 bool isLibraryCode(const Program& program, const Function& function)
 {
     if (function.role == FunctionRole::Library || function.role == FunctionRole::StubBody || function.enclosingRuntimeFunction)

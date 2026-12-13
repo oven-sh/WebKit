@@ -89,6 +89,7 @@ static JSValue surrogatePassErrors(JSValue, const Args& args)
     TRY(range.initialize(args[0], Encoding | Decoding));
     if (!range.error->encoding || !isStr(range.error->encoding))
         return typeError("UnicodeError 'encoding' attribute must be a string");
+    TRY(utf8(range.error->encoding));
     String name = view(asStr(range.error->encoding)).convertToASCIILowercase().removeCharacters([&](char16_t c) { return (c == '-' || c == '_') && !view(asStr(range.error->encoding)).endsWith(c); });
     bool isBigEndian = name.endsWith("be"_s);
     bool isUTF8 = name == "utf8"_s || name == "cp65001"_s;
@@ -384,8 +385,8 @@ PyBytes* fsEncode(JSValue string) { return areNamesUTF8() ? encodeUTF8(string, r
 
 JSValue fsPath(JSValue path)
 {
-    if (isStr(path) || isBytes(path))
-        return path;
+    if (isStr(path) || isBytes(identityOf(path)))
+        return identityOf(path);
     JSValue method = lookupSpecial(path, ID(__fspath__)).value_or(JSValue());
     if (!method || isNone(method))
         return typeError("expected str, bytes or os.PathLike object, not %.200s", typeOf(path)->shortName());

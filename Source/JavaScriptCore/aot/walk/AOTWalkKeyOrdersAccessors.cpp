@@ -576,12 +576,9 @@ bool accessThroughKnownProxy(Walker& walker, const BodyValue& access)
         if (walker.hasFailed())
             return true;
         if (isStore && answer && !walker.isUnreachable() && !types.isSubset(walker.typeOf(answer), TypeArena::fromPrimitives(Primitive::True))) {
-            Draft truth(Opcode::ToBoolean, origin);
-            walker.chooseConservativeFields(truth);
-            truth.setValueOperand(answer);
             BlockID saysNo = walker.addBlock(BlockFrequency::Rare);
             BlockID hasAnswered = walker.addBlock();
-            Reference isTrue = walker.build(WTF::move(truth));
+            Reference isTrue = truthOfFlag(walker, answer, origin);
             if (isTrue && !walker.isUnreachable()) {
                 walker.branch(isTrue, hasAnswered, saysNo);
                 walker.continueIn(saysNo);

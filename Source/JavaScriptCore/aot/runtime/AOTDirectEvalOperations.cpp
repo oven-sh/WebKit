@@ -37,6 +37,7 @@
 #include "JSNativeStdFunction.h"
 #include "JSWithScope.h"
 #include "ObjectConstructor.h"
+#include "PyHooks.h"
 #include "Symbol.h"
 #include "SymbolTable.h"
 #include "TopExceptionScope.h"
@@ -250,7 +251,7 @@ DEFINE_VISIT_CHILDREN(DerivedConstructorStandIn);
 
 JSValue DerivedConstructorStandIn::getPrototype(JSObject* object, JSGlobalObject* globalObject)
 {
-    return uncheckedDowncast<DerivedConstructorStandIn>(object)->m_constructor->getPrototype(globalObject);
+    return Py::baseOfSuper(getVM(globalObject), uncheckedDowncast<DerivedConstructorStandIn>(object)->m_constructor.get());
 }
 
 class EvalBindings final : public JSNonFinalObject {

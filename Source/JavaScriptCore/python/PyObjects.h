@@ -91,12 +91,13 @@ struct PyStructSequence : PyTuple {
 // Any JSArray, seen as a list. Only instances of subclasses are allocated as this class.
 struct PyList : PyObjectOn<JSArray, DerivedArrayType> {
     PY_CELL(PyList, PyObjectOn)
-    PyList(VM& vm, Structure* structure, Butterfly* butterfly) : Base(vm, structure, butterfly) { }
+    PyList(VM& vm, Structure* structure, Butterfly* butterfly, ValueArray* hidden) : Base(vm, structure, butterfly), hidden(hidden) { }
     static constexpr IndexingType initialIndexingType = ArrayWithContiguous;
     static JSObject* allocateDefault(PyType*);
     bool isPlain() const { return (indexingMode() & (IndexingShapeMask | CopyOnWrite)) == ContiguousShape; }
-    bool isDense() { return isPlain() || normalize(); } // Not if JavaScript has frozen it, or left large gaps.
-    ssize size() { return isDense() ? butterfly()->publicLength() : length() * (length() <= MAX_STORAGE_VECTOR_LENGTH); }
+    bool isOpaque() const { return type() == PyObjectType; } // No array. See PyType::hidesItems.
+    bool isDense() { return isPlain() || isOpaque() || normalize(); } // Not if JavaScript has frozen it, or left large gaps.
+    ssize size() { return isPlain() ? butterfly()->publicLength() : sizeSlow(); }
     JSValue* data() { return isPlain() ? butterfly()->indexingPayload<JSValue>() : dataSlow(); } // May have holes. Null unless dense.
     JSValue at(ssize i) { ASSERT(i >= 0 && i < size()); return isDense() ? orNone(data()[i]) : atSlow(i); }
     inline bool set(ssize, JSValue);
@@ -114,8 +115,16 @@ struct PyList : PyObjectOn<JSArray, DerivedArrayType> {
     PyTuple* toTuple();
     bool normalize();
     void visitMoreReferences(ReferenceVisitor&);
+    template<typename Visitor> void visitMore(Visitor& visitor)
+    {
+        if (ValueArray* items = hidden)
+            visitor.appendUnbarriered(items), items->visitMore(visitor);
+    }
+    ValueArray* hidden;
+    ssize hiddenCount { 0 };
 
 private:
+    ssize sizeSlow();
     JSValue* dataSlow();
     JSValue atSlow(ssize);
     bool setSlow(ssize, JSValue);
@@ -124,31 +133,35 @@ private:
 // The value of a global that compiled code refers to directly.
 struct GlobalCell : JSCell {
     PY_CELL(GlobalCell, JSCell)
-    PY_FIELDS(JSValue, value, JSValue, lazyImport, Unowned<PyDict*>, owner, Unowned<JSString*>, name) // Compiled code takes its slow path if the value is empty.
+    PY_FIELDS(JSValue, value, JSValue, lazyImport, Unowned<PyDict*>, owner, Unowned<JSString*>, name, Unowned<JSObject*>, bindings) // Compiled code takes its slow path if the value is empty.
     GlobalCell(VM& vm, Structure* structure) : Base(vm, structure) { lifeOf(this) = Life::newborn; }
     JSValue get() const { return value ? value.get() : lazyImport.get(); }
     void set(JSValue);
     InlineWatchpointSet isConstant { ClearWatchpoint };
-    InlineWatchpointSet isAbsent { IsWatched };
     uint8_t kind { 0 }; // For compiled code that expects an AttributeCell.
     bool hidesValue { false };
+    InlineWatchpointSet isAbsent { IsWatched }, hasNoBindings { IsWatched }; // In modules of JavaScript.
 };
 
 // How a name resolves in a type. That of kind Own vouches for the cache entries with an offset.
 struct AttributeCell : JSCell {
     PY_CELL(AttributeCell, JSCell)
     PY_FIELDS(Unowned<JSValue>, value, Unowned<JSValue>, target, JSString*, name, Unowned<PyType*>, after, AttributeCell*, next) // `after`: for super().
-    enum Kind : uint8_t { Invalid, Generic, Missing, Own, Value, Accessor, Hook, Descriptor, ClassDescriptor, InDict, NativeGetter, BindsFunction, Shared };
-    enum Flavor : uint8_t { IsMethod = 1, IsPut = 2, OfClass = 4, IsInDict = 8, IsMember = 16 };
+    enum Kind : uint8_t { Invalid, Generic, Missing, Own, Value, Accessor, Hook, Descriptor, ClassDescriptor, InDict, NativeGetter, BindsFunction, Shared, Property, Inherited, InheritedGetter };
+    enum Flavor : uint8_t { IsMethod = 1, IsPut = 2, OfClass = 4, IsInDict = 8, IsMember = 16, IsProperty = 32 };
     AttributeCell(VM& vm, Structure* structure) : Base(vm, structure) { }
-    static AttributeCell* find(PyType*, StringImpl* name, unsigned flavor, PyType* after = nullptr); // On any thread.
-    static AttributeCell* ensure(PyType*, JSString* name, unsigned flavor, PyType* after = nullptr);
-    static AttributeCell* ownCellOf(Structure* structure) { return structure->typeInfo().isPythonObject() && PyType::of(structure) ? PyType::of(structure)->ownCell.get() : nullptr; }
+    static AttributeCell* find(PyType*, StringImpl* name, unsigned flavor, PyType* after = nullptr, PropertyOffset = invalidOffset); // On any thread.
+    static AttributeCell* ensure(PyType*, JSString* name, unsigned flavor, PyType* after = nullptr, PropertyOffset = invalidOffset);
+    static PyType* guarantorOf(Structure*);
+    static AttributeCell* ownCellOf(Structure* structure) { return TRY_KEEPING(guarantorOf(structure))->ownCell.get(); }
+    JSValue property(JSCell* base) const { return kind == Property ? asObject(base)->getDirect(offset) : target->asCell()->structureID() == structureOfTarget ? asObject(target)->getDirect(offset) : JSValue(); }
     InlineWatchpointSet isValid { IsWatched };
     Kind kind;
     uint8_t flavor { 0 };
     bool isValueOwn { false }; // The type refers to it.
     ssize hash { 0 }; // Of the name.
+    PropertyOffset offset { invalidOffset }; // In an object of JavaScript.
+    StructureID structureOfTarget;
     void setValue(PyType*, JSValue);
     InlineWatchpointSet isConstant { IsWatched };
 };
@@ -179,11 +192,12 @@ struct ForeignCursor {
     Truth next(JSValue& key, JSValue& value, bool needsValue = true); // The value is empty if the key has gone.
     static bool next(const JSObject*, ssize& position, JSValue& key, JSValue& value);
     JSObject* source { nullptr };
-    JSCell* state { nullptr }; // The keys, or the storage of the table.
-    ssize position { 0 }, count { 0 };
+    JSCell* state { nullptr }; // The keys, or where the object has them.
+    ssize position { 0 }, count { 0 }; // The position is negative on the way back. The caller counts the steps.
 };
 ssize sizeOfForeign(const JSObject*);
-JSValue deferError(); // Until it can be raised.
+bool knowsItsSize(const JSObject*);
+JSValue deferError(); // Until the operation ends or runs code.
 
 // Or a plain object or a Map, seen as a dict. Those have none of the fields.
 struct PyDict : PyObject {
@@ -536,9 +550,12 @@ struct PyException : PyObjectOn<ErrorInstance, ErrorInstanceType> {
     }
     void didChange() { structure()->typeInfo().isPythonObject() ? void() : updateProperties(); }
     void updateProperties();
+    PyTraceback* wholeTraceback() { return owesTraceback ? takeStack() : void(), traceback; }
+    void takeStack();
     PyException* fields() { return structure()->typeInfo().isPythonObject() ? this : twin(); } // An error of JavaScript has no room for those of subclasses.
     PyException* twin();
-    void visitMoreReferences(ReferenceVisitor& visitor) { visitor(args), visitor(traceback), visitor(cause), visitor(context); }
+    static constexpr bool visitsProperties = true;
+    void visitMoreReferences(ReferenceVisitor& visitor) { visitor.properties(this), visitor(args), visitor(traceback), visitor(cause), visitor(context); }
 };
 struct PyStopIteration : PyException { PY_CELL(PyStopIteration, PyException) PY_FIELDS(JSValue, value) };
 struct PySystemExit : PyException { PY_CELL(PySystemExit, PyException) PY_FIELDS(JSValue, code) };

@@ -50,11 +50,11 @@ static PyList* collect(PyTuple* node, PyList* result = newList())
 
 struct PyContext : PyObject {
     PY_CELL(PyContext, PyObject)
-    PY_FIELDS(PyTuple*, variables, JSValue, previous, Unowned<JSValue>, asyncContext) // Its own, or the previous one while it is entered.
+    PY_FIELDS(PyTuple*, variables, JSValue, previous, JSValue, imports, JSValue, behindWrappers, Unowned<JSValue>, asyncContext) // Its own, or the previous one while it is entered.
     void set(JSValue variable, JSValue value, JSValue old) { count += !old - !value, variables = with(variables, variable, value); }
     ssize count { 0 };
     uint64_t thread { 0 };
-    bool isEntered { false }, isPublished { false }, isResumed { false }, keepsThread { false };
+    bool isEntered { false }, isPublished { false }, isResumed { false }, keepsThread { false }, hasLoop { false };
 };
 struct PyContextToken : PyObject {
     PY_CELL(PyContextToken, PyObject)
@@ -80,13 +80,21 @@ static PyContext* newContext(PyContext* original = nullptr)
     PyTuple* variables = original ? original->variables.get() : emptyNode();
     auto* self = make<PyContext>(TYPE(Context));
     initialize(self->variables, variables), self->count = original ? original->count : 0;
+    if (JSValue imports = original ? rt().runningImports.get() ?: original->imports : JSValue()) [[unlikely]]
+        self->imports = imports;
+    if (JSValue wrapped = original ? rt().behindWrappers.get() ?: original->behindWrappers : JSValue()) [[unlikely]]
+        self->behindWrappers = wrapped;
     if (original && vm().isAsyncContextTrackingEnabled()) [[unlikely]]
         self->asyncContext = embedder.withContext(global(), original->isEntered || original == rt().context ? asyncContext() : orNone(original->asyncContext), nullptr);
     return self;
 }
 static PyContext* currentContext() { return as<PyContext>(rt().context ?: (rt().context = newContext())); }
+JSValue currentContextObject() { return currentContext()->isEntered ? currentContext() : (currentContext()->asyncContext = asyncContext(), currentContext()); }
 JSValue copyCurrentContext() { return newContext(currentContext()); }
-JSValue enterableContext() { return currentContext()->isEntered ? copyCurrentContext() : (currentContext()->asyncContext = asyncContext(), currentContext()); }
+void copyCurrentContextTo(JSValue context) { as<PyContext>(context)->variables = currentContext()->variables.get(), as<PyContext>(context)->count = currentContext()->count; }
+JSValue importsOf(JSValue context) { return context ? as<PyContext>(context)->imports : JSValue(); }
+JSValue behindWrappers() { return rt().behindWrappers.get() ?: rt().context ? as<PyContext>(rt().context)->behindWrappers : JSValue(); }
+bool isEntered(JSValue context) { return as<PyContext>(context)->isEntered; }
 
 bool enterContext(JSValue value)
 {
@@ -112,25 +120,23 @@ bool exitContext(JSValue value)
 void publishContext()
 {
     if (auto* self = as<PyContext>(rt().context); self->isEntered && self->previous != self && !rt().ownsVM && !std::exchange(self->isPublished, true))
-        self->thread = self->keepsThread ? self->thread : rt().runningLoop ? serialNumberOf(rt().thread) : 0, rt().hasPublishedContexts = true, exchangeAsyncContext(embedder.withContext(global(), asyncContext(), lent(self)));
+        self->keepsThread || (self->thread = serialNumberOf(rt().thread), self->hasLoop = !!rt().runningLoop), rt().hasPublishedContexts = true, exchangeAsyncContext(embedder.withContext(global(), asyncContext(), lent(self)));
 }
 bool resumeContext()
 {
     auto* self = as<PyContext>(TRY(embedder.contextIn(global(), asyncContext())));
     TRY(self != rt().context);
-    if (auto* copy = self->isEntered ? newContext(self) : nullptr)
-        return copy->thread = self->thread, copy->keepsThread = true, enterContext(copy);
+    if (auto* copy = self->isEntered || self->thread != serialNumberOf(rt().thread) ? newContext(self) : nullptr)
+        return copy->thread = self->thread, copy->hasLoop = self->hasLoop, copy->keepsThread = true, enterContext(copy);
     return enterContext(self), self->asyncContext = exchangeAsyncContext(self->asyncContext), self->isResumed = true;
 }
 PyThread* threadOfContext()
 {
-    PyThread* thread = TRY(vm().hasOtherPythonThreads && rt().context ? threadWithSerialNumber(as<PyContext>(rt().context)->thread) : nullptr);
+    PyThread* thread = TRY(vm().hasOtherPythonThreads && rt().context && as<PyContext>(rt().context)->hasLoop ? threadWithSerialNumber(as<PyContext>(rt().context)->thread) : nullptr);
     return thread != rt().thread && stateOf(thread).runningLoop ? thread : nullptr;
 }
 void suspendContext()
 {
-    if (PyThread* thread = threadOfContext())
-        wakeThread(thread);
     auto* self = as<PyContext>(noted(rt().context.get()));
     if (std::exchange(self->isResumed, false))
         self->asyncContext = exchangeAsyncContext(self->asyncContext);

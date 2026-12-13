@@ -212,6 +212,8 @@ ALWAYS_INLINE void* linkFor(VM& vm, JSCell* owner, CallFrame* calleeFrame, CallL
             RELEASE_AND_RETURN(throwScope, virtualForWithFunction(vm, owner, calleeFrame, callLinkInfo, calleeAsFunctionCell));
         }
     }
+    if (!isCall(kind) && Py::functionOrNull(calleeAsValue)) [[unlikely]]
+        callLinkInfo->setVirtualCall(vm);
     if (!calleeAsFunctionCell) {
         // The call site sees the proxy as its callee, so it must not be linked to the target.
         if (forwardProxyCallToTarget(calleeFrame, calleeAsValue, kind)) {

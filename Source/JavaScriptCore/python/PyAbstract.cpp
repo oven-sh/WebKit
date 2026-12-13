@@ -47,7 +47,7 @@ JSValue getItem(JSValue object, JSValue key)
     }
     if (!isType(object))
         return typeError("'%.200s' object is not subscriptable", object);
-    if (object == ty().type)
+    if (asType(object) == ty().type)
         return newGenericAlias(object, key);
     if (JSValue found = asType(object)->involvesJS ? TRY(itemOfClass(object, key)) : JSValue())
         return found;
@@ -176,11 +176,13 @@ static ALWAYS_INLINE JSValue tryBothSides(JSValue v, JSValue w, SlotType Slots::
 {
     PyType* leftType = typeOf(v);
     PyType* rightType = typeOf(w);
+    if (auto refusal = rt().refusal; refusal && std::exchange(rt().refusal, { }) != Runtime::OfInPlaceMethod) [[unlikely]]
+        return refusal == Runtime::OfLeftOperand && leftType != rightType && (right = rightType->*member) ? TRY(callReflectedMethod(std::bit_cast<void*>(right), v, w)) ?: right(v, w, rest...) : NotImplemented;
     left = leftType->*member;
     if (leftType != rightType && rightType->*member != left)
         right = rightType->*member;
     if (left) {
-        if (right && rightType->isSubtypeOf(leftType)) {
+        if (right && shown(leftType) != rightType && rightType->isSubtypeOf(shown(leftType))) {
             if (JSValue result = right(v, w, rest...); result != NotImplemented)
                 return result;
             right = nullptr;
@@ -191,7 +193,7 @@ static ALWAYS_INLINE JSValue tryBothSides(JSValue v, JSValue w, SlotType Slots::
     return right ? right(v, w, rest...) : NotImplemented;
 }
 
-static JSValue tryBinary(JSValue v, JSValue w, BinarySlot Slots::* member)
+JSValue tryBinary(JSValue v, JSValue w, BinarySlot Slots::* member)
 {
     BinarySlot left, right;
     return tryBothSides(v, w, member, left, right);
@@ -227,7 +229,7 @@ static ALWAYS_INLINE JSValue withNumbers(JSValue v, JSValue w, std::string_view 
 
 static JSValue tryInPlace(JSValue v, JSValue w, BinarySlot Slots::* inPlace, BinarySlot Slots::* member)
 {
-    if (auto slot = typeOf(v)->*inPlace) {
+    if (auto slot = typeOf(v)->*inPlace; slot && !rt().refusal) {
         TRY(willHaveEffects());
         if (JSValue result = slot(v, w); result != NotImplemented)
             return result;
@@ -247,6 +249,11 @@ FOR_EACH_PY_SIMPLE_OPERATOR(DEFINE)
 #undef DEFINE
 JSValue divmod(JSValue v, JSValue w) { return unlessNotImplemented(tryBinary(v, w, &Slots::nb_divmod), v, w, "divmod()"); }
 
+JSValue tryPower(JSValue v, JSValue w)
+{
+    TernarySlot left, right;
+    return tryBothSides(v, w, &Slots::nb_power, left, right, None);
+}
 static JSValue power(JSValue v, JSValue w, JSValue z, const char* name)
 {
     TernarySlot left, right;
@@ -264,18 +271,26 @@ JSValue power(JSValue v, JSValue w, JSValue z) { return power(v, w, z, "** or po
 
 JSValue inPlacePower(JSValue v, JSValue w, JSValue z)
 {
-    if (auto slot = typeOf(v)->nb_inplace_power) {
+    if (auto slot = typeOf(v)->nb_inplace_power; slot && !rt().refusal) {
         if (JSValue result = slot(v, w, z); result != NotImplemented)
             return result;
     }
     return power(v, w, z, "**=");
 }
 
+JSValue tryConcat(JSValue v, JSValue w, bool inPlace)
+{
+    inPlace = inPlace && typeOf(v)->sq_inplace_concat;
+    auto slot = TRY_KEEPING_OR(return NotImplemented, inPlace ? typeOf(v)->sq_inplace_concat : typeOf(v)->sq_concat);
+    JSValue target = hasJSType(w, ProxyObjectType) && !isArrayLike(w) ? selfForNativeCode(w) : w;
+    return slot(v, !inPlace || typeOf(target)->sq_concat ? target : w);
+}
+
 JSValue add(JSValue v, JSValue w)
 {
     JSValue result = withNumbers(v, w, std::plus()) ?: v.isString() && w.isString() ? concat(asStr(v), asStr(w)) : tryBinary(v, w, &Slots::nb_add);
     if (result == NotImplemented && typeOf(v)->sq_concat)
-        return typeOf(v)->sq_concat(v, w);
+        return tryConcat(v, w, false);
     return unlessNotImplemented(result, v, w, "+");
 }
 
@@ -285,13 +300,13 @@ JSValue inPlaceAdd(JSValue v, JSValue w)
     if (result == NotImplemented) {
         PyType* type = typeOf(v);
         TRY(!type->sq_inplace_concat || mayHaveEffects());
-        if (auto slot = type->sq_inplace_concat ? type->sq_inplace_concat : type->sq_concat)
-            return slot(v, w);
+        if (type->sq_inplace_concat || type->sq_concat)
+            return tryConcat(v, w, true);
     }
     return unlessNotImplemented(result, v, w, "+=");
 }
 
-static JSValue repeat(IndexSlot slot, JSValue sequence, JSValue count)
+JSValue repeat(IndexSlot slot, JSValue sequence, JSValue count)
 {
     if (!hasIndex(count))
         return typeError("can't multiply sequence by non-int of type '%.200s'", count);
@@ -394,8 +409,8 @@ JSValue toInt(JSValue object)
         return toIndex(object);
     if (isStr(object))
         return intFromStr(object, 10);
-    if (isByteArray(object))
-        return intFromBytesLiteral(as<PyByteArray>(object)->span(), 10);
+    if (isBytes(object) || isByteArray(object))
+        return intFromBytesLiteral(isBytes(object) ? as<PyBytes>(object)->span() : as<PyByteArray>(object)->span(), 10);
     if (Buffer buffer; buffer.acquire(object))
         return intFromBytesLiteral(buffer.span(), 10);
     return typeError("int() argument must be a string, a bytes-like object or a real number, not '%.200s'", object);
@@ -405,6 +420,8 @@ static JSValue callFloatSlot(JSValue object)
 {
     PoolMark mark;
     JSValue result = TRY(typeOf(object)->nb_float(object));
+    if (isSmallInt(result) && isForeignMember(orNone(typeOf(object)->lookup(ID(__float__)))))
+        result = pyFloat(result.asNumber());
     TRY(checkConversion(object, result, ty().float_, "__float__", "a"));
     return isExactFloat(result) ? result : mark.returning(pyFloat(floatValue(result)));
 }
@@ -461,8 +478,8 @@ Size mappingLength(JSValue object)
 static JSValue concatenate(JSValue sequence, JSValue other, bool inPlace)
 {
     PyType* type = typeOf(sequence);
-    if (auto slot = inPlace && type->sq_inplace_concat ? type->sq_inplace_concat : type->sq_concat)
-        return slot(sequence, other);
+    if ((inPlace && type->sq_inplace_concat) || type->sq_concat)
+        return tryConcat(sequence, other, inPlace);
     if (isSequence(sequence) && isSequence(other)) {
         JSValue result = inPlace ? tryInPlace(sequence, other, &Slots::nb_inplace_add, &Slots::nb_add) : tryBinary(sequence, other, &Slots::nb_add);
         if (result != NotImplemented)
@@ -610,7 +627,7 @@ static Truth abstractIsSubclass(JSValue derived, JSValue cls)
 {
     PyTuple* bases;
     for (PoolMark mark;; derived = bases->at(0)) {
-        if (isSame(derived, cls))
+        if (isSameObject(derived, cls))
             return true;
         bases = mark.returning(TRY(abstractBases(derived)));
         if (!bases)
@@ -631,10 +648,10 @@ static bool checkClass(JSValue cls, const char* message) { return TRY(abstractBa
 Truth realIsInstance(JSValue instance, JSValue cls)
 {
     if (isType(cls)) {
-        if (isInstanceOf(instance, asType(cls)) || (isForeign(cls) && TRY(isInstanceForJS(instance, asObject(cls)))))
+        if (isInstanceOf(instance, asType(cls)) || imitatedBy(typeOf(instance)) == asType(cls) || (isForeign(cls) && TRY(isInstanceForJS(instance, asObject(cls)))))
             return true;
         JSValue claimed = TRY(getOptionalAttr(instance, ID(__class__)));
-        return claimed && claimed != typeOf(instance) && isType(claimed) && asType(claimed)->isSubtypeOf(asType(cls));
+        return claimed && claimed != typeOf(instance) && isType(claimed) && (asType(claimed)->isSubtypeOf(asType(cls)) || imitatedBy(asType(claimed)) == asType(cls));
     }
     TRY(checkClass(cls, "isinstance() arg 2 must be a type, a tuple of types, or a union"));
     JSValue claimed = TRY(getOptionalAttr(instance, ID(__class__)));
@@ -644,7 +661,7 @@ Truth realIsInstance(JSValue instance, JSValue cls)
 Truth realIsSubclass(JSValue derived, JSValue cls)
 {
     if (isType(cls) && isType(derived))
-        return asType(derived)->isSubtypeOf(asType(cls)) || (isForeign(cls) && isSubclassForJS(asType(derived), asType(cls)));
+        return asType(derived)->isSubtypeOf(asType(cls)) || imitatedBy(asType(derived)) == asType(cls) || (isForeign(cls) && isSubclassForJS(asType(derived), asType(cls)));
     TRY(checkClass(derived, "issubclass() arg 1 must be a class"));
     TRY(isExactly(cls, ty().Union) || checkClass(cls, "issubclass() arg 2 must be a class, a tuple of classes, or a union"));
     return abstractIsSubclass(derived, cls);
@@ -654,7 +671,7 @@ template<Truth recurse(JSValue, JSValue), Truth real(JSValue, JSValue)>
 static Truth checkAgainstClassInfo(JSValue object, JSValue cls, JSString* method, const char* where)
 {
     PyType* type = typeOf(cls);
-    if (type == ty().type)
+    if (type == ty().type || (type->shownAs == ty().type && isType(cls)))
         return real(object, cls);
     if (type == ty().Union)
         cls = unionArgs(cls);
@@ -678,7 +695,7 @@ JSValue isInstanceOfAny(Runtime& runtime, PyType* type, const JSValue& classes)
         TRY_KEEPING(isTypeCell(candidate) && as<PyType>(candidate)->metatype == runtime.types.type);
         if (type->isSubtypeOf(as<PyType>(candidate)))
             return True;
-        TRY_KEEPING(type->has(ImmutableType) ? type->spec && (type->tp_getattro == genericGetAttr || type == runtime.types.type) : type->ownCell && type->tellsItsClass);
+        TRY_KEEPING(type->has(ImmutableType) ? type->spec && !type->involvesJS && (type->tp_getattro == genericGetAttr || type == runtime.types.type) : type->ownCell && type->tellsItsClass);
     }
     return False;
 }
@@ -701,8 +718,9 @@ JSValue iter(JSValue object)
         return isSequence(object) ? newSequenceIterator(object) : typeError("'%.200s' object is not iterable", object);
     JSValue result = TRY(slot(object));
     TRY(result != object || willHaveEffects());
-    return isIterator(result) ? result : typeError("%T.__iter__() must return an iterator, not %T", object, result);
+    return checkIterator(object, result) ?: (letGoInOrder({ &result, 1 }), JSValue());
 }
+JSValue checkIterator(JSValue object, JSValue result) { return isIterator(result) ? result : typeError("%T.__iter__() must return an iterator, not %T", object, result); }
 
 JSValue aiter(JSValue object)
 {

@@ -612,7 +612,8 @@ namespace JSC {
 
         RegisterID* emitNodeForProperty(RegisterID* dst, ExpressionNode* node)
         {
-            if (node->isString()) {
+            // The representation of the constant tells that it is written as a string.
+            if (node->isString() && !dst) {
                 if (std::optional<uint32_t> index = parseIndex(static_cast<StringNode*>(node)->value()))
                     return emitLoad(dst, jsNumber(index.value()));
             }
@@ -695,7 +696,7 @@ namespace JSC {
 
         ALWAYS_INLINE RefPtr<RegisterID> emitNodeForLeftHandSideForProperty(ExpressionNode* n, bool rightHasAssignments, bool rightIsPure)
         {
-            if (leftHandSideNeedsCopy(n, rightHasAssignments, rightIsPure)) {
+            if (!n->isString() && leftHandSideNeedsCopy(n, rightHasAssignments, rightIsPure)) {
                 RefPtr<RegisterID> dst = newTemporary();
                 emitNodeForProperty(dst.get(), n);
                 return dst;
@@ -792,10 +793,10 @@ namespace JSC {
         RegisterID* emitBinaryOp(RegisterID* dst, RegisterID* src1, RegisterID* src2, OperandTypes types = { })
         {
             UNUSED_PARAM(types);
-            if constexpr (BinaryOp::opcodeID == op_add || BinaryOp::opcodeID == op_mul || BinaryOp::opcodeID == op_sub || BinaryOp::opcodeID == op_div || BinaryOp::opcodeID == op_bitand || BinaryOp::opcodeID == op_bitor || BinaryOp::opcodeID == op_bitxor)
+            if constexpr (BinaryOp::opcodeID == op_add || BinaryOp::opcodeID == op_mul || BinaryOp::opcodeID == op_sub || BinaryOp::opcodeID == op_div || BinaryOp::opcodeID == op_bitand || BinaryOp::opcodeID == op_bitor || BinaryOp::opcodeID == op_bitxor || BinaryOp::opcodeID == op_lshift || BinaryOp::opcodeID == op_rshift)
                 BinaryOp::emit(this, dst, src1, src2, m_codeBlock->addBinaryArithProfile(), types);
-            else if constexpr (BinaryOp::opcodeID == op_lshift || BinaryOp::opcodeID == op_rshift)
-                BinaryOp::emit(this, dst, src1, src2, m_codeBlock->addBinaryArithProfile());
+            else if constexpr (BinaryOp::opcodeID == op_mod || BinaryOp::opcodeID == op_pow)
+                BinaryOp::emit(this, dst, src1, src2, types);
             else
                 BinaryOp::emit(this, dst, src1, src2);
             return dst;
@@ -974,9 +975,12 @@ namespace JSC {
         RegisterID* emitConstruct(RegisterID* dst, RegisterID* func, RegisterID* lazyThis, ExpectedFunction, CallArguments&, const JSTextPosition& divot, const JSTextPosition& divotStart, const JSTextPosition& divotEnd);
         RegisterID* emitSuperConstruct(RegisterID* dst, RegisterID* func, RegisterID* lazyThis, ExpectedFunction, CallArguments&, const JSTextPosition& divot, const JSTextPosition& divotStart, const JSTextPosition& divotEnd, bool isDefaultDerivedConstructorCall);
         RegisterID* emitStrcat(RegisterID* dst, RegisterID* src, int count);
-        void emitToPrimitive(RegisterID* dst, RegisterID* src);
+        RegisterID* emitToPrimitive(RegisterID* dst, RegisterID* src, unsigned term, RegisterID* previous = nullptr, unsigned following = 0);
+        RegisterID* emitGetDone(RegisterID* result);
         RegisterID* emitToPropertyKey(RegisterID* dst, RegisterID* src);
-        RegisterID* emitToPropertyKeyOrNumber(RegisterID* dst, RegisterID* src);
+        RegisterID* emitToPropertyKeyOrNumber(RegisterID* dst, RegisterID* src, RegisterID* base);
+        RegisterID* emitGetBySubscript(RegisterID* dst, RegisterID* base, const Identifier& property);
+        void emitPutBySubscript(RegisterID* base, const Identifier& property, RegisterID* value);
 
         NODELETE ResolveType resolveType();
         RegisterID* emitResolveConstantLocal(RegisterID* dst, const Variable&);
@@ -1188,6 +1192,7 @@ namespace JSC {
         SourceParseMode parseMode() const { return m_codeBlock->parseMode(); }
         
         bool isBuiltinFunction() const { return m_isBuiltinFunction; }
+        bool isPartOfEngine() const;
 #if USE(BUN_JSC_ADDITIONS)
         bool isPrivateBuiltinFunction() const { return m_isPrivateBuiltinFunction; }
 #else
@@ -1299,6 +1304,7 @@ namespace JSC {
 
         NODELETE bool hasConstant(const Identifier&) const;
         unsigned addConstant(const Identifier&);
+        unsigned addSubscript(const Identifier&);
         RegisterID* addConstantValue(JSValue, SourceCodeRepresentation = SourceCodeRepresentation::Other);
         RegisterID* addConstantEmptyValue();
 
@@ -1544,6 +1550,7 @@ namespace JSC {
         
         // Constant pool
         IdentifierMap m_identifierMap;
+        IdentifierMap m_subscriptMap;
 
         typedef UncheckedKeyHashMap<EncodedJSValueWithRepresentation, unsigned, EncodedJSValueWithRepresentationHash, EncodedJSValueWithRepresentationHashTraits> JSValueMap;
         JSValueMap m_jsValueMap;

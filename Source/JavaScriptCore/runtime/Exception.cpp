@@ -36,6 +36,7 @@
 #include "JSObjectInlines.h"
 #include "StructureCreateInlines.h"
 #include "JSWebAssemblyException.h"
+#include "PyHooks.h"
 #include "StructureInlines.h"
 #include "VMInlines.h"
 #include "WasmTag.h"
@@ -46,6 +47,8 @@ const ClassInfo Exception::s_info = { "Exception"_s, nullptr, nullptr, nullptr, 
 
 Exception* Exception::create(VM& vm, JSValue thrownValue, StackCaptureAction action)
 {
+    if (vm.pythonRuntime && action != StackCaptureAction::DoNotCaptureStack) [[unlikely]]
+        Py::captureStack(thrownValue);
     Exception* result = new (NotNull, allocateCell<Exception>(vm)) Exception(vm, thrownValue);
     result->finishCreation(vm, action);
     return result;

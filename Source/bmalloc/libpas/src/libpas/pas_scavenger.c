@@ -544,6 +544,7 @@ void pas_scavenger_suspend(void)
 
     pas_scavenger_should_suspend_count++;
     PAS_ASSERT(pas_scavenger_should_suspend_count);
+    pthread_cond_broadcast(&data->cond);
 
     while (pas_scavenger_current_state != pas_scavenger_state_no_thread)
         pthread_cond_wait(&data->cond, &data->lock);

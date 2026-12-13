@@ -57,6 +57,11 @@ public:
     bool mayBeTrimmed(BuiltinID builtin) const { return builtin && m_builtinsThatMayBeTrimmed.get(builtin.index()); }
     const BuiltinTable& builtins() const { return m_builtins; }
     void unlockReplaceableBuiltins();
+    void admitPython()
+    {
+        hasPython = true;
+        m_tableOfBuild.admitPython();
+    }
     std::span<const BuiltinID> unlockedBuiltins() const LIFETIME_BOUND { return m_tableOfBuild.unlockedMembers(); }
     bool isUnlocked(BuiltinID member) const { return m_tableOfBuild.isUnlocked(member); }
     std::span<const BuiltinID> builtinsWhoseLockIsLeftToProgram() const LIFETIME_BOUND { return m_tableOfBuild.membersWhoseLockIsLeftToProgram(); }
@@ -374,6 +379,7 @@ const RuntimeFunctionEntry* findRuntimeFunction(const Program&, RuntimeFunctionI
 FunctionID findNakedConstructorOf(const Program&, BuiltinID);
 FunctionID functionThatSorts(const Program&);
 bool isLibraryCode(const Program&, const Function&);
+bool isCodeThatRowsSpeakFor(const Program&, const Function&);
 bool isBundlerHelperModule(const Program&, const Module&);
 bool isCommonJSFacade(const Program&, const Module&);
 bool parsersCouldMakeRecordsOf(const Program&, LayoutID);

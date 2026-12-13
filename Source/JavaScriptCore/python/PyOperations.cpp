@@ -4,7 +4,7 @@
 
 namespace JSC::Py {
 
-constexpr const char* nameErrorMessage = "name '%.200U' is not defined";
+constexpr const char* nameErrorMessage = "name '%.200s' is not defined";
 
 bool raiseNotCallable(JSValue value, CallFrame* calleeFrame)
 {
@@ -17,8 +17,8 @@ bool raiseNotCallable(JSValue value, CallFrame* calleeFrame)
 static Failure raiseUnbound(PyCode* code, int slot)
 {
     if (slot < code->slotCount() - code->freeCount)
-        return raiseNameError(ty().UnboundLocalError, "cannot access local variable '%U' where it is not associated with a value", code->localNames->at(slot));
-    return raiseNameError(ty().NameError, "cannot access free variable '%U' where it is not associated with a value in enclosing scope", code->localNames->at(slot));
+        return raiseNameError(ty().UnboundLocalError, "cannot access local variable '%s' where it is not associated with a value", code->localNames->at(slot));
+    return raiseNameError(ty().NameError, "cannot access free variable '%s' where it is not associated with a value in enclosing scope", code->localNames->at(slot));
 }
 void raiseUnbound(CodeBlock* codeBlock, int slot) { raiseUnbound(LinkedCode::of(codeBlock)->code, slot); }
 
@@ -67,7 +67,6 @@ static Truth isNot(JSValue a, JSValue b) { return !isSame(a, b); }
 using Py::contains;
 static Truth doesNotContain(JSValue container, JSValue item) { return !TRY(contains(container, item)); }
 static JSValue length(JSValue value) { return pyInt(Py::length(value)); }
-static PyType* typeOf(JSValue value) { return Py::typeOf(value); }
 static JSValue tracebackOf(PyException* error) { return orNone(error->traceback); }
 static JSValue valuesOf(PyDict* keywords) { return keywords->size() ? keywords->values() : None; }
 static JSValue getSlice(JSValue container, JSValue start, JSValue stop)
@@ -94,6 +93,10 @@ static bool retain(JSCell* cell) { return retainSlow(cell), true; }
 static bool letGo(JSValue value) { return releaseNow(value), true; }
 static bool settle(JSValue result) { return settleSlow(), ensureStillAliveHere(result), true; }
 static Owned createThis(JSObject* callee) { return { Py::createThis(callee) }; }
+static EncodedJSValue callFunctionOfJS() { return Py::callFunctionOfJS(vm().topCallFrame); }
+static EncodedJSValue constructFromJS() { return JSValue::encode(Py::constructFromJS()); }
+static EncodedJSValue operateForJS(JSValue left, JSValue right, int bits) { return JSValue::encode(operate(Operator::from(bits), left, right)); }
+static constexpr auto& testForJS = operateForJS;
 static EncodedJSValue callFromJS() { return JSValue::encode(Py::callFromJS()); }
 static Owned didCallInstance(JSValue result) { return releaseArguments(vm().topCallFrame), Owned { result }; }
 constexpr auto poll = pollInterrupts;
@@ -120,7 +123,7 @@ static PyTuple* unpack(JSValue value, int count)
     PyTuple* result;
     if (!TRY_KEEPING(TRY(unpackFirst(value, result, count, count, "not enough values to unpack (expected %d, got %d)", count)).next()))
         return result;
-    ssize size = isExactList(value) || isExactTuple(value) || isExactDict(value) ? *Py::length(value) : 0;
+    ssize size = isExactList(value) || isExactTuple(value) || isExactDict(value) || isExactly(value, rt().arrayLike) ? TRY(Py::length(value)) : 0;
     return valueError(size > count ? "too many values to unpack (expected %d, got %zd)" : "too many values to unpack (expected %d)", count, size);
 }
 
@@ -244,7 +247,7 @@ static JSValue caughtAt() { return jsNumber(rt().caughtLasti); }
 static PyException* instantiate(JSValue error, const char* message)
 {
     if (!isExceptionClass(error))
-        return isException(error) ? exceptionFromThrownValue(error) : typeError(message);
+        return isException(error) || (error.isObject() && isException(unproxied(asObject(error)))) ? exceptionFromThrownValue(error) : typeError(message);
     JSValue instance = TRY(call(error));
     return isException(instance) ? exceptionFromThrownValue(instance) : typeError("calling %R should have returned an instance of BaseException, not %R", error, typeOf(instance));
 }
@@ -319,7 +322,11 @@ static JSValue buildString(Values items) { return items.size() > 1 && items[0].i
 static PySet* buildSet(Values items)
 {
     PySet* set = newSet();
-    auto rest = spanConstCast<JSValue>(Values(std::ranges::find_if_not(items, [&](JSValue item) { return set->add(item); }), items.end()));
+    auto add = [&](JSValue& item) {
+        ssize size = set->size();
+        return TIDY(set->add(item)) && (set->size() > size || !isCounting(item) || (mayHaveEffects() && letGo(std::exchange(item, None))));
+    };
+    auto rest = spanConstCast<JSValue>(Values(std::to_address(std::ranges::find_if_not(spanConstCast<JSValue>(items), add)), std::to_address(items.end())));
     return rest.empty() ? set : (rt().attempt == Runtime::Attempt::None ? void(std::ranges::reverse(rest)) : void(), nullptr);
 }
 static PyDict* buildMap(Values items)
@@ -406,13 +413,23 @@ static bool setUpAnnotations(JSValue locals)
 {
     return locals ? SUCCEEDS(TRY(getOptionalItem(locals, ID(__annotations__)))) || setItem(locals, ID(__annotations__), newDict()) : systemError("no locals found when setting up annotations");
 }
-static JSValue importName(JSValue level, JSValue fromList, int oparg)
+static JSValue importIn(const FrameInfo& frame, bool mayWait, JSValue level, JSValue fromList, int oparg)
 {
-    FrameInfo frame = *frameInfoAt();
+    SetForScope depth(rt().depthOfImporter, mayWait ? rt().depthBelowJS : -1);
     JSValue name = frame.code->names->at(oparg >> 2);
     if (oparg & 2)
         return Py::importName(frame.function->builtins, frame.function->globals, frame.locals(), name, fromList, level);
     return lazyImportName(frame.function->builtins, frame.function->globals, frame.locals(), name, fromList, level, oparg & 1);
+}
+static JSValue importName(JSValue level, JSValue fromList, int oparg) { return importIn(*frameInfoAt(), false, level, fromList, oparg); }
+static JSValue importOrWait(JSValue level, JSValue fromList, int oparg)
+{
+    FrameInfo frame = *frameInfoAt();
+    SetRootForScope outer(rt().unfinishedImport, JSValue()), retried(rt().retriedImport, rt().finishedImport.take());
+    JSValue result = importIn(frame, rt().runningLoop && (frame.generator || frame.code == rt().codeThatMayWait), level, fromList, oparg);
+    if (JSValue unfinished = rt().unfinishedImport.take(); unfinished) [[unlikely]]
+        return TRY(beginToWait(unfinished)), rt().returnValue = unfinished, rt().dictSymbol;
+    return result;
 }
 static bool importStar(JSValue module) { return Py::importStar(TRY(currentFrame()->localsObject()), module); }
 static JSValue printExpression(JSValue value) { return call(sysAttr(ID(displayhook)), value); }
@@ -454,8 +471,8 @@ static JSValue loadSpecial(JSValue object, int index)
 }
 
 static Failure wrongInitResult(JSValue result) { return typeError("__init__() should return None, not '%.200s'", result); }
-static JSValue implicitSuper(JSValue super, JSValue type) { return super == ty().super && isType(type) ? type : newCell(TRY(call(super))); }
-static JSValue explicitSuper(JSValue super, JSValue type, JSValue self) { return super == ty().super && isType(type) && !isNone(self) ? type : newCell(TRY(call(super, type, self))); }
+static JSValue implicitSuper(JSValue super, JSValue type) { return super == ty().super && isProperType(type) ? type : newCell(TRY(call(super))); }
+static JSValue explicitSuper(JSValue super, JSValue type, JSValue self) { return super == ty().super && isProperType(type) && !isNone(self) ? type : newCell(TRY(call(super, type, self))); }
 
 
 static Owned keywordCallee(JSValue callee) { return { !callee.isObject() || isCounting(callee) || asObject(callee)->structure()->typeInfo().isPythonObject() ? callee : adaptToKeywords(asObject(callee)) }; }
@@ -507,10 +524,10 @@ static JSValue matchClass(Values operands)
     PyType* type = asType(operands[1]);
     PyTuple* keywords = asTuple(operands[2]);
     ssize count = operands[3].asInt32();
-    if (!TRY(isInstance(subject, type)))
+    if (!TRY(isInstance(subject, operands[1])))
         return None;
     PyTuple* result = newTuple(count + keywords->size());
-    JSValue names = count ? TRY(getOptionalAttr(type, ID(__match_args__))) : JSValue();
+    JSValue names = count ? TRY(getOptionalAttr(operands[1], ID(__match_args__))) : JSValue();
     if (names && !isExactTuple(names))
         return typeError("%s.__match_args__ must be a tuple (got %s)", type, names);
     if (ssize allowed = names ? asTuple(names)->size() : type->has(MatchSelf); allowed < count)
@@ -578,7 +595,7 @@ static void takeOver(int first, std::initializer_list<JSValue> operands)
 }
 static JSValue callDictGet(PyDict* dict, JSValue key, JSValue otherwise) { return takeOver(-1, { dict, key, otherwise }), TRY(dict->find(key)) ?: otherwise; }
 static Truth callIsInstance(JSValue object, JSValue types) { return takeOver(0, { object, types }), isInstance(object, types); }
-static PyType* callType(JSValue object) { return takeOver(0, { object }), typeOf(object); }
+static PyType* callType(JSValue object) { return takeOver(0, { object }), shownTypeOf(object); }
 static JSValue callRange(JSValue a, JSValue b, JSValue c) { return takeOver(0, { a, b, c }), ty().range->tp_vectorcall(ty().range, { std::data({ a, b, c }), 1 + !!b + !!c, nullptr }); }
 static bool unbind(JSValue* object, JSValue callee) { return takesThis(callee) || letGo(std::exchange(*object, None)); }
 static AttributeCell* cellOfFunction(JSValue instance, JSString* name) { return isFunction(orNone(typeOf(instance)->lookup(name))) && typeOf(instance)->version ? AttributeCell::ensure(typeOf(instance), name, AttributeCell::IsMethod) : nullptr; }
@@ -594,15 +611,15 @@ static bool setItemAndRemember(JSValue object, JSValue key, JSValue value)
         typeOf(object)->setItemCell = cellOfFunction(object, ID(__setitem__));
     return setItem(object, key, value);
 }
-static Borrowed borrowType(JSValue object) { return { typeOf(object) }; }
+static Borrowed borrowType(JSValue object) { return { shownTypeOf(object) }; }
 static JSValue orEnd(JSValue item) { return item || hasError() ? item : rt().dictSymbol; }
 static JSValue step(JSValue iterator) { return shapeOf(iterator) > Shape::Range ? orEnd(rawNext(iterator)) : JSValue(); }
 static Borrowed nextKey(PyDictIterator* iterator) { return { !iterator->dict || hasNoCells(iterator->dict) ? orEnd(TYPE(dict_keyiterator)->tp_iternext(iterator)) : JSValue() }; }
 static JSValue newEnumerate(JSValue iterable, JSValue start) { return TYPE(enumerate)->tp_vectorcall(TYPE(enumerate), { iterable, start }); }
 static JSValue newZip(JSValue a, JSValue b, JSValue c) { return TYPE(zip)->tp_new(TYPE(zip), { std::data({ a, b, c }), 2 + !!c, nullptr }); }
 static JSValue newReversed(JSValue sequence) { return TYPE(reversed)->tp_new(TYPE(reversed), { sequence }); }
-static Owned replay(Values values, int, int operation) { return Py::replay(static_cast<Operation>(operation), { values[0] }, values[1], values[2]); }
-static bool goesFirst(JSValue self, JSValue other) { return typeOf(self) == typeOf(other) || !typeOf(other)->isSubtypeOf(typeOf(self)); }
+static JSValue conclude(Values values, int, int bits) { return unlessDeferred(Py::conclude(static_cast<Operation>(bits >> 1), bits & 1, { values[0] }, values[1], values[2])); }
+static bool goesFirst(JSValue self, JSValue other) { return typeOf(self) == typeOf(other) || !typeOf(other)->isSubtypeOf(shownTypeOf(self)); }
 
 template<typename T> static T decode(EncodedJSValue bits, EncodedJSValue next)
 {
@@ -622,20 +639,36 @@ static ALWAYS_INLINE JSValue encode(Failure) { return drainPool(), JSValue(); }
 static ALWAYS_INLINE JSValue encode(bool success) { return drainPool(), noneIf(success); }
 static ALWAYS_INLINE JSValue encode(Truth value) { return drainPool(), pyBool(value); }
 
-template<auto function> static ALWAYS_INLINE EncodedJSValue run(EncodedJSValue a, EncodedJSValue b, EncodedJSValue c)
+template<bool mayDefer, typename T> static ALWAYS_INLINE T finish(T result)
+{
+    if constexpr (mayDefer && std::convertible_to<Failure, T>)
+        return unlessDeferred(result);
+    return result;
+}
+template<auto function, bool mayDefer = false> static ALWAYS_INLINE EncodedJSValue run(EncodedJSValue a, EncodedJSValue b, EncodedJSValue c)
 {
     return [&]<typename Result, typename... Parameters>(Result (*)(Parameters...)) ALWAYS_INLINE_LAMBDA {
-        JSValue result = [&]<size_t... i>(std::index_sequence<i...>) ALWAYS_INLINE_LAMBDA { return encode(function(decode<Parameters>(!i ? a : i == 1 ? b : c, b)...)); }(std::index_sequence_for<Parameters...>());
+        JSValue result = [&]<size_t... i>(std::index_sequence<i...>) ALWAYS_INLINE_LAMBDA { return encode(finish<mayDefer>(function(decode<Parameters>(!i ? a : i == 1 ? b : c, b)...))); }(std::index_sequence_for<Parameters...>());
         if constexpr (std::same_as<void(Parameters...), void(Values)>)
             result || rt().attempt == Runtime::Attempt::None ? void(std::ranges::for_each(decode<Values>(a, b) | std::views::reverse, releaseInOrder)) : void();
         return Py::settle(), JSValue::encode(result);
     }(function);
 }
-template<auto function> static NEVER_INLINE SYSV_ABI EncodedJSValue adapt(EncodedJSValue a, EncodedJSValue b, EncodedJSValue c) { return run<function>(a, b, c); }
+template<auto function, bool mayDefer> static NEVER_INLINE SYSV_ABI EncodedJSValue adapt(EncodedJSValue a, EncodedJSValue b, EncodedJSValue c) { return run<function, mayDefer>(a, b, c); }
 
+// Of the instruction, in place of the optimized code.
+template<auto function> JSValue doTheRest(JSValue result, JSValue, JSValue, JSValue) { return result; }
+template<> JSValue doTheRest<dictReplace>(JSValue old, JSValue, JSValue, JSValue value) { return Py::retain(value), releaseLater(old), None; }
+template<> JSValue doTheRest<moveToList>(JSValue, JSValue list, JSValue item, JSValue) { return ownsItems(list.asCell()) ? Py::retain(item) : void(), None; }
+template<> JSValue doTheRest<listExtend>(JSValue, JSValue, JSValue, JSValue result) { return retained(result); }
+
+template<auto function> constexpr bool isUsedByJS = false;
+template<> constexpr bool isUsedByJS<dictGet> = true;
 template<auto function, unsigned writes> static NEVER_INLINE SYSV_ABI EncodedJSValue attempt(EncodedJSValue a, EncodedJSValue b, EncodedJSValue c)
 {
+    TRY_KEEPING(c || !isUsedByJS<function>);
     Runtime& runtime = rt();
+    ASSERT(!vm().pythonHasToSettle);
     runtime.attempt = Runtime::Attempt::Running;
     bool hasEffects = writes & ~Identities;
     if constexpr (std::same_as<decltype(function), JSValue (*)(Values, int, const MethodDef*)>)
@@ -645,8 +678,9 @@ template<auto function, unsigned writes> static NEVER_INLINE SYSV_ABI EncodedJSV
     if (outcome == Runtime::Attempt::Running && result && !vm().pythonHasToSettle) [[likely]]
         return result;
     constexpr bool hasConsumedOperands = std::invocable<decltype(function), Values>;
+    ASSERT(!result || outcome != Runtime::Attempt::Failed || !(hasEffects || hasConsumedOperands));
     if (result && (hasEffects || hasConsumedOperands))
-        return vm().pythonHasToSettle = true, runtime.completedResult = JSValue::decode(result), EncodedJSValue();
+        return vm().pythonHasToSettle = true, runtime.completedResult = doTheRest<function>(JSValue::decode(result), JSValue::decode(a), JSValue::decode(b), JSValue::decode(c)), EncodedJSValue();
     if constexpr (!std::same_as<typename FunctionTraits<std::remove_const_t<decltype(function)>>::ResultType, Borrowed>)
         release(JSValue::decode(result));
     clearError(), settleQuietly();
@@ -696,6 +730,8 @@ template<bool counts> static ALWAYS_INLINE JSValue putInDict(JSValue object, JSV
 }
 static ALWAYS_INLINE JSValue attributeInDict(JSCell* object, AttributeCell* cell)
 {
+    if (JSValue value = cell->kind == cell->Property || cell->kind == cell->Inherited ? TRY_KEEPING(cell->property(object)) : JSValue()) [[unlikely]]
+        return (cell->flavor & cell->IsMethod ? hasJSType(value, JSFunctionType) : !mayNeedBinding(value)) ? value : JSValue();
     PyDict* dict = TRY_KEEPING(cell->kind == AttributeCell::InDict ? dictAtHand(object) : nullptr);
     DictEntry* entry = TRY_KEEPING(!dict->absentCells && dict->table->hasOnlyStringKeys) ? entryOfName(dict->table, cell->name, cell->hash) : nullptr;
     return entry ? entry->value : as<AttributeCell>(cell->target)->value.get();
@@ -766,13 +802,18 @@ QUICKLY(putAttrAtSite) {
 };
 QUICKLY(cachedSetAttr) { return a.isCell() ? putByEntry(a.asCell(), sharedEntryFor(a.asCell(), b, AttributeCell::IsPut), c) : JSValue(); };
 QUICKLY(poll) { return clearStackBelow(), JSValue(); };
-QUICKLY(borrowType) { return TRY_KEEPING(typeIfKnown(a)); };
+QUICKLY(borrowType) { return shown(TRY_KEEPING(typeIfKnown(a))); };
 QUICKLY(isInstance) { return isInstanceOfAny(rt(), TRY_KEEPING(typeIfKnown(a)), b); };
 template<auto function, auto otherwise> static SYSV_ABI EncodedJSValue tryQuickly(EncodedJSValue a, EncodedJSValue b, EncodedJSValue c) { return JSValue::encode(quickly<function>(JSValue::decode(a), JSValue::decode(b), JSValue::decode(c))) ?: otherwise(a, b, c); }
 template<auto function, auto otherwise> constexpr auto entryOf = otherwise;
 template<auto function, auto otherwise> requires(std::is_class_v<decltype(quickly<function>)>) constexpr auto entryOf<function, otherwise> = tryQuickly<function, otherwise>;
 
-#define ENTRY(name) reinterpret_cast<const void*>(entryOf<name, adapt<name>>),
+constexpr bool looksIntoContainers(Operation op)
+{
+    using enum Operation;
+    return op < enter || (op >= toBool && op <= getAwaitable) || (op >= listExtend && op <= dictMerge) || op == matchKeys || op == matchClass || op == forIterOfAny || (op >= toList && op <= isInstance) || (op >= newEnumerate && op <= newDerivedTuple) || op == getItemAndRemember || op == setItemAndRemember;
+}
+#define ENTRY(name) reinterpret_cast<const void*>(entryOf<name, adapt<name, looksIntoContainers(Operation::name)>>),
 static const void* const table[] = { FOR_EACH_PY_OPERATION(ENTRY) };
 #define CASE(name, reads, writes) case Operation::name: return reinterpret_cast<const void*>(entryOf<name, attempt<name, writes>>);
 static const void* attemptOf(Operation operation)
@@ -784,14 +825,6 @@ static const void* attemptOf(Operation operation)
 }
 
 } // namespace Operations
-
-Owned replay(Operation operation, Owned result, JSValue lhs, JSValue rhs)
-{
-    if (operation <= Operation::compareGE && operation != Operation::compareNE && result.value != NotImplemented)
-        return result;
-    SetForScope replayed(rt().replayedResult, noteOwned(result.value));
-    return { JSValue::decode(std::bit_cast<EncodedJSValue (SYSV_ABI *)(EncodedJSValue, EncodedJSValue, EncodedJSValue)>(Operations::table[static_cast<int>(operation)])(JSValue::encode(lhs), JSValue::encode(rhs), 0)) };
-}
 
 const void* const* operationTable() { return Operations::table; }
 const void* attemptOf(Operation operation) { return Operations::attemptOf(operation); }

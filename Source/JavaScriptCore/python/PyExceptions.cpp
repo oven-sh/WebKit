@@ -8,6 +8,7 @@ PyException::PyException(VM& vm, Structure* structure)
 {
     args = emptyTuple();
     m_errorInfoMaterialized = true;
+    owesTraceback = false;
 }
 
 JSValue exceptionNew(PyType* type, const Args& args)
@@ -20,11 +21,10 @@ JSValue exceptionNew(PyType* type, const Args& args)
 static bool setArgs(PyException* self, Values args)
 {
     if (!std::ranges::equal(self->args->span(), args))
-        self->args = OWN(TRY(newTuple(args))), self->didChange();
+        self->args = OWN(TRY(newTuple(args))), self->didChange(), settle();
     return true;
 }
 
-static PyDict* dictIfAny(PyException* self) { return hasMaterializedDict(self) || !isInstanceDictEmpty(self) ? instanceDict(self) : nullptr; }
 static JSValue reduceWith(PyException* self, PyTuple* args, PyDict* state) { return state ? tupleOf(typeOf(self), args, state) : tupleOf(typeOf(self), args); }
 
 bool addNote(PyException* self, JSValue note)
@@ -33,7 +33,7 @@ bool addNote(PyException* self, JSValue note)
     JSValue notes = TRY(getOptionalAttr(self, ID(__notes__)));
     if (!notes)
         TRY_KEEPING(setAttr(self, ID(__notes__), notes = newList()));
-    return isList(notes) ? asList(notes)->append(note) : typeError("Cannot add note: __notes__ is not a list");
+    return isList(notes) ? asList(notes)->append(note) : isArrayLike(notes) ? !!callMethod(notes, ID(append), note) : typeError("Cannot add note: __notes__ is not a list");
 }
 
 PY_TYPE(BaseException, "BaseException", PyException, object)
@@ -66,7 +66,7 @@ SETTER(BaseException, args)(PyException* self, JSValue value)
     self->args = OWN(TRY(toTuple(value)));
     return self->didChange(), true;
 }
-GETTER(BaseException, __traceback__)(PyException* self) { return orNone(self->traceback); }
+GETTER(BaseException, __traceback__)(PyException* self) { return orNone(self->wholeTraceback()); }
 SETTER(BaseException, __traceback__)(PyException* self, JSValue value)
 {
     if (!value)
@@ -74,6 +74,7 @@ SETTER(BaseException, __traceback__)(PyException* self, JSValue value)
     if (!isNone(value) && !isExactly(value, ty().traceback))
         return typeError("__traceback__ must be a traceback or None");
     self->traceback = asOrNull<PyTraceback>(value);
+    self->owesTraceback = false;
     return true;
 }
 DEF(BaseException, with_traceback)(PyException* self, JSValue traceback) { return BaseException_set___traceback__(self, traceback) ? self : nullptr; }
@@ -190,7 +191,7 @@ NEW(BaseExceptionGroup)(PyType* type, const Args& args)
     TRY(parseTuple("BaseExceptionGroup.__new__", args.positional(), 2, message, sequence));
     if (!isSequence(sequence))
         return typeError("second argument (exceptions) must be a sequence");
-    JSValue text = isList(sequence) || isTuple(sequence) ? JSValue() : TRY(reprObject(sequence));
+    JSValue text = givesList(sequence) || isTuple(sequence) ? JSValue() : TRY(reprObject(sequence));
     PyTuple* exceptions = TRY(toTuple(sequence));
     if (!exceptions->size())
         return valueError("second argument (exceptions) must be a non-empty sequence");
@@ -214,7 +215,7 @@ SLOT(BaseExceptionGroup, tp_repr)(PyExceptionGroup* self)
 {
     JSValue text = (self = castSelf<PyExceptionGroup*>(self))->exceptionsRepr;
     if (!text)
-        text = TRY(repr(self->args->size() == 2 && isList(self->args->at(1)) ? JSValue(toList(self->exceptions)) : self->exceptions));
+        text = TRY(repr(self->args->size() == 2 && shownTypeOf(self->args->at(1))->has(ListSubclass) ? JSValue(toList(self->exceptions)) : self->exceptions));
     return format("%s(%R, %U)", typeOf(self)->shortName(), self->message, text);
 }
 DEF(BaseExceptionGroup, derive)(PyExceptionGroup* self, JSValue exceptions) { return call(ty().BaseExceptionGroup, self->message, exceptions); }
@@ -229,7 +230,7 @@ static JSValue subset(PyException* original, PyList* exceptions)
     if (!isGroup(result))
         return typeError("derive must return an instance of BaseExceptionGroup");
     auto* group = as<PyException>(result);
-    if (original->traceback)
+    if (original->wholeTraceback())
         group->traceback = original->traceback;
     group->context = original->context;
     group->setCause(original->cause);
@@ -312,14 +313,13 @@ JSValue prepareReraiseStar(JSValue originalValue, PyList* exceptions)
 }
 
 // Stores keyword-only arguments in consecutive fields.
-template<size_t count> static bool initWithKeywords(PyException* self, const Args& args, const char* name, const char* const (&names)[count], void* firstField)
+template<size_t count> static bool initWithKeywords(PyException* self, const Args& args, const char* name, const char* const (&names)[count], void* firstField, int step = 1)
 {
     TRY(setArgs(self, args.positional()));
     JSValue buffer[count];
     TRY(Signature { name, names, count }.bind(args.onlyKeywords(), buffer));
-    didAdd(self, buffer), willRemove(self, { static_cast<JSValue*>(firstField), count });
-    std::copy_n(buffer, count, static_cast<JSValue*>(firstField));
-    vm().writeBarrier(self);
+    for (size_t i = 0; i < count; ++i)
+        didReplace(self, std::exchange(static_cast<JSValue*>(firstField)[step * static_cast<int>(i)], buffer[i]), buffer[i]), vm().writeBarrier(self), settle();
     return true;
 }
 
@@ -369,7 +369,7 @@ INIT(NameError)(PyNameError* self, const Args& args) { return initWithKeywords(s
 PY_TYPE(AttributeError, "AttributeError", PyAttributeError, Exception)
 MEMBER(AttributeError, name, name, Writable)
 MEMBER(AttributeError, obj, object, Writable)
-INIT(AttributeError)(PyAttributeError* self, const Args& args) { return initWithKeywords(self, args, "AttributeError", { "obj", "name" }, &self->object); }
+INIT(AttributeError)(PyAttributeError* self, const Args& args) { return initWithKeywords(self, args, "AttributeError", { "name", "obj" }, &self->name, -1); }
 DEF(AttributeError, __getstate__)(PyAttributeError* self) { return stateWith(self, { { ID(name), self->name }, { ID(args), self->args } }); }
 DEF(AttributeError, __reduce__)(PyAttributeError* self) { return tupleOf(typeOf(self), self->args, TRY(AttributeError___getstate__(self))); }
 

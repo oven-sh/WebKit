@@ -2186,6 +2186,7 @@ private:
     JSValue capturedField(const LoadedModule&, UniquedStringImpl* name) const;
     void makeTableOfCapturedFields(LoadedModule&);
     void fillCapturedExports(ModuleID);
+    void checkImportsFromPython(ModuleID importer);
     void fillDeferredExports(ModuleID importer);
     AbstractModuleRecord::Resolution::Type resolveRequiredName(ModuleID exporter, const Identifier&);
     std::optional<AbstractModuleRecord::Resolution::Type> tryResolveRequiredNameInTables(const RequiredNameData&);

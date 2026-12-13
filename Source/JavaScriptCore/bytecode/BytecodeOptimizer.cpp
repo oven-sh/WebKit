@@ -164,7 +164,6 @@ static bool isPure(const Insn& insn)
     case op_is_constructor:
     case op_is_cell_with_type:
     case op_has_structure_with_flags:
-    case op_not:
     case op_stricteq:
     case op_nstricteq:
     case op_typeof:
@@ -483,7 +482,7 @@ static constexpr uint64_t bytecodeListFingerprint()
 // opcode numbers that a bytecode cache stores. So the build stops here when the list changes. Give each new opcode its
 // cases, raise cachedTypesFormatRevision (CachedTypes.cpp) where a number moved, and then put the new value here (the
 // compiler prints it).
-static_assert(bytecodeListFingerprint() == 4591126044349357856ull, "The bytecode list changed: classify each new opcode in BytecodeOptimizer.cpp and raise cachedTypesFormatRevision in CachedTypes.cpp");
+static_assert(bytecodeListFingerprint() == 1159225649484807218ull, "The bytecode list changed: classify each new opcode in BytecodeOptimizer.cpp and raise cachedTypesFormatRevision in CachedTypes.cpp");
 
 void BytecodeOptimizerAccess::computeImplicitUses(Insn& insn)
 {
@@ -580,6 +579,12 @@ void BytecodeOptimizerAccess::computeImplicitUses(Insn& insn)
     case op_new_array_with_spread: {
         auto op = insn.instruction->as<OpNewArrayWithSpread>();
         range(op.m_argv, -1, op.m_argc);
+        break;
+    }
+    case op_to_primitive: {
+        auto op = insn.instruction->as<OpToPrimitive>();
+        range(op.m_dst + 1, 1, Term::earlier(op.m_term));
+        range(op.m_dst - 1, -1, op.m_following);
         break;
     }
     case op_strcat: {
@@ -1030,10 +1035,6 @@ bool BytecodeOptimizerAccess::simplifyJumps()
             // A conditional branch whose target is the fall-through successor is a no-op if evaluating the
             // condition has no effects. That holds for the jumps that test a value without conversions.
             switch (insn.opcode) {
-            case op_jtrue:
-            case op_jfalse:
-            case op_jeq_null:
-            case op_jneq_null:
             case op_jundefined_or_null:
             case op_jnundefined_or_null:
             case op_jstricteq:

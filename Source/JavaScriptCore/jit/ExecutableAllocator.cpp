@@ -700,6 +700,7 @@ public:
         : m_allocator(*this)
 #endif
     {
+        Thread::holdDuringFork(m_lock);
         JITReservation reservation = initializeJITPageReservation();
         m_reservation = WTF::move(reservation.pageReservation);
         if (m_reservation) {

@@ -36,6 +36,7 @@ JS_EXPORT_PRIVATE void add(JSGlobalObject*, JSObject* owner, JSCell* storage, JS
 JS_EXPORT_PRIVATE bool remove(JSGlobalObject*, JSObject* owner, JSCell* storage, JSValue key);
 JS_EXPORT_PRIVATE void clear(JSGlobalObject*, JSObject* owner, JSCell* storage);
 JS_EXPORT_PRIVATE uint32_t aliveEntryCount(JSCell* storage);
+uint32_t usedEntryCount(JSCell* storage);
 
 JS_EXPORT_PRIVATE Position transitAndNext(VM&, JSCell* storage, uint32_t entry);
 JS_EXPORT_PRIVATE Position transitAndNext(VM&, JSObject* owner, JSCell* storage, uint32_t entry);

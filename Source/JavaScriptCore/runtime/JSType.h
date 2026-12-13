@@ -206,6 +206,7 @@ static_assert(CompiledClosureType == JSFunctionType + 1);
 
 static constexpr JSType FirstArrayType = PyTupleType;
 static constexpr JSType LastPythonType = PyDerivedTupleType;
+constexpr bool mayPassForArray(JSType type) { return type == ProxyObjectType || type == PyObjectType || type == PyInstanceType || type == PyRangeType; }
 constexpr bool isTupleType(JSType type) { return FirstArrayType <= type && type < ArrayType; }
 
 static constexpr JSTypeRange slimClosureTypes { SlimClosureType, SlimClosureWithPropertiesType };

@@ -28,6 +28,7 @@
 #include "ArrayPrototypeInlines.h"
 #include "IntegrityInlines.h"
 #include "ObjectPrototype.h"
+#include "PyHooks.h"
 
 namespace JSC {
 
@@ -46,7 +47,7 @@ inline std::tuple<ASCIILiteral, JSString*> inferBuiltinTag(JSGlobalObject* globa
         return std::tuple { object->className(), nullptr };
 #endif
 
-    switch (object->type()) {
+    switch (Py::apparentType(object)) {
     case ArrayType:
     case DerivedArrayType:
         return std::tuple { "Array"_s, vm.smallStrings.objectArrayString() };

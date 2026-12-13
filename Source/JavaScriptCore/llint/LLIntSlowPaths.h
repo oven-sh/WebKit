@@ -151,6 +151,8 @@ LLINT_SLOW_PATH_HIDDEN_DECL(slow_path_jlesseq);
 LLINT_SLOW_PATH_HIDDEN_DECL(slow_path_jnlesseq);
 LLINT_SLOW_PATH_HIDDEN_DECL(slow_path_jgreatereq);
 LLINT_SLOW_PATH_HIDDEN_DECL(slow_path_jngreatereq);
+LLINT_SLOW_PATH_HIDDEN_DECL(slow_path_jeq_null);
+LLINT_SLOW_PATH_HIDDEN_DECL(slow_path_jneq_null);
 LLINT_SLOW_PATH_HIDDEN_DECL(slow_path_jeq);
 LLINT_SLOW_PATH_HIDDEN_DECL(slow_path_jneq);
 LLINT_SLOW_PATH_HIDDEN_DECL(slow_path_jstricteq);

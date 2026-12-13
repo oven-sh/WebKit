@@ -117,6 +117,7 @@ JSRunLoopTimer::Manager& JSRunLoopTimer::Manager::singleton()
     static std::once_flag once;
     std::call_once(once, [&] {
         auto newManager = std::unique_ptr<Manager> { new Manager };
+        Thread::holdDuringFork(newManager->m_lock);
         manager.construct(WTF::move(newManager));
     });
     return *manager.get();

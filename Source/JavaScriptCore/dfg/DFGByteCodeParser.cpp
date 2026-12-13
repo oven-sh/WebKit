@@ -602,10 +602,43 @@ private:
     bool canInlinePython(CodeBlock*, int argumentCountIncludingThis, int registerOffset);
     static unsigned numberOfPythonTemporaries(CodeBlock*);
     bool m_pythonArgumentsAreBound { false };
+    bool hasMetOverload() { return m_graph.m_decodesPythonFloats && m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, PyOverload); }
+    Node* operateWithOverloads(Py::Operator op, Node* left, Node* right = nullptr)
+    {
+        bool isTest = op.use >= op.NeedsBoolean;
+        return addToGraph(PyOperation, OpInfo(std::bit_cast<uint64_t>(Py::NodeData { isTest ? Py::Operation::testForJS : Py::Operation::operateForJS, op.bits() })), OpInfo(isTest ? SpecBoolean : SpecHeapTop), left, right);
+    }
+    void checkNotOverloaded(Py::Operator op, Node* left, Node* right = nullptr)
+    {
+        if (op.kind)
+            addToGraph(PyIntrinsic, OpInfo(std::bit_cast<uint64_t>(Py::NodeData { Py::Intrinsic::CheckNotOverloaded, op.bits() })), OpInfo(SpecNone), left, right)->setResult(0);
+    }
+    void checkDoesNotOverloadIn(Node* base, Node* key = nullptr)
+    {
+        if (m_graph.m_decodesPythonFloats)
+            checkNotOverloaded(Py::operatorAt(m_inlineStackTop->m_codeBlock, m_currentIndex), base, key);
+    }
+    Node* listOf(const Vector<Node*, 8>& terms)
+    {
+        for (Node* term : terms)
+            addVarArgChild(term);
+        return addToGraph(Node::VarArg, NewArray, OpInfo(ArrayWithContiguous), OpInfo(terms.size()));
+    }
+    Node* toBoolean(Node* value, Py::Operator::Use use = Py::Operator::NeedsBoolean) { return hasMetOverload() ? operateWithOverloads({ Py::Operator::Test, use }, value) : addToGraph(ToBoolean, value); }
     Py::Ending m_pythonEnding { }; // For the function that is about to be inlined.
     int32_t m_pythonOwnership { 0 };
     Node* endPythonCall(Node* result);
     bool jumpAfterPythonResumption();
+    bool canRelyOnPython();
+    Node* borrowFromPython(Node*);
+    void checkDoesNotCount(Node*);
+    Node* getFromPythonDict(Node*, JSValue key, SpeculatedType);
+    bool hasPythonObjects(const StructureSet& set)
+    {
+        bool result = false;
+        set.forEach([&](Structure* structure) { result |= structure->typeInfo().isPythonObject(); });
+        return result && !m_graph.isPython();
+    }
     void forgetChangeableCallees(CallLinkStatus& status)
     {
         for (unsigned i = status.size(); i--;) {
@@ -1575,6 +1608,7 @@ private:
     void pruneUnreachableNodes();
 
     VM* const m_vm;
+    JSCell* m_guaranteeOfPython { Py::guaranteeOfBoundary(*m_vm) }; // Older than what the inline caches tell.
     CodeBlock* const m_codeBlock;
     CodeBlock* const m_profiledBlock;
     Graph& m_graph;
@@ -4762,6 +4796,8 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
 
         case JSSetHasIntrinsic:
         case JSMapHasIntrinsic: {
+            if (m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadType))
+                return CallOptimizationResult::DidNothing;
             if (argumentCountIncludingThis < 2)
                 return CallOptimizationResult::DidNothing;
 
@@ -4782,6 +4818,8 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
 
         case JSSetDeleteIntrinsic:
         case JSMapDeleteIntrinsic: {
+            if (m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadType))
+                return CallOptimizationResult::DidNothing;
             if (argumentCountIncludingThis < 2)
                 return CallOptimizationResult::DidNothing;
 
@@ -4797,6 +4835,8 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
         }
 
         case JSSetAddIntrinsic: {
+            if (m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadType))
+                return CallOptimizationResult::DidNothing;
             if (argumentCountIncludingThis < 2)
                 return CallOptimizationResult::DidNothing;
 
@@ -5320,6 +5360,8 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
         }
 
         case DatePrototypeGetTimeIntrinsic: {
+            if (m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadType))
+                return CallOptimizationResult::DidNothing;
             insertChecks();
             Node* base = get(virtualRegisterForArgumentIncludingThis(0, registerOffset));
             setResult(addToGraph(DateGetTime, OpInfo(intrinsic), OpInfo(), base));
@@ -5342,6 +5384,8 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
 
         case DatePrototypeGetMillisecondsIntrinsic:
         case DatePrototypeGetUTCMillisecondsIntrinsic: {
+            if (m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadType))
+                return CallOptimizationResult::DidNothing;
             insertChecks();
             Node* base = get(virtualRegisterForArgumentIncludingThis(0, registerOffset));
             setResult(addToGraph(DateGetMilliseconds, OpInfo(), OpInfo(prediction), base));
@@ -5364,6 +5408,8 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
         case DatePrototypeGetSecondsIntrinsic:
         case DatePrototypeGetTimezoneOffsetIntrinsic:
         case DatePrototypeGetYearIntrinsic: {
+            if (m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadType))
+                return CallOptimizationResult::DidNothing;
             insertChecks();
             // Every field comes out of one packed word, so the load and its validity check are a
             // separate node that all the accessors on a Date share.
@@ -5877,7 +5923,7 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
             if (argumentCountIncludingThis <= 1)
                 setResult(jsConstant(jsBoolean(false)));
             else
-                setResult(addToGraph(ToBoolean, get(virtualRegisterForArgumentIncludingThis(1, registerOffset))));
+                setResult(toBoolean(get(virtualRegisterForArgumentIncludingThis(1, registerOffset))));
             return CallOptimizationResult::Inlined;
         }
 
@@ -6949,7 +6995,7 @@ bool ByteCodeParser::handleConstantFunction(
         if (argumentCountIncludingThis <= 1)
             resultNode = jsConstant(jsBoolean(false));
         else
-            resultNode = addToGraph(ToBoolean, get(virtualRegisterForArgumentIncludingThis(1, registerOffset)));
+            resultNode = toBoolean(get(virtualRegisterForArgumentIncludingThis(1, registerOffset)));
 
         set(result, resultNode);
         return true;
@@ -7611,6 +7657,11 @@ void ByteCodeParser::handleGetById(
 
     simplifyGetByStatus(base, getByStatus);
 
+    bool isFromPython = getByStatus.isSimple() && getByStatus.variants().containsIf([&](auto& variant) { return hasPythonObjects(variant.structureSet()); });
+    if (isFromPython && !canRelyOnPython())
+        getByStatus = getByStatus.slowVersion();
+    auto borrowed = [&](Node* value) { return isFromPython ? borrowFromPython(value) : value; };
+
     NodeType getById;
     if (type == AccessType::GetById)
         getById = getByStatus.makesCalls() ? GetByIdFlush : GetById;
@@ -7666,6 +7717,10 @@ void ByteCodeParser::handleGetById(
 
             addToGraph(FilterGetByStatus, OpInfo(m_graph.m_plan.recordedStatuses().addGetByStatus(currentCodeOrigin(), getByStatus)), base);
             addToGraph(CheckStructure, OpInfo(m_graph.addStructureSet(variant.structureSet())), unwrapped);
+            if (hasPythonObjects(variant.structureSet())) {
+                set(destination, getFromPythonDict(base, variant.conditionSet().slotBaseCondition().object()->getDirect(0), prediction));
+                return;
+            }
             auto* customData = m_graph.m_callCustomAccessorData.add();
             customData->m_customAccessor = variant.customAccessorGetter();
             customData->m_identifier = identifier;
@@ -7734,7 +7789,7 @@ void ByteCodeParser::handleGetById(
         MultiGetByOffsetData* multiData = m_graph.m_multiGetByOffsetData.add();
         multiData->cases = cases;
         multiData->identifierNumber = identifierNumber;
-        set(destination, addToGraph(MultiGetByOffset, OpInfo(multiData), OpInfo(prediction), unwrapped));
+        set(destination, borrowed(addToGraph(MultiGetByOffset, OpInfo(multiData), OpInfo(prediction), unwrapped)));
         return;
     }
 
@@ -7784,7 +7839,7 @@ void ByteCodeParser::handleGetById(
         m_graph.compilation()->noticeInlinedGetById();
 
     if (!variant.callLinkStatus()) {
-        set(destination, loadedValue);
+        set(destination, variant.conditionSet().isEmpty() ? borrowed(loadedValue) : loadedValue);
         return;
     }
 
@@ -8012,6 +8067,7 @@ bool ByteCodeParser::handleInByAsMatchStructure(VirtualRegister destination, Nod
             break;
         }
         for (Structure* structure : variant.structureSet()) {
+            allOK &= !structure->typeInfo().involvesPython();
             MatchStructureVariant matchVariant;
             matchVariant.structure = m_graph.registerStructure(structure);
             matchVariant.result = variant.isHit();
@@ -8037,6 +8093,9 @@ void ByteCodeParser::handleInById(VirtualRegister destination, Node* base, Cache
         if (handleProxyObjectIn(destination, base, status, osrExitIndex))
             return;
     }
+
+    if (!identifier.isSymbol())
+        checkDoesNotOverloadIn(base);
 
     if (status.isMegamorphic() && canUseMegamorphicInById(*m_vm, identifier.uid())) {
         set(destination, addToGraph(InByIdMegamorphic, OpInfo(identifier), base));
@@ -8119,6 +8178,16 @@ void ByteCodeParser::handlePutById(
             addToGraph(ForceOSRExit);
         emitPutById(base, identifier, value, putByStatus, isDirect, ecmaMode);
         return;
+    }
+
+    if (putByStatus.variants().containsIf([&](auto& variant) { return hasPythonObjects(variant.oldStructure()); })) {
+        if (putByStatus.numVariants() > 1 || !canRelyOnPython()) {
+            emitPutById(base, identifier, value, putByStatus.slowVersion(), isDirect, ecmaMode);
+            return;
+        }
+        addToGraph(CheckStructure, OpInfo(m_graph.addStructureSet(putByStatus[0].oldStructure())), base);
+        checkDoesNotCount(value);
+        checkDoesNotCount(handleGetByOffset(SpecHeapTop, base, identifierNumber, putByStatus[0].offset()));
     }
     
     if (putByStatus.numVariants() > 1) {
@@ -8571,6 +8640,22 @@ void ByteCodeParser::parseBlock(unsigned limit)
             NEXT_OPCODE(opcodeID);
         } else if (goesOn == TriState::False)
             LAST_OPCODE(opcodeID);
+
+        if (auto site = hasMetOverload() ? Py::operatorAt(codeBlock, m_currentIndex) : Py::OperatorSite { }; site.left.isValid()) [[unlikely]] {
+            Node* left = get(site.left);
+            Node* right = site.right.isValid() ? get(site.right) : site.isEquality() ? jsConstant(jsNull()) : nullptr;
+            if (opcodeID == op_in_by_id)
+                right = addToGraph(LazyJSConstant, OpInfo(m_graph.m_lazyJSValues.add(LazyJSValue::knownStringImpl(static_cast<AtomStringImpl*>(codeBlock->identifier(currentInstruction->as<OpInById>().m_property).impl())))));
+            Node* result = operateWithOverloads(site, left, right);
+            if (site.result.isValid()) {
+                set(site.result, result);
+                NEXT_OPCODE(opcodeID);
+            }
+            unsigned target = m_currentIndex.offset() + jumpTarget(site.target);
+            unsigned next = m_currentIndex.offset() + currentInstruction->size();
+            addToGraph(Branch, OpInfo(site.jumpsIfTrue ? branchData(target, next) : branchData(next, target)), Edge(result, KnownBooleanUse));
+            LAST_OPCODE(opcodeID);
+        }
 
         switch (opcodeID) {
 
@@ -9471,6 +9556,18 @@ void ByteCodeParser::parseBlock(unsigned limit)
         case op_to_primitive: {
             auto bytecode = currentInstruction->as<OpToPrimitive>();
             Node* value = get(bytecode.m_src);
+            if (bytecode.m_term == Term::Flag) {
+                set(bytecode.m_dst, m_graph.m_decodesPythonFloats ? toBoolean(value, Py::Operator::IsFlag) : value);
+                NEXT_OPCODE(op_to_primitive);
+            }
+            if (hasMetOverload()) {
+                Vector<Node*, 8> terms;
+                Py::forEachTerm(bytecode, [&](VirtualRegister term) { terms.append(term.isValid() ? get(term) : jsConstant(jsEmptyString(*m_vm))); });
+                set(bytecode.m_dst, operateWithOverloads({ Py::Operator::ToTerm }, listOf(terms), jsConstant(jsNumber(bytecode.m_term))));
+                NEXT_OPCODE(op_to_primitive);
+            }
+            if (m_graph.m_decodesPythonFloats && bytecode.m_previous != bytecode.m_src)
+                checkNotOverloaded({ Py::Operator::Concatenate }, get(bytecode.m_previous));
             set(bytecode.m_dst, addToGraph(ToPrimitive, value));
             NEXT_OPCODE(op_to_primitive);
         }
@@ -9485,7 +9582,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
         case op_to_property_key_or_number: {
             auto bytecode = currentInstruction->as<OpToPropertyKeyOrNumber>();
             Node* value = get(bytecode.m_src);
-            set(bytecode.m_dst, addToGraph(ToPropertyKeyOrNumber, value));
+            set(bytecode.m_dst, addToGraph(ToPropertyKeyOrNumber, value, m_graph.m_decodesPythonFloats ? get(bytecode.m_base) : nullptr)); // Until fixup.
             NEXT_OPCODE(op_to_property_key_or_number);
         }
 
@@ -9493,6 +9590,10 @@ void ByteCodeParser::parseBlock(unsigned limit)
             auto bytecode = currentInstruction->as<OpStrcat>();
             int startOperand = bytecode.m_src.offset();
             int numOperands = bytecode.m_count;
+            if (hasMetOverload()) {
+                set(bytecode.m_dst, operateWithOverloads({ Py::Operator::Concatenate }, listOf(Vector<Node*, 8>(numOperands, [&](int i) { return get(bytecode.m_src - i); }))));
+                NEXT_OPCODE(op_strcat);
+            }
             const unsigned maxArguments = 3;
             Node* operands[AdjacencyList::Size] = { };
             unsigned indexInOperands = 0;
@@ -9942,7 +10043,10 @@ void ByteCodeParser::parseBlock(unsigned limit)
 
         case op_get_prototype_of: {
             auto bytecode = currentInstruction->as<OpGetPrototypeOf>();
-            set(bytecode.m_dst, addToGraph(GetPrototypeOf, OpInfo(0), OpInfo(getPrediction()), get(bytecode.m_value)));
+            bool asksPython = m_graph.m_decodesPythonFloats && !codeBlock->unlinkedCodeBlock()->isBuiltinFunction();
+            if (asksPython && !(asksPython = m_graph.m_plan.isUnlinked() || m_vm->superFollowsPrototypes.hasBeenInvalidated()))
+                m_graph.watchpoints().addLazily(m_vm->superFollowsPrototypes);
+            set(bytecode.m_dst, addToGraph(GetPrototypeOf, OpInfo(asksPython), OpInfo(getPrediction()), Edge(get(bytecode.m_value), asksPython ? ObjectUse : UntypedUse)));
             NEXT_OPCODE(op_get_prototype_of);
         }
 
@@ -11463,7 +11567,8 @@ void ByteCodeParser::parseBlock(unsigned limit)
         case op_to_string: {
             auto bytecode = currentInstruction->as<OpToString>();
             Node* value = get(bytecode.m_operand);
-            set(bytecode.m_dst, addToGraph(ToString, value));
+            bool mayBeSum = value->op() == PyOperation && value->pyData().operation() == Py::Operation::operateForJS && value->pyData().payload == Py::Operator::ToTerm;
+            set(bytecode.m_dst, mayBeSum ? operateWithOverloads({ Py::Operator::Concatenate }, listOf({ value })) : addToGraph(ToString, value));
             NEXT_OPCODE(op_to_string);
         }
 
@@ -11512,6 +11617,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
                         NEXT_OPCODE(op_in_by_val);
                     }
                 }
+                checkDoesNotOverloadIn(base, property);
                 ArrayMode arrayMode = getArrayMode(bytecode.metadata(codeBlock).m_arrayProfile, Array::Read);
                 set(bytecode.m_dst, addToGraph(status.isMegamorphic() ? InByValMegamorphic : InByVal, OpInfo(arrayMode.asWord()), base, property));
             }
@@ -11721,6 +11827,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
 
             Node* base = get(bytecode.m_base);
             Node* property = get(bytecode.m_propertyName);
+            checkDoesNotOverloadIn(base);
 
             InByStatus inByStatus = InByStatus::computeFor(m_inlineStackTop->m_profiledBlock, m_inlineStackTop->m_baselineMap, m_icContextStack, currentCodeOrigin());
             if (inByStatus.isMegamorphic()) {
@@ -11983,6 +12090,8 @@ ByteCodeParser::InlineStackEntry::InlineStackEntry(
     }
     
     CodeBlock* optimizedBlock = m_profiledBlock->replacement();
+    if (m_profiledBlock->isPython() && (!optimizedBlock || optimizedBlock->unlinkedCodeBlock() != m_profiledBlock->unlinkedCodeBlock()))
+        optimizedBlock = m_profiledBlock; // Another translation has taken its place.
     m_optimizedContext.optimizedCodeBlock = optimizedBlock;
     if (Options::usePolyvariantDevirtualization() && optimizedBlock) {
         ConcurrentJSLocker locker(optimizedBlock->m_lock);
@@ -12015,13 +12124,6 @@ ByteCodeParser::InlineStackEntry::InlineStackEntry(
         m_inlineCallFrame->directCaller = byteCodeParser->currentCodeOrigin();
         m_inlineCallFrame->m_argumentsWithFixup = FixedVector<ValueRecovery>(argumentCountIncludingThisWithFixup); // Set the number of arguments including this, but don't configure the value recoveries, yet.
         m_inlineCallFrame->kind = kind;
-        
-        m_identifierRemap.resize(codeBlock->numberOfIdentifiers());
-        for (size_t i = 0; i < codeBlock->numberOfIdentifiers(); ++i) {
-            UniquedStringImpl* rep = codeBlock->identifier(i).impl();
-            unsigned index = byteCodeParser->m_graph.identifiers().ensure(rep);
-            m_identifierRemap[i] = index;
-        }
     } else {
         // Machine code block case.
         ASSERT(codeBlock == byteCodeParser->m_codeBlock);
@@ -12030,11 +12132,12 @@ ByteCodeParser::InlineStackEntry::InlineStackEntry(
         ASSERT(!inlineCallFrameStart.isValid());
 
         m_inlineCallFrame = nullptr;
-
-        m_identifierRemap.resize(codeBlock->numberOfIdentifiers());
-        for (size_t i = 0; i < codeBlock->numberOfIdentifiers(); ++i)
-            m_identifierRemap[i] = i;
     }
+
+    // A code block lists a name more than once if it is also written in brackets.
+    m_identifierRemap.resize(codeBlock->numberOfIdentifiers());
+    for (size_t i = 0; i < codeBlock->numberOfIdentifiers(); ++i)
+        m_identifierRemap[i] = byteCodeParser->m_graph.identifiers().ensure(codeBlock->identifier(i).impl());
 
     m_switchRemap.resize(codeBlock->numberOfUnlinkedSwitchJumpTables());
     byteCodeParser->m_graph.m_switchJumpTables.resize(byteCodeParser->m_graph.m_switchJumpTables.size() + codeBlock->numberOfUnlinkedSwitchJumpTables());
@@ -13635,6 +13738,13 @@ void ByteCodeParser::handleIteratorNext(const JSInstruction* currentInstruction,
             // Set a value for m_value so we don't exit on it differing from what we expected.
             set(bytecode.m_value, jsConstant(m_graph.bottomValueMatchingSpeculation(valuePredicition)));
             progressToNextCheckpoint();
+
+            if (hasMetOverload()) {
+                set(bytecode.m_done, toBoolean(get(bytecode.m_done), Py::Operator::IsFlag));
+                m_exitOK = true;
+                addToGraph(ExitOK);
+                processSetLocalQueue();
+            }
 
             BranchData* branchData = m_graph.m_branchData.add();
             branchData->taken = BranchTarget(continuation);

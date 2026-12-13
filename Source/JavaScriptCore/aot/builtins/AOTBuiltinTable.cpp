@@ -161,13 +161,18 @@ bool BuiltinTable::contains(RuntimeFunctionID id) const
     return !!findRecord(m_data.runtime.functions, &RuntimeFunctionData::id, id);
 }
 
-static std::atomic<const BuiltinOverload*> unpackedOverloads;
+static std::array<std::atomic<const BuiltinOverload*>, 2> unpackedOverloads;
 
-static NEVER_INLINE const BuiltinOverload* unpackOverloads(std::span<const BuiltinPackedOverload> packedOverloads)
+static bool asksPythonForTruth(const BuiltinOverload& row)
+{
+    return row.builtin == Builtins::Boolean || std::ranges::contains(row.flow.callbacks, BuiltinCallbackResultUse::Tested, &BuiltinCallback::resultUse);
+}
+
+static NEVER_INLINE const BuiltinOverload* unpackOverloads(std::span<const BuiltinPackedOverload> packedOverloads, bool admitsPython)
 {
     static Lock lock;
     Locker locker { lock };
-    if (const BuiltinOverload* overloads = unpackedOverloads.load(std::memory_order_relaxed))
+    if (const BuiltinOverload* overloads = unpackedOverloads[admitsPython].load(std::memory_order_relaxed))
         return overloads;
     auto* overloads = static_cast<BuiltinOverload*>(fastMalloc(packedOverloads.size() * sizeof(BuiltinOverload)));
     for (size_t index = 0; index < packedOverloads.size(); ++index) {
@@ -183,23 +188,28 @@ static NEVER_INLINE const BuiltinOverload* unpackOverloads(std::span<const Built
             .flow = builtinTableFlowsOfOverloads[packed.flow],
             .code = builtinTableCodeOfOverloads[packed.code],
         };
+        if (BuiltinOverload& row = overloads[index]; admitsPython && asksPythonForTruth(row)) {
+            row.effects.capability = BuiltinCapability::JS;
+            row.flags.add(BuiltinOverloadFlag::Throws);
+            row.flags.remove({ BuiltinOverloadFlag::RunsOnlyOperandCode, BuiltinOverloadFlag::OnlyPropagatesErrors });
+        }
     }
-    unpackedOverloads.store(overloads, std::memory_order_release);
+    unpackedOverloads[admitsPython].store(overloads, std::memory_order_release);
     return overloads;
 }
 
-static ALWAYS_INLINE std::span<const BuiltinOverload> unpacked(std::span<const BuiltinPackedOverload> packedOverloads)
+static ALWAYS_INLINE std::span<const BuiltinOverload> unpacked(std::span<const BuiltinPackedOverload> packedOverloads, bool admitsPython)
 {
     ASSERT(packedOverloads.data() == builtinTableOverloads);
-    const BuiltinOverload* overloads = unpackedOverloads.load(std::memory_order_acquire);
+    const BuiltinOverload* overloads = unpackedOverloads[admitsPython].load(std::memory_order_acquire);
     if (!overloads) [[unlikely]]
-        overloads = unpackOverloads(packedOverloads);
+        overloads = unpackOverloads(packedOverloads, admitsPython);
     return unsafeMakeSpan(overloads, packedOverloads.size());
 }
 
 const BuiltinOverload& BuiltinTable::at(BuiltinOverloadID id) const
 {
-    return checkedAt(unpacked(keptByThisReader(m_data.overloads, builtinTableOverloads)), id.index());
+    return checkedAt(unpacked(keptByThisReader(m_data.overloads, builtinTableOverloads), m_data.admitsPython), id.index());
 }
 
 const BuiltinSlot& BuiltinTable::at(BuiltinSlotID id) const
@@ -244,7 +254,7 @@ std::span<const BuiltinOverload> BuiltinTable::overloadsOf(BuiltinID id) const
     const Builtin& builtin = at(id);
     if (!builtin.overloadCount)
         return { };
-    return unpacked(keptByThisReader(m_data.overloads, builtinTableOverloads)).subspan(builtin.firstOverload.index(), builtin.overloadCount);
+    return unpacked(keptByThisReader(m_data.overloads, builtinTableOverloads), m_data.admitsPython).subspan(builtin.firstOverload.index(), builtin.overloadCount);
 }
 
 BuiltinTableIDRange<BuiltinOverloadID> BuiltinTable::overloadIDsOf(BuiltinID id) const

@@ -8,6 +8,8 @@ namespace JSC::Py {
 // The bit says that the reference counts.
 static void setError(JSValue error)
 {
+    if (error == rt().termination) [[unlikely]]
+        return vm().setHasTerminationRequest(), rt().setException(vm().terminationException());
     Exception* exception = Exception::create(vm(), retained(error), Exception::StackCaptureAction::DoNotCaptureStack);
     exception->setPerCellBit(true);
     rt().setException(exception);
@@ -16,6 +18,8 @@ static void setError(JSValue error)
 void clearError()
 {
     TRY_VOID(hasError() && !hasStickyError());
+    if (isTerminating()) [[unlikely]] // Until code is about to run.
+        return rt().clearException(), vm().clearHasTerminationRequest(), vm().notifyNeedTermination();
     if (Exception* exception = vm().exceptionForInspection(); exception->perCellBit())
         release(exception->value());
     rt().clearException();
@@ -28,14 +32,21 @@ Failure abandonAttempt()
     return { };
 }
 
+static void setContext(PyException*);
+PyException* termination() { return rt().termination ? void() : stopCounting(rt().termination = as<PyException>(exceptionNew(ty().BaseException, { }))), rt().termination; }
 PyException* currentError()
 {
     Exception* exception = vm().exceptionForInspection();
     if (TRY(exception)->perCellBit()) [[likely]]
         return as<PyException>(exception->value());
+    if (vm().isTerminationException(exception))
+        return finishInterruptOfJS() ? currentError() : termination();
     PyException* error = exceptionFromThrownValue(exception->value());
-    if (!vm().isTerminationException(exception))
-        setError(error);
+    if (error != std::exchange(rt().errorGivenToJS, nullptr) && !error->context)
+        setContext(error);
+    setError(error);
+    if (rt().errorForCaller == error && rt().depthBelowJS <= rt().depthOfCaller)
+        rt().errorForCaller.clear();
     return error;
 }
 
@@ -72,7 +83,7 @@ bool exceptionMatches(JSValue error, JSValue wanted)
     return isExceptionClass(error) && isExceptionClass(wanted) ? asType(error)->isSubtypeOf(asType(wanted)) : error == wanted;
 }
 
-bool errorMatches(JSValue wanted) { return !hasStickyError() && exceptionMatches(currentError(), wanted); }
+bool errorMatches(JSValue wanted) { return !hasStickyError() && !isTerminating() && exceptionMatches(currentError(), wanted); }
 
 bool swallow(PyType* type)
 {
@@ -80,7 +91,7 @@ bool swallow(PyType* type)
     return clearError(), settle(), true;
 }
 
-Failure raiseInstance(PyException* error)
+static void setContext(PyException* error)
 {
     if (auto* handled = asOrNull<PyException>(rt().handledException); handled && handled != error) {
         // Do not make a cycle, and do not hang on one.
@@ -99,13 +110,13 @@ Failure raiseInstance(PyException* error)
         }
         error->context = handled;
     }
-    return restoreError(error);
 }
+Failure raiseInstance(PyException* error) { return setContext(error), restoreError(error); }
 
 static JSValue createError(JSValue type, JSValue value)
 {
     Args args = !value || isNone(value) ? Args { } : isTuple(value) ? Args { asTuple(value)->span() } : Args { &value, 1, nullptr };
-    JSValue error = TRY(!isType(type) || asType(type)->has(HeapType) ? apply(type, args) : typeCall(type, args));
+    JSValue error = TRY(!isProperType(type) || asType(type)->has(HeapType) ? apply(type, args) : typeCall(type, args));
     return isException(error) ? error : typeError("calling %R should have returned an instance of BaseException, not %s", type, error);
 }
 
@@ -198,7 +209,7 @@ Failure raiseImportError(JSValue type, JSString* message, JSValue name, JSValue 
 
 Failure raiseNameError(JSValue type, const char* text, JSValue name)
 {
-    raise(type, text, name);
+    clearError(), raise(type, text, TRY(utf8(name)).data());
     if (type == ty().NameError && errorMatches(type))
         static_cast<PyNameError*>(currentError())->name = name;
     return { };
@@ -206,6 +217,15 @@ Failure raiseNameError(JSValue type, const char* text, JSValue name)
 
 size_t kilobytesOfStackInUse() { return (static_cast<uint8_t*>(Thread::currentSingleton().stack().origin()) - static_cast<uint8_t*>(currentStackPointer())) / KB; }
 bool stackOverflow(const char* where) { return growStackForNativeCode() || raise(ty().RecursionError, "Stack overflow (used %zu kB)%s", kilobytesOfStackInUse(), where); }
+
+JSValue despiteError(const ScopedLambda<JSValue()>& function)
+{
+    ASSERT(rt().wasCalledWithError);
+    SetForScope wasCalledWithError(rt().wasCalledWithError, false);
+    PyException* earlier = takeError();
+    JSValue result = function();
+    return hasError() || restoreError(earlier), result;
+}
 
 Failure chainError(PyException* earlier)
 {
@@ -342,11 +362,11 @@ JSValue defaultUnraisableHook(JSValue args)
 
 void writeUnraisable(JSString* message, JSValue object)
 {
-    if (vm().hasPendingTerminationException())
-        return;
+    if (mustEnd())
+        return clearError();
     PoolMark mark;
     PyException* error = takeError();
-    if (PyFrame* frame = error->traceback ? nullptr : currentFrame())
+    if (PyFrame* frame = error->wholeTraceback() ? nullptr : currentFrame())
         addTraceback(error, frame, frame->lasti());
     auto keepTraceback = makeScopeExit([&, traceback = retained(error->traceback.bits())] { mark.reset(), forget(error), releaseInOrder(traceback), settle(); });
     if (JSValue hook = rt().sys->get(ID(unraisablehook))) {

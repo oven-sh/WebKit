@@ -360,8 +360,8 @@ NEW(reversed)(PyType* type, JSValue sequence)
 SLOT(reversed, tp_iternext)(PyIndexIterator* self)
 {
     ssize index = self->index;
-    JSValue item = index >= 0 ? sequenceItem(self->sequence, index) : JSValue();
-    self->index = item ? index - 1 : -1;
+    JSValue item = index >= 0 ? sequenceItem(noted(self->sequence), index) : JSValue();
+    self->index = item && self->sequence ? index - 1 : -1;
     if (item)
         return item;
     swallow(ty().IndexError) || swallow(ty().StopIteration);
@@ -379,7 +379,7 @@ DEF(reversed, __setstate__)(PyIndexIterator* self, JSValue state)
 
 // SimpleNamespace
 
-static bool updateFromKeywords(JSValue object, const Args& args) { return !args.keywords || instanceDict(asObject(object))->merge(args.keywordsAsDict()); }
+static bool updateFromKeywords(JSValue object, const Args& args) { return !args.keywords || instanceDict(asObject(object))->merge(TRY(args.keywordsAsDict())); }
 
 PY_TYPE(SimpleNamespace, "types.SimpleNamespace", PyObject, object)
 USE_GETSET(SimpleNamespace, __dict__, genericGetDict, nullptr)
@@ -514,7 +514,7 @@ JSValue structSequenceReplace(JSValue self, const Args& args)
     if (count != namedFields(typeOf(self)).size())
         return typeError("__replace__() is not supported for %.500s because it has unnamed field(s)", self);
     PyTuple* result = newStructSequence(typeOf(self), Values { asTuple(self)->data(), count });
-    PyDict* rest = args.keywords ? TRY(fillFrom(result, args.keywordsAsDict(), 0)) : nullptr;
+    PyDict* rest = args.keywords ? TRY(fillFrom(result, TRY(args.keywordsAsDict()), 0)) : nullptr;
     return rest && rest->size() ? typeError("Got unexpected field name(s): %R", rest->keys()) : result;
 }
 

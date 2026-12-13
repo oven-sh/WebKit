@@ -170,7 +170,12 @@ private:
         m_block = block;
         for (m_indexInBlock = 0; m_indexInBlock < block->size(); ++m_indexInBlock) {
             m_currentNode = block->at(m_indexInBlock);
+            Node* baseOfKey = m_currentNode->op() == ToPropertyKeyOrNumber ? std::exchange(m_currentNode->child2(), Edge()).node() : nullptr;
             fixupNode(m_currentNode);
+            if (!m_graph.m_decodesPythonFloats)
+                continue;
+            checkNotOverloaded(m_currentNode, baseOfKey);
+            keepExactResultForExits(m_currentNode);
         }
         m_insertionSet.execute(block);
     }
@@ -181,7 +186,7 @@ private:
 
     void fixupNode(Node* node)
     {
-        if (m_graph.isPython() && fixupPython(node))
+        if ((m_graph.isPython() || node->hasPyData()) && fixupPython(node))
             return;
 
         NodeType op = node->op();
@@ -1186,6 +1191,8 @@ private:
                 break;
                 
             default:
+                if (arrayMode.isSomeTypedArrayView())
+                    checkMode(m_graph.varArgChild(node, 0), ExoticObjectMode);
                 break;
             }
             
@@ -1220,7 +1227,7 @@ private:
                         break;
                     }
 
-                    if (node->op() == GetByVal && m_graph.child(node, 1)->shouldSpeculateInt32()) {
+                    if (node->op() == GetByVal && m_graph.child(node, 1)->shouldSpeculateInt32() && !m_graph.hasExitSite(node->origin.semantic, ExoticObjectMode) && !m_graph.hasExitSite(node->origin.semantic, PyOverload)) {
                         if (m_graph.hasExitSite(node->origin.semantic, OutOfBounds)) {
                             auto old = node->arrayMode();
                             old.setSpeculation(Array::OutOfBounds);
@@ -1247,6 +1254,8 @@ private:
                             arrayModes,
                             arrayMode,
                         });
+                        if (arrayModes & ALL_TYPED_ARRAY_MODES)
+                            checkMode(m_graph.child(node, 0), ExoticObjectMode);
                         node->convertToMultiGetByVal(data);
                         if (flags == NodeResultDouble)
                             node->setResult(NodeResultDouble);
@@ -1419,7 +1428,7 @@ private:
                     }
 
                     // Right now, we only support the pattern MultiPutByVal(Object, Int32, Int32)
-                    if (node->op() == PutByVal && child2->shouldSpeculateInt32() && child3->shouldSpeculateInt32() && !m_graph.hasExitSite(node->origin.semantic, ExoticObjectMode)) {
+                    if (node->op() == PutByVal && child2->shouldSpeculateInt32() && child3->shouldSpeculateInt32() && !m_graph.hasExitSite(node->origin.semantic, ExoticObjectMode) && !m_graph.hasExitSite(node->origin.semantic, PyOverload)) {
                         ArrayModes arrayModes = 0;
                         {
                             CodeBlock* profiledBlock = m_graph.baselineCodeBlockFor(node->origin.semantic);
@@ -1873,7 +1882,7 @@ private:
             
         case Branch: {
             if (node->child1()->shouldSpeculateBoolean()) {
-                if (node->child1()->result() == NodeResultBoolean) {
+                if (node->child1()->result() == NodeResultBoolean || node->child1().useKind() == KnownBooleanUse) {
                     // This is necessary in case we have a bytecode instruction implemented by:
                     //
                     // a: CompareEq(...)
@@ -4089,6 +4098,9 @@ private:
 
     void fixupGetPrototypeOf(Node* node)
     {
+        if (node->asksPythonForBaseOfSuper())
+            return;
+
         // Reflect.getPrototypeOf only accepts Objects. For Reflect.getPrototypeOf, ByteCodeParser attaches ObjectUse edge filter before fixup phase.
         if (node->child1().useKind() != ObjectUse) {
             if (node->child1()->shouldSpeculateString()) {
@@ -4804,10 +4816,65 @@ private:
         return edge.useKind() != DoubleRepUse || user->op() == SetLocal;
     }
 
-    void checkMutable(Edge view, ExitKind kind)
+    void keepExactResultForExits(Node* node)
     {
-        if (m_graph.m_decodesPythonFloats)
-            m_insertionSet.insertNode(m_indexInBlock, SpecNone, PyIntrinsic, m_currentNode->origin, OpInfo(std::bit_cast<uint64_t>(Py::NodeData { Py::Intrinsic::CheckMutable, kind })), OpInfo(SpecNone), Edge(view.node(), CellUse))->setResult(0);
+        bool mayBeInexact = (node->flags() & NodeMayReachOverload) && bytecodeCanTruncateInteger(node->flags());
+        if (!mayBeInexact && node->op() != MovHint)
+            return;
+        auto exact = [&](Edge edge) { return m_exactResults.get(edge.node()) ?: edge.node(); };
+        if (!node->canWrapAround() || !isInt32(node->child1().useKind())) {
+            node->mergeFlags(NodeBytecodeUsesAsValue);
+            m_graph.doToChildren(node, [&](Edge& edge) { edge.setNode(exact(edge)); });
+            return;
+        }
+        Node* result;
+        if (node->op() == UInt32ToNumber) {
+            if (m_graph.isWithinPowerOfTwo<31>(node->child1()))
+                return;
+            result = m_insertionSet.insertNode(m_indexInBlock + 1, SpecInt52Any, UInt32ToNumber, node->origin, OpInfo(Arith::DoOverflow), node->child1());
+            result->setFlags(NodeResultInt52 | NodeBytecodeUsesAsValue);
+        } else {
+            auto asDouble = [&](Edge edge) { return edge ? Edge(exact(edge), DoubleRepUse) : edge; };
+            result = m_insertionSet.insertNode(m_indexInBlock + 1, SpecBytecodeDouble, node->op(), node->origin, asDouble(node->child1()), asDouble(node->child2()));
+            result->setFlags(NodeResultDouble | NodeBytecodeUsesAsValue);
+        }
+        m_exactResults.add(node, result);
+    }
+
+    void checkNotOverloaded(Node* node, Node* baseOfKey)
+    {
+        auto mayBeObject = [](Edge edge) {
+            return edge && (typeFilterFor(edge.useKind()) & SpecObject) && edge->result() == NodeResultJS;
+        };
+        bool converts = node->op() == ToPrimitive || (baseOfKey && node->op() != Identity) || node->op() == StrCat;
+        if (!converts && (!node->isOverloadable() || node->child1().useKind() == KnownBooleanUse || !(mayBeObject(node->child1()) || mayBeObject(node->child2()))))
+            return;
+        CodeOrigin origin = node->origin.semantic;
+        Py::Operator op = node->op() == ToBoolean ? Py::Operator { Py::Operator::Test } : Py::operatorAt(m_graph.baselineCodeBlockFor(origin), origin.bytecodeIndex());
+        for (auto [first, second] : { std::pair { node->child1(), node->child2() }, { node->child3(), Edge() } }) {
+            if (first && op.kind)
+                checkNotOverloaded(op, first.node(), baseOfKey ?: second.node());
+        }
+    }
+
+    void checkNotOverloaded(Py::Operator op, Node* first, Node* second)
+    {
+        m_insertionSet.insertNode(m_indexInBlock, SpecNone, PyIntrinsic, m_currentNode->origin, OpInfo(std::bit_cast<uint64_t>(Py::NodeData { Py::Intrinsic::CheckNotOverloaded, op.bits() })), OpInfo(SpecNone), Edge(first), Edge(second))->setResult(0);
+    }
+
+    void checkMutable(Edge view, ExitKind kind) { checkMode(view, kind, isImmutableMode); }
+
+    void checkMode(Edge view, ExitKind kind, unsigned refused = 0)
+    {
+        if (!m_graph.m_decodesPythonFloats)
+            return;
+        if (Py::Operator op = Py::subscriptAt(m_graph.m_profiledBlock, m_currentNode->origin.semantic); op.kind) {
+            refused |= isInterceptedMode;
+            if (m_currentNode->arrayMode().isOutOfBounds())
+                checkNotOverloaded(op, view.node(), nullptr);
+        }
+        if (refused)
+            m_insertionSet.insertNode(m_indexInBlock, SpecNone, PyIntrinsic, m_currentNode->origin, OpInfo(std::bit_cast<uint64_t>(Py::NodeData { Py::Intrinsic::CheckMode, kind | refused << 8 })), OpInfo(SpecNone), Edge(view.node(), CellUse))->setResult(0);
     }
 
     void blessArrayOperation(Edge base, Edge index, Edge& storageChild, bool (*storageCheck)(const ArrayMode&) = canCSEStorage)
@@ -6053,6 +6120,7 @@ private:
     Node* m_currentNode;
     InsertionSet m_insertionSet;
     bool m_profitabilityChanged;
+    UncheckedKeyHashMap<Node*, Node*> m_exactResults;
 };
     
 bool performFixup(Graph& graph)

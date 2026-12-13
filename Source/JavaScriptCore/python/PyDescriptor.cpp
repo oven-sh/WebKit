@@ -69,6 +69,16 @@ static bool appliesTo(PyDescriptor* self, JSValue object)
     return isInstanceOf(object, self->owner) || typeError("descriptor '%U' for '%.100s' objects doesn't apply to a '%.100s' object", self->name, self->owner, object);
 }
 
+static JSValue getFromImitation(PyDescriptor* self, JSValue object)
+{
+    if (JSValue other = self->owner == ty().list && isArrayLike(object) ? rt().arrayLike->base->dict()->get(self->name) : JSValue())
+        return typeOf(other)->tp_descr_get(other, object, { });
+    return selfForNativeCode(object) != object ? typeOf(self)->tp_descr_get(self, selfForNativeCode(object), { }) : getAttr(object, self->name);
+}
+#define UNLESS_IMITATED(object, ...) \
+    if (!isInstanceOf(object, self->owner) && imitates(object, self->owner)) [[unlikely]] \
+        return TRY(checkStack("")), __VA_ARGS__;
+
 static JSValue describe(PyDescriptor* self, const char* kind)
 {
     return self->owner == ty().object ? format("<%s '%U'>", kind, self->name) : format("<%s '%U' of '%s' objects>", kind, self->name, self->owner);
@@ -102,6 +112,7 @@ SLOT(method_descriptor, tp_descr_get)(PyMethodDescriptor* self, JSValue object, 
 {
     if (!object)
         return self;
+    UNLESS_IMITATED(object, getFromImitation(self, object))
     TRY(appliesTo(self, object) && (self->def->style != MethodDef::DefiningClass || !type || isType(type) || typeError("descriptor '%U' needs a type, not '%s', as arg 2", self->name, type)));
     return lentMethod(self->def, object) ?: newBuiltin(*self->def, object);
 }
@@ -109,6 +120,7 @@ SLOT(method_descriptor, tp_call)(PyMethodDescriptor* self, const Args& args)
 {
     if (!args.size())
         return typeError("unbound method %U needs an argument", TRY(functionStr(self)));
+    UNLESS_IMITATED(args[0], apply(TRY(getFromImitation(self, args[0])), args.dropFirst()))
     TRY(appliesTo(self, args[0]));
     return callNative(*self->def, self, args[0], args.dropFirst());
 }
@@ -122,9 +134,7 @@ GETTER(classmethod_descriptor, __objclass__)(PyDescriptor* self) { return self->
 MEMBER(classmethod_descriptor, __name__, name)
 SLOT(classmethod_descriptor, tp_descr_get)(PyMethodDescriptor* self, JSValue object, JSValue type)
 {
-    if (!type)
-        type = typeOf(object);
-    if (!isType(type))
+    if (!isType(type = type ? properType(type) : typeOf(object)))
         return typeError("descriptor '%U' for type '%.100s' needs a type, not a '%.100s' as arg 2", self->name, self->owner, type);
     if (!asType(type)->isSubtypeOf(self->owner))
         return typeError("descriptor '%U' requires a subtype of '%.100s' but received '%.100s'", self->name, self->owner, asType(type));
@@ -151,6 +161,7 @@ SLOT(member_descriptor, tp_descr_get)(PyMemberDescriptor* self, JSValue object, 
     if (!object)
         return self;
     const MemberDef& def = self->def;
+    UNLESS_IMITATED(object, getFromImitation(self, object))
     TRY(appliesTo(self, object) && (!(def.flags & AuditRead) || AUDIT("object.__getattr__", object, self->name)));
     object = holderOf(self, object);
     JSValue value;
@@ -178,8 +189,8 @@ SLOT(member_descriptor, tp_descr_get)(PyMemberDescriptor* self, JSValue object, 
         break;
     case MemberDef::Property:
         unsigned attributes = 0;
-        value = storedProperty(asObject(object), self->key(), attributes);
-        if (!attributes)
+        value = isForeign(object) ? TRY(ownProperty(asObject(object), self->key())) : storedProperty(asObject(object), self->key(), attributes);
+        if (!attributes && !isForeign(object))
             value = { };
     }
     return value || !(def.flags & MayBeUnset) ? orNone(value) : attributeError("'%T' object has no attribute '%U'", object, self->name);
@@ -188,7 +199,7 @@ SLOT(member_descriptor, tp_descr_get)(PyMemberDescriptor* self, JSValue object, 
 SLOT(member_descriptor, tp_descr_set)(PyMemberDescriptor* self, JSValue object, JSValue value)
 {
     const MemberDef& def = self->def;
-    TRY(appliesTo(self, object));
+    TRY(appliesTo(self, object = isInstanceOf(object, self->owner) ? object : selfForNativeCode(object)));
     if (def.flags & ReadOnly)
         return attributeError("readonly attribute");
     if (!value && def.kind != MemberDef::Object && def.kind < MemberDef::Property)
@@ -235,6 +246,8 @@ SLOT(member_descriptor, tp_descr_set)(PyMemberDescriptor* self, JSValue object, 
         break;
     }
     JSObject* instance = asObject(object);
+    if (isForeign(instance))
+        return setOwnProperty(instance, self->key(), value) || (swallow(ty().KeyError) && attributeError("%U", self->name));
     unsigned attributes = 0;
     JSValue old = storedProperty(instance, self->key(), attributes);
     if (!value && (!old || !attributes))
@@ -255,12 +268,13 @@ SLOT(getset_descriptor, tp_descr_get)(PyGetSetDescriptor* self, JSValue object, 
 {
     if (!object)
         return self;
+    UNLESS_IMITATED(object, getFromImitation(self, object))
     TRY(appliesTo(self, object) && (self->owner == ty().object || mayHaveEffects()));
     return self->def->get ? self->def->closure ? getFromExtension(*self->def, object) : self->def->get(object) : attributeError("attribute '%U' of '%.100s' objects is not readable", self->name, self->owner);
 }
 SLOT(getset_descriptor, tp_descr_set)(PyGetSetDescriptor* self, JSValue object, JSValue value)
 {
-    TRY(appliesTo(self, object));
+    TRY(appliesTo(self, object = isInstanceOf(object, self->owner) ? object : selfForNativeCode(object)));
     return self->def->set ? self->def->closure ? setInExtension(*self->def, object, value) : self->def->set(object, value) : attributeError("attribute '%U' of '%.100s' objects is not writable", self->name, self->owner);
 }
 
@@ -268,6 +282,14 @@ struct PyMethodWrapper : PyCallable {
     PY_CELL(PyMethodWrapper, PyCallable)
     PY_FIELDS(PyWrapperDescriptor*, descriptor, JSValue, self)
 };
+
+JSValue descriptorBehind(JSValue method, JSValue self)
+{
+    if (!isBuiltin(method))
+        return isMethod(method) ? as<PyMethod>(method)->self == self ? as<PyMethod>(method)->function.get() : JSValue() : isLaidOutAs<PyMethodWrapper>(method) && as<PyMethodWrapper>(method)->self == self ? as<PyMethodWrapper>(method)->descriptor.get() : nullptr;
+    JSValue found = TRY(as<PyBuiltin>(method)->self == self ? typeOf(self)->lookup(intern(as<PyBuiltin>(method)->def->name)) : JSValue());
+    return isExactly(found, ty().method_descriptor) && as<PyMethodDescriptor>(found)->def == as<PyBuiltin>(method)->def ? found : JSValue();
+}
 
 PY_TYPE(wrapper_descriptor, "wrapper_descriptor", PyWrapperDescriptor, object)
 SHARE(wrapper_descriptor, descriptor, __reduce__, __qualname__)
@@ -280,6 +302,7 @@ SLOT(wrapper_descriptor, tp_descr_get)(PyWrapperDescriptor* self, JSValue object
 {
     if (!object)
         return self;
+    UNLESS_IMITATED(object, getFromImitation(self, object))
     TRY(appliesTo(self, object));
     auto* wrapper = make<PyMethodWrapper>(ty().method_wrapper);
     wrapper->descriptor = self;
@@ -289,6 +312,7 @@ SLOT(wrapper_descriptor, tp_descr_get)(PyWrapperDescriptor* self, JSValue object
 SLOT(wrapper_descriptor, tp_call)(PyWrapperDescriptor* self, const Args& args)
 {
     TRY(needsArgument(self, args));
+    UNLESS_IMITATED(args[0], apply(TRY(getFromImitation(self, args[0])), args.dropFirst()))
     if (!isInstanceOf(args[0], self->owner))
         return typeError("descriptor '%U' requires a '%.100s' object but received a '%.100s'", self->name, self->owner, args[0]);
     return self->def->call(self->wrapped, args[0], args.dropFirst());
@@ -314,45 +338,51 @@ GETTER(method_wrapper, __text_signature__)(PyMethodWrapper* self) { return newSt
 
 struct PyMappingProxy : PyObject {
     PY_CELL(PyMappingProxy, PyObject)
-    PY_FIELDS(JSValue, mapping)
+    PY_FIELDS(JSValue, mapping, PyType*, foreignClass)
+    JSValue current() { return foreignClass ? dictOfForeignClass(foreignClass) : mapping.get(); }
 };
 extern TypeSpec OrderedDict_spec;
 
 JSValue newMappingProxy(JSValue mapping)
 {
-    if (!isMapping(mapping) || isList(mapping) || isTuple(mapping))
+    if (!isMapping(mapping) || isList(mapping) || isArrayLike(mapping) || isTuple(mapping))
         return typeError("mappingproxy() argument must be a mapping, not %s", mapping);
     auto* proxy = make<PyMappingProxy>(ty().mappingproxy);
     proxy->mapping = mapping;
     return proxy;
 }
+JSValue viewOfDict(PyType* type)
+{
+    JSValue proxy = newMappingProxy(type->dict());
+    return as<PyMappingProxy>(proxy)->foreignClass = type->isDefinedInJS ? type : nullptr, proxy;
+}
 
-static JSValue unproxied(JSValue object) { return isExactly(object, ty().mappingproxy) ? as<PyMappingProxy>(object)->mapping.get() : object; }
+static JSValue mappingBehind(JSValue object) { return isExactly(object, ty().mappingproxy) ? as<PyMappingProxy>(object)->current() : object; }
 
 PY_TYPE(mappingproxy, "mappingproxy", PyMappingProxy, object)
 NEW(mappingproxy)(PyType*, JSValue mapping) { return newMappingProxy(mapping); }
-SLOT(mappingproxy, mp_length)(PyMappingProxy* self) { return length(self->mapping); }
-SLOT(mappingproxy, mp_subscript)(PyMappingProxy* self, JSValue key) { return getItem(self->mapping, key); }
-SLOT(mappingproxy, sq_contains)(PyMappingProxy* self, JSValue key) { return contains(self->mapping, key); }
-SLOT(mappingproxy, nb_or)(JSValue left, JSValue right) { return bitOr(unproxied(left), unproxied(right)); }
+SLOT(mappingproxy, mp_length)(PyMappingProxy* self) { return length(TRY(self->current())); }
+SLOT(mappingproxy, mp_subscript)(PyMappingProxy* self, JSValue key) { return !self->foreignClass ? getItem(self->mapping, key) : TRY(findInForeignClass(self->foreignClass, key)) ?: keyError(key); }
+SLOT(mappingproxy, sq_contains)(PyMappingProxy* self, JSValue key) { return !self->foreignClass ? contains(self->mapping, key) : !!TRY(findInForeignClass(self->foreignClass, key)); }
+SLOT(mappingproxy, nb_or)(JSValue left, JSValue right) { return bitOr(TRY(mappingBehind(left)), TRY(mappingBehind(right))); }
 SLOT(mappingproxy, nb_inplace_or)(JSValue self, JSValue) { return typeError("'|=' is not supported by %s; use '|' instead", self); }
-SLOT(mappingproxy, tp_iter)(PyMappingProxy* self) { return iter(self->mapping); }
+SLOT(mappingproxy, tp_iter)(PyMappingProxy* self) { return iter(TRY(self->current())); }
 SLOT(mappingproxy, tp_hash)(PyMappingProxy* self) { return hash(self->mapping); }
-SLOT(mappingproxy, tp_str)(PyMappingProxy* self) { return strObject(self->mapping); }
-SLOT(mappingproxy, tp_repr)(PyMappingProxy* self) { return format("mappingproxy(%R)", self->mapping); }
+SLOT(mappingproxy, tp_str)(PyMappingProxy* self) { return strObject(TRY(self->current())); }
+SLOT(mappingproxy, tp_repr)(PyMappingProxy* self) { return format("mappingproxy(%R)", TRY(self->current())); }
 SLOT(mappingproxy, tp_richcompare)(PyMappingProxy* self, JSValue other, CompareOp op)
 {
     if (op != EQ && op != NE)
         return NotImplemented;
-    bool mayLeak = isExactDict(self->mapping) && !isExactAnyDict(other) && !isExactly(other, ty().mappingproxy) && !isExactly(other, TYPE(OrderedDict));
-    return richCompare(mayLeak ? TRY(asDict(self->mapping)->copy()) : self->mapping.get(), other, op);
+    bool mayLeak = isExactDict(self->mapping) && !self->foreignClass && !isExactAnyDict(other) && !isExactly(other, ty().mappingproxy) && !isExactly(other, TYPE(OrderedDict));
+    return richCompare(mayLeak ? TRY(asDict(self->mapping)->copy()) : TRY(self->current()), other, op);
 }
-DEF(mappingproxy, get)(PyMappingProxy* self, JSValue key, JSValue otherwise) { return callMethod(self->mapping, ID(get), key, otherwise); }
-DEF(mappingproxy, keys)(PyMappingProxy* self) { return callMethod(self->mapping, ID(keys)); }
-DEF(mappingproxy, values)(PyMappingProxy* self) { return callMethod(self->mapping, ID(values)); }
-DEF(mappingproxy, items)(PyMappingProxy* self) { return callMethod(self->mapping, ID(items)); }
-DEF(mappingproxy, copy)(PyMappingProxy* self) { return callMethod(self->mapping, ID(copy)); }
-DEF(mappingproxy, __reversed__)(PyMappingProxy* self) { return callMethod(self->mapping, ID(__reversed__)); }
+DEF(mappingproxy, get)(PyMappingProxy* self, JSValue key, JSValue otherwise) { return !self->foreignClass ? callMethod(self->mapping, ID(get), key, otherwise) : TRY(findInForeignClass(self->foreignClass, key)) ?: otherwise; }
+DEF(mappingproxy, keys)(PyMappingProxy* self) { return callMethod(TRY(self->current()), ID(keys)); }
+DEF(mappingproxy, values)(PyMappingProxy* self) { return callMethod(TRY(self->current()), ID(values)); }
+DEF(mappingproxy, items)(PyMappingProxy* self) { return callMethod(TRY(self->current()), ID(items)); }
+DEF(mappingproxy, copy)(PyMappingProxy* self) { return callMethod(TRY(self->current()), ID(copy)); }
+DEF(mappingproxy, __reversed__)(PyMappingProxy* self) { return callMethod(TRY(self->current()), ID(__reversed__)); }
 
 PY_TYPE(property, "property", PyProperty, object)
 MEMBER(property, fget, getter)
@@ -365,8 +395,8 @@ static Maybe propertyName(PyProperty* self) { return self->name || !self->getter
 static Failure missingAccessor(PyProperty* self, JSValue object, const char* kind)
 {
     if (JSValue name = TRY(propertyName(self)))
-        return attributeError("property %R of %R object has no %s", name, typeOf(object)->qualnameObject(), kind);
-    return attributeError("property of %R object has no %s", typeOf(object)->qualnameObject(), kind);
+        return attributeError("property %R of %R object has no %s", name, shownTypeOf(object)->qualnameObject(), kind);
+    return attributeError("property of %R object has no %s", shownTypeOf(object)->qualnameObject(), kind);
 }
 
 SLOT(property, tp_descr_get)(PyProperty* self, JSValue object, JSValue)
@@ -501,7 +531,7 @@ SLOT(method, tp_richcompare)(PyMethod* a, JSValue b, CompareOp op)
 {
     if ((op != EQ && op != NE) || !isMethod(b))
         return NotImplemented;
-    return pyBool((TRY(equals(a->function, as<PyMethod>(b)->function)) && isSame(a->self, as<PyMethod>(b)->self)) == (op == EQ));
+    return pyBool((TRY(equals(a->function, as<PyMethod>(b)->function)) && isSameObject(a->self, as<PyMethod>(b)->self)) == (op == EQ));
 }
 SLOT(method, tp_repr)(PyMethod* self)
 {
@@ -512,7 +542,7 @@ SLOT(method, tp_repr)(PyMethod* self)
 }
 SLOT(method, tp_hash)(PyMethod* self) { return combineHashes(*identityHash(self->self), TRY(hash(self->function))); }
 SLOT(method, tp_descr_get)(JSValue self, JSValue, JSValue) { return self; }
-SLOT(method, tp_call)(PyMethod* self, const Args& args) { return applyWithSelf(self->function, self->self, args); }
+SLOT(method, tp_call)(PyMethod* self, const Args& args) { return args.checkKeywords() ? applyWithSelf(self->function, self->self, args) : JSValue(); }
 
 static bool setCallable(PyMethodDecorator* self, JSValue callable)
 {

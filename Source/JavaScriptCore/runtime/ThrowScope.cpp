@@ -67,7 +67,7 @@ ThrowScope::~ThrowScope()
     if (topEntryFrame && previousScopeStackPosition > topEntryFrame)
         willBeHandleByLLIntOrJIT = true;
 
-    if (!willBeHandleByLLIntOrJIT)
+    if (!willBeHandleByLLIntOrJIT && !(m_previousScope ? m_previousScope->isBelowPython : !!m_vm.pythonRuntime))
         simulateThrow();
 }
 

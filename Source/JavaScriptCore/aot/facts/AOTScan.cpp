@@ -154,6 +154,7 @@ struct OperatorInScan {
     ListInScan operands[SummaryOperator::mostOperands];
     uint32_t record { noRecord };
     uint32_t joinOfResult { 0 };
+    uint32_t foundAbove[SummaryOperator::mostOperands] { noSummaryNode, noSummaryNode };
 };
 
 struct FillInScan {
@@ -676,7 +677,7 @@ static constexpr OpcodeSet operationsThatWeighNothingInCopyInScan { Opcode::Unde
 static constexpr OpcodeSet opcodesWithPureBoundInScan = opcodesWhere([](Opcode opcode) { return declaredBoundOf(opcode).isPure(); });
 static constexpr OpcodeSet opcodesThatMayCallUnknownCodeInScan = opcodesWhere([](Opcode opcode) { return declaredBoundOf(opcode).mayCallUnknownCode; });
 static constexpr OpcodeSet opcodesOnWhichScanLaysEffects { Opcode::Builtin, Opcode::IteratorResume, Opcode::IteratorClose, Opcode::SuperGet, Opcode::SuperSet };
-static constexpr OpcodeSet opcodesReadInWaysOfTheirOwnInScan = catchOpcodes | OpcodeSet { Opcode::NewClass, Opcode::ResolveHeritage, Opcode::NewClassToken, Opcode::DefineMethod, Opcode::DefineGetter, Opcode::DefineSetter, Opcode::ToThis, Opcode::ToObject, Opcode::NarrowByField, Opcode::CheckInitialized, Opcode::NarrowByTest };
+static constexpr OpcodeSet opcodesReadInWaysOfTheirOwnInScan = catchOpcodes | OpcodeSet { Opcode::Overloader, Opcode::Overloading, Opcode::NewClass, Opcode::ResolveHeritage, Opcode::NewClassToken, Opcode::DefineMethod, Opcode::DefineGetter, Opcode::DefineSetter, Opcode::ToThis, Opcode::ToObject, Opcode::NarrowByField, Opcode::CheckInitialized, Opcode::NarrowByTest };
 struct CaptureInScan {
     auto operator<=>(const CaptureInScan& other) const { return std::pair { function.index(), place } <=> std::pair { other.function.index(), other.place }; }
     bool operator==(const CaptureInScan&) const = default;
@@ -4290,6 +4291,32 @@ ALWAYS_INLINE void ScanOfBody::readOperation(const BodyValue& value, uint32_t bl
             addSink(SinkKindInScan::Edge, conversion.operands[0], conversion.joinOfResult, TypeTable::object);
             m_lists[index] = listOfNode(conversion.joinOfResult);
             m_operators.append(conversion);
+            return;
+        }
+        if (opcode == Opcode::Overloader && !isCodeThatRowsSpeakFor(m_program, *m_function)) {
+            OperatorInScan overload;
+            overload.site = value.id();
+            overload.opcode = opcode;
+            overload.isNeeded = true;
+            overload.numberOfOperands = 2;
+            overload.operands[0] = listOf(value.leftOperand());
+            overload.operands[1] = listOf(value.rightOperand());
+            uint32_t mayBeHeirs = value.usedAs() == UseOfOperator::IsFlag ? 0 : isSubscript(value.overloaded()) || value.leftOperand() == value.rightOperand() ? 1 : 2;
+            for (uint32_t operand = 0; operand < mayBeHeirs; ++operand) {
+                // Whatever stands above an object unseen answers for a name that no built-in object has.
+                uint32_t objects = newJoin();
+                addSink(SinkKindInScan::Edge, overload.operands[operand], objects, TypeTable::object);
+                overload.foundAbove[operand] = addRead(value.id(), listOfNode(objects), m_program.keyOf(m_program.builtins().nameOf(WellKnownSymbol::IsConcatSpreadable)));
+            }
+            overload.joinOfResult = newJoin();
+            addEdge(constant(TypeTable::object), overload.joinOfResult, { }, false, true);
+            m_lists[index] = listOfNode(overload.joinOfResult);
+            m_operators.append(overload);
+            return;
+        }
+        if (opcode == Opcode::Overloading) {
+            noteLeaving(value.valueOperand());
+            m_lists[index] = listOf(value.as<Opcode::Overloading>().overloaderOperand());
             return;
         }
         if (catchOpcodes.contains(opcode)) {
@@ -8184,6 +8211,10 @@ void ScanOfBody::markParametersThatSinksNeed()
 
     for (const SinkInScan& sink : m_sinks)
         need(sink.value);
+    for (const OperatorInScan& found : m_operators) {
+        if (found.opcode == Opcode::Overloader)
+            std::ranges::for_each(found.operands, need);
+    }
     for (const StoreInScan& store : m_stores) {
         need(store.base);
         need(store.value);
@@ -8212,6 +8243,8 @@ void ScanOfBody::markParametersThatSinksNeed()
         record.step = found.step;
         record.steppedOperand = found.steppedOperand;
         record.stepsNonZero = found.nonZeroExclusion != noExclusion && !m_exclusions[found.nonZeroExclusion].letsEverythingThrough;
+        if (found.opcode == Opcode::Overloader)
+            record.overloaded = definitionOf(found.site.index()).overloaded();
         record.result = found.joinOfResult ? found.joinOfResult : addNodeAskedForOnce({ SummaryNode::Kind::ResultOfOperator, found.record, 0 });
         m_summary.operators.append(record);
     }
@@ -10094,7 +10127,7 @@ void ScanOfBody::applyOperator(const OperatorInScan& found)
         uint32_t firstCall = list.count ? m_firstCallOfConversion[list.first] : noConversion;
         uint32_t converted = firstCall == noConversion ? noSummaryNode : nodeFor(SummaryNode::Kind::ResultOfConversion, firstCall);
         m_summary.operators[found.record].operands[operand] = node;
-        m_summary.operators[found.record].converted[operand] = converted;
+        m_summary.operators[found.record].converted[operand] = found.opcode == Opcode::Overloader ? found.foundAbove[operand] : converted;
     }
 }
 

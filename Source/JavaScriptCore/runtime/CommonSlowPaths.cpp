@@ -349,13 +349,35 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_not)
 {
     BEGIN();
     auto bytecode = pc->as<OpNot>();
+    if (auto overloaded = Py::overloadedHere(vm, GET_C(bytecode.m_operand).jsValue())) [[unlikely]]
+        RETURN(*overloaded);
     RETURN(jsBoolean(!GET_C(bytecode.m_operand).jsValue().toBoolean(globalObject)));
+}
+
+JSC_DEFINE_COMMON_SLOW_PATH(slow_path_eq_null)
+{
+    BEGIN();
+    auto bytecode = pc->as<OpEqNull>();
+    if (auto overloaded = Py::overloadedHere(vm, GET_C(bytecode.m_operand).jsValue(), jsNull())) [[unlikely]]
+        RETURN(*overloaded);
+    RETURN(jsBoolean(JSValue::equal(globalObject, GET_C(bytecode.m_operand).jsValue(), jsNull())));
+}
+
+JSC_DEFINE_COMMON_SLOW_PATH(slow_path_neq_null)
+{
+    BEGIN();
+    auto bytecode = pc->as<OpNeqNull>();
+    if (auto overloaded = Py::overloadedHere(vm, GET_C(bytecode.m_operand).jsValue(), jsNull())) [[unlikely]]
+        RETURN(*overloaded);
+    RETURN(jsBoolean(!JSValue::equal(globalObject, GET_C(bytecode.m_operand).jsValue(), jsNull())));
 }
 
 JSC_DEFINE_COMMON_SLOW_PATH(slow_path_eq)
 {
     BEGIN();
     auto bytecode = pc->as<OpEq>();
+    if (auto overloaded = Py::overloadedHere(vm, GET_C(bytecode.m_lhs).jsValue(), GET_C(bytecode.m_rhs).jsValue())) [[unlikely]]
+        RETURN(*overloaded);
     RETURN(jsBoolean(JSValue::equal(globalObject, GET_C(bytecode.m_lhs).jsValue(), GET_C(bytecode.m_rhs).jsValue())));
 }
 
@@ -363,6 +385,8 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_neq)
 {
     BEGIN();
     auto bytecode = pc->as<OpNeq>();
+    if (auto overloaded = Py::overloadedHere(vm, GET_C(bytecode.m_lhs).jsValue(), GET_C(bytecode.m_rhs).jsValue())) [[unlikely]]
+        RETURN(*overloaded);
     RETURN(jsBoolean(!JSValue::equal(globalObject, GET_C(bytecode.m_lhs).jsValue(), GET_C(bytecode.m_rhs).jsValue())));
 }
 
@@ -385,7 +409,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_inc)
     BEGIN();
     auto bytecode = pc->as<OpInc>();
     JSValue argument = GET_C(bytecode.m_srcDst).jsValue();
-    JSValue result = jsInc(globalObject, argument);
+    JSValue result = Py::operateHere<jsInc>(globalObject, argument);
     CHECK_EXCEPTION();
     RETURN_WITH_PROFILING_CUSTOM(bytecode.m_srcDst, result, { });
 }
@@ -395,7 +419,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_dec)
     BEGIN();
     auto bytecode = pc->as<OpDec>();
     JSValue argument = GET_C(bytecode.m_srcDst).jsValue();
-    JSValue result = jsDec(globalObject, argument);
+    JSValue result = Py::operateHere<jsDec>(globalObject, argument);
     CHECK_EXCEPTION();
     RETURN_WITH_PROFILING_CUSTOM(bytecode.m_srcDst, result, { });
 }
@@ -404,7 +428,8 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_to_string)
 {
     BEGIN();
     auto bytecode = pc->as<OpToString>();
-    RETURN(GET_C(bytecode.m_operand).jsValue().toString(globalObject));
+    JSValue operand = GET_C(bytecode.m_operand).jsValue();
+    RETURN(Py::sumIn(operand) ?: operand.toString(globalObject));
 }
 
 #if ENABLE(JIT)
@@ -441,6 +466,8 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_negate)
 {
     BEGIN();
     auto bytecode = pc->as<OpNegate>();
+    if (auto overloaded = Py::overloadedHere(vm, GET_C(bytecode.m_operand).jsValue())) [[unlikely]]
+        RETURN(*overloaded);
     JSValue operand = GET_C(bytecode.m_operand).jsValue();
     JSValue primValue = operand.toPrimitive(globalObject, PreferNumber);
     CHECK_EXCEPTION();
@@ -495,6 +522,8 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_to_number)
 {
     BEGIN();
     auto bytecode = pc->as<OpToNumber>();
+    if (auto overloaded = Py::overloadedHere(vm, GET_C(bytecode.m_operand).jsValue())) [[unlikely]]
+        RETURN(*overloaded);
     auto& profile = codeBlock->unlinkedCodeBlock()->unaryArithProfile(bytecode.m_profileIndex);
     JSValue argument = GET_C(bytecode.m_operand).jsValue();
     JSValue result = jsNumber(argument.toNumber(globalObject));
@@ -509,6 +538,8 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_to_numeric)
 {
     BEGIN();
     auto bytecode = pc->as<OpToNumeric>();
+    if (auto overloaded = Py::overloadedHere(vm, GET_C(bytecode.m_operand).jsValue())) [[unlikely]]
+        RETURN(*overloaded);
     auto& profile = codeBlock->unlinkedCodeBlock()->unaryArithProfile(bytecode.m_profileIndex);
     JSValue argument = GET_C(bytecode.m_operand).jsValue();
     JSValue result = argument.toNumeric(globalObject);
@@ -543,7 +574,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_add)
     BinaryArithProfile& arithProfile = *codeBlock->binaryArithProfileForPC(pc);
     arithProfile.observeLHSAndRHS(v1, v2);
 
-    JSValue result = jsAdd(globalObject, v1, v2);
+    JSValue result = Py::operateHere<jsAdd>(globalObject, v1, v2);
 
     RETURN_WITH_PROFILING(result, {
         updateArithProfileForBinaryArithOp(globalObject, codeBlock, pc, result, v1, v2);
@@ -560,7 +591,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_mul)
     auto bytecode = pc->as<OpMul>();
     JSValue left = GET_C(bytecode.m_lhs).jsValue();
     JSValue right = GET_C(bytecode.m_rhs).jsValue();
-    JSValue result = jsMul(globalObject, left, right);
+    JSValue result = Py::operateHere<jsMul>(globalObject, left, right);
     CHECK_EXCEPTION();
     RETURN_WITH_PROFILING(result, {
         updateArithProfileForBinaryArithOp(globalObject, codeBlock, pc, result, left, right);
@@ -573,7 +604,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_sub)
     auto bytecode = pc->as<OpSub>();
     JSValue left = GET_C(bytecode.m_lhs).jsValue();
     JSValue right = GET_C(bytecode.m_rhs).jsValue();
-    JSValue result = jsSub(globalObject, left, right);
+    JSValue result = Py::operateHere<jsSub>(globalObject, left, right);
     CHECK_EXCEPTION();
     RETURN_WITH_PROFILING(result, {
         updateArithProfileForBinaryArithOp(globalObject, codeBlock, pc, result, left, right);
@@ -586,7 +617,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_div)
     auto bytecode = pc->as<OpDiv>();
     JSValue left = GET_C(bytecode.m_lhs).jsValue();
     JSValue right = GET_C(bytecode.m_rhs).jsValue();
-    JSValue result = jsDiv(globalObject, left, right);
+    JSValue result = Py::operateHere<jsDiv>(globalObject, left, right);
     CHECK_EXCEPTION();
     RETURN_WITH_PROFILING(result, {
         updateArithProfileForBinaryArithOp(globalObject, codeBlock, pc, result, left, right);
@@ -599,7 +630,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_mod)
     auto bytecode = pc->as<OpMod>();
     JSValue left = GET_C(bytecode.m_lhs).jsValue();
     JSValue right = GET_C(bytecode.m_rhs).jsValue();
-    JSValue result = jsRemainder(globalObject, left, right);
+    JSValue result = Py::operateHere<jsRemainder>(globalObject, left, right);
     CHECK_EXCEPTION();
     RETURN(result);
 }
@@ -610,7 +641,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_pow)
     auto bytecode = pc->as<OpPow>();
     JSValue left = GET_C(bytecode.m_lhs).jsValue();
     JSValue right = GET_C(bytecode.m_rhs).jsValue();
-    JSValue result = jsPow(globalObject, left, right);
+    JSValue result = Py::operateHere<jsPow>(globalObject, left, right);
     CHECK_EXCEPTION();
     RETURN(result);
 }
@@ -624,7 +655,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_lshift)
     JSValue right = GET_C(bytecode.m_rhs).jsValue();
 
     profile.observeLHSAndRHS(left, right);
-    JSValue result = jsLShift(globalObject, left, right);
+    JSValue result = Py::operateHere<jsLShift>(globalObject, left, right);
     CHECK_EXCEPTION();
     RETURN_WITH_PROFILING(result, {
         updateArithProfileForBinaryArithOp(globalObject, codeBlock, pc, result, left, right);
@@ -640,7 +671,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_rshift)
     JSValue right = GET_C(bytecode.m_rhs).jsValue();
 
     profile.observeLHSAndRHS(left, right);
-    JSValue result = jsRShift(globalObject, left, right);
+    JSValue result = Py::operateHere<jsRShift>(globalObject, left, right);
     CHECK_EXCEPTION();
     RETURN_WITH_PROFILING(result, {
         updateArithProfileForBinaryArithOp(globalObject, codeBlock, pc, result, left, right);
@@ -678,7 +709,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_bitnot)
     auto& profile = codeBlock->unlinkedCodeBlock()->unaryArithProfile(bytecode.m_profileIndex);
     auto operand = GET_C(bytecode.m_operand).jsValue();
 
-    auto result = jsBitwiseNot(globalObject, operand);
+    auto result = Py::operateHere<jsBitwiseNot>(globalObject, operand);
     CHECK_EXCEPTION();
     RETURN_WITH_PROFILING(result, {
         if (operand.isNumber())
@@ -698,7 +729,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_bitand)
     auto right = GET_C(bytecode.m_rhs).jsValue();
 
     profile.observeLHSAndRHS(left, right);
-    JSValue result = jsBitwiseAnd(globalObject, left, right);
+    JSValue result = Py::operateHere<jsBitwiseAnd>(globalObject, left, right);
     CHECK_EXCEPTION();
     RETURN_WITH_PROFILING(result, {
         updateArithProfileForBinaryArithOp(globalObject, codeBlock, pc, result, left, right);
@@ -714,7 +745,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_bitor)
     auto right = GET_C(bytecode.m_rhs).jsValue();
 
     profile.observeLHSAndRHS(left, right);
-    JSValue result = jsBitwiseOr(globalObject, left, right);
+    JSValue result = Py::operateHere<jsBitwiseOr>(globalObject, left, right);
     CHECK_EXCEPTION();
     RETURN_WITH_PROFILING(result, {
         updateArithProfileForBinaryArithOp(globalObject, codeBlock, pc, result, left, right);
@@ -730,7 +761,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_bitxor)
     auto right = GET_C(bytecode.m_rhs).jsValue();
 
     profile.observeLHSAndRHS(left, right);
-    JSValue result = jsBitwiseXor(globalObject, left, right);
+    JSValue result = Py::operateHere<jsBitwiseXor>(globalObject, left, right);
     CHECK_EXCEPTION();
     RETURN_WITH_PROFILING(result, {
         updateArithProfileForBinaryArithOp(globalObject, codeBlock, pc, result, left, right);
@@ -1024,8 +1055,7 @@ ALWAYS_INLINE UGPRPair iteratorNextTryFastImpl(VM& vm, JSGlobalObject* globalObj
     ASSERT(GET(bytecode.m_next).jsValue().isCell() && GET(bytecode.m_next).jsValue().asCell()->type() == SentinelType);
     JSObject* iterator = uncheckedDowncast<JSObject>(GET(bytecode.m_iterator).jsValue());;
     if (auto arrayIterator = dynamicDowncast<JSArrayIterator>(iterator)) {
-        auto* array = downcast<JSArray>(arrayIterator->iteratedObject());
-        ASSERT(isJSArray(array));
+        auto* array = arrayBeingIterated(arrayIterator->iteratedObject());
         metadata.m_iterableProfile.observeStructureID(array->structureID());
 
         IterationKind kind = arrayIterator->kind();
@@ -1158,8 +1188,7 @@ ALWAYS_INLINE UGPRPair iteratorNextFastArrayImpl(VM& vm, JSGlobalObject* globalO
     ASSERT(GET(bytecode.m_iterator).jsValue() == vm.fastArraySentinel());
 
     JSValue iterable = GET(bytecode.m_iterable).jsValue();
-    RELEASE_ASSERT(isJSArray(iterable));
-    auto* array = asArray(iterable);
+    auto* array = arrayBeingIterated(iterable);
     metadata.m_iterableProfile.observeStructureID(array->structureID());
     metadata.m_iterationMetadata.seenModes = metadata.m_iterationMetadata.seenModes | IterationMode::FastArray;
 
@@ -1244,8 +1273,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_iterator_close_check)
     }
 
     ASSERT(GET(bytecode.m_iterator).jsValue() == vm.fastArraySentinel());
-    RELEASE_ASSERT(isJSArray(iterable));
-    auto* iterator = JSArrayIterator::create(vm, globalObject->arrayIteratorStructure(), asArray(iterable), IterationKind::Values);
+    auto* iterator = JSArrayIterator::create(vm, globalObject->arrayIteratorStructure(), arrayBeingIterated(iterable), IterationKind::Values);
     iterator->setIndex(GET(bytecode.m_next).jsValue().asAnyInt());
     GET(bytecode.m_iterator) = iterator;
     END_IMPL();
@@ -1255,6 +1283,8 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_strcat)
 {
     BEGIN();
     auto bytecode = pc->as<OpStrcat>();
+    if (auto sum = vm.pythonRuntime ? Py::sumHere(&GET(bytecode.m_src), bytecode.m_count) : std::nullopt) [[unlikely]]
+        RETURN(*sum);
     RETURN(jsStringFromRegisterArray(globalObject, &GET(bytecode.m_src), bytecode.m_count));
 }
 
@@ -1262,6 +1292,10 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_to_primitive)
 {
     BEGIN();
     auto bytecode = pc->as<OpToPrimitive>();
+    if (bytecode.m_term == Term::Flag)
+        RETURN(jsBoolean(GET_C(bytecode.m_src).jsValue().toBoolean(globalObject)));
+    if (auto term = vm.pythonRuntime ? Py::termHere(bytecode) : std::nullopt) [[unlikely]]
+        RETURN(*term);
     RETURN(GET_C(bytecode.m_src).jsValue().toPrimitive(globalObject));
 }
 
@@ -1287,6 +1321,8 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_to_property_key_or_number)
     BEGIN();
     auto bytecode = pc->as<OpToPropertyKeyOrNumber>();
     JSValue srcValue = GET_C(bytecode.m_src).jsValue();
+    if (auto overloaded = vm.pythonRuntime ? Py::overloadedHereSlow(srcValue, GET_C(bytecode.m_base).jsValue()) : std::nullopt) [[unlikely]]
+        RETURN(*overloaded);
     RETURN(srcValue.isNumber() ? srcValue : srcValue.toPropertyKeyValue(globalObject));
 }
 
@@ -1357,7 +1393,8 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_enumerator_in_by_val)
     auto mode = static_cast<JSPropertyNameEnumerator::Flag>(GET(bytecode.m_mode).jsValue().asUInt32());
     metadata.m_enumeratorMetadata |= static_cast<uint8_t>(mode);
 
-    CHECK_EXCEPTION();
+    if (auto overloaded = Py::containsHere(vm, baseValue, GET(bytecode.m_propertyName).jsValue())) [[unlikely]]
+        RETURN(*overloaded);
     JSPropertyNameEnumerator* enumerator = uncheckedDowncast<JSPropertyNameEnumerator>(GET(bytecode.m_enumerator).jsValue());
     if (auto* base = baseValue.getObject()) {
         if (mode == JSPropertyNameEnumerator::OwnStructureMode && base->structureID() == enumerator->cachedStructureID())
@@ -1563,7 +1600,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_get_prototype_of)
     BEGIN();
     auto bytecode = pc->as<OpGetPrototypeOf>();
     JSValue value = GET_C(bytecode.m_value).jsValue();
-    RETURN_PROFILED(value.getPrototype(globalObject));
+    RETURN_PROFILED(codeBlock->unlinkedCodeBlock()->isBuiltinFunction() || !value.isObject() ? value.getPrototype(globalObject) : Py::baseOfSuper(vm, asObject(value)));
 }
 
 JSC_DEFINE_COMMON_SLOW_PATH(slow_path_put_by_id_with_this)

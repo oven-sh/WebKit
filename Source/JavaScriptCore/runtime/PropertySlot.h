@@ -158,6 +158,9 @@ public:
     void setIsTaintedByOpaqueObject() { m_isTaintedByOpaqueObject = true; }
     bool isTaintedByOpaqueObject() const { return m_isTaintedByOpaqueObject; }
 
+    void setIndexWasName() { m_indexWasName = true; }
+    bool indexWasName() const { return m_indexWasName; }
+
     InternalMethodType internalMethodType() const { return m_internalMethodType; }
     bool isVMInquiry() const { return m_internalMethodType == InternalMethodType::VMInquiry; }
 
@@ -400,6 +403,7 @@ private:
     InternalMethodType m_internalMethodType;
     AdditionalDataType m_additionalDataType { AdditionalDataType::None };
     bool m_isTaintedByOpaqueObject { false };
+    bool m_indexWasName { false };
 public:
     std::optional<DisallowVMEntry> disallowVMEntry;
 private:

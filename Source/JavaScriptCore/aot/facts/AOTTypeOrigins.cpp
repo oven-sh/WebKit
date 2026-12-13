@@ -934,7 +934,7 @@ void TypeOriginTracer::addUsersIn(FunctionID function)
             add(read, OriginUser::Access, originOfAccess(function, read, nodeOf(function, call.receiver), call.key, false));
     }
     for (const SummaryOperator& operation : summary.operators) {
-        if (operation.isConversionByEquality())
+        if (operation.isConversionByEquality() || operation.opcode == Opcode::Overloader)
             continue;
         for (uint32_t operand : operation.operands) {
             if (operation.site && operand != noSummaryNode && nodeOf(function, operand) != unseen())

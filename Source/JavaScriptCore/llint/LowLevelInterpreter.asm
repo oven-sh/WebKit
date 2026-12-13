@@ -1336,7 +1336,7 @@ macro loadTypedArrayVector(base, index, typeLimit, slowModes, setLargeTypedArray
 end
 
 macro getByValTypedArray(base, index, finishIntGetByVal, finishDoubleGetByVal, setLargeTypedArray, slowPath)
-    loadTypedArrayVector(base, index, NumberOfTypedArrayTypesExcludingBigIntArraysAndDataView, constexpr isResizableOrGrowableSharedMode, setLargeTypedArray, t3, slowPath)
+    loadTypedArrayVector(base, index, NumberOfTypedArrayTypesExcludingBigIntArraysAndDataView, constexpr (isResizableOrGrowableSharedMode | isInterceptedMode), setLargeTypedArray, t3, slowPath)
 
     # Now bisect through the various types:
     #    Int8ArrayType,
@@ -2858,7 +2858,10 @@ end)
 # t0 is callee
 # t2 is CallLinkInfo*
 op(llint_virtual_construct_trampoline, macro ()
-    virtualThunkFor(ExecutableBase::m_jitCodeForConstructWithArityCheck, FunctionExecutable::m_codeBlockForConstruct, _llint_internal_function_construct_trampoline, .slowCase)
+    virtualThunkFor(ExecutableBase::m_jitCodeForConstructWithArityCheck, FunctionExecutable::m_codeBlockForConstruct, _llint_internal_function_construct_trampoline, .mayBePythonObject)
+.mayBePythonObject:
+    btqnz t0, NotCellMask, .slowCase
+    bbeq JSCell::m_type[t0], PyCallableType, _py_construct_from_js_trampoline
 .slowCase:
     linkFor(_llint_virtual_call)
 end)

@@ -546,10 +546,8 @@ namespace JSC {
     {
     }
 
-    // UnaryPlus is guaranteed to always return a number, never a BigInt.
-    // See https://tc39.es/ecma262/#sec-unary-plus-operator-runtime-semantics-evaluation
     inline UnaryPlusNode::UnaryPlusNode(const JSTokenLocation& location, ExpressionNode* expr)
-        : UnaryOpNode(location, ResultType::numberType(), expr, op_to_number)
+        : UnaryOpNode(location, ResultType::forUnaryArith(expr->resultDescriptor()), expr, op_to_number)
     {
     }
 
@@ -609,6 +607,7 @@ namespace JSC {
 
     inline AddNode::AddNode(const JSTokenLocation& location, ExpressionNode* expr1, ExpressionNode* expr2, bool rightHasAssignments)
         : BinaryOpNode(location, ResultType::forAdd(expr1->resultDescriptor(), expr2->resultDescriptor()), expr1, expr2, op_add, rightHasAssignments)
+        , m_termCount(expr1->isConcatenation() ? static_cast<AddNode*>(expr1)->m_termCount + 1 : expr1->isString() || expr2->isString() ? 2 : 0)
     {
     }
 

@@ -210,9 +210,8 @@ void computeUsesForBytecodeIndexImpl(const JSInstruction* instruction, Checkpoin
     USES(OpResolveScope, scope)
     USES(OpResolveScopeForHoistingFuncDeclInEval, scope)
     USES(OpGetFromScope, scope)
-    USES(OpToPrimitive, src)
     USES(OpToPropertyKey, src)
-    USES(OpToPropertyKeyOrNumber, src)
+    USES(OpToPropertyKeyOrNumber, src, base)
     USES(OpGetById, base)
     USES(OpGetLength, base)
     USES(OpGetByIdDirect, base)
@@ -378,6 +377,17 @@ void computeUsesForBytecodeIndexImpl(const JSInstruction* instruction, Checkpoin
     case op_new_array:
         handleNewArrayLike(instruction->as<OpNewArray>());
         return;
+
+    case op_to_primitive: {
+        auto bytecode = instruction->as<OpToPrimitive>();
+        functor(bytecode.m_src);
+        functor(bytecode.m_previous);
+        for (unsigned i = 1; i <= Term::earlier(bytecode.m_term); i++)
+            functor(bytecode.m_dst + i);
+        for (unsigned i = 1; i <= bytecode.m_following; i++)
+            functor(bytecode.m_dst - i);
+        return;
+    }
 
     case op_strcat: {
         auto bytecode = instruction->as<OpStrcat>();

@@ -29,6 +29,7 @@ namespace AOT {
 enum class RejectedWrite : uint8_t { Store, Definition, Deletion, Prototype };
 
 void didChangeChainObject(VM&, JSObject* changed, UniquedStringImpl* uidOrNull);
+void startReportingReplacements(VM&, JSObject*);
 void didSetPrototypeOfChainObject(VM&, JSObject* changed);
 
 } // namespace AOT
@@ -64,6 +65,7 @@ void installDeferredWatchpoints(JSGlobalObject*);
 inline void didChangePrototypeChain(VM& vm, JSObject* changed, UniquedStringImpl* nameOrNull) { didChangeChainObject(vm, changed, nameOrNull); }
 inline void didSetPrototypeOfPrototype(VM& vm, JSObject* changed) { didSetPrototypeOfChainObject(vm, changed); }
 void willAddElementsToPrototype(VM&);
+void didChangeFlagsOfStructures(VM&);
 bool shouldUseDictionaryForAddition(VM&, JSObject*, Structure*, UniquedStringImpl*);
 void didCreateAdditionTransition(VM&, Structure* made);
 Structure* addBrandForSuperCall(VM&, JSFunction* newTarget, Structure*);

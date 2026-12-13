@@ -181,7 +181,7 @@ const JSValue* Signature::bindSlow(const Args& args, JSValue* buffer) const
         candidates->set(i - positionalOnly, intern(names[i]));
     }
     for (JSValue keyword : *args.keywords) {
-        if (!TRY(contains(candidates, keyword)))
+        if (!isStr(keyword) || !TRY(contains(candidates, keyword)))
             return postponed(!isStr(keyword) ? typeError("keywords must be strings") : unexpectedKeyword(name ? newStr(name) : nullptr, candidates->span(), keyword));
     }
     return typeError("invalid keyword argument for %.200s()", name);
@@ -199,7 +199,7 @@ Failure Parameter::wrongType(const char* expected, JSValue value) const
     return typeError("%.200s%s%.200s must be %.50s, not %.50s", signature.name, signature.name ? "() " : "", displayName(*this), expected, nameOfTypeOrNone(value));
 }
 
-bool checkParameterType(JSValue value, PyType* type, Parameter parameter) { return isInstanceOf(value, type) || parameter.wrongType(type->name(), value); }
+bool checkParameterType(JSValue& value, PyType* type, Parameter parameter) { return isInstanceOf(value, type) || (type == ty().list && givesList(value)) || (hasJSType(value, ProxyObjectType) && isInstanceOf(value = selfForNativeCode(value), type)) || parameter.wrongType(type->name(), value); }
 
 template<typename T> static bool store(T& result, const auto& value)
 {
@@ -337,9 +337,20 @@ static Failure unknownKeyword(PyFunction* function, const Args& args, JSValue ke
     return unexpectedKeyword(function->qualname, code->localNames->span().first(code->argCount + code->keywordOnlyCount).subspan(code->positionalOnlyCount), keyword);
 }
 
+// By what has taken all that JavaScript gave, and does not care for the error.
+static NEVER_INLINE bool isCalledForJS(PyFunction* function, JSValue first)
+{
+    JSValue wanted = TRY(behindWrappers());
+    JSString* name = asStr(function->code()->name);
+    TRY(wanted == function || (isType(wanted) && first && (equalStrings(name, "__init__") ? asType(wanted)->lookup(ID(__init__)) == function || isInstanceOf(first, asType(wanted)) : equalStrings(name, "__new__") && isType(first) && asType(first)->isSubtypeOf(asType(wanted)))));
+    auto caller = frameInfoAt();
+    return !caller || !std::ranges::contains(*caller->code->names, ID(TypeError));
+}
+
 // `bound` has an empty value for each parameter.
 static bool bind(PyFunction* function, PyCode* code, JSValue self, const Args& args, JSValue* bound)
 {
+    TRY(args.checkKeywords());
     ssize total = code->argCount + code->keywordOnlyCount;
     ssize shift = !!self;
     ssize given = args.size() + shift;
@@ -361,7 +372,6 @@ static bool bind(PyFunction* function, PyCode* code, JSValue self, const Args& a
         JSValue keyword = args.keywords->at(i);
         ssize j = std::find(names + code->positionalOnlyCount, names + total, keyword) - names;
         if (j == total) {
-            TRY(args.checkKeywords());
             for (j = code->positionalOnlyCount; j < total && !TRY(equals(keyword, names[j]));)
                 ++j;
         }
@@ -374,15 +384,15 @@ static bool bind(PyFunction* function, PyCode* code, JSValue self, const Args& a
         else
             bound[j] = args.keywordValue(i);
     }
-    if (given > code->argCount && !(code->flags & CO_VARARGS))
+    if (given > code->argCount && !(code->flags & CO_VARARGS) && !isCalledForJS(function, bound[0]))
         return tooManyPositional(function, bound, given);
     ssize required = code->argCount - (function->defaults ? function->defaults->size() : 0);
     for (ssize i = given; i < code->argCount; ++i) {
         if (bound[i])
             continue;
-        if (i < required)
+        if (i < required && (args.keywords || !isCalledForJS(function, bound[0])))
             return missingArguments(function, bound, 0, required, "positional");
-        bound[i] = function->defaults->at(i - required);
+        bound[i] = i < required ? None : function->defaults->at(i - required);
     }
     bool isMissing = false;
     for (ssize i = code->argCount; i < total; ++i) {
@@ -487,7 +497,7 @@ static ALWAYS_INLINE JSValue run(JSFunction* callee, FunctionExecutable* executa
     return hasError() ? JSValue() : result;
 }
 
-static CallFrame* nativeFrame() { return !vm().topCallFrame || vm().topCallFrame->codeBlock() ? nullptr : vm().topCallFrame; }
+static CallFrame* nativeFrame() { return !vm().topJSCallFrame() || vm().topCallFrame->codeBlock() ? nullptr : vm().topCallFrame; }
 static NEVER_INLINE JSValue settleAndRun(JSFunction* callee, JSValue thisValue, Values args)
 {
     MarkedArgumentBuffer copy;
@@ -497,16 +507,17 @@ static NEVER_INLINE JSValue settleAndRun(JSFunction* callee, JSValue thisValue, 
     noted(static_cast<PyCallee*>(callee)->linked->code), noted(static_cast<PyCallee*>(callee)->function);
     return Reentry(), run(callee, executable, thisValue, jsNumber(Ownership::upToArgument(args.size())), spanOf(copy));
 }
-static ALWAYS_INLINE bool hasRoomFor(size_t count) { return static_cast<JSValue*>(currentStackPointer()) - count - 256 > vm().softStackLimit() || stackOverflow(""); }
-JSValue enter(JSFunction* callee, JSValue thisValue, Values args, bool steals)
+static ALWAYS_INLINE bool hasRoomFor(size_t count) { return isSpared() && (static_cast<JSValue*>(currentStackPointer()) - count - 256 > vm().softStackLimit() || stackOverflow("")); }
+JSValue enter(JSFunction* callee, JSValue thisValue, Values args, bool steals, unsigned poolSizeBeforeBinding)
 {
     TRY(willHaveEffects() && hasRoomFor(args.size()));
-    ASSERT(!Departure::current());
+    ASSERT(!Departure::current() && !rt().isFindingType);
+    UNLESS_FAILED(enter(callee, thisValue, args, false));
     if (ASSERT_ENABLED && Options::stressPythonLoans())
         stressLoans(thisValue, args);
     if (ASSERT_ENABLED && Options::verifyPythonLifetimes() && !(++rt().entryCount % Options::verifyPythonLifetimes()))
         verifyLifetimes();
-    retain(callee), retain(thisValue), retainAll(args);
+    retain(callee), retain(thisValue), retainAll(args), drainPool(poolSizeBeforeBinding);
     if (steals)
         drainPool(), nativeFrame() ? releaseArguments(nativeFrame()) : void();
     JSValue result = hasWork() ? settleAndRun(callee, thisValue, args) : (Reentry(), run(callee, callee->jsExecutable(), thisValue, jsNumber(Ownership::upToArgument(args.size())), args));
@@ -514,9 +525,11 @@ JSValue enter(JSFunction* callee, JSValue thisValue, Values args, bool steals)
         rt().comesFromCallee = rt().comesFromRunningCode;
     return noteOwned(result);
 }
+Owned enterWithLoans(JSFunction* callee, JSValue thisValue, Values args) { return { hasRoomFor(args.size()) ? run(as<JSFunction>(retained(callee)), callee->jsExecutable(), thisValue, jsNumber(Ownership::Callee), args) : JSValue() }; }
 JSValue resume(PyGenerator* generator, JSValue sent)
 {
     TRY(willHaveEffects() && hasRoomFor(1));
+    UNLESS_FAILED(resume(generator, sent));
     retain(generator), retain(sent);
     JSValue result = (Reentry(), run(generator->resumeFunction, generator->resumeFunction->jsExecutable(), generator, sent, { }));
     return release(generator), noteOwned(result);
@@ -552,13 +565,14 @@ JSValue callFunction(PyFunction* function, JSValue self, const Args& args, PyCal
     if (!args.keywords && args.size() + !!self == code->argCount && code->hasSimpleParameters())
         return enter(callee, orNone(self), args.positional(), steals);
     BoundArguments bound(code);
+    unsigned mark = pool.size;
     {
         auto deferGC = bound.deferGCIfLarge();
         TRY_KEEPING(bind(function, code, self, args, bound.values) || (isTypeCell(callee) ? asType(callee)->tp_finalize && (ErrorSaver(), !asType(callee)->allocate()) : steals && nativeFrame() && didNotBind(nativeFrame(), code, bound)));
     }
     if (executable != callee->executable()) [[unlikely]]
         return isTypeCell(callee) ? apply(callee, args) : callFunction(function, self, args);
-    return enter(callee, orNone(self), Values(bound.values + (self && code->argCount), bound.values + code->parameterCount() + (code->hasSimpleParameters() && code->argCount ? 0 : 2)), steals);
+    return enter(callee, orNone(self), Values(bound.values + (self && code->argCount), bound.values + code->parameterCount() + (code->hasSimpleParameters() && code->argCount ? 0 : 2)), steals, mark);
 }
 
 // Calling anything
@@ -582,8 +596,8 @@ JSValue callNative(const MethodDef& def, JSValue callable, JSValue self, const A
     if (def.convention != MethodDef::Generic && (args.keywords || (def.convention != MethodDef::Positional && args.size() != def.convention - MethodDef::NoArguments))) [[unlikely]]
         return def.convention == MethodDef::Extension ? callExtensionMethod(def, callable, self, args) : wrongArguments(def, callable, args);
     TRY((!def.writes || mayHaveEffects()) && (!args.keywords || checkKeywords(def, callable, args)));
-    JSValue result = def.function(self, args);
-    ASSERT(!result == hasError() || hasStickyError());
+    JSValue result = unlessDeferred(def.function(self, args));
+    ASSERT(!result == hasError() || hasStickyError() || rt().wasCalledWithError);
     return result;
 }
 
@@ -599,8 +613,9 @@ Failure notCallable(JSValue object)
 
 JSValue apply(JSValue callable, const Args& args)
 {
-    ASSERT(!hasError() || !callable || hasStickyError());
     PyType* type = typeOf(TRY(callable));
+    UNLESS_FAILED(apply(callable, args));
+    showWhatCWrote();
     TRY(type == ty().builtin_function_or_method || mayHaveEffects());
     if (type == ty().function)
         return callFunction(as<PyFunction>(callable), { }, args);
@@ -609,7 +624,7 @@ JSValue apply(JSValue callable, const Args& args)
     if (mayBeForeignClass(callable) || (hasJSType(callable, ProxyObjectType) && callable.isCallable())) [[unlikely]]
         return callForeign(callable, None, args);
     TRY(checkStack(" while calling a Python object") && (!args.keywords || !type->has(HaveVectorcall) || type->native || isTypeCell(callable) || isBuiltin(callable) || args.checkKeywords()));
-    JSValue result = type->tp_call(callable, args);
+    JSValue result = unlessDeferred(type->tp_call(callable, args));
     return settle(), result;
 }
 
@@ -622,7 +637,7 @@ JSValue apply(JSValue callable, Values positional, PyDict* keywords)
 JSValue applyWithSelf(JSValue callable, JSValue self, const Args& args)
 {
     PyType* type = typeOf(callable);
-    if (type == ty().function)
+    if (showWhatCWrote(); type == ty().function)
         return callFunction(as<PyFunction>(callable), self, args);
     if (type == ty().method_descriptor && isInstanceOf(self, as<PyDescriptor>(callable)->owner)) {
         TRY(checkStack(" while calling a Python object"));

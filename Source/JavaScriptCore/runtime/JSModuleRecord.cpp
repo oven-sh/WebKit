@@ -39,6 +39,7 @@
 #include "JSLexicalEnvironment.h"
 #include "JSModuleEnvironment.h"
 #include "JSModuleLoader.h"
+#include "PyHooks.h"
 #include "JSModuleNamespaceObject.h"
 #include "JSPromise.h"
 #include "ModuleProgramExecutable.h"
@@ -248,6 +249,14 @@ JSValue JSModuleRecord::evaluate(JSGlobalObject* globalObject, JSValue sentValue
         return { };
     }
 
+    if (isPythonModule()) [[unlikely]]
+        RELEASE_AND_RETURN(scope, Py::evaluateModule(this));
+
+    if (std::exchange(m_importsFromPython, false)) [[unlikely]] {
+        Py::checkImports(this);
+        RETURN_IF_EXCEPTION(scope, { });
+    }
+
     if (!m_moduleProgramExecutable) {
         ASSERT_NOT_REACHED_WITH_MESSAGE("Can't evaluate a JSModuleRecord that has no executable");
         return jsUndefined();
@@ -332,12 +341,17 @@ void JSModuleRecord::execute(JSGlobalObject* globalObject, JSPromise* capability
         ASSERT(capability == nullptr);
         // 9.b. Push moduleContext onto the execution context stack; moduleContext is now the running execution context.
         // 9.c. Let result be Completion(Evaluation of module.[[ECMAScriptCode]]).
-        moduleLoader()->evaluate(globalObject, identifierToJSValue(vm, moduleKey()), this, nullptr, jsUndefined(), jsNumber(static_cast<int32_t>(ResumeMode::NormalMode)));
+        JSValue result = moduleLoader()->evaluate(globalObject, identifierToJSValue(vm, moduleKey()), this, nullptr, jsUndefined(), jsNumber(static_cast<int32_t>(ResumeMode::NormalMode)));
         // 9.d. Suspend moduleContext and remove it from the execution context stack.
         // 9.e. Resume the context that is now on the top of the execution context stack as the running execution context.
         // 9.f. If result is an abrupt completion, then
         // 9.f.i. Return ? result.
         RETURN_IF_EXCEPTION(scope, void());
+        if (isPythonModule() && result.isCell()) [[unlikely]] {
+            setHasTLA(true);
+            setAsyncEvaluationOrder(vm.incrementModuleAsyncEvaluationCount());
+            uncheckedDowncast<JSPromise>(result)->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::AsyncModuleExecutionDone, nullptr, this);
+        }
     // 10. Else,
     } else {
         // 10.a. Assert: capability is a PromiseCapability Record.

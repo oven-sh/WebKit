@@ -325,7 +325,7 @@ GetByStatus GetByStatus::computeForPropertyInlineCacheWithoutExitSiteFeedback(co
             const AccessCase& access = *list.at(listIndex);
             bool viaGlobalProxy = access.viaGlobalProxy();
 
-            if (access.usesPolyProto())
+            if (access.usesPolyProto() || access.hasLostAdditionalSet())
                 return GetByStatus(JSC::slowVersion(summary), propertyCache);
 
             if (!access.requiresIdentifierNameMatch()) {

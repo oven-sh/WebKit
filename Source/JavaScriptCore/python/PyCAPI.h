@@ -80,11 +80,13 @@ void announceDeath(JSCell*);
 bool wasFreed(JSCell*);
 uintptr_t hookOfModule(JSValue, char firstLetter);
 void finishDraft(CObject*);
+void takeBackCopies();
+ALWAYS_INLINE void didRunC() { rt().life.debts.copied ? takeBackCopies() : void(); }
 ALWAYS_INLINE void willReturnToC() { ext().hasNews ? tellNews() : void(); }
 ALWAYS_INLINE bool isAddress(uintptr_t bits) { return bits && !(bits & JSValue::NotCellMask); }
 ALWAYS_INLINE CObject* unlessCell(uintptr_t bits) { return isAddress(bits) && (std::bit_cast<CObject*>(bits)->word & CObject::IsNoCell) ? std::bit_cast<CObject*>(bits) : nullptr; }
 ALWAYS_INLINE JSValue fromC(uintptr_t bits) { return unlessCell(bits) ? valueOf(unlessCell(bits)) : JSValue::decode(bits); }
-ALWAYS_INLINE uintptr_t toC(JSValue value) { return value && (hasJSType(value, PyCallableType, PyStandInType) || mayBeForeignClass(value)) ? addressOf(value.asCell()) : JSValue::encode(value.isNull() ? None : value); }
+ALWAYS_INLINE uintptr_t toC(JSValue value) { return value && (hasJSType(value, PyCallableType, PyStandInType) || mayBeForeignClass(value) || hasJSType(value, ProxyObjectType)) ? addressOf(value.asCell()) : JSValue::encode(value.isNull() ? None : value); }
 
 // C asks whether it has the only reference.
 inline PyBytes* newBytesToFill(ssize size)
@@ -157,6 +159,12 @@ template<typename To> struct Translated {
     To* items;
 };
 
+struct AnyList : JSValue {
+    PyList* operator->() { return asList(*this); }
+    JSValue call(JSString* name, const Args& args = { }) { return applyWithSelf(ty().list->lookup(name), *this, args); }
+    bool isPlain;
+};
+
 Failure nullArgument();
 Failure badArgument();
 template<typename T> ALWAYS_INLINE bool convertFromC(uintptr_t bits, T& result)
@@ -167,17 +175,19 @@ template<typename T> ALWAYS_INLINE bool convertFromC(uintptr_t bits, T& result)
         result = { fromC(bits) };
     else if constexpr (std::same_as<T, JSValue>)
         return (result = fromC(bits)) || nullArgument();
+    else if constexpr (std::same_as<T, AnyList>)
+        return (bits && ((result = { fromC(bits), isList(fromC(bits)) }).isPlain || isArrayLike(result))) || badInternalCall();
     else if constexpr (std::same_as<T, JSString*>)
         return bits && isStr(fromC(bits)) ? !!(result = asStr(fromC(bits))) : badArgument();
     else if constexpr (std::same_as<T, StrObject>)
         return (bits && isStr(result.value = fromC(bits))) || badArgument();
     else if constexpr (std::same_as<T, PyType*>)
-        result = (bits && mayBeForeignClass(fromC(bits)) ? typeBehind(fromC(bits).asCell()) : nullptr) ?: std::bit_cast<T>(fromC(bits));
+        result = (bits && (mayBeForeignClass(fromC(bits)) || hasJSType(fromC(bits), ProxyObjectType)) ? typeBehind(fromC(bits).asCell()) : nullptr) ?: std::bit_cast<T>(fromC(bits));
     else if constexpr (std::same_as<T, PyException*> || std::same_as<T, PyUnicodeError*> || std::same_as<T, JSObject*>)
         result = std::bit_cast<T>(fromC(bits));
     else if constexpr (std::convertible_to<T, JSCell*>) {
         result = std::bit_cast<T>(bits);
-        if (PyType* type = typeFor<std::remove_pointer_t<T>>(); !bits || !isInstanceOf(fromC(bits), type)) [[unlikely]]
+        if (PyType* type = typeFor<std::remove_pointer_t<T>>(); !bits || (!isInstanceOf(fromC(bits), type) && !((result = std::bit_cast<T>(selfForNativeCode(fromC(bits)))), isInstanceOf(std::bit_cast<JSValue>(result), type)))) [[unlikely]]
             return std::same_as<T, PyModule*> ? badArgument() : std::same_as<T, PyBytes*> && bits ? typeError("expected bytes, %.200s found", fromC(bits)) : badInternalCall();
     } else if constexpr (std::is_pointer_v<T> || std::is_class_v<T>)
         result = std::bit_cast<T>(bits);
@@ -212,13 +222,16 @@ struct CallFromC : FloatStatus {
     ALWAYS_INLINE ~CallFromC() { thread && thread == attachedThread() ? drainPool(poolSize), settle(), willReturnToC() : void(); }
     PyThread* thread;
     unsigned poolSize;
+#if ASSERT_ENABLED
+    bool hadError { thread && hasError() && (rt().wasCalledWithError = true) };
+#endif
 };
 template<typename T> constexpr bool isValue = std::derived_from<T, JSValue> || std::same_as<T, StrObject> || std::convertible_to<T, JSCell*>;
 template<typename Result, typename... Parameters> ALWAYS_INLINE uintptr_t callFromC(Result (*function)(Parameters...), std::array<uintptr_t, 6> words)
 {
     CallFromC status((isValue<Result> || ... || isValue<Parameters>) || (attachedThread() && rt().extensions));
     if constexpr (((isValue<Parameters> && !std::same_as<Parameters, PyBytes*> && !std::same_as<Parameters, PyType*> && (isValue<Result> || !(std::same_as<Parameters, JSString*> || std::same_as<Parameters, StrObject>))) || ...))
-        ext().onlyKnownToC = 0;
+        ext().onlyKnownToC = 0, showWhatCWrote(std::span(words).first(sizeof...(Parameters)));
     std::tuple<Parameters...> arguments;
     bool isValid = [&]<size_t... i>(std::index_sequence<i...>) { return (true & ... & convertFromC(words[i], std::get<i>(arguments))); }(std::index_sequence_for<Parameters...>());
     if constexpr (std::is_void_v<Result>)

@@ -14,8 +14,6 @@ static JSValue invoke(JSString* name, JSValue method, bool isUnbound, JSValue se
 {
     if (!isUnbound || !isFunction(method))
         return isUnbound ? applyWithSelf(method, self, args) : apply(method, args);
-    if (rt().replayedResult) [[unlikely]]
-        return std::exchange(rt().replayedResult, { });
     profileSite(self, name);
     return callFunction(as<PyFunction>(method), self, args);
 }
@@ -71,7 +69,7 @@ static JSValue callBinary(JSValue self, JSValue other, JSValue modulus, SlotID s
     };
     bool doOther = typeOf(self) != typeOf(other) && typeOf(other)->slot(slot) == function;
     if (typeOf(self)->slot(slot) == function) {
-        if (doOther && typeOf(other)->isSubtypeOf(typeOf(self)) && TRY(isOverloaded(self, other, reflected))) {
+        if (doOther && shownTypeOf(self) != typeOf(other) && typeOf(other)->isSubtypeOf(shownTypeOf(self)) && TRY(isOverloaded(self, other, reflected))) {
             if (JSValue result = callOn(other, reflected, self); result != NotImplemented)
                 return result;
             doOther = false;
@@ -109,14 +107,15 @@ JSValue slotIterNext(JSValue self) { return slot0<"__next__">(self); }
 JSValue slotCall(JSValue self, const Args& args) { return applyRequiredSpecial(self, ID(__call__), args); }
 JSValue slotNew(PyType* type, const Args& args) { return applyWithSelf(TRY(getAttr(type, ID(__new__))), type, args); }
 
+static Size checkLength(JSValue result)
+{
+    JSValue index = TRY(toIndex(result));
+    return intSign(index) < 0 ? valueError("__len__() should return >= 0") : toSize(isInt(result) ? result : index, ty().OverflowError);
+}
 static Size slotLength(JSValue self)
 {
     PoolMark mark;
-    JSValue result = TRY(slot0<"__len__">(self));
-    JSValue index = TRY(toIndex(result));
-    if (intSign(index) < 0)
-        return valueError("__len__() should return >= 0");
-    Size size = toSize(isInt(result) ? result : index, ty().OverflowError);
+    Size size = checkLength(TRY(slot0<"__len__">(self)));
     return mark.finish(), size;
 }
 
@@ -130,11 +129,12 @@ static Truth slotContains(JSValue self, JSValue value)
     return !!TRY(iterSearch(self, value, Search::Contains));
 }
 
+static Truth checkTruth(JSValue self, JSValue value) { return value.isBoolean() ? Truth(value.isTrue()) : typeError("%T.__bool__() must return a bool, not %T", self, value); }
 static Truth slotBool(JSValue self)
 {
     bool wasNone = false;
     if (JSValue value = TRY(callMaybe(self, ID(__bool__), { }, &wasNone)))
-        return value.isBoolean() ? Truth(value.isTrue()) : typeError("%T.__bool__() must return a bool, not %T", self, value);
+        return checkTruth(self, value);
     if (wasNone)
         return typeError("'%.200s' cannot be interpreted as a boolean", self);
     JSValue value = TRY(callMaybe(self, ID(__len__), { }));
@@ -194,6 +194,25 @@ static JSValue slotIter(JSValue self)
     if (bool isUnbound; wasNone || !lookupMaybe(self, ID(__getitem__), isUnbound).value_or(JSValue()))
         return typeError("'%.200s' object is not iterable", self);
     return newSequenceIterator(self);
+}
+
+JSValue conclude(Operation operation, bool wasSubstitute, Owned owned, JSValue lhs, JSValue rhs)
+{
+    using F = Operation;
+    JSValue result = noteOwned(owned.value);
+    switch (operation) {
+    case F::toBool: return pyBool(wasSubstitute ? Truth(TRY(checkLength(result)) > 0) : checkTruth(lhs, result));
+    case F::length: return pyInt(checkLength(result));
+    case F::contains: case F::doesNotContain: return pyBool(TRY(isTrue(result)) == (operation == F::contains));
+    case F::getIter: return checkIterator(lhs, result);
+    default: break;
+    }
+    if (int index = static_cast<int>(operation); result == NotImplemented) {
+        SetForScope refusal(rt().refusal, lhs.isNumber() ? Runtime::OfBothOperands : operation >= F::inPlaceAdd && operation <= F::inPlaceBitXor && !wasSubstitute ? Runtime::OfInPlaceMethod : Runtime::OfLeftOperand);
+        result = operation < F::compareLT ? binaryOperation(index, lhs, rhs) : compareWithSlots(lhs, rhs, static_cast<CompareOp>((index - static_cast<int>(F::compareLT)) % 6));
+    } else if (wasSubstitute && operation >= F::compareLT)
+        return pyBool(!TRY(isTrue(result)));
+    return operation >= F::testLT ? pyBool(isTrue(result)) : result;
 }
 
 static JSValue slotDescriptorGet(JSValue self, JSValue object, JSValue type)
@@ -339,8 +358,8 @@ static JSValue newWrapper(JSValue self, const Args& args)
     PyType* staticBase = subtype;
     while (staticBase && staticBase->tp_new == slotNew)
         staticBase = staticBase->base;
-    if (staticBase && staticBase->tp_new != type->tp_new) {
-        if (!staticBase->tp_new)
+    if ((staticBase && staticBase->tp_new != type->tp_new) || subtype->follows) {
+        if (subtype->follows || !staticBase->tp_new)
             return typeError("cannot create '%s' instances", subtype);
         return typeError("%s.__new__(%s) is not safe, use %s.__new__()", type, subtype, staticBase);
     }
@@ -498,11 +517,11 @@ static bool updateSlotsNamed(PyType* type, JSValue name)
     return defs[0];
 }
 
-void updateSlot(PyType* type, JSValue name)
+static bool updateSlotBelow(PyType* type, JSValue name) // Whether there are items to hide.
 {
     Slots old = *type;
-    if (!updateSlotsNamed(type, name))
-        return;
+    TRY(updateSlotsNamed(type, name) || equalStrings(asStr(name), ID(append)) || equalStrings(asStr(name), ID(insert)));
+    bool result = startsToHideItems(type);
     type->didChangeForC();
     if (old.tp_descr_get != type->tp_descr_get || old.tp_descr_set != type->tp_descr_set)
         descriptorsWillChange(type);
@@ -511,9 +530,16 @@ void updateSlot(PyType* type, JSValue name)
         updatePrototype(type);
     for (PyType* subclass : type->liveSubclasses()) {
         if (!subclass->dict()->get(asStr(name)))
-            updateSlot(subclass, name);
+            result |= updateSlotBelow(subclass, name);
     }
+    return result;
 }
+Maybe callReflectedMethod(void* slot, JSValue left, JSValue right)
+{
+    auto* def = std::ranges::find_if(slotDefs, [&](auto& def) { return def.function == slot && (def.wrapper == SlotDef::BinaryRight || def.wrapper == SlotDef::TernaryRight); });
+    return def == std::end(slotDefs) ? JSValue() : TRY(callOrNotImplemented(right, intern(def->name), { left }));
+}
+void updateSlot(PyType* type, JSValue name) { (view(asStr(name)).startsWith("__"_s) || type->has(Sequence)) && updateSlotBelow(type, name) ? hideItems() : void(); }
 
 void updateAllSlots(PyType* type)
 {

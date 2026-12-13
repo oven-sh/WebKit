@@ -142,11 +142,15 @@ struct LinkedCode : JSCell {
     LinkedCode(VM& vm, Structure* structure) : Base(vm, structure) { }
     static LinkedCode* link(PyCode*, JSValue globals, JSValue builtins);
     static LinkedCode* of(const CodeBlock* codeBlock) { return as<LinkedCode>(codeBlock->unlinkedCodeBlock()->constantRegisters()[0].get()); }
-    enum Table { Locations, Temporaries, Sites, States }; // The last two are for instrumented code. See Translator.
+    enum Table { Locations, Temporaries, Sites, States, Copies }; // The last three are for instrumented code. See Translator.
     static PyBytes* table(UnlinkedCodeBlock* codeBlock, Table table) { return asOrNull<PyBytes>(as<PyTuple>(codeBlock->constantRegisters()[1].get())->at(table)); }
     static PyBytes* table(const CodeBlock* codeBlock, Table which) { return table(codeBlock->unlinkedCodeBlock(), which); }
     void keepTranslation(Form, bool isInstrumented, UnlinkedCodeBlock*);
     Form formOf(ExecutableBase* executable) { return static_cast<Form>(std::ranges::find(executables, executable, &WriteBarrier<FunctionExecutable>::get) - executables); }
+    struct Copy {
+        unsigned offset;
+        VirtualRegister copy, variable;
+    };
     struct Yield {
         int unit;
         uint16_t depth;
@@ -220,6 +224,7 @@ struct PyGenerator : PyObject {
     bool isSuspended() const { return stateValue() > Created; }
     JSValue* slots() { return reinterpret_cast<JSValue*>(this + 1); } // The locals, then the saved stack.
     JSValue delegate(); // What `yield from` or `await` is waiting for.
+    JSValue unfinishedImport();
     int lasti();
     LinkedCode::Yield currentYield() { return reinterpret_cast<LinkedCode::Yield*>(resumeFunction->linked->yields->data())[stateValue()]; }
     void finish(int lasti);
@@ -324,7 +329,7 @@ struct FrameInfo {
 struct PyFrame : PyObject {
     PY_CELL(PyFrame, PyObject)
     PY_FIELDS(PyCode*, code, PyFunction*, function, JSValue, locals, PyTuple*, savedSlots, PyFrame*, savedBack, Unowned<PyGenerator*>, generator, JSValue, trace, PyDict*, extraLocals, PyList*, overwritten,
-        Unowned<PyFrame*>, nextRunning, PyTuple*, pendingSlots) // Assigned while the function is running optimized code.
+        Unowned<PyFrame*>, nextRunning, PyTuple*, pendingSlots /* Assigned while the function is running optimized code. */, Unowned<PyFrame*>, callee /* Of JavaScript, until it is known what comes next. */)
     std::optional<FrameInfo> running();
     void detach(const FrameInfo&);
     void saveSlots(const FrameInfo* unlessGenerator = nullptr);
@@ -344,11 +349,14 @@ struct PyFrame : PyObject {
     unsigned inlineDepth { 0 };
     bool traceLines { true };
     bool traceOpcodes { false };
+    bool isShown { false }; // While it was running.
 };
 
 VirtualRegister registerOfSlot(PyCode*, Form, int slot);
 int lastiAt(Bytes locations, unsigned bytecodeOffset);
 void* returnPCOfCheckpoints();
+// The frames of JavaScript that was compiled ahead of time have no header. There are none between enter() and the next entry.
+inline bool mayBeCompiled(EntryFrame* entryFrame = vm().topEntryFrame) { return vm().hasCompiledCode() && !functionOrNull(vmEntryRecord(entryFrame)->m_context); }
 inline bool isPython(CallFrame* callFrame) { return !callFrame->isNativeCalleeFrame() && !callFrame->isZombieFrame() && callFrame->codeBlock() && callFrame->codeBlock()->isPython(); }
 inline bool isCalledByPython(CallFrame* callFrame) { return callFrame->callerFrameOrEntryFrame() != vm().topEntryFrame && callFrame->callerFrame()->codeBlock(); } // And not by a stub that keeps the arguments.
 inline bool isOptimized(CallFrame* callFrame) { return JITCode::isOptimizingJIT(callFrame->codeBlock()->jitType()); }
@@ -375,6 +383,12 @@ bool visitStacksAtAnyTime(Runtime&, void* contextOfSignal, const StackVisitor&);
 PyFrame* frameOf(PyGenerator*);
 PyFrame* newDetachedFrame(PyFunction*, JSValue locals);
 PyFrame* currentFrame(ssize depth = 0);
+// Programs are shown the frames of JavaScript, too.
+void forEachFrameOfJS(const std::optional<FrameInfo>& inner, const std::optional<FrameInfo>& outer, ssize& toSkip, const ScopedLambda<bool(PyFrame*)>&);
+void forEachShownFrame(ssize toSkip, const ScopedLambda<bool(PyFunction*, PyCode*, int lasti)>&);
+PyFrame* shownFrame(ssize depth = 0);
+PyFunction* shownFunction(ssize depth = 0);
+PyDict* shownGlobals();
 PyDict* currentGlobals();
 JSValue currentBuiltins();
 JSValue currentLocals();
@@ -387,9 +401,11 @@ const void* const* operationTable();
 const void* attemptOf(Operation); // Returns the empty value instead of raising or having unexpected effects.
 bool prepareToCallInstances(JSValue callee); // Whether py_virtual_call_trampoline knows how.
 JSValue callFromJS();
+JSValue constructFromJS();
+Owned enterWithLoans(JSFunction*, JSValue thisValue, Values);
 JSValue adaptToKeywords(JSObject* foreignFunction);
 
-JSValue enter(JSFunction* callee, JSValue thisValue, Values, bool steals = false); // From the instruction that is running.
+JSValue enter(JSFunction* callee, JSValue thisValue, Values, bool steals = false /* From the instruction that is running. */, unsigned poolSizeBeforeBinding = UINT_MAX);
 JSValue resume(PyGenerator*, JSValue sentOrEmpty);
 Owned enterInPlaceOf(CallFrame*, JSFunction* callee);
 JSValue callFunction(PyFunction*, JSValue selfOrEmpty, const Args&, PyCallee* form = nullptr, bool steals = false);
@@ -397,13 +413,14 @@ bool bindArguments(CallFrame*);
 bool replaceCode(PyFunction*, PyCode*);
 const void* didExitOptimizedCode(CallFrame* innermost, unsigned frameCount, unsigned offsetOfRelease); // Where to go on, if not at the target of the exit.
 bool instrumentAfterExit(CallFrame*, CallFrame* calleeOrNull);
+void willAssignVariable(CallFrame*, VirtualRegister); // From outside.
 bool enterOptimizedFrame(CallFrame*);
 JSValue newRange(JSValue start, JSValue stop, JSValue step);
 double floatPower(double, double);
 void discardOptimizedCode();
 ALWAYS_INLINE CallFrame* profiledFrame() // The function that is running or has called a native one, unless it is optimized.
 {
-    CallFrame* callFrame = TRY_KEEPING(Options::useDFGJIT() ? vm().topCallFrame : nullptr);
+    CallFrame* callFrame = TRY_KEEPING(Options::useDFGJIT() && vm().topCallFrame && !mayBeCompiled() ? vm().topCallFrame : nullptr);
     if (!callFrame->isNativeCalleeFrame() && !callFrame->codeBlock() && callFrame->callerFrameOrEntryFrame() != vm().topEntryFrame)
         callFrame = TRY_KEEPING(callFrame->callerFrame());
     return !callFrame->isNativeCalleeFrame() && callFrame->codeBlock() && callFrame->codeBlock()->isProfiledPython() ? callFrame : nullptr;
@@ -414,10 +431,12 @@ ALWAYS_INLINE void noteDeath(ExitKind kind)
         noteExit(callFrame->codeBlock(), callFrame->callSiteIndex().bytecodeIndex(), kind);
 }
 void profileSite(JSValue self, JSString* specialMethodOrNull);
-#define PROFILE_IF_DERIVED(self, method) (self->type() == self->derivedJSType ? profileSite(self, ID(method)) : void())
+#define PROFILE_IF_DERIVED(self, method) (self->type() == self->derivedJSType || self->type() == PyObjectType ? profileSite(self, ID(method)) : void())
 Ending endingOf(Operation, JSString* specialMethod);
-Owned replay(Operation, Owned resultOfSpecialMethod, JSValue lhs, JSValue rhs);
+inline bool isOfSubstitute(Operation operation, Ending ending) { return ending == Ending::ImplementedBySubstitute || ending == Ending::NonZeroLength || (ending == Ending::Negated && operation != Operation::doesNotContain); } // For the method that the class lacks.
+JSValue conclude(Operation, bool wasSubstitute, Owned resultOfSpecialMethod, JSValue lhs, JSValue rhs); // Whatever has become of the classes.
 bool completeSpecialCall(JSValue result);
+bool completeSubstituteCall(JSValue result);
 bool takesThis(JSValue callee);
 JSValue getAttrAtSite(JSValue, AttributeCell*);
 JSValue getMethodAtSite(JSValue, AttributeCell*);
@@ -480,6 +499,9 @@ inline PyType* typeOfGenerators(Runtime& runtime, PyCode* code)
     return kind == CO_GENERATOR ? runtime.types.generator : kind == CO_ASYNC_GENERATOR ? runtime.types.async_generator : runtime.types.coroutine;
 }
 PyGenerator* newGenerator(PyCallee*, JSValue locals);
+PyGenerator* suspendModule(PyCallee*, int unitOfImport);
+JSValue resumeImport(JSValue unfinishedImport, JSValue sent, PyGenerator* importer);
+void moveCurrentFrameTo(PyGenerator*);
 Failure raiseNoItems(JSValue function);
 JSValue addsAsInts(JSValue total, JSValue item);
 JSValue errorOfSum(JSValue total, JSValue item, JSValue error); // None once it is no longer kept track of.
@@ -488,11 +510,13 @@ JSValue finishSum(JSValue generator, JSValue total); // Takes the total over.
 JSValue cannotResume(PyGenerator*);
 void checkSignalsOnResumption(PyGenerator*, CallFrame*); // What a handler raises is raised where the generator is.
 bool isUnwindingMonitored(PyCode*);
+void willRunGenerator(PyCode*);
 JSValue throwInto(PyGenerator*, JSValue isHandlingException);
 JSValue wrapAsyncValue(JSValue);
 JSValue divert(); // To whatever evaluates frames. The symbol of dicts if the frame is to go on.
 bool isDiverted(CallFrame*);
 bool divertsFrames();
+bool monitorWait(JSValue yielded); // Or its end.
 bool nameMachineCode(int format);
 PyFunction* unlessRedirected(PyFunction*); // What has the code.
 bool enterFrame();

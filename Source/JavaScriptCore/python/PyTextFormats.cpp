@@ -431,10 +431,14 @@ struct PyEncoder : PyObject {
             return builder.appendNumber(value.asInt32()), true;
         if (isStr(value))
             return writeString(builder, value);
-        const char* brackets = isList(value) || isTuple(value) ? "[]" : isAnyDict(value) ? "{}" : isArrayForJS(value) ? "[]" : nullptr;
+        if (hasJSType(value, NumberObjectType) || hasJSType(value, BooleanObjectType))
+            return write(builder, as<JSWrapperObject>(value)->internalValue(), newline);
+        if (JSValue target = hasJSType(value, ProxyObjectType) && !isArrayLike(value) && !isAnyDict(value) ? selfForNativeCode(value) : value; target != value && (typeOf(target)->has(ListSubclass | TupleSubclass | DictSubclass | LongSubclass) || isFloat(target)))
+            return write(builder, target, newline);
+        const char* brackets = isList(value) || isTuple(value) ? "[]" : isAnyDict(value) ? "{}" : isArrayLike(value) ? "[]" : nullptr;
         if (JSValue text = brackets ? JSValue() : TRY(scalar(value)))
             return builder.appendStr(text);
-        JSValue container = brackets && *brackets == '[' ? TRY(FastSequence::of(value, "")).object() : value;
+        JSValue container = brackets && *brackets == '[' ? TRY(FastSequence::of(value, "encoder_listencode_list needs a sequence")).object() : value;
         if (TRY(checkStack(" while encoding a JSON object")) && brackets && !(isAnyDict(value) ? asDict(value)->size() : FastSequence(container).size()))
             return builder.append(brackets), true;
         JSValue marker = isNone(markers) ? JSValue() : idOf(value);

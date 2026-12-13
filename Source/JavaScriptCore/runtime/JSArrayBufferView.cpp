@@ -351,7 +351,7 @@ void JSArrayBufferView::setBuffer(ArrayBuffer& buffer, size_t bytesAlreadyReport
         butterfly()->indexingHeader()->setArrayBuffer(&buffer);
         m_vector.setWithoutBarrier(buffer.data());
         WTF::storeStoreFence();
-        m_mode = static_cast<TypedArrayMode>((buffer.isResizableNonShared() ? ResizableNonSharedAutoLengthWastefulTypedArray : WastefulTypedArray) | (m_mode & isImmutableMode));
+        m_mode = static_cast<TypedArrayMode>((buffer.isResizableNonShared() ? ResizableNonSharedAutoLengthWastefulTypedArray : WastefulTypedArray) | (m_mode ^ mode()));
         if (isAutoLength())
             m_length = 0;
     }

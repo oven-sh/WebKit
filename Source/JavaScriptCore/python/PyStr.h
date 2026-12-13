@@ -244,7 +244,7 @@ private:
     ssize m_size { 0 };
     ssize m_capacity { sizeof(m_inline) };
     PyBytes* m_object { nullptr };
-    bool m_failed { false };
+    bool m_failed { false }, m_isTooLarge { false };
     uint8_t m_inline[256];
 };
 

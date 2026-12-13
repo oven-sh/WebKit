@@ -269,6 +269,19 @@ static bool parseAddress(const char* caller, const char* family, const char* sha
     return isValidIndex(asTuple(value)->size() - required, sizeof...(results) - required + 1) ? parseTuple(nullptr, asTuple(value)->span(), required, results...) : typeError("%s address must be a %s", family, shape);
 }
 
+static bool hasAddresses(int family)
+{
+    constexpr int known[] = { AF_UNIX, AF_INET, AF_INET6,
+#if OS(LINUX)
+        AF_RDS, AF_NETLINK, AF_QIPCRTR, AF_VSOCK, AF_TIPC, AF_PACKET, AF_CAN, AF_ALG,
+#elif OS(DARWIN)
+        PF_SYSTEM,
+#else
+        AF_DIVERT,
+#endif
+    };
+    return std::ranges::contains(known, family) || raise(ty().OSError, "getsockaddrlen: bad family");
+}
 struct Address {
     bool setHost(std::string_view host, int family)
     {
@@ -425,7 +438,6 @@ bool PySocket::initialize(int file, int givenFamily, int givenType, int givenPro
 Truth PySocket::wait(short events, const Deadline& deadline)
 {
     pollfd file { fd, events };
-    TRY(fd < 0 || helpOtherThreads({ &file, 1 }, deadline.remaining()));
     int result = fd < 0 ? 1 : TRY(retryingCall([&] { return poll(&file, 1, inMilliseconds(deadline)); }));
     return result < 0 ? osError() : Truth(result);
 }
@@ -436,13 +448,6 @@ static Size transfer(PySocket* self, short events, const auto& function, std::op
             return result < 0 ? osError() : Size(result);
         TRY(TRY(self->wait(events, deadline ? *deadline : deadline.emplace(self->timeout))) || raise(ty().TimeoutError, "timed out"));
     }
-}
-static Size receive(PySocket* self, int flags, const auto& function)
-{
-    timeval limit { };
-    socklen_t size = sizeof(limit);
-    TRY(self->timeout >= 0 || (flags & ~(MSG_PEEK | MSG_WAITALL)) || !mayHelpOtherThreads() || getsockopt(self->fd, SOL_SOCKET, SO_RCVTIMEO, &limit, &size) || limit.tv_sec || limit.tv_usec || self->wait(POLLIN, -1));
-    return transfer(self, POLLIN, function);
 }
 static std::optional<Address> addressFor(PySocket* self, JSValue value, const char* caller, const char* event)
 {
@@ -491,8 +496,8 @@ DEF(socket, fileno)(PySocket* self) { return pyInt(self->fd); }
 DEF(socket, _accept)(PySocket* self)
 {
     Address address;
-    address.size *= self->family != AF_ALG;
-    int fd = TRY(receive(self, 0, [&] { return accept4(self->fd, address.size ? &address.any : nullptr, address.size ? &address.size : nullptr, SOCK_CLOEXEC); }));
+    address.size *= TRY(hasAddresses(self->family)) && self->family != AF_ALG;
+    int fd = TRY(transfer(self, POLLIN, [&] { return accept4(self->fd, address.size ? &address.any : nullptr, address.size ? &address.size : nullptr, SOCK_CLOEXEC); }));
     return !isDarwin() || setInheritable(fd, false) ? tupleOf(pyInt(fd), address.describe(self->protocol)) : nullptr;
 }
 DEF(socket, bind)(PySocket* self, JSValue value)
@@ -522,7 +527,7 @@ DEF(socket, connect_ex)(PySocket* self, JSValue address)
 static JSValue nameOf(PySocket* self, int (*function)(int, sockaddr*, socklen_t*))
 {
     Address address;
-    return function(self->fd, &address.any, &address.size) ? osError() : address.describe(self->protocol);
+    return TRY(hasAddresses(self->family)) && function(self->fd, &address.any, &address.size) ? osError() : address.describe(self->protocol);
 }
 DEF(socket, getpeername)(PySocket* self) { return nameOf(self, getpeername); }
 DEF(socket, getsockname)(PySocket* self) { return nameOf(self, getsockname); }
@@ -555,7 +560,8 @@ USE_GETSET(socket, timeout, adaptGetter<socket_gettimeout>, nullptr)
 
 static Size receive(PySocket* self, uint8_t* data, ssize size, int flags, Address* from = nullptr)
 {
-    return size || from ? receive(self, flags, [&] { return recvfrom(self->fd, data, size, flags, from ? &from->any : nullptr, from ? &from->size : nullptr); }) : 0;
+    TRY(!from || hasAddresses(self->family));
+    return size || from ? transfer(self, POLLIN, [&] { return recvfrom(self->fd, data, size, flags, from ? &from->any : nullptr, from ? &from->size : nullptr); }) : 0;
 }
 static JSValue receiveBytes(PySocket* self, ssize size, int flags, Address* from)
 {
@@ -581,11 +587,12 @@ DEF(socket, recvfrom_into, "(buffer, nbytes=0, flags=0)")(PySocket* self, Writab
 static PyTuple* receiveMessage(PySocket* self, std::span<iovec> vectors, ssize controlSize, int flags)
 {
     Address from;
+    TRY(hasAddresses(self->family));
     PyBytes* control = TRY(isValidIndex(controlSize, INT_MAX + 1LL) ? newBytes(controlSize) : valueError("invalid ancillary data buffer length"));
     msghdr message { .msg_name = &from.any, .msg_namelen = from.size, .msg_iov = vectors.data(), .msg_control = control->data() };
     message.msg_iovlen = vectors.size();
     message.msg_controllen = controlSize;
-    ssize size = TRY(receive(self, flags, [&] { return recvmsg(self->fd, &message, flags); }));
+    ssize size = TRY(transfer(self, POLLIN, [&] { return recvmsg(self->fd, &message, flags); }));
     PyList* items = newList();
     for (cmsghdr* item = CMSG_FIRSTHDR(&message); item; item = CMSG_NXTHDR(&message, item)) {
         ssize claimed = item->cmsg_len - CMSG_LEN(0), available = control->data() + message.msg_controllen - CMSG_DATA(item);

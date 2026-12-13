@@ -96,6 +96,7 @@ private:
     JS_EXPORT_PRIVATE PlainGregorianDateTime calculateGregorianDateTimeUTC(DateCache&) const;
 
     double m_internalNumber { PNaN };
+    uint64_t m_fieldsOfPythonDateTime[3];
     mutable PlainGregorianDateTime m_cachedGregorianDateTime;
     mutable PlainGregorianDateTime m_cachedGregorianDateTimeUTC;
 };

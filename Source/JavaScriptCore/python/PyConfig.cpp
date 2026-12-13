@@ -9,9 +9,17 @@
 
 namespace JSC::Py {
 
+thread_local const Vector<CString>* variablesToStartWith;
+const char* variableNamed(const char* name)
+{
+    if (!variablesToStartWith)
+        return getenv(name);
+    size_t index = variablesToStartWith->findIf([&](auto& variable) { return variable.view().starts_with(name + std::string("=")); });
+    return index == notFound ? nullptr : variablesToStartWith->at(index).data() + strlen(name) + 1;
+}
 const char* Config::environment(const char* name) const
 {
-    const char* value = usesEnvironment ? getenv(name) : nullptr;
+    const char* value = usesEnvironment ? variableNamed(name) : nullptr;
     return value && *value ? value : nullptr;
 }
 
@@ -370,18 +378,19 @@ static std::optional<std::string> homeIn(const Vector<std::string>& lines)
     return { };
 }
 
-// What the embedder stands for when it is not started as `python`: that of the active environment or of the project, if it was made from this implementation.
-static std::string impliedProgram(const Config& config, const std::string& installation)
+// For an embedder that is not started as `python`: the active one or that of the project, if it was made from this implementation.
+std::optional<std::string> impliedEnvironment(const Config& config, const char* installation)
 {
-    auto isOwn = [&](const std::string& environment) { return readLines(environment + "/pyvenv.cfg").and_then(homeIn) == installation + "/bin"; };
+    auto isOwn = [&](const std::string& environment) { auto home = readLines(environment + "/pyvenv.cfg").and_then(homeIn); return home && (!installation || home == installation + std::string("/bin")); };
     if (const char* active = config.environment("VIRTUAL_ENV"); active && isOwn(active))
-        return active + std::string("/bin/python");
+        return active;
     for (std::string directory = absolutePath(""); !config.isolated && directory.size() > 1; directory = parentOf(directory)) {
         if (isOwn(directory + "/.venv"))
-            return directory + "/.venv/bin/python";
+            return directory + "/.venv";
     }
-    return installation + "/bin/python3.15";
+    return { };
 }
+static std::string impliedProgram(const Config& config, const char* installation) { return impliedEnvironment(config, installation).transform([](auto path) { return path + "/bin/python"; }).value_or(installation + std::string("/bin/python3.15")); }
 
 void Config::computePaths()
 {
@@ -679,7 +688,7 @@ static bool checkValue(const Option& option, JSValue value)
     if (std::holds_alternative<CString Config::*>(option.member))
         return isExactStr(value) || (option.kind != Required && isNone(value)) || typeError(option.kind == Required ? "expected str, got %T" : "expected str or None, got %T", value);
     if (option.name != "xoptions") {
-        TRY(isList(value) || typeError("expected list[str], got %T", value));
+        TRY_KEEPING(givesList(value) || typeError("expected list[str], got %T", value));
         for (ssize i = 0; i < asList(value)->size(); ++i)
             TRY(isStr(asList(value)->at(i)) || typeError("expected str, list item %zd has type %T", i, asList(value)->at(i)));
         return true;

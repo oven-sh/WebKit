@@ -224,7 +224,7 @@ public:
 
     static Ref<AccessCase> createSetPrivateBrand(VM&, JSCell* owner, CacheableIdentifier, Structure* oldStructure, Structure* newStructure);
 
-    static Ref<AccessCase> createReplace(VM&, JSCell* owner, CacheableIdentifier, PropertyOffset, Structure* oldStructure, bool viaGlobalProxy);
+    static Ref<AccessCase> createReplace(VM&, JSCell* owner, CacheableIdentifier, PropertyOffset, Structure* oldStructure, bool viaGlobalProxy, WatchpointSet* additionalSet = nullptr);
     
     static RefPtr<AccessCase> fromPropertyInlineCache(VM&, JSCell* owner, CacheableIdentifier, PropertyInlineCache&);
 
@@ -268,7 +268,9 @@ public:
 
     JSObject* tryGetAlternateBase() const;
 
-    WatchpointSet* additionalSet() const;
+    WatchpointSet* additionalSet() const { return m_additionalSet.get(); }
+    bool isInPythonObject() const { return m_additionalSet && m_conditionSet.isEmpty() && structure()->typeInfo().isPythonObject(); }
+    bool hasLostAdditionalSet() const { return m_additionalSet && m_additionalSet->hasBeenInvalidated(); }
     bool viaGlobalProxy() const { return m_viaGlobalProxy; }
 
     bool doesCalls(VM&) const;
@@ -355,6 +357,7 @@ protected:
         , m_structureID(WTF::move(other.m_structureID))
         , m_conditionSet(WTF::move(other.m_conditionSet))
         , m_polyProtoAccessChain(WTF::move(other.m_polyProtoAccessChain))
+        , m_additionalSet(WTF::move(other.m_additionalSet))
         , m_identifier(WTF::move(other.m_identifier))
     { }
 
@@ -365,12 +368,12 @@ protected:
         , m_structureID(other.m_structureID)
         , m_conditionSet(other.m_conditionSet)
         , m_polyProtoAccessChain(other.m_polyProtoAccessChain)
+        , m_additionalSet(other.m_additionalSet)
         , m_identifier(other.m_identifier)
     { }
 
     AccessCase& operator=(const AccessCase&) = delete;
 
-    WatchpointSet* additionalSetImpl() const { return nullptr; }
     JSObject* tryGetAlternateBaseImpl() const;
     void dumpImpl(PrintStream&, CommaPrinter&, Indenter&) const { }
 
@@ -410,6 +413,11 @@ private:
     ObjectPropertyConditionSet m_conditionSet;
 
     RefPtr<PolyProtoAccessChain> m_polyProtoAccessChain;
+
+protected:
+    RefPtr<WatchpointSet> m_additionalSet;
+
+private:
 
     CacheableIdentifier m_identifier;
 };

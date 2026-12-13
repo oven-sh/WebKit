@@ -9,20 +9,26 @@ namespace JSC::Py {
 struct PyThread;
 struct RecursiveMutex;
 struct ReprGuard;
+std::shared_ptr<struct Tracer> newTracer();
 
+struct ErrorInFlight {
+    static constexpr int notReraising = -2;
+    int reraiseLasti { notReraising }; // -1: the current instruction.
+    int caughtLasti { 0 };
+    bool hasReportedError { false }, comesFromCallee { false }, comesFromRunningCode { false }, comesFromGenerator { false }, hasUnwoundTopFrame { false };
+    bool isReadyForHandler { false }; // Only what the handler keeps is on the stack.
+};
+enum class Callers : uint8_t { Plain, Native, Async }; // On the part of JavaScript.
 // That of the thread that holds the lock is part of the Runtime, where compiled code finds it.
-struct ThreadState {
+struct ThreadState : ErrorInFlight {
     PyFrame* topFrame { nullptr }; // The frame objects of running functions, innermost first. Each link counts.
     Root<JSValue> handledException; // sys.exception(). Empty or None if there is none.
     Root<JSValue> returnValue; // Of an iterator that `yield from` has exhausted.
-    Root<JSValue> threadDictOwner, asynchronousError, profileFunction, traceFunction, asyncGeneratorFirstIteration, asyncGeneratorFinalizer, context, suspendedAsyncContext, runningLoop, runningTask, threadHandle;
+    Root<JSValue> threadDictOwner, asynchronousError, deferredError, errorForCaller /* whatever JavaScript in between does */, profileFunction, traceFunction, asyncGeneratorFirstIteration, asyncGeneratorFinalizer, context, suspendedAsyncContext, runningLoop, runningTask, unfinishedImport, finishedImport, retriedImport, statedImporter /* globals, or None for native code */, runningImports, behindWrappers /* that JavaScript has called */, threadHandle;
     Root<PyList*> threadLocals;
     std::span<JSValue> threadRoots() { return { reinterpret_cast<JSValue*>(&topFrame), reinterpret_cast<JSValue*>(&threadLocals + 1) }; }
     ThreadLife life;
 
-    static constexpr int notReraising = -2;
-    int reraiseLasti { notReraising }; // -1: the current instruction.
-    int caughtLasti { 0 };
     ReprGuard* topReprGuard { nullptr };
     uint64_t contextVersion { 1 };
     int coroutineOriginTrackingDepth { 0 };
@@ -30,17 +36,33 @@ struct ThreadState {
     int currentEvent { -1 };
     int depthBelowJS { 0 };
     uint64_t callsOfJS { 0 }, callsBeforeJobs { 0 };
-    unsigned awaitedPromises { 0 };
     unsigned entriesBeforeWaiting { 0 };
-    unsigned eventLoopDepth { 0 }; // How many times Python code is running it, or waiting for its turn.
+    int depthOfImporter { -1 }; // Below JavaScript, if it is able to wait.
+    PyCode* codeThatMayWait { nullptr };
+    struct RunningBody* runningBody { nullptr };
+    bool hasTakenPartialModule { false }, hasPutOffImport { false };
+    std::optional<int64_t> firstOrderToWaitFor; // While Python imports from JavaScript.
+    int depthOfHandles { -1 }, depthOfLoop { -1 }, depthOfCaller { 0 }; // Below JavaScript.
+    const void* contextOfLoop { nullptr }; // Callbacks run in others.
+    Callers unseenCallers { };
+    const void* forgottenCaller { nullptr }; // With all above.
+    int forgottenCallbacks { 0 };
     std::optional<std::span<const pollfd>> blockedFiles; // Of code that lets the event loop do the waiting.
     int64_t blockedUntil { -1 };
     std::pair<int, uint64_t>* waitOfGuest { nullptr }; // In a loop that does not.
-    bool waitsForEventLoop { false }, waitsForOtherThreads { false }, waitsForScopes { false }, hasPutOffYielding { false };
+    bool isInEventLoop { false }, runsEventLoop { false }, looksForHandles { false }, waitsForScopes { false }, interruptsJS { false }, wasCutShort { false }, finalizesAfterInterrupt { false }, expectsInterrupt { false }, hasPutOffYielding { false };
     std::pair<JSObject*, JSObject*> objectToConstruct { }; // By JavaScript, for __init__, and new.target.
+    PyType* classToConstructIt { nullptr };
+    JSCell* interruptOfRun { nullptr }; // While it lives.
     JSValue objectAskedByPython; // For what JavaScript has.
+    JSValue objectAskedForKey, receiverOfNamesake, namesakeToCall, objectAskedForItem; // By Python, and by JavaScript in search of a property.
     std::pair<JSValue, JSValue> askedByJS; // The object and the name.
+    struct Request* request { nullptr };
     struct Adoption* adoption { nullptr };
+    PyType* classChangedByPython { nullptr };
+    JSValue memberGivenByJS;
+    JSValue nameThatKeepsPlace;
+    JSValue classAskedForInstance;
     std::pair<PyType*, PyType*> superCall { }; // The class that is being instantiated, and the one that JavaScript has called.
     int ensureCount { 0 };
     bool isDeletedOnRelease { false }, ownsGuard { false };
@@ -55,14 +77,17 @@ struct ThreadState {
     Checkpoint checkpoint { 0 }; // The outermost is where native code has been entered.
     Vector<Checkpoint> outerCheckpoints;
     uintptr_t topOfForeignStack { 0 };
+    const void* reentryOfEventLoop { nullptr };
+    uintptr_t frameOfEventLoop { UINTPTR_MAX };
     std::pair<PyFrame*, CallFrame*> diverted { };
     bool isEvaluatingDiverted { false };
     size_t stackForNativeCode { 0 }, stackForPython { 0 }, peakOfStackForPython { 0 };
     bool hasGrownStackForNativeCode { false };
     bool isStackExhausted { false }, mayShrinkStack { false };
     int unwindingDepth { 0 };
-    bool hasReportedError { false }, comesFromCallee { false }, comesFromRunningCode { false }, comesFromGenerator { false }; // The exception that is being unwound.
-    bool isReadyForHandler { false }; // Only what the handler keeps is on the stack.
+    bool wasCalledWithError { false }; // By C, for assertions.
+    const void* errorGivenToJS { nullptr }; // It has been raised already.
+    std::pair<void*, void*> lastUnwound;
 };
 
 // PyConfig, PyPreConfig and PyInterpreterConfig.
@@ -106,14 +131,17 @@ struct alignas(64) Switches {
     Attempt attempt { Attempt::None }; // Of compiled code to run an operation that has no effects.
     enum Work : uint8_t { Events = 1, Collection = 2 /* Does not come between a native call and the use of its result. */ };
     std::atomic<uint8_t> hasPendingWork { 0 };
-    bool isOnlyLooking { false }, isFindingType { false }, isReadingCode { false }, seesJavaScript { false }, hasPrototypes { false }, keywordsMayBeAnything { false }, asksForMemory { false }, reliesOnMarker { false }, isFinalizing { false };
+    PyType* arrayLike { nullptr }; // For arrays that run code to tell what they have.
+    WatchedImports watchedImports { WatchedImports::None };
+    unsigned knownMounts { 0 };
+    bool isOnlyLooking { false }, isFindingType { false }, isUnobserved { false }, isReadingCode { false }, seesJavaScript { false }, loadsAgain { false }, hasGuards { false }, keepsBindings { false }, hasPrototypes { false }, keywordsMayBeAnything { false }, asksForMemory { false }, reliesOnMarker { false }, isFinalizing { false };
     uint8_t watchedKinds { 0 };
     unsigned monitoringVersion { 0 };
     unsigned unretainedCount { 0 }; // What optimized code refers to without having counted, while it releases something.
     uint64_t hashSeed { 0 }; // 0: PYTHONHASHSEED asks for the hashes of the reference implementation.
     UniquedStringImpl* dictKey { nullptr }; // Of `dictSymbol`.
     Extensions* extensions { nullptr };
-    JSValue replayedResult; // Of the next special method to be called.
+    enum Refusal : uint8_t { OfNobody, OfInPlaceMethod, OfLeftOperand, OfBothOperands } refusal { }; // What the next operator need not ask again.
     PyTuple* unpackedArguments { nullptr }; // Of the call that is being made.
 };
 
@@ -130,14 +158,19 @@ struct Runtime : Switches, ThreadState {
     void setException(Exception* exception) { vm.setException(exception), exception->perCellBit() ? vm.clearLastException() : void(); }
     void clearException() { vm.clearException(); }
 #if ENABLE(EXCEPTION_SCOPE_VERIFICATION)
-    ExceptionScope*& topExceptionScope() { return vm.m_topExceptionScope; }
+    static ExceptionScope*& topExceptionScope(VM& vm) { return vm.m_topExceptionScope; }
 #endif
 
     VM& vm;
     VM* addressOfVM { &vm };
     Config config;
     const bool ownsVM; // The embedder knows nothing of it.
-    const bool isSubinterpreter;
+    const bool isSubinterpreter, isInWorker;
+    Runtime* const root; // Of the subinterpreters. Every VM of the embedder has one.
+    std::atomic<bool> isStopping { false };
+    bool isStoppedByForce { false };
+    PyException* termination { nullptr };
+    std::atomic<unsigned> terminationRequests { 0 };
     std::atomic<unsigned> useCount { 0 }, guardCount { 0 };
     int64_t id { 0 };
     int whence { 1 };
@@ -179,7 +212,6 @@ struct Runtime : Switches, ThreadState {
 
     Owners owners;
     UncheckedKeyHashMap<JSCell*, size_t> spilledCounts;
-    bool runsPromptedStatement { false };
     Vector<JSCell*> leaked; // By threads that will not run again.
     ssize roomForObjects { 2000 }; // Before the next search for cycles.
     unsigned settlementCount { 0 };
@@ -208,6 +240,20 @@ struct Runtime : Switches, ThreadState {
         std::pair<JSCell*, PyType*> classes[32];
         std::pair<ExecutableBase*, bool> usesThis[64];
         Vector<ForeignCursor> cursors;
+        struct Sight { // What JavaScript finds in an object of Python.
+            enum Kind : uint8_t { Unknown, Nothing, Own, Constant, Method, Getter };
+            StructureID structureID;
+            Kind kind;
+            bool isReplaceable;
+            PropertyOffset offset;
+            UniquedStringImpl* name;
+            JSValue value;
+        } sights[256];
+        struct {
+            JSCell* storage;
+            unsigned rehashCount;
+            ssize first, last;
+        } removedEntries;
     } foreign { }; // Likewise.
     struct OddKeys {
         JSCell* storage { nullptr };
@@ -215,14 +261,17 @@ struct Runtime : Switches, ThreadState {
         PyDict* keys { nullptr };
     };
     ListHashSet<JSCell*> futuresWithPromises;
-    bool hasPublishedContexts { false };
+    bool hasPublishedContexts { false }, hasOtherKeys { false };
     UncheckedKeyHashMap<JSCell*, OddKeys> oddKeys; // Of a Map or a Set: those that are equal to others.
     unsigned epochOfPrototypes { 0 };
+    PyType* guarantorOfBoundary { nullptr }; // Its own cell vouches for what either language has cached about the objects of the other.
+    UncheckedKeyHashMap<JSCell*, unsigned> watchedPrototypes; // Odd while caches rely on it. Grows with the changes.
     Vector<Strong<JSObject>> changedClasses; // Types that are stale, and constructors that derive from a class of Python.
     struct PropertyOrder {
         StructureID structureID;
         uint8_t count; // Unless it is the order of the offsets.
-        uint8_t offsets[27];
+        uint8_t slotCount;
+        uint8_t offsets[26];
     } propertyOrders[64] { }; // Likewise.
     struct DictTemplate {
         StructureID structureID;
@@ -233,13 +282,12 @@ struct Runtime : Switches, ThreadState {
     bool hasMissedReference { false };
     unsigned entriesFromJS { 0 };
     int ambientSelector { -1 };
-    PyThread* ownerOfEventLoop { nullptr };
+    HashSet<std::pair<const void*, const void*>> nativesOfLanguages;
+    bool knowsNativesOfJS { false };
     PyThread* lastThread { nullptr }; // Whose scopes are in force.
     struct Identity* identity { nullptr };
-    unsigned turnsOfEventLoop { 0 }; // All on the stack of the owner.
-    bool isEventLoopAsleep { false }, isRunningMain { config.ownsProcess }, isWaitingToExit { false }, hasWaitedForThreads { false }, hasSeenTermination { false }, hasMovedFrames { false };
+    bool mustWakeEventLoop { false }, isEventLoopGuest { false }, isWaitingToExit { false }, hasWaitedForThreads { false }, hasSeenTermination { false }, hasMovedFrames { false };
     bool usesEventLoop { !config.ownsProcess };
-    bool hasLostEventLoop { ownsVM }; // To the parent process.
     bool keepsEventLoopAlive { false };
     struct PyTask* firstTask { nullptr };
     uint64_t taskCount { 0 }, contextVarCount { 0 };
@@ -278,6 +326,8 @@ struct Runtime : Switches, ThreadState {
     bool givesIdentityToEveryNaN { false }; // And not only where the profile has one.
     bool exitsNeedAttention { false };
     unsigned framesWithPendingSlots { 0 };
+    Vector<CallFrame*, 4> framesBeforeInstruction; // They have yet to start the one they are at.
+    PyCode* codeToInstrument { nullptr };
     unsigned entryCount { 0 };
     bool linksLikeStaticCode { false }; // A translation does not depend on what has run before.
     std::pair<const uint8_t*, StructureID> profiledSites[256] { };
@@ -300,6 +350,7 @@ struct Runtime : Switches, ThreadState {
     bool hasFilesystemCodec { false };
     unsigned handledSignalCount { 0 };
     bool wasInterrupted { false }; // KeyboardInterrupt was not handled.
+    bool hasHandledInterrupt { false }, wasToldToExit { false };
     Vector<PyThread*> threads; // The first is the main thread, unless the VM is owned.
     uint64_t identOfMainThread { 0 };
     ssize startedThreadCount { 0 };
@@ -342,6 +393,8 @@ struct Runtime : Switches, ThreadState {
     size_t newlyAbandonedBytes { 0 };
     Butterfly* noItems { nullptr };
     WTF::BitSet<4096> mayHaveSpilled;
+    std::shared_ptr<Tracer> tracerOfWorker { isInWorker ? newTracer() : nullptr };
+    Box<bool> isWatchdogCancelled;
     struct Collector;
     Collector* collector { createCollector() };
     static Collector* createCollector();
@@ -353,7 +406,7 @@ struct Runtime : Switches, ThreadState {
 };
 
 extern Runtime* mainRuntime;
-inline bool isMainInterpreter() { return &rt() == mainRuntime; }
+inline bool isMainInterpreter() { return &rt() == mainRuntime && !rt().isInWorker; }
 inline void makeCurrent(Runtime* runtime) { currentVM = (currentRuntime = runtime) ? &runtime->vm : nullptr; }
 struct InRuntime {
     InRuntime(Runtime* runtime) { makeCurrent(runtime); }
@@ -441,7 +494,22 @@ struct Reentry {
     Reentry* previous { rt().life.reentry };
     unsigned poolBase { pool.base };
 };
-using EntryFromOutside = Reentry;
+void settleFromOutside();
+struct WorkLeftBehind {
+    ALWAYS_INLINE WorkLeftBehind() { hasWork() ? settleFromOutside() : void(); }
+};
+struct [[maybe_unused]] GoingByResults {
+#if ENABLE(EXCEPTION_SCOPE_VERIFICATION)
+    GoingByResults(VM& vm = Py::vm()) : scope(Runtime::topExceptionScope(vm)), was(scope && std::exchange(scope->isBelowPython, true)) { }
+    ~GoingByResults() { scope ? void(scope->isBelowPython = was) : void(); }
+    ExceptionScope* scope;
+    bool was;
+#else
+    GoingByResults() = default;
+    GoingByResults(VM&) { }
+#endif
+};
+struct EntryFromOutside : GoingByResults, WorkLeftBehind, Reentry { };
 // To JavaScript, the embedder or the collector. All references are accounted for.
 int& gilStateCountOf(PyThread*);
 struct Departure {

@@ -61,17 +61,33 @@ DEF(abc, _abc_init)(JSValue self)
     unsigned long collectionFlags = isExactInt(flags) ? TRY(toInt64(flags)) & (Sequence | Mapping) : 0;
     return collectionFlags == (Sequence | Mapping) ? typeError("__abc_tpflags__ cannot be both Py_TPFLAGS_SEQUENCE and Py_TPFLAGS_MAPPING") : noneIf(asType(self)->flags |= collectionFlags);
 }
+static void updatePrototypes(PyType* type)
+{
+    type->modified(), type->jsPrototype ? updatePrototype(type) : void();
+    for (PyType* subclass : type->liveSubclasses())
+        vm().isSafeToRecurseSoft() ? updatePrototypes(subclass) : void();
+}
+bool addToRegistry(JSValue self, JSValue data, PyType* subclass)
+{
+    TRY(data && isExactly(data, TYPE(abc_data)) && addTo(as<PyABCData>(data)->registry, subclass));
+    ++rt().abcInvalidationCount;
+    if (isType(self) && asType(self)->has(Sequence | Mapping))
+        subclass->setFlagsRecursively(Sequence | Mapping, asType(self)->flags & (Sequence | Mapping));
+    for (JSValue base : isType(self) && !subclass->registeredAs ? asType(self)->order() : Values { }) {
+        for (const char* name : { "collections.abc.KeysView", "collections.abc.ItemsView", "collections.abc.ValuesView", "collections.abc.Set", "numbers.Real" }) {
+            if (!strcmp(asType(base)->shortName(), strrchr(name, '.') + 1) && equalStrings(TRY(asType(base)->fullyQualifiedName()), name))
+                return subclass->registeredAs = name, updatePrototypes(subclass), true;
+        }
+    }
+    return true;
+}
 DEF(abc, _abc_register)(JSValue self, JSValue subclass)
 {
     if (!isType(subclass) || TRY(isSubclass(subclass, self)))
         return isType(subclass) ? subclass : typeError("Can only register classes");
     if (TRY(isSubclass(self, subclass)))
         return runtimeError("Refusing to create an inheritance cycle");
-    TRY(addTo(TRY(dataOf(self))->registry, subclass));
-    ++rt().abcInvalidationCount;
-    if (isType(self) && asType(self)->has(Sequence | Mapping))
-        asType(subclass)->setFlagsRecursively(Sequence | Mapping, asType(self)->flags & (Sequence | Mapping));
-    return subclass;
+    return addToRegistry(self, TRY(dataOf(self)), asType(subclass)) ? subclass : JSValue();
 }
 DEF(abc, _abc_instancecheck)(JSValue self, JSValue instance)
 {
@@ -109,7 +125,7 @@ DEF(abc, _abc_subclasscheck)(JSValue self, JSValue subclass)
             return remember(true);
     }
     JSValue subclasses = TRY(callAttr(self, ID(__subclasses__)));
-    TRY(isList(subclasses) || typeError("__subclasses__() must return a list"));
+    TRY_KEEPING(givesList(subclasses) || typeError("__subclasses__() must return a list"));
     for (ssize i = 0; i < asList(subclasses)->size(); ++i) {
         if (TRY(isSubclass(subclass, noted(asList(subclasses)->at(i)))))
             return remember(true);
@@ -147,7 +163,7 @@ PY_MODULE(types, "_types")(PyModule* module)
 PY_MODULE(suggestions, "_suggestions")(PyModule*) { return true; }
 DEF(suggestions, _generate_suggestions)(JSValue candidates, StrObject item)
 {
-    if (!isExactList(candidates) || !std::ranges::all_of(asList(candidates)->span(), isStr))
+    if (shownTypeOf(candidates) != ty().list || !givesList(candidates) || !std::ranges::all_of(asList(candidates)->span(), isStr))
         return typeError(isExactList(candidates) ? "all elements in 'candidates' must be strings" : "candidates must be a list");
     return calculateSuggestion(asList(candidates)->span(), item) ?: noneIf(!hasError());
 }

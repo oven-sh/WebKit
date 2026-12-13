@@ -162,7 +162,7 @@ static CodePtr<JSEntryPtrTag> callerReturnPC(CodeBlock* baselineCodeBlockForCall
 
     const auto& callInstruction = *baselineCodeBlockForCaller->instructions().at(callBytecodeIndex).ptr();
     if (baselineCodeBlockForCaller->isPython() && trueCallerCallKind != InlineCallFrame::Call)
-        return LLInt::getCodePtr<JSEntryPtrTag>(py_complete_special_call_trampoline);
+        return LLInt::getCodePtr<JSEntryPtrTag>(trueCallerCallKind == InlineCallFrame::GetterCall ? py_complete_special_call_trampoline : py_complete_substitute_call_trampoline);
     if (callerIsLLInt) {
 #define LLINT_RETURN_LOCATION(name) LLInt::returnLocationThunk(name##_return_location, callInstruction.width()).code()
 

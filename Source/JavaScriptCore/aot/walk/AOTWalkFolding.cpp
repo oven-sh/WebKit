@@ -46,7 +46,7 @@ static constexpr OpcodeSet storesThatStateFollowsForFolding { Opcode::PutModuleV
 static constexpr OpcodeSet placesThatStateFollowsForFolding = storesThatStateFollowsForFolding | OpcodeSet { Opcode::GetModuleVariable, Opcode::GetEnvironmentField };
 static constexpr OpcodeSet conversionsToObjectsInFolding { Opcode::ToObject, Opcode::ToThis };
 static constexpr OpcodeSet opcodesOfFolding = operationsOnPrimitivesInFolding | testsThatTypesDecideInFolding | castsOfFolding | readsOfFolding | storesThatStateFollowsForFolding | passThroughChecks
-    | conversionsToObjectsInFolding | OpcodeSet { Opcode::TypeOf, Opcode::ToLength, Opcode::IsUnlockedInstance };
+    | conversionsToObjectsInFolding | OpcodeSet { Opcode::TypeOf, Opcode::ToLength, Opcode::IsUnlockedInstance, Opcode::MayOverload };
 
 static ALWAYS_INLINE PrimitiveKnownToFolding onlyValueOfTypeInFolding(const TypeArena& types, TypeID id)
 {
@@ -1225,11 +1225,63 @@ static Reference foldIsUnlockedInstance(Walker& walker, const BodyValue& value)
     return { };
 }
 
+static bool mayBePythonObject(Walker& walker, Type type)
+{
+    if (!walker.program().hasPython)
+        return false;
+    return type.hasUnboundedUnknown() || type.traitsOfNamed.containsAll({ ObjectTrait::HasNoShape, ObjectTrait::IsOtherObject }) || std::ranges::any_of(classPartsOf(walker.types(), type), [](const ClassPart& part) {
+        return part.builtinClass != BuiltinClasses::Array;
+    });
+}
+
+bool mayInvolvePython(Walker& walker, Type type, bool listsCount)
+{
+    if (!walker.program().hasPython)
+        return false;
+    const LinkTables& link = walker.facts().linked();
+    return mayBePythonObject(walker, type) || (listsCount && type.classes) || type.traitsOfNamed.containsAny({ ObjectTrait::HasNoShape, ObjectTrait::IsCallable, ObjectTrait::MayHaveLayoutBelow }) || std::ranges::any_of(membersOf(walker.types(), type), [&](LayoutID layout) {
+        return layout.index() >= link.layouts.size() || link.layout(layout).reachesUnseenCode;
+    });
+}
+
+Reference truthOfFlag(Walker& walker, Reference flag, Origin origin)
+{
+    auto build = [&](Draft&& draft, Reference first, Reference second = { }) {
+        if (!first || walker.isUnreachable())
+            return Reference();
+        draft.setOperand(0, first);
+        if (second)
+            draft.setOperand(1, second);
+        walker.chooseConservativeFields(draft);
+        return walker.build(WTF::move(draft));
+    };
+    Reference isSomething = build(Draft(Opcode::ToBoolean, origin), flag);
+    if (!isSomething || !mayBePythonObject(walker, walker.types().at(walker.typeOf(flag))))
+        return isSomething;
+    Draft isFalseOfPython(Opcode::MayOverload, origin);
+    isFalseOfPython.setOverloaded(OverloadedOperator::Test);
+    isFalseOfPython.setUsedAs(UseOfOperator::IsFlag);
+    return build(Draft(Opcode::LogicalNot, origin), build(Draft(Opcode::StrictEq, origin), build(WTF::move(isFalseOfPython), flag, flag), isSomething));
+}
+
+static Reference foldMayOverload(Walker& walker, const BodyValue& value)
+{
+    TypeID leftID = typeToJudgeByInFolding(walker, walker.referenceOf(value.leftOperand()));
+    TypeID rightID = typeToJudgeByInFolding(walker, walker.referenceOf(value.rightOperand()));
+    Type left = walker.types().at(leftID ? leftID : TypeID(TypeTable::anything));
+    Type right = walker.types().at(rightID ? rightID : TypeID(TypeTable::anything));
+    bool may = value.usedAs() == UseOfOperator::IsFlag ? mayBePythonObject(walker, left)
+        : isSubscript(value.overloaded()) ? mayInvolvePython(walker, left, value.overloaded() == OverloadedOperator::Contains) : mayInvolvePython(walker, left) || mayInvolvePython(walker, right);
+    return may ? Reference() : walker.constant(PrimitiveKnownToFolding::boolean(false));
+}
+
 static ALWAYS_INLINE Reference answerKnownToFolding(Walker& walker, const BodyValue& value)
 {
     Opcode opcode = value.opcode();
     if (opcode == Opcode::IsUnlockedInstance)
         return foldIsUnlockedInstance(walker, value);
+    if (opcode == Opcode::MayOverload)
+        return foldMayOverload(walker, value);
     if (readsOfFolding.contains(opcode))
         return answerOfReadInFolding(walker, value);
     if (passThroughChecks.contains(opcode))

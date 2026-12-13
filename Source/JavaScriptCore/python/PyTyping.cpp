@@ -4,7 +4,7 @@
 namespace JSC::Py {
 
 template<typename... Arguments> static JSValue callTyping(JSString* name, const Arguments&... arguments) { return call(importAttr(ID(typing), name), arguments...); }
-static JSValue callerModule() { return orNone(TRY_OR(return None, frameInfoAt()).function->module); }
+static JSValue callerModule() { return orNone(TRY_OR(return None, shownFunction())->module); }
 static PyTuple* asArgs(JSValue item) { return isTuple(item) ? asTuple(item) : tupleOf(item); }
 static ssize indexIn(Values items, JSValue item) { return std::ranges::find_if(items, [&](JSValue other) { return isSame(item, other); }) - items.begin(); }
 
@@ -51,7 +51,7 @@ static PyTuple* makeParameters(JSValue args)
         if (isType(arg))
             continue;
         JSValue more = TRY(hasAttr(arg, ID(__typing_subst__))) ? tupleOf(arg) : TRY(getOptionalAttr(arg, ID(__parameters__)));
-        if (!more && (isTuple(arg) || isList(arg)))
+        if (!more && (isTuple(arg) || givesList(arg)))
             more = TRY(makeParameters(arg));
         for (JSValue parameter : more && isTuple(more) ? asTuple(more)->span() : Values { })
             TRY(indexIn(parameters->span(), parameter) < parameters->size() || parameters->append(parameter));
@@ -81,7 +81,7 @@ static PyTuple* substituteParameters(JSValue self, JSValue args, PyTuple* parame
     PyList* unpacked = newList();
     for (JSValue arg : tidily(*asArgs(item))) {
         JSValue inner = isType(arg) ? JSValue() : TRY(getOptionalAttr(arg, ID(__typing_unpacked_tuple_args__)));
-        TRY(inner && isTuple(inner) && !(asTuple(inner)->size() && asTuple(inner)->span().back() == ellipsis()) ? unpacked->extend(asTuple(inner)->span()) : unpacked->append(arg));
+        TRY(inner && isTuple(inner) && !(asTuple(inner)->size() && asTuple(inner)->span().back() == ellipsis()) ? unpacked->extend(TRY(FastSequence::of(inner, "can only assign an iterable")).span()) : unpacked->append(arg));
     }
     item = mark.returning(unpacked->toTuple());
     for (JSValue parameter : *parameters) {
@@ -93,7 +93,7 @@ static PyTuple* substituteParameters(JSValue self, JSValue args, PyTuple* parame
         return typeError("Too %s arguments for %R; actual %zd, expected %zd", items->size() > parameters->size() ? "many" : "few", self, items->size(), parameters->size());
     PyList* result = newList();
     for (JSValue arg : tidily(*(isTuple(args) ? asTuple(args) : TRY(toTuple(args))))) {
-        if (isType(arg) || isTuple(arg) || isList(arg)) {
+        if (isType(arg) || isTuple(arg) || givesList(arg)) {
             JSValue substituted = isType(arg) ? arg : TRY(substituteParameters(self, arg, parameters, item));
             result->append(isList(arg) ? toList(substituted) : substituted);
             continue;
@@ -454,7 +454,7 @@ MEMBER(TypeAliasType, __name__, name)
 MEMBER(TypeAliasType, __qualname__, qualname)
 GETTER(TypeAliasType, __parameters__)(PyTypeAlias* self) { return unpackTypeVarTuples(self->parameters); }
 GETTER(TypeAliasType, __type_params__)(PyTypeAlias* self) { return self->parameters; }
-GETTER(TypeAliasType, __value__)(PyTypeAlias* self) { return evaluated(self->value, self->evaluate, None); }
+GETTER(TypeAliasType, __value__)(PyTypeAlias* self) { return self->value ?: (self->value = TRY(call(self->evaluate))); }
 GETTER(TypeAliasType, evaluate_value)(PyTypeAlias* self) { return evaluator(self->value, self->evaluate); }
 GETTER(TypeAliasType, __module__)(PyTypeAlias* self) { return orNone(self->module || !self->evaluate ? self->module.get() : self->evaluate->module.get()); }
 SETTER(TypeAliasType, __module__)(PyTypeAlias* self, JSValue value)

@@ -34,7 +34,7 @@ namespace JSC {
 ALWAYS_INLINE std::optional<uint32_t> JSArrayIterator::nextWithAdvance(JSArray* array, int64_t& index)
 {
     ASSERT(index == doneIndex || (0 <= index && index <= maxSafeInteger()));
-    if (index == doneIndex || index >= array->length()) {
+    if (index == doneIndex || index >= lengthOfArrayBeingIterated(array)) {
         index = doneIndex;
         return std::nullopt;
     }
@@ -45,8 +45,7 @@ ALWAYS_INLINE std::optional<uint32_t> JSArrayIterator::nextWithAdvance(JSArray* 
 
 ALWAYS_INLINE std::optional<uint32_t> JSArrayIterator::nextWithAdvance()
 {
-    auto* array = downcast<JSArray>(iteratedObject());
-    ASSERT(isJSArray(array));
+    auto* array = arrayBeingIterated(iteratedObject());
 
     int64_t index = this->index();
     auto indexToLoad = nextWithAdvance(array, index);
@@ -69,7 +68,7 @@ ALWAYS_INLINE bool JSArrayIterator::next(JSGlobalObject* globalObject, JSValue& 
         return true;
     }
 
-    JSValue element = uncheckedDowncast<JSArray>(iteratedObject())->getIndex(globalObject, *index);
+    JSValue element = iteratedObject()->getIndex(globalObject, *index);
     RETURN_IF_EXCEPTION(scope, false);
 
     if (kind == IterationKind::Values) {

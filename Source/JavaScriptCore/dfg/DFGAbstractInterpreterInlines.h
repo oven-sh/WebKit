@@ -2087,12 +2087,12 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
                 setConstant(node, jsBoolean(true));
                 break;
             }
-            if (type != ProxyObjectType) {
+            if (!mayPassForArray(type)) {
                 setConstant(node, jsBoolean(false));
                 break;
             }
         } else {
-            if (!(child.m_type & (SpecArray | SpecDerivedArray | SpecProxyObject | SpecPyTuple | SpecObjectOther))) {
+            if (!(child.m_type & (SpecArray | SpecDerivedArray | SpecProxyObject | SpecPyTuple | SpecPyInstance | SpecPyRange | SpecObjectOther))) {
                 setConstant(node, jsBoolean(false));
                 break;
             }
@@ -4961,7 +4961,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
             bool canFold = !value.m_structure.isClear();
             JSValue prototype;
             value.m_structure.forEach([&] (RegisteredStructure structure) {
-                if (structure->typeInfo().overridesGetPrototype()) {
+                if (structure->typeInfo().overridesGetPrototype() || (node->asksPythonForBaseOfSuper() && structure->typeInfo().isBelowPython())) {
                     canFold = false;
                     return;
                 }
@@ -4977,7 +4977,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
             });
 
             if (prototype && canFold) {
-                switch (node->child1().useKind()) {
+                switch (node->asksPythonForBaseOfSuper() ? FinalObjectUse : node->child1().useKind()) {
                 case ArrayUse:
                 case FunctionUse:
                 case FinalObjectUse:
@@ -4991,7 +4991,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
             }
         }
 
-        switch (node->child1().useKind()) {
+        switch (node->asksPythonForBaseOfSuper() ? FinalObjectUse : node->child1().useKind()) {
         case ArrayUse:
         case FunctionUse:
         case FinalObjectUse:

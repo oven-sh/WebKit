@@ -675,6 +675,22 @@ public:
         auto result = transitAndNext(vm, ordinary(storage), from);
         return { result.storage, result.entry, result.key, result.value };
     }
+    static TableSize usedEntryCount(JSCell& storage)
+    {
+#if ENABLE(AOT)
+        if (isCompact(storage))
+            return AOT::CompactStorage::usedEntryCount(&storage);
+#endif
+        return usedCapacity(ordinary(storage));
+    }
+    static bool isAlive(VM& vm, JSCell& storage, Entry entry)
+    {
+#if ENABLE(AOT)
+        if (isCompact(storage))
+            return !!AOT::CompactStorage::keyAt(&storage, entry);
+#endif
+        return !isDeleted(vm, getKey(ordinary(storage), entry));
+    }
     ALWAYS_INLINE static JSCell* nextAndUpdateIterationEntry(VM& vm, JSCell& storage, Entry entry)
     {
 #if ENABLE(AOT)

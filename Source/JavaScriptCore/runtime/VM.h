@@ -591,7 +591,10 @@ public:
     StructureID pythonListStructure;
     StructureID pythonFormStructures[2]; // Of what takes `self` as `this`.
     bool pythonHasToSettle { false };
+    void willFork();
+    void didFork(bool isChild);
     bool hasOtherPythonThreads { false };
+    bool isSyncWaiterTaken { false };
     // Python does not return into such a scope before those that other threads have entered later have been left.
     unsigned orderedScopeCount { 0 };
     unsigned orderedScopeOfThread { 0 };
@@ -604,6 +607,7 @@ public:
     CONCURRENT_SAFE void recountPythonFrames() { WTF::atomicExchangeOr(&pythonStackLimit, std::numeric_limits<uintptr_t>::max() / 2); } // Optimized loops only look at the sign.
     CONCURRENT_SAFE void interruptPython() { WTF::atomicStore(&pythonStackLimit, std::numeric_limits<uintptr_t>::max()); }
     InlineWatchpointSet javaScriptSeesNoPythonValues { IsWatched };
+    InlineWatchpointSet superFollowsPrototypes { IsWatched };
     friend struct Py::Runtime;
 #if ENABLE(WEBASSEMBLY)
     Wasm::Context wasmContext;
@@ -1086,6 +1090,7 @@ public:
         Add,
         Remove,
         Change,
+        Replace,
         Prototype,
     };
     JS_EXPORT_PRIVATE void invalidateStructureChainIntegrity(StructureChainIntegrityEvent, JSObject* changed, UniquedStringImpl* uid = nullptr);
@@ -1600,6 +1605,8 @@ public:
     struct SynchronousModuleQueue {
         Vector<SynchronousModuleTask> tasks;
         SynchronousModuleQueue* prev { nullptr };
+        bool isForImportCall { false };
+        bool mayBeLeftPending { false };
         template<typename Visitor> static void visit(Visitor& visitor, SynchronousModuleQueue* queue)
         {
             for (; queue; queue = queue->prev) {

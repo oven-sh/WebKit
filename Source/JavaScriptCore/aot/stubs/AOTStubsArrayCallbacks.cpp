@@ -943,6 +943,8 @@ void ElementTester::emitColdTest(JumpList& passes, JumpList& fails, JumpList& ba
     const GPRReg value = m_registers.value;
     if (m_test == ElementTest::IsTrue) {
         Jump isNoCell = jit.branchIfNotCell(value);
+        if (jit.options().hasPython)
+            bailouts.append(jit.branchTest8(CCallHelpers::NonZero, Address(value, JSCell::typeInfoFlagsOffset()), TrustedImm32(MayOverrideGetPrototype)));
         static_assert(ObjectType > StringType && ObjectType > SymbolType && ObjectType > HeapBigIntType);
         passes.append(jit.branch8(CCallHelpers::AboveOrEqual, Address(value, JSCell::typeInfoTypeOffset()), TrustedImm32(ObjectType)));
         bailouts.append(jit.branchIfNotType(value, StringType));

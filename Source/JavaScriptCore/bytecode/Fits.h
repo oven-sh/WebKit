@@ -311,7 +311,7 @@ struct Fits<OperandTypes, size> {
     static bool check(OperandTypes types)
     {
         if (size == OpcodeSize::Narrow) {
-            auto first = types.first().bits();
+            auto first = types.m_first;
             auto second = types.second().bits();
             if (first == ResultType::unknownType().bits())
                 first = 0;
@@ -326,7 +326,7 @@ struct Fits<OperandTypes, size> {
     {
         if (size == OpcodeSize::Narrow) {
             ASSERT(check(types));
-            auto first = types.first().bits();
+            auto first = types.m_first;
             auto second = types.second().bits();
             if (first == ResultType::unknownType().bits())
                 first = 0;

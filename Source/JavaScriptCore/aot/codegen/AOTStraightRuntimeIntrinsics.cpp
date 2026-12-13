@@ -17,7 +17,7 @@ namespace JSC { namespace AOT { namespace Typed {
 
 OpcodeSet StraightEmitter::opcodesOfRuntimeIntrinsics()
 {
-    return { Opcode::RequireBuiltinModule, Opcode::NativeBinding, Opcode::LinkTimeConstant, Opcode::HasJSType, Opcode::FindsDeclaredMember, Opcode::FindsNoMember, Opcode::IsPlainInstanceOf, Opcode::IsPlainHeirOf, Opcode::IsAsBorn, Opcode::IsAsBornExceptForAddedNames, Opcode::IsPrototypeChainPlain, Opcode::GetInternalField, Opcode::PutInternalField };
+    return { Opcode::RequireBuiltinModule, Opcode::NativeBinding, Opcode::LinkTimeConstant, Opcode::MayOverload, Opcode::Overloader, Opcode::Overloading, Opcode::HasJSType, Opcode::FindsDeclaredMember, Opcode::FindsNoMember, Opcode::IsPlainInstanceOf, Opcode::IsPlainHeirOf, Opcode::IsAsBorn, Opcode::IsAsBornExceptForAddedNames, Opcode::IsPrototypeChainPlain, Opcode::GetInternalField, Opcode::PutInternalField };
 }
 
 static CCallHelpers::Address internalFieldInStraightForm(GPRReg object, const BodyValue& value)
@@ -71,6 +71,17 @@ void StraightEmitter::generateRuntimeIntrinsic(const BodyValue& value)
     case Opcode::LinkTimeConstant:
         callOperation(value, RuntimeOperation::LinkTimeConstant, { StraightArgument::word(static_cast<uint32_t>(toLinkTimeConstant(value.constant()))) });
         define(value);
+        return;
+    case Opcode::MayOverload:
+        callOperation(value, RuntimeOperation::MayOverload, { value.leftOperand(), value.rightOperand(), StraightArgument::word(bitsOfOperator(value.overloaded(), value.usedAs())) });
+        defineBoolean(value);
+        return;
+    case Opcode::Overloader:
+        callOperation(value, RuntimeOperation::LinkTimeConstant, { StraightArgument::word(static_cast<uint32_t>(LinkTimeConstant::overloader)) });
+        define(value);
+        return;
+    case Opcode::Overloading:
+        defineSameAs(value, value.valueOperand());
         return;
     case Opcode::HasJSType:
         generateHasJSType(*this, value);

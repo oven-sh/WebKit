@@ -28,6 +28,7 @@
 #include "ObjectAllocationProfile.h"
 
 #include "JSFunctionInlines.h"
+#include "PyHooks.h"
 
 namespace JSC {
 
@@ -39,7 +40,7 @@ ALWAYS_INLINE void ObjectAllocationProfileBase<Derived>::initializeProfile(VM& v
 
     bool isPolyProto = false;
     FunctionExecutable* executable = nullptr;
-    if (constructor) {
+    if (constructor && !(vm.pythonRuntime && Py::mayLeadToPython(prototype))) {
         // FIXME: A JSFunction should watch the poly proto watchpoint if it is not invalidated.
         // That way it can clear this object allocation profile to ensure it stops allocating
         // mono proto |this| values when it knows that it should be allocating poly proto

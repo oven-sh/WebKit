@@ -139,6 +139,8 @@ public:
         JS_EXPORT_PRIVATE SourceID sourceID();
 
         NODELETE CodeType codeType() const;
+        bool isBuiltinFunction() const;
+        bool isAsyncFunction() const;
         NODELETE bool hasLineAndColumnInfo() const;
         JS_EXPORT_PRIVATE LineColumn computeLineAndColumn() const;
 

@@ -104,7 +104,7 @@ restart:
 SetEntry* entryOfCollidingKey(PySet* set, JSValue key, ssize hash) { return search<compareQuickly>(set, key, hash); }
 static NEVER_INLINE SetEntry* lookupSlow(PySet* set, JSValue key, ssize hash, bool adds) { return search<compareSlow>(set, key, hash, adds); }
 static ALWAYS_INLINE SetEntry* lookup(PySet* set, JSValue key, ssize hash, bool adds = false) { return entryQuickly(set, key, hash) ?: lookupSlow(set, key, hash, adds); }
-static ALWAYS_INLINE Truth has(PySet* set, const auto& entry) { return set->isNative() && entry.hash != -1 ? !!TRY(lookup(set, entry.key, entry.hash))->key : set->contains(entry.key); }
+static ALWAYS_INLINE Truth has(PySet* set, const auto& entry) { return entry.hash == -1 ? set->contains(entry.key) : set->isNative() ? !!TRY(lookup(set, entry.key, entry.hash))->key : !!TRY(findInForeign(set, entry.key)); }
 
 static NEVER_INLINE Failure unhashableElement(JSValue key) { return isExactly(currentError(), ty().TypeError) ? typeError("cannot use '%T' as a set element (%S)", key, takeError()) : Failure(); }
 static ALWAYS_INLINE Size hashElement(JSValue key)
@@ -128,7 +128,7 @@ bool PySet::add(JSValue key, ssize hash)
 Truth PySet::discard(JSValue key, ssize hash)
 {
     if (!isNative() || hash == -1) [[unlikely]]
-        return discard(key);
+        return hash == -1 ? discard(key) : !!TRY(popFromForeign(this, key));
     SetEntry* entry = TRY(lookup(this, key, hash));
     if (!entry->key)
         return false;
@@ -139,8 +139,9 @@ Truth PySet::discard(JSValue key, ssize hash)
 
 Truth PySet::contains(JSValue key, ssize hash) { return has(this, SetEntry { key, hash }); }
 bool PySet::add(JSValue key) { return key && (isNative() ? add(key, TRY_KEEPING(hashElement(key))) : putInForeign(this, key, { })); }
-Truth PySet::contains(JSValue key) { return isNative() ? contains(key, TRY_KEEPING(hashElement(key))) : !!TRY(findInForeign(this, key)); }
-Truth PySet::discard(JSValue key) { return isNative() ? discard(key, TRY(hashElement(key))) : !!TRY(popFromForeign(this, key)); }
+static bool mayHave(PySet* set, JSValue key) { return identityOf(set) == set || hashElement(key); }
+Truth PySet::contains(JSValue key) { return isNative() ? contains(key, TRY_KEEPING(hashElement(key))) : TRY(mayHave(this, key)) && TRY(findInForeign(this, key)); }
+Truth PySet::discard(JSValue key) { return isNative() ? discard(key, TRY(hashElement(key))) : TRY(mayHave(this, key)) && TRY(popFromForeign(this, key)); }
 
 static void forEachKeyIfCounted(PySet* set, void (*function)(JSCell*, Values))
 {
@@ -212,7 +213,7 @@ bool PySet::update(JSValue iterable)
 
 static PySet* makeSet(PyType* type, JSValue iterable, PySet* model = nullptr)
 {
-    auto* set = !model || model->isNative() ? allocateAs<PySet>(type) : as<PySet>(newForeignLike(model));
+    auto* set = !model || !isForeign(identityOf(model)) ? allocateAs<PySet>(type) : as<PySet>(newForeignLike(model));
     TRY(!iterable || set->update(iterable));
     return set;
 }
@@ -230,7 +231,7 @@ static ssize hashOfContents(PySet* set)
 
 static Size hashForLookup(PySet* set, JSValue key)
 {
-    Size result = set->isNative() ? hashElement(key) : -1;
+    Size result = set->isNative() || identityOf(set) != set ? hashElement(key) : -1;
     return !result && isSet(key) && swallow(ty().TypeError) ? hashOfContents(as<PySet>(key)->isNative() ? as<PySet>(key) : TRY(newSet(key))) : result;
 }
 
@@ -266,7 +267,7 @@ static PySet* intersection(PySet* self, JSValue other)
         return result;
     }
     FOR_EACH(key, other) {
-        ssize keyHash = self->isNative() ? TRY(hash(key)) : -1;
+        ssize keyHash = !isForeign(identityOf(self)) ? TRY(hash(key)) : -1;
         if (TRY(self->contains(key, keyHash)) && TRY(result->add(key, keyHash)) && result->size() >= self->size())
             break;
     }
@@ -375,16 +376,12 @@ PY_TYPE(set_iterator, "set_iterator", PySetIterator, object)
 SLOT(set_iterator, tp_iternext)(PySetIterator* self)
 {
     PySet* set = TRY(self->set.get());
-    if (self->used != set->size()) {
+    if (TRY(set->isNative() || mayHaveEffects()) && self->used != set->size()) {
         self->used = -1;
         return runtimeError("Set changed size during iteration");
     }
     SetEntry entry { };
-    if (set->next(self->position, entry))
-        --self->remaining;
-    else
-        self->set.clear();
-    return noted(entry.key);
+    return set->next(self->position, entry) ? --self->remaining, noted(entry.key) : (self->set.clear(), JSValue());
 }
 DEF(set_iterator, __length_hint__)(PySetIterator* self) { return pyInt(self->set && self->used == self->set->size() ? self->remaining : 0); }
 DEF(set_iterator, __reduce__)(PySetIterator* self)
@@ -435,7 +432,7 @@ SLOT(set, tp_iter)(PySet* self)
     iterator->used = iterator->remaining = self->size();
     return iterator;
 }
-SLOT(set, sq_length)(PySet* self) { return self->size(); }
+SLOT(set, sq_length)(PySet* self) { return unlessDeferred<Size>(self->size()); }
 SLOT(set, sq_contains)(PySet* self, JSValue key) { return self->contains(key, TRY(hashForLookup(self, key))); }
 SLOT(set, nb_subtract)(JSValue a, JSValue b) { return areSets(a, b) ? difference(as<PySet>(a), b) : NotImplemented; }
 SLOT(set, nb_and)(JSValue a, JSValue b) { return areSets(a, b) ? intersection(as<PySet>(a), b) : NotImplemented; }
@@ -453,7 +450,7 @@ DEF(set, __sizeof__)(PySet* self) { return pyInt(typeOf(self)->basicSize + (!sel
 DEF(set, __reduce__)(PySet* self)
 {
     PyList* keys = TRY(toList(self));
-    return tupleOf(typeOf(self), tupleOf(keys), TRY(objectGetState(self)));
+    return tupleOf(isForeign(identityOf(self)) && isExactSet(self) ? global()->setConstructor() : JSValue(shownTypeOf(self)), tupleOf(keys), TRY(objectGetState(self)));
 }
 DEF(set, add)(PySet* self, JSValue key) { return noneIf(self->add(key)); }
 DEF(set, clear)(PySet* self)

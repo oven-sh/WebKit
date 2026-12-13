@@ -24,6 +24,7 @@
 #include "AOTObjectWords.h"
 #include "AOTProgramStrings.h"
 #include "AOTSlimClosure.h"
+#include "AOTStackTrace.h"
 #include "AOTState.h"
 #include "AOTVMState.h"
 #include "FunctionRareData.h"
@@ -563,6 +564,15 @@ bool isWrittenAsMethod(JSCell* cell)
 {
     std::optional<FunctionID> function = functionOf(cell);
     return function && functionKindData(*function).callable() == CallableKind::Method;
+}
+
+std::pair<String, LineColumn> placeOfDefinition(JSCell* cell)
+{
+    std::optional<FunctionID> function = functionOf(cell);
+    auto position = function ? FunctionDescription(*function).definition() : std::nullopt;
+    if (!position || !position->source)
+        return { "<js>"_s, { 1, 1 } };
+    return { sourceURLOf(position->shown()), position->shown().lineColumn };
 }
 
 bool mayImportOwnOriginal(JSCell* cell)

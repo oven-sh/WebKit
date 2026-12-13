@@ -156,6 +156,7 @@ public:
     std::optional<StructureID> structureIDOf(uint32_t allocation) const;
     size_t numberOfStructuresMade() const { return m_numberOfStructuresMade; }
     void forgetStructuresOf(const LayoutData& classLayout);
+    void refreshCellHeaders();
 
     template<typename Visitor> void visitRoots(Visitor&);
     size_t removeDeadEntries(VM&, CollectionScope);

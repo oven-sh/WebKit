@@ -138,7 +138,7 @@ void* CompleteSubspace::tryAllocateInLargerCell(JSC::Heap& heap, BlockDirectory&
 
 void* CompleteSubspace::allocateSlow(VM& vm, size_t size, GCDeferralContext* deferralContext, AllocationFailureMode failureMode)
 {
-    if (failureMode == AllocationFailureMode::ReturnNull && Py::hasLimitOnMemory && size > MarkedSpace::largeCutoff && !Py::hasRoomFor(vm, size, !deferralContext)) [[unlikely]]
+    if (failureMode == AllocationFailureMode::ReturnNull && size > (Py::hasLimitOnMemory ? MarkedSpace::largeCutoff : Py::hugeSize) && !Py::hasRoomFor(vm, size, !deferralContext)) [[unlikely]]
         return nullptr;
     void* result = tryAllocateSlow(vm, size, deferralContext);
     if (!result && MarkedBlockCage::isRequired() && vm.heap.cage().allocationsAreInfallible()) [[unlikely]]
@@ -227,7 +227,7 @@ void* CompleteSubspace::reallocatePreciseAllocationNonVirtual(VM& vm, HeapCell* 
 
     vm.heap.willAllocateMuch(0, true);
     vm.heap.collectIfNecessaryOrDefer(deferralContext);
-    if (failureMode == AllocationFailureMode::ReturnNull && Py::hasLimitOnMemory && !Py::hasRoomFor(vm, size, !deferralContext)) [[unlikely]]
+    if (failureMode == AllocationFailureMode::ReturnNull && (Py::hasLimitOnMemory || size > Py::hugeSize) && !Py::hasRoomFor(vm, size, !deferralContext)) [[unlikely]]
         return nullptr;
 
     size = WTF::roundUpToMultipleOf<MarkedSpace::sizeStep>(size);

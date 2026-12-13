@@ -90,11 +90,11 @@ enum TypedArrayMode : uint8_t {
     // knows-what, and M = DataViewMode. The view does not own the vector.
     // There is an extra field (in JSDataView) that points to the
     // ArrayBuffer.
-    DataViewMode = 0b1000'1000,
-    GrowableSharedDataViewMode = 0b1000'1010,
-    GrowableSharedAutoLengthDataViewMode = 0b1000'1011,
-    ResizableNonSharedDataViewMode = 0b1000'1100,
-    ResizableNonSharedAutoLengthDataViewMode = 0b1000'1101,
+    DataViewMode = 0b0000'1000,
+    GrowableSharedDataViewMode = 0b0000'1010,
+    GrowableSharedAutoLengthDataViewMode = 0b0000'1011,
+    ResizableNonSharedDataViewMode = 0b0000'1100,
+    ResizableNonSharedAutoLengthDataViewMode = 0b0000'1101,
 };
 
 constexpr uint8_t isAutoLengthMode          = 0b0000'0001;
@@ -103,7 +103,7 @@ constexpr uint8_t isResizableNonSharedMode  = 0b0000'0100;
 constexpr uint8_t isHavingArrayBufferMode   = 0b0000'1000;
 constexpr uint8_t isImmutableMode           = 0b0001'0000; // Goes with any mode.
 constexpr uint8_t isWastefulTypedArrayMode  = 0b0100'0000;
-constexpr uint8_t isDataViewMode            = 0b1000'0000;
+constexpr uint8_t isInterceptedMode         = 0b1000'0000; // Likewise. Subscripts have to go through the method table.
 
 constexpr uint8_t isResizableOrGrowableSharedMode = isResizableNonSharedMode | isGrowableSharedMode;
 constexpr uint8_t resizabilityAndAutoLengthMask = isAutoLengthMode | isGrowableSharedMode | isResizableNonSharedMode;
@@ -258,9 +258,11 @@ protected:
     JS_EXPORT_PRIVATE void finishCreation(VM&);
     
 public:
-    TypedArrayMode mode() const { return static_cast<TypedArrayMode>(m_mode & ~isImmutableMode); }
+    TypedArrayMode mode() const { return static_cast<TypedArrayMode>(m_mode & ~(isImmutableMode | isInterceptedMode)); }
     bool hasArrayBuffer() const { return JSC::hasArrayBuffer(m_mode); }
     bool isImmutable() const { return m_mode & isImmutableMode; }
+    bool isIntercepted() const { return m_mode & isInterceptedMode; }
+    void intercept() { m_mode = static_cast<TypedArrayMode>(m_mode | isInterceptedMode); }
     inline bool mayBeResizedWhilePinned();
     
     inline bool isShared();

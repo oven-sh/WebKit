@@ -28,6 +28,7 @@ enum ResultSection {
     MissingLibraryModules
     InlinedStrings
     TypeOrigins
+    Overloads
 }
 
 record TextRange abi { offset: UInt32 length: UInt32 }
@@ -45,6 +46,7 @@ record UnseenCodeRecord abi { cause: UnseenCodeCause builtin: Builtin? witness: 
 record BuiltinUseRecord abi { builtin: Builtin uses: BuiltinUse witness: Witness }
 record MissingFunctionRecord abi { function: UInt32 }
 record MissingModuleRecord abi { module: Module }
+record OverloadRecord abi { file: UInt32 place: UInt32 }
 record FeatureUseRecord abi { feature: Feature builtin: Builtin? witness: Witness kind: FeatureUseKind }
 record LocaleUseRecord abi { kind: LocaleUseKind tag: TextRange builtin: Builtin? witness: Witness }
 record WorkerEntryRecord abi { path: TextRange witness: Witness }
@@ -68,7 +70,7 @@ record LayoutNameRecord abi { layout: Layout name: TextRange }
 record InlinedStringRecord abi { text: TextRange }
 record ObfuscatedSiteRecord abi { function: UInt32 site: UInt32 location: SourceLocation name: TextRange }
 
-enum CompileAction { Compile VerifyOnly CheckOnly }
+enum CompileAction { Compile VerifyOnly CheckOnly FindOverloads }
 enum Architecture { ARM64 X86_64 }
 enum ReferenceWidth { Wide Narrow }
 enum ImageForm { Absolute PositionIndependent }

@@ -61,6 +61,7 @@
 #include "VMInlines.h"
 #include "VMTrapsInlines.h"
 #include <wtf/Assertions.h>
+#include <wtf/Scope.h>
 #include <wtf/text/MakeString.h>
 
 #include "AOTCompiledCallee.h"
@@ -2194,6 +2195,7 @@ void JSObject::setPrototypeDirect(VM& vm, JSValue prototype, JSObject* pythonTyp
         return;
 
     bool chainAlreadyMayInterceptIndexedAccesses = mayBePrototype() && anyObjectInChainMayInterceptIndexedAccesses();
+    JSValue oldPrototype = getPrototypeDirect();
 
     if (structure()->hasMonoProto()) {
         DeferredStructureTransitionWatchpointFire deferred(vm, structure());
@@ -2205,8 +2207,10 @@ void JSObject::setPrototypeDirect(VM& vm, JSValue prototype, JSObject* pythonTyp
     } else
         putDirectOffset(vm, knownPolyProtoOffset, prototype);
 
-    if (vm.pythonRuntime) [[unlikely]]
-        Py::didDerive(vm, this);
+    auto tellPython = makeScopeExit([&] {
+        if (vm.pythonRuntime) [[unlikely]]
+            Py::didDerive(vm, this, oldPrototype);
+    });
 
     if (!anyObjectInChainMayInterceptIndexedAccesses())
         return;
@@ -2908,6 +2912,8 @@ bool JSObject::defaultHasInstance(JSGlobalObject* globalObject, JSValue value, J
 
     JSObject* object = asObject(value);
     while (true) {
+        if (object->structure()->typeInfo().involvesPython() && Py::hasAmongBases(object, proto)) [[unlikely]]
+            return true;
         JSValue objectValue = object->getPrototype(globalObject);
         RETURN_IF_EXCEPTION(scope, false);
         if (!objectValue.isObject())
@@ -3753,8 +3759,8 @@ bool JSObject::attemptToInterceptPutByIndexOnHoleForPrototype(JSGlobalObject* gl
             return typedArray->isImmutable();
         }
 
-        if (current->structure()->typeInfo().isPythonObject())
-            RELEASE_AND_RETURN(scope, (putResult = ordinarySetSlow(globalObject, current, Identifier::from(vm, i), value, thisValue, shouldThrow), true));
+        if (PutPropertySlot slot(thisValue, shouldThrow); vm.pythonRuntime && Py::belongsToPython(current))
+            RELEASE_AND_RETURN(scope, (putResult = current->methodTable()->put(current, globalObject, Identifier::from(vm, i), value, slot), true));
 
         JSValue prototypeValue = current->getPrototype(globalObject);
         RETURN_IF_EXCEPTION(scope, false);
@@ -5069,6 +5075,7 @@ ASCIILiteral JSObject::putDirectToDictionaryWithoutExtensibility(VM& vm, Propert
         if (currentAttributes & PropertyAttribute::ReadOnlyOrAccessorOrCustomAccessor)
             return ReadonlyPropertyChangeError;
 
+        JSValue old = getDirect(offset);
         putDirectOffset(vm, offset, value);
         structure->didReplaceProperty(offset);
 
@@ -5076,6 +5083,7 @@ ASCIILiteral JSObject::putDirectToDictionaryWithoutExtensibility(VM& vm, Propert
         // https://bugs.webkit.org/show_bug.cgi?id=214342
         ASSERT(!(currentAttributes & PropertyAttribute::AccessorOrCustomAccessorOrValue));
         slot.setExistingProperty(this, offset);
+        didReplaceValue(vm, propertyName, old, value, slot);
         return { };
     }
 

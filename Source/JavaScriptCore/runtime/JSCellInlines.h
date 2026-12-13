@@ -260,9 +260,9 @@ ALWAYS_INLINE void JSCell::setStructure(VM& vm, Structure* structure)
 {
     ASSERT(m_type != CompiledEnvironmentType);
 #if ENABLE(AOT)
-    ASSERT(structure->classInfoForCells() == this->structure()->classInfoForCells() || AOT::PropertyWalk::convertsToOrdinaryObject(this->structure()->classInfoForCells(), structure->classInfoForCells()));
+    ASSERT(structure->classInfoForCells() == this->structure()->classInfoForCells() || structure->typeInfo().type() == PyObjectType || AOT::PropertyWalk::convertsToOrdinaryObject(this->structure()->classInfoForCells(), structure->classInfoForCells()));
 #else
-    ASSERT(structure->classInfoForCells() == this->structure()->classInfoForCells());
+    ASSERT(structure->classInfoForCells() == this->structure()->classInfoForCells() || structure->typeInfo().type() == PyObjectType);
 #endif
     ASSERT(!this->structure()
         || this->structure()->transitionWatchpointSetHasBeenInvalidated()
@@ -311,12 +311,18 @@ inline bool JSCell::canUseFastGetOwnProperty(const Structure& structure)
         && !structure.typeInfo().overridesGetOwnPropertySlot();
 }
 
+namespace Py {
+JS_EXPORT_PRIVATE bool isPlainlyFalse(const JSCell*);
+}
+
 inline bool JSCell::toBoolean(JSGlobalObject* globalObject) const
 {
     if (isString())
         return static_cast<const JSString*>(this)->toBoolean();
     if (isHeapBigInt())
         return static_cast<const JSBigInt*>(this)->toBoolean();
+    if (type() == PyStandInType || type() == PyObjectType) [[unlikely]]
+        return !Py::isPlainlyFalse(this);
     return !structure()->masqueradesAsUndefined(globalObject);
 }
 

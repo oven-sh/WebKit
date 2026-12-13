@@ -159,6 +159,25 @@ private:
         }
     }
 
+    void propagateForOverloads(Node* node)
+    {
+        if (node->flags() & NodeMayReachOverload) {
+            if (!node->canWrapAround())
+                node->mergeFlags(NodeBytecodeUsesAsValue);
+            else if (bytecodeUsesAsNumber(node->flags()))
+                node->mergeFlags(NodeBytecodeNeedsNegZero | NodeBytecodeNeedsNaNOrInfinity);
+            else
+                m_graph.doToChildren(node, [](Edge child) { child->mergeFlags(NodeMayReachOverload); });
+        }
+        if (m_graph.afterFixup() || node->hasVarArgs() || !node->child2())
+            return;
+        auto site = Py::operatorAt(m_graph.baselineCodeBlockFor(node->origin.semantic), node->origin.semantic.bytecodeIndex());
+        for (auto [operand, other] : { std::pair { node->child1(), node->child2() }, { node->child2(), node->child1() } }) {
+            if (site.right.isValid() && !(other->isNumberConstant() && (site.left.isConstant() || site.right.isConstant())))
+                operand->mergeFlags(NodeMayReachOverload);
+        }
+    }
+
     bool isNotPosZero(Node* node)
     {
         if (!node->isNumberConstant())
@@ -202,6 +221,11 @@ private:
     
     void propagate(Node* node)
     {
+        if (node->isPyIntrinsic(Py::Intrinsic::CheckNotOverloaded))
+            return;
+        if (m_graph.m_decodesPythonFloats)
+            propagateForOverloads(node);
+
         NodeFlags flags = node->flags() & NodeBytecodeBackPropMask;
         
         switch (node->op()) {

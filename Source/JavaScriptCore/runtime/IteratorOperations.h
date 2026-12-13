@@ -252,7 +252,7 @@ static ALWAYS_INLINE void forEachInFastArray(JSGlobalObject* globalObject, JSVal
 
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    for (unsigned index = 0; index < array->length(); ++index) {
+    for (unsigned index = 0; index < lengthOfArrayBeingIterated(array); ++index) {
         JSValue nextValue = array->getIndex(globalObject, index);
         RETURN_IF_EXCEPTION(scope, void());
         callback(vm, globalObject, nextValue);
@@ -368,7 +368,7 @@ void forEachInIterable(JSGlobalObject& globalObject, JSObject* iterable, JSValue
     auto iterationMode = getIterationMode(vm, &globalObject, iterable, iteratorMethod);
     if (iterationMode == IterationMode::FastArray) {
         auto* array = uncheckedDowncast<JSArray>(iterable);
-        for (unsigned index = 0; index < array->length(); ++index) {
+        for (unsigned index = 0; index < lengthOfArrayBeingIterated(array); ++index) {
             JSValue nextValue = array->getIndex(&globalObject, index);
             RETURN_IF_EXCEPTION(scope, void());
             callback(vm, globalObject, nextValue);

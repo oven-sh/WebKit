@@ -60,8 +60,9 @@ struct Tracer {
 static Tracer& tracer()
 {
     static NeverDestroyed<Tracer> result;
-    return result;
+    return hasSeveralInterpreters && currentRuntime && rt().root->tracerOfWorker ? *rt().root->tracerOfWorker : result.get();
 }
+std::shared_ptr<Tracer> newTracer() { return std::make_shared<Tracer>(); }
 bool isTracingAllocations() { return tracer().runtime == currentRuntime; }
 
 static const Birthplace* unknownOrigin() { return &*tracer().origins.insert({ { { &*tracer().filenames.insert(u"<unknown>").first, 0 } }, 1 }).first; }
@@ -167,7 +168,7 @@ void verifyLoans()
     HeapIterationScope scope(vm().heap);
     vm().heap.objectSpace().forEachLiveCell(scope, [&](HeapCell* cell, HeapCell::Kind kind) {
         from = static_cast<JSCell*>(cell);
-        TRY_OR(return IterationStatus::Continue, isJSCellKind(kind) && from->isObject() && !isPrivate(ownerOfPrototype(asObject(from)) ?: from) && !isDead(from));
+        TRY_OR(return IterationStatus::Continue, isJSCellKind(kind) && from->isObject() && !isPrivate(ownerOfPrototype(asObject(from)) ?: from) && !isDead(ownerOfPrototype(asObject(from)) ?: from));
         if (JSObject* prototype = asObject(from)->getPrototypeDirect().getObject())
             check(prototype);
         if (!belongsToPython(from))
@@ -596,6 +597,11 @@ static bool isGranted(size_t size, Domain domain)
 // Limits of the system. Most allocations must not fail, so they fall back on a reserve, and the error follows.
 
 bool hasLimitOnMemory;
+static bool systemGrants(VM& vm, size_t size) // The allocator maps with MAP_NORESERVE, which is never refused.
+{
+    void* probe = TRY_OR(return true, vm.pythonRuntime) ? mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0) : nullptr;
+    return probe != MAP_FAILED && !munmap(probe, size);
+}
 #if OS(LINUX) && USE(MIMALLOC)
 struct Limit {
     int resource;
@@ -679,6 +685,7 @@ static bool makeRoom(VM& vm)
 }
 bool hasRoomFor(VM& vm, size_t size, bool mayCollect)
 {
+    TRY_OR(return systemGrants(vm, size), hasLimitOnMemory);
     auto fits = [&] { return !!std::unique_ptr<void, decltype(&mi_free)>((UsingReserve(), allocateUnlessFull(size)), mi_free); };
     return !mayCollect || vm.heap.isDeferred() || vm.pythonRuntime != currentRuntime || rt().isFinalizing || (reserve && (freeAbandonedStorage(vm), fits())) || (makeRoom(vm) && fits());
 }
@@ -716,7 +723,6 @@ int setLimit(int resource, const rlimit& wanted)
 // The kernel ignores two limits, so they can tell this program what has been added to the others.
 constexpr int messengers[] = { RLIMIT_LOCKS, RLIMIT_RSS };
 constexpr rlim_t isMessage = 0x5079ULL << 48;
-static bool isThisProgram(const char* path, struct stat a = { }, struct stat b = { }) { return mainRuntime->config.executable && !stat(path, &a) && !stat(mainRuntime->config.executable.data(), &b) && a.st_dev == b.st_dev && a.st_ino == b.st_ino; }
 std::string limitsForShell()
 {
     std::string result;
@@ -766,7 +772,7 @@ void keepToInheritedLimits()
 }
 #else
 void giveUpReserve() { }
-bool hasRoomFor(VM&, size_t, bool) { return true; }
+bool hasRoomFor(VM& vm, size_t size, bool) { return systemGrants(vm, size); }
 bool hasRoomForTables(size_t) { return true; }
 bool checkMemory() { return true; }
 int getLimit(int resource, rlimit& result) { return getrlimit(resource, &result); }
@@ -778,10 +784,10 @@ void reserveWithinLimits() { }
 void keepToInheritedLimits() { }
 #endif
 
-bool askForMemory(size_t size) { return (rt().hasAskedForMemory = isGranted(size, MemDomain)) || memoryError(); }
+bool askForMemory(size_t size) { return (rt().hasAskedForMemory = isGranted(size, MemDomain)) || (memoryError(), rt().cellsToAskFor.clear(), false); }
 static bool isKeptInStock(JSCell* cell)
 {
-    return !isData(cell) || cell->classInfo() == GlobalCell::info() || (isExactTuple(cell) && asTuple(cell)->size() < 20) || (cell->isObject() && std::ranges::contains(std::array { ty().method, ty().builtin_function_or_method, ty().frame, ty().traceback, ty().slice, ty().MemoryError, ty().range }, typeOf(cell)));
+    return !isData(cell) || cell->classInfo() == GlobalCell::info() || (isExactTuple(cell) && asTuple(cell)->size() < 20) || (cell->isObject() && std::ranges::contains(std::array { ty().method, ty().builtin_function_or_method, ty().frame, ty().traceback, ty().slice, ty().MemoryError, ty().range }, nativeTypeOf(cell)));
 }
 static void askForCells()
 {
@@ -890,7 +896,7 @@ void printAllocatorStatistics(bool includesTypes)
         std::string label = std::to_string(dead[{ type, length }]) + " free " + name + "s * " + std::to_string(size) + " bytes each ";
         printNumber(std::string(std::max<ssize>(49 - label.size(), 0), ' ') + label, dead[{ type, length }] * size);
     };
-    printFree("PyDictObject", PyDictType, 0, sizeof(PyDict)), printFree("PyListObject", ArrayType, 0, sizeof(PyList));
+    printFree("PyDictObject", PyDictType, 0, sizeof(PyDict)), printFree("PyListObject", ArrayType, 0, sizeof(JSArray));
     for (ssize length = 1; length <= 20; ++length)
         printFree(std::to_string(length) + "-sized PyTupleObject", PyTupleType, length, sizeof(PyTuple) + length * sizeof(JSValue));
 }

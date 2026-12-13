@@ -45,6 +45,7 @@ VMManager& VMManager::singleton()
     static std::once_flag onceKey;
     std::call_once(onceKey, [] {
         manager.construct();
+        Thread::holdDuringFork(manager->m_worldLock);
     });
     return manager.get();
 }

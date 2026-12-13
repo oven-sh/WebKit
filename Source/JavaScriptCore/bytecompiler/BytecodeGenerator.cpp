@@ -1588,7 +1588,10 @@ bool BytecodeGenerator::fuseCompareAndJump(RegisterID* cond, Label& target, bool
         if (swapOperands)
             std::swap(binop.m_lhs, binop.m_rhs);
 
-        JmpOp::emit(this, binop.m_lhs, binop.m_rhs, target.bind(m_writer));
+        if constexpr (BinOp::opcodeID == op_eq || BinOp::opcodeID == op_neq)
+            JmpOp::emit(this, binop.m_lhs, binop.m_rhs, target.bind(m_writer), BinOp::opcodeID == op_neq);
+        else
+            JmpOp::emit(this, binop.m_lhs, binop.m_rhs, target.bind(m_writer));
         return true;
     }
     return false;
@@ -1602,7 +1605,10 @@ bool BytecodeGenerator::fuseTestAndJmp(RegisterID* cond, Label& target)
     if (cond->index() == unop.m_dst.offset() && cond->isTemporary() && !cond->refCount()) {
         rewind();
 
-        JmpOp::emit(this, unop.m_operand, target.bind(m_writer));
+        if constexpr (UnaryOp::opcodeID == op_eq_null || UnaryOp::opcodeID == op_neq_null)
+            JmpOp::emit(this, unop.m_operand, target.bind(m_writer), UnaryOp::opcodeID == op_neq_null);
+        else
+            JmpOp::emit(this, unop.m_operand, target.bind(m_writer));
         return true;
     }
     return false;
@@ -1764,6 +1770,29 @@ unsigned BytecodeGenerator::addConstant(const Identifier& ident)
         m_codeBlock->addIdentifier(ident);
 
     return result.iterator->value;
+}
+
+// An identifier that follows itself is written in brackets.
+unsigned BytecodeGenerator::addSubscript(const Identifier& ident)
+{
+    return m_subscriptMap.ensure(ident.impl(), [&] {
+        if (addConstant(ident) + 1 != m_codeBlock->numberOfIdentifiers())
+            m_codeBlock->addIdentifier(ident);
+        m_codeBlock->addIdentifier(ident);
+        return m_codeBlock->numberOfIdentifiers() - 1;
+    }).iterator->value;
+}
+
+RegisterID* BytecodeGenerator::emitGetBySubscript(RegisterID* dst, RegisterID* base, const Identifier& property)
+{
+    OpGetById::emit(this, kill(dst), base, addSubscript(property), nextValueProfileIndex());
+    return dst;
+}
+
+void BytecodeGenerator::emitPutBySubscript(RegisterID* base, const Identifier& property, RegisterID* value)
+{
+    m_staticPropertyAnalyzer.putById(base, addConstant(property));
+    OpPutById::emit(this, base, addSubscript(property), value, PutByIdFlags::create(ecmaMode()));
 }
 
 // We can't hash JSValue(), so we use a dedicated data member to cache it.
@@ -1937,12 +1966,12 @@ RegisterID* BytecodeGenerator::emitBinaryOp(OpcodeID opcodeID, RegisterID* dst, 
         };
 
         if (isConstantEmptyString(src1)) {
-            emitToPrimitive(dst, src2);
+            emitToPrimitive(dst, src2, Term::AfterEmptyString);
             return emitToString(dst, dst);
         }
 
         if (isConstantEmptyString(src2)) {
-            emitToPrimitive(dst, src1);
+            emitToPrimitive(dst, src1, types.isAssignment() ? Term::GetsEmptyString : Term::BeforeEmptyString);
             return emitToString(dst, dst);
         }
 
@@ -3886,6 +3915,7 @@ bool BytecodeGenerator::shouldSetFunctionName(ExpressionNode* node)
             return false;
         if (classExprNode->hasStaticProperty(m_vm.propertyNames->name))
             return false;
+        classExprNode->setIsNamedLater();
     } else
         return false;
 
@@ -4355,9 +4385,21 @@ RegisterID* BytecodeGenerator::emitStrcat(RegisterID* dst, RegisterID* src, int 
     return dst;
 }
 
-void BytecodeGenerator::emitToPrimitive(RegisterID* dst, RegisterID* src)
+RegisterID* BytecodeGenerator::emitToPrimitive(RegisterID* dst, RegisterID* src, unsigned term, RegisterID* previous, unsigned following)
 {
-    OpToPrimitive::emit(this, dst, src);
+    OpToPrimitive::emit(this, dst, src, previous ?: src, term, following);
+    return dst;
+}
+
+bool BytecodeGenerator::isPartOfEngine() const
+{
+    return isBuiltinFunction() && m_vm.builtinExecutables()->owns(m_scopeNode->source());
+}
+
+RegisterID* BytecodeGenerator::emitGetDone(RegisterID* result)
+{
+    RegisterID* done = emitGetById(newTemporary(), result, propertyNames().done);
+    return emitToPrimitive(done, done, Term::Flag);
 }
 
 RegisterID* BytecodeGenerator::emitToPropertyKey(RegisterID* dst, RegisterID* src)
@@ -4366,9 +4408,9 @@ RegisterID* BytecodeGenerator::emitToPropertyKey(RegisterID* dst, RegisterID* sr
     return dst;
 }
 
-RegisterID* BytecodeGenerator::emitToPropertyKeyOrNumber(RegisterID* dst, RegisterID* src)
+RegisterID* BytecodeGenerator::emitToPropertyKeyOrNumber(RegisterID* dst, RegisterID* src, RegisterID* base)
 {
-    OpToPropertyKeyOrNumber::emit(this, dst, src);
+    OpToPropertyKeyOrNumber::emit(this, dst, src, base);
     return dst;
 }
 
@@ -5261,7 +5303,7 @@ void BytecodeGenerator::emitEnumeration(ThrowableExpressionData* node, Expressio
                 emitThrowTypeError("Iterator result interface is not an object."_s);
                 emitLabel(typeIsObject.get());
 
-                emitJumpIfTrue(emitGetById(newTemporary(), value.get(), propertyNames().done), loopDone.get());
+                emitJumpIfTrue(emitGetDone(value.get()), loopDone.get());
                 emitGetById(value.get(), value.get(), propertyNames().value);
                 emitJump(loopStart.get());
             }
@@ -5877,7 +5919,7 @@ RegisterID* BytecodeGenerator::emitDelegateYield(RegisterID* argument, Throwable
                     emitLabel(returnIteratorResultIsObject.get());
 
                     Ref<Label> returnFromGenerator = newLabel();
-                    emitJumpIfTrue(emitGetById(newTemporary(), value.get(), propertyNames().done), returnFromGenerator.get());
+                    emitJumpIfTrue(emitGetDone(value.get()), returnFromGenerator.get());
 
                     emitGetById(value.get(), value.get(), propertyNames().value);
                     emitJump(loopStart.get());
@@ -5911,7 +5953,7 @@ RegisterID* BytecodeGenerator::emitDelegateYield(RegisterID* argument, Throwable
             emitThrowTypeError("Iterator result interface is not an object."_s);
             emitLabel(iteratorValueIsObject.get());
 
-            emitJumpIfTrue(emitGetById(newTemporary(), value.get(), propertyNames().done), loopDone.get());
+            emitJumpIfTrue(emitGetDone(value.get()), loopDone.get());
             emitGetById(value.get(), value.get(), propertyNames().value);
 
             emitJump(loopStart.get());

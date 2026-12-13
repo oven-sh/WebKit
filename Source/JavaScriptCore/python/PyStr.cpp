@@ -588,14 +588,14 @@ SLOT(str, mp_subscript)(JSValue self, JSValue key)
     ssize i = TRY(toSize(key, ty().IndexError));
     return str_sq_item(self, i < 0 ? i + strLength(asStr(self)) : i);
 }
-DEF(str, __format__)(JSValue self, Str spec) { return originalIfSame(formatWith(formatStr, self, spec), spec.size() ? self : JSValue()); }
+DEF(str, __format__)(JSValue self, Str spec) { return originalIfSame(spec.size() ? formatWith(formatStr, self, spec) : asStr(self = TRY(strObject(self))), self); }
 DEF(str, __getnewargs__)(JSString* self) { return tupleOf(newStr(String(implOf(self)))); }
 DEF(str, __sizeof__)(JSValue self)
 {
     char32_t max = Str(self).maxCharacter();
     return pyInt((!self.isString() ? 64 : max < 0x80 ? 40 : 56) + (Str(self).size() + 1) * (max < 0x100 ? 1 : max < 0x10000 ? 2 : 4));
 }
-DEF(str, format)(JSValue self, const Args& args) { return formatMethod(self, &args, args.keywords ? args.keywordsAsDict() : nullptr); }
+DEF(str, format)(JSValue self, const Args& args) { return formatMethod(self, &args, args.keywords ? TRY(args.keywordsAsDict()) : nullptr); }
 DEF(str, format_map)(JSValue self, JSValue mapping) { return formatMethod(self, nullptr, mapping); }
 DEF(str, encode)(JSValue self, CString encoding /* = { } */, CString errors /* = { } */) { return encode(self, encoding, errors); }
 DEF(str, lower)(Str self) { return changeAllTo(self, Case::Lower); }
@@ -671,6 +671,14 @@ JSString* translateCharmap(JSString* self, JSValue table, const char* errors)
     std::array<uint8_t, 128> known;
     known.fill(IsUnknown);
     bool remembers = isASCII(self); // As long as the result is.
+    auto lookUp = [&](char32_t c) -> Maybe {
+        JSValue value = getOptionalItem(table, pyInt(c)).value_or(JSValue());
+        TRY(!hasError() || swallow(ty().LookupError));
+        if (value && isInt(value) && !isValidIndex(clampToInt64(value), maxCodePoint + 1))
+            return valueError("character mapping must be in range(0x110000)");
+        return !value || isInt(value) || isStr(value) || isNone(value) ? Maybe(value) : typeError("character mapping must return integer, None or str");
+    };
+    bool ignores = errors && !strcmp(errors, "ignore");
     PoolMark mark;
     for (ssize i = 0; i < strLength(self); mark.finish()) {
         char32_t c = Str(self)[i++];
@@ -678,23 +686,20 @@ JSString* translateCharmap(JSString* self, JSValue table, const char* errors)
             known[c] == IsDeleted ? void() : void(builder.append(char32_t { known[c] }));
             continue;
         }
-        Maybe mapped = getOptionalItem(table, pyInt(c));
-        JSValue value = TRY(mapped || swallow(ty().LookupError)) ? mapped.value_or(JSValue()) : JSValue();
-        if (uint64_t code = !value ? c : isInt(value) ? clampToInt64(value) : isStr(value) && strLength(asStr(value)) == 1 ? Str(value)[0] : 128; remembers && code <= maxCodePoint && (code != 128 || isInt(value) || isStr(value) || isNone(value))) {
-            (remembers = code < 128 || (isNone(value) && errors && !strcmp(errors, "ignore"))) ? known[c] = code < 128 ? code : IsDeleted : 0;
+        JSValue value = TRY(lookUp(c));
+        if (uint64_t code = !value ? c : isInt(value) ? clampToInt64(value) : isStr(value) && strLength(asStr(value)) == 1 ? Str(value)[0] : 128; remembers) {
+            (remembers = code < 128 || (isNone(value) && ignores)) ? known[c] = code < 128 ? code : IsDeleted : 0;
             --i;
-        } else if (!value)
-            builder.append(c);
-        else if (isInt(*mapped)) {
-            if (!isValidIndex(clampToInt64(*mapped), maxCodePoint + 1))
-                return valueError("character mapping must be in range(0x110000)");
-            builder.append(static_cast<char32_t>(clampToInt64(*mapped)));
-        } else if (isStr(*mapped))
-            builder.append(asStr(*mapped));
-        else if (!isNone(*mapped))
-            return typeError("character mapping must return integer, None or str");
-        else if (!errors || strcmp(errors, "ignore")) {
-            JSValue pair = TRY(call(TRY(lookupErrorHandler(errors)), TRY(call(ty().UnicodeTranslateError, self, pyInt(i - 1), pyInt(i), STR("character maps to <undefined>")))));
+        } else if (!value || isInt(value))
+            builder.append(static_cast<char32_t>(code));
+        else if (isStr(value))
+            builder.append(asStr(value));
+        else {
+            ssize start = i - 1;
+            while (i < strLength(self) && TRY(TIDY(lookUp(Str(self)[i]))) == None)
+                ++i;
+            TRY_OR(continue, !ignores);
+            JSValue pair = TRY(call(TRY(lookupErrorHandler(errors)), TRY(call(ty().UnicodeTranslateError, self, pyInt(start), pyInt(i), STR("character maps to <undefined>")))));
             TRY((isTuple(pair) && asTuple(pair)->size() == 2 && isStr(asTuple(pair)->at(0))) || typeError("translating error handler must return (str, int) tuple"));
             builder.append(asStr(asTuple(pair)->at(0)));
             i = std::max<ssize>(TRY(toSize(asTuple(pair)->at(1), nullptr)), 0);

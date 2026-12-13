@@ -6063,7 +6063,7 @@ IGNORE_CLANG_WARNINGS_END
                 usually(fastPath), rarely(slowPath));
 
             m_out.appendTo(slowPath, fastPath);
-            slowResult = m_out.anchor(vmCall(Int64, operationGetPrototypeOfObject, weakPointer(globalObject), object));
+            slowResult = m_out.anchor(vmCall(Int64, m_node->asksPythonForBaseOfSuper() ? operationGetBaseOfSuper : operationGetPrototypeOfObject, weakPointer(globalObject), object));
             m_out.jump(continuation);
 
             m_out.appendTo(fastPath, loadPolyProto);
@@ -17061,7 +17061,9 @@ IGNORE_CLANG_WARNINGS_END
 
         m_out.appendTo(checkProxyBlock, slowPathBlock);
         ValueFromBlock otherCellResult = m_out.anchor(m_out.booleanFalse);
-        m_out.branch(m_out.equal(adjustedType, m_out.constInt32(ProxyObjectType - FirstArrayType)),
+        LValue mayBeSequence = m_out.bitOr(m_out.equal(adjustedType, m_out.constInt32(PyRangeType - FirstArrayType)),
+            m_out.belowOrEqual(m_out.add(adjustedType, m_out.constInt32(FirstArrayType - PyObjectType)), m_out.constInt32(PyInstanceType - PyObjectType)));
+        m_out.branch(m_out.bitOr(m_out.equal(adjustedType, m_out.constInt32(ProxyObjectType - FirstArrayType)), mayBeSequence),
             rarely(slowPathBlock), usually(continuation));
 
         m_out.appendTo(slowPathBlock, continuation);
@@ -19673,7 +19675,7 @@ IGNORE_CLANG_WARNINGS_END
 
         m_out.appendTo(checkReplacementSensitiveStructure);
         LValue structureValue = decodeNonNullStructure(structureID);
-        LValue hasReplacementSensitiveStructure = m_out.testNonZero32(m_out.constInt32(Structure::s_hasReadOnlyOrGetterSetterPropertiesExcludingProtoBits | Structure::s_isWatchingReplacementBits | Structure::s_anyImmutablePropertiesBits), m_out.load32(structureValue, m_heaps.Structure_bitField));
+        LValue hasReplacementSensitiveStructure = m_out.testNonZero32(m_out.constInt32(Structure::s_hasReadOnlyOrGetterSetterPropertiesExcludingProtoBits | Structure::s_isWatchingReplacementBits | Structure::s_mayBePrototypeBits | Structure::s_anyImmutablePropertiesBits), m_out.load32(structureValue, m_heaps.Structure_bitField));
         m_out.branch(hasReplacementSensitiveStructure, rarely(genericOrRecover), usually(checkInlineOrOutOfLineBlock));
 
         m_out.appendTo(checkInlineOrOutOfLineBlock);

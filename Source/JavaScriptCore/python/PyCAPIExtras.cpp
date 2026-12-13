@@ -50,9 +50,9 @@ API(_PyObject_AssertFailed)(Optional object, const char* expression, const char*
 API(_PyObject_GenericGetAttrWithDict)(JSValue object, JSValue name, Optional dict, int suppress) { return genericGetAttrWithDict(object, name, asOrNull<PyDict>(dict), suppress); }
 API(_PyObject_GenericSetAttrWithDict)(JSValue object, JSValue name, Optional value, Optional dict) { return genericSetAttrWithDict(object, name, value, asOrNull<PyDict>(dict)); }
 API(PyObject_CallFinalizer)(JSObject* object) { hasFinalizer(object) ? (typeOf(object)->has(HaveGC) ? markAsFinalized(object) : void()), callFinalizer(object) : void(); }
-API(PyObject_ClearManagedDict)(JSObject* object) { clearProperties(object); }
+API(PyObject_ClearManagedDict)(JSObject* object) { typeOf(object)->has(ManagedDict) && object->structure()->maxOffset() != invalidOffset ? setInstanceDict(object, nullptr) : void(); }
 API(PyObject_VisitManagedDict)() { } // The collector knows of it.
-API(PyObject_IS_GC)(JSValue object) -> int { return typeOf(object)->has(HaveGC) && (!isType(object) || asType(object)->has(HeapType)); }
+API(PyObject_IS_GC)(JSValue object) -> int { return typeOf(object)->has(HaveGC) && (!isProperType(object) || asType(object)->has(HeapType)); }
 API(PyUnstable_GC_VisitObjects)(void* visit, void* argument) { std::ignore = std::ranges::all_of(allTrackedObjects()->span(), [&](JSValue object) { return static_cast<int>(callC(visit, toC(object), argument)); }); }
 API(PyUnstable_Object_ClearWeakRefsNoCallbacks)(JSObject* object) { clearWeakRefs(object, false); }
 API(PyUnstable_Object_EnableDeferredRefcount)() { }
@@ -126,12 +126,13 @@ API(_PySlice_GetLongIndices)(JSValue slice, JSValue length, New* start, New* sto
 }
 PY_EXPORT double PyTime_AsSecondsDouble(Nanoseconds time) { return timeToSeconds(time); }
 API(PyTime_Monotonic)(Nanoseconds* result) { *result = monotonicTime(); }
-API(PyTime_Time)(Nanoseconds* result)
+API(PyTime_Time)(Nanoseconds* result) { *result = wallTime(); }
+API(PyTime_TimeRaw)(Nanoseconds* result)
 {
     timespec now;
     clock_gettime(CLOCK_REALTIME, &now), *result = now.tv_sec * 1'000'000'000 + now.tv_nsec;
 }
-EXPORT(PyTime_MonotonicRaw, PyTime_Monotonic_) EXPORT(PyTime_PerfCounter, PyTime_Monotonic_) EXPORT(PyTime_PerfCounterRaw, PyTime_Monotonic_) EXPORT(PyTime_TimeRaw, PyTime_Time_)
+EXPORT(PyTime_MonotonicRaw, PyTime_Monotonic_) EXPORT(PyTime_PerfCounter, PyTime_Monotonic_) EXPORT(PyTime_PerfCounterRaw, PyTime_Monotonic_)
 
 // Containers
 
@@ -146,14 +147,14 @@ API(_PyTuple_Resize)(New* tuple, ssize size) -> bool
     copyValues(result->data(), asTuple(old)->span().first(std::min(size, asTuple(old)->size())));
     return retainAll(result->span()), *tuple = result, true;
 }
-API(PyList_Extend)(PyList* list, JSValue iterable) { return list->extend(iterable); }
-API(PyList_Clear)(PyList* list) { return list->resize(0); }
+API(PyList_Extend)(AnyList list, JSValue iterable) { return list.isPlain ? list->extend(iterable) : !!list.call(ID(extend), { iterable }); }
+API(PyList_Clear)(AnyList list) { return list.isPlain ? list->resize(0) : !!list.call(ID(clear)); }
 static PyDict* anyDict(JSValue dict) { return isAnyDict(dict) ? asDict(dict) : badInternalCall(); }
 API(_PyDict_GetItem_KnownHash)(JSValue dict, JSValue key, ssize hash) -> Object { return TRY(TRY(anyDict(dict))->find(key, hash)); }
 API(_PyDict_GetItemStringWithError)(JSValue dict, const char* key) -> Object { return TRY(TRY(anyDict(dict))->find(TRY(strFromC(key)))); }
 API(PyDict_ContainsString)(JSValue dict, const char* key) -> Truth { return TRY(anyDict(dict))->contains(TRY(strFromC(key))); }
 API(PyDict_SetDefault)(JSValue dict, JSValue key, JSValue value) -> Object { return TRY(mutableDict(dict, "assignment"))->setDefault(key, value); }
-API(PyDict_Pop)(Optional dict, Optional key, New* result) { return storeIfWanted(result, !dict ? badInternalCall() : mutableDict(dict, "deletion") && (key || (!hasError() && !asDict(dict)->size()) || nullArgument()) ? asDict(dict)->pop(key) : std::nullopt); }
+API(PyDict_Pop)(Optional dict, Optional key, New* result) { return storeIfWanted(result, !dict ? badInternalCall() : mutableDict(dict, "deletion") && (key || (!hasError() && !asDict(dict)->size()) || nullArgument()) ? (key ? asDict(dict)->pop(key) : JSValue()) : std::nullopt); }
 API(PyDict_PopString)(Optional dict, const char* key, New* result) { return PyDict_Pop_(dict, { strFromC(key) }, result); }
 API(_PyDict_Pop)(JSValue dict, JSValue key, Optional fallback) -> JSValue { return TRY(TRY(mutableDict(dict, "deletion"))->pop(key)) ?: fallback ? JSValue(fallback) : keyError(key); }
 API(_PyDict_NewPresized)(ssize size)
@@ -303,7 +304,7 @@ API(PyUnicode_New)(ssize size, char32_t max) -> uintptr_t
     if (text.limit = limitFor(max), std::ranges::fill(characters, 0); max < 0x100 && size > 1 && hasRoomForTerminator(implOf(result)))
         return convertToC(result);
     ssize width = max < 0x100 ? 1 : max < 0x10000 ? 2 : 4;
-    text.draft = static_cast<Draft*>(TRY(calloc(sizeof(Draft) + (size + 1) * width, 1) ?: memoryError()));
+    text.draft = static_cast<Draft*>(TRY((size <= String::MaxLength ? calloc(sizeof(Draft) + (size + 1) * width, 1) : nullptr) ?: memoryError()));
     return std::bit_cast<uintptr_t>(&(*text.draft = { { convertToC(result) | Draft::IsNoCell | Draft::IsBeingWritten, toC(ty().str) }, size, width }));
 }
 static JSString* checkedStr(Object object) { return isStr(*object) ? asStr(*object) : typeError("expect str, got %T", *object); }
@@ -518,7 +519,7 @@ NEW(instancemethod)(PyType*, JSValue function) { return isCallable(function) ? P
 MEMBER(instancemethod, __func__, function)
 GETTER(instancemethod, __doc__)(PyInstanceMethod* self) { return getAttr(self->function, ID(__doc__)); }
 SLOT(instancemethod, tp_call)(PyInstanceMethod* self, const Args& args) { return apply(self->function, args); }
-SLOT(instancemethod, tp_getattro)(PyInstanceMethod* self, JSValue name) { return typeOf(self)->lookup(name) ? genericGetAttr(self, name) : getAttr(self->function, name); }
+SLOT(instancemethod, tp_getattro)(PyInstanceMethod* self, JSValue name) { return isStr(name) && typeOf(self)->lookup(name) ? genericGetAttr(self, name) : getAttr(self->function, name); }
 SLOT(instancemethod, tp_descr_get)(PyInstanceMethod* self, JSValue object, JSValue) { return object ? newMethod(self->function, object) : self->function.get(); }
 SLOT(instancemethod, tp_richcompare)(PyInstanceMethod* self, JSValue other, CompareOp op)
 {
@@ -593,7 +594,7 @@ DEFINE(PyDict, WatchedDicts) DEFINE(PyType, WatchedTypes) DEFINE(PyCode, Watched
 #undef DEFINE
 template<Watched kind, bool starts> static bool setWatched(int id, JSValue object)
 {
-    TRY((kind == WatchedDicts ? hasJSType(object, PyDictType, PyDerivedDictType) || valueError("Cannot watch non-dictionary") : isType(object) || valueError("Cannot watch non-type")) && checkWatcher(kind, id));
+    TRY((kind == WatchedDicts ? hasJSType(object, PyDictType, PyDerivedDictType) || valueError("Cannot watch non-dictionary") : isProperType(object = properType(object)) || valueError("Cannot watch non-type")) && checkWatcher(kind, id));
     uint8_t& bits = ext().watched.add(object.asCell(), 0).iterator->value;
     bits = (bits & ~(1 << id)) | starts << id;
     kind == WatchedDicts ? asDict(object)->reportChanges() : void(assignVersion(asType(object)));
@@ -619,7 +620,7 @@ void tellWatchersSlow(Watched kind, int event, JSValue object, JSValue first, JS
 void tellWatchersOfDeath(JSCell* cell)
 {
     TRY_VOID(cell->isObject());
-    isDict(cell) ? tellWatchers(WatchedDicts, 5, cell) : isType(cell) ? tellWatchers(WatchedTypes, 0, cell) : isCode(cell) ? tellWatchers(WatchedCode, 1, cell) : isFunction(cell) ? tellWatchers(WatchedFunctions, 1, cell) : void();
+    isDict(cell) ? tellWatchers(WatchedDicts, 5, cell) : isProperType(cell) ? tellWatchers(WatchedTypes, 0, cell) : isCode(cell) ? tellWatchers(WatchedCode, 1, cell) : isFunction(cell) ? tellWatchers(WatchedFunctions, 1, cell) : void();
 }
 void tellExtensionsOfDeath(JSCell* cell)
 {
@@ -641,10 +642,10 @@ PY_EXPORT void PyErr_FormatUnraisable(const char* format, ...)
 API(_PyErr_ChainExceptions1)(Stolen error) { error && chainError(as<PyException>(error)); }
 API(PyUnstable_Exc_PrepReraiseStar)(Optional original, Optional errors) -> JSValue
 {
-    TRY(((original && isException(original)) || typeError("orig must be an exception instance")) && ((errors && isList(errors)) || typeError("excs must be a list of exception instances")));
+    TRY_KEEPING(((original && isException(original)) || typeError("orig must be an exception instance")) && ((errors && givesList(errors)) || typeError("excs must be a list of exception instances")));
     for (ssize i = 0; JSValue error : asList(errors)->span())
         TRY((error && (isException(error) || isNone(error)) && ++i) || typeError("item %zd of excs is not an exception", i));
-    return as<PyException>(original)->traceback ? prepareReraiseStar(original, asList(errors)) : valueError("orig must be a raised exception");
+    return as<PyException>(original)->wholeTraceback() ? prepareReraiseStar(original, asList(errors)) : valueError("orig must be a raised exception");
 }
 API(PyErr_ProgramTextObject)(Optional filename, int line) { return filename ? programText(filename, line, nullptr) : nullptr; }
 API(PyErr_WarnExplicitObject)(PyType* category, JSValue message, JSValue filename, int line, Optional module, Optional registry) { return warnExplicit(category ?: ty().RuntimeWarning, message, filename, line, module, registry); }

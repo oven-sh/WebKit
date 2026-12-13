@@ -277,6 +277,8 @@ static bool storesElementInLineForBufferBuiltin(const InlineBuiltinQuery& query,
 
 static bool accessesDataViewInLine(const InlineBuiltinQuery& query)
 {
+    if (TypeID order = query.argument(query.builtin == InlineBuiltin::DataViewSet ? 2 : 1); order && query.context.program.hasPython && query.context.types.at(order).hasObjects())
+        return false;
     return parameterOfBufferBuiltin<TypedArrayType>(query, 0) != TypeFloat16
         && isInstanceForBufferBuiltin(query, query.receiver(), BuiltinClasses::DataView)
         && isNumberForBufferBuiltin(query, query.argument(0));

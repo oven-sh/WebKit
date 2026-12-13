@@ -851,6 +851,8 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationArithMaxMultipleDouble, double, (cons
 ALWAYS_INLINE EncodedJSValue getByValCellInt(JSGlobalObject* globalObject, VM& vm, JSCell* base, int32_t index)
 {
     if (index < 0) {
+        if (JSValue key = jsNumber(index); auto result = Py::subscriptHere(vm, Py::Operator::GetItem, base, key)) [[unlikely]]
+            return JSValue::encode(*result);
         // When index is negative, -1 is the most common case. Let's handle it separately.
         if (index == -1) [[likely]] {
             if (auto* array = dynamicDowncast<JSArray>(base); array && array->definitelyNegativeOneMiss()) [[likely]]
@@ -1012,6 +1014,9 @@ JSC_DEFINE_JIT_OPERATION(operationPutByValBeyondArrayBoundsStrict, void, (JSGlob
         object->putByIndexInline(globalObject, static_cast<uint32_t>(index), JSValue::decode(encodedValue), true);
         OPERATION_RETURN(scope);
     }
+
+    if (JSValue key = jsNumber(index); Py::subscriptHere(vm, Py::Operator::SetItem, object, key, JSValue::decode(encodedValue), true)) [[unlikely]]
+        OPERATION_RETURN(scope);
     
     PutPropertySlot slot(object, true);
     object->methodTable()->put(
@@ -1030,6 +1035,9 @@ JSC_DEFINE_JIT_OPERATION(operationPutByValBeyondArrayBoundsSloppy, void, (JSGlob
         object->putByIndexInline(globalObject, static_cast<uint32_t>(index), JSValue::decode(encodedValue), false);
         OPERATION_RETURN(scope);
     }
+
+    if (JSValue key = jsNumber(index); Py::subscriptHere(vm, Py::Operator::SetItem, object, key, JSValue::decode(encodedValue))) [[unlikely]]
+        OPERATION_RETURN(scope);
     
     PutPropertySlot slot(object, false);
     object->methodTable()->put(
@@ -3250,8 +3258,7 @@ JSC_DEFINE_JIT_OPERATION(operationArrayIsArray, size_t, (JSGlobalObject* globalO
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     JSValue value = JSValue::decode(encodedValue);
-    ASSERT(value.isCell() && value.asCell()->type() == ProxyObjectType);
-    OPERATION_RETURN(scope, isArraySlow(globalObject, uncheckedDowncast<ProxyObject>(value.asCell())));
+    OPERATION_RETURN(scope, isArraySlow(globalObject, asObject(value)));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationTypeOfObject, JSCell*, (JSGlobalObject* globalObject, JSCell* object))
@@ -3640,6 +3647,9 @@ JSC_DEFINE_JIT_OPERATION(operationStringValueOf, JSString*, (JSGlobalObject* glo
 
     if (argument.isString())
         OPERATION_RETURN(scope,  asString(argument));
+
+    argument = Py::genuineIf(DerivedStringObjectType, argument);
+    OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
 
     if (auto* stringObject = dynamicDowncast<StringObject>(argument))
         OPERATION_RETURN(scope,  stringObject->internalValue());
@@ -6492,6 +6502,15 @@ JSC_DEFINE_JIT_OPERATION(operationGetPrototypeOfObject, EncodedJSValue, (JSGloba
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
     OPERATION_RETURN(scope, JSValue::encode(thisObject->getPrototype(globalObject)));
+}
+
+JSC_DEFINE_JIT_OPERATION(operationGetBaseOfSuper, EncodedJSValue, (JSGlobalObject* globalObject, JSObject* home))
+{
+    VM& vm = globalObject->vm();
+    CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
+    JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    OPERATION_RETURN(scope, JSValue::encode(Py::baseOfSuper(vm, home)));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationGetPrototypeOf, EncodedJSValue, (JSGlobalObject* globalObject, EncodedJSValue encodedValue))

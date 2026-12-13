@@ -344,8 +344,8 @@ void JIT::emit_compareSlow(const JSInstruction* instruction, DoubleCondition con
     VirtualRegister op1 = bytecode.m_lhs;
     VirtualRegister op2 = bytecode.m_rhs;
     auto handleReturnValueGPR = [&]() {
-        boxBoolean(returnValueGPR, regT0);
-        emitPutVirtualRegister(dst, regT0);
+        xor64(TrustedImm32(JSValue::ValueFalse), returnValueGPR);
+        emitPutVirtualRegister(dst, returnValueGPR);
     };
     auto emitDoubleCompare = [&](FPRReg left, FPRReg right) {
         compareDouble(condition, left, right, regT0);

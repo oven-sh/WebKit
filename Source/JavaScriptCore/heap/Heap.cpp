@@ -2714,6 +2714,7 @@ void Heap::updateAllocationLimitsForPython(size_t currentHeapSize)
     m_tracedBytes = m_oldGenerationCellBytes - std::min(m_oldGenerationCellBytes, m_untracedCellBytes);
     m_untracedBytes = currentHeapSize - m_tracedBytes;
     stringSpace.forEachNotEmptyMarkedBlock([&](MarkedBlock::Handle*) { m_untracedBytes += MarkedBlock::blockSize * unreportedBytesPerByteOfString; });
+    m_untracedBytesAllocatedInEarlierCycles = isFull ? 0 : m_untracedBytesAllocatedInEarlierCycles + m_untracedBytesAllocatedThisCycle;
     m_untracedBytesAllocatedThisCycle = 0;
     if (isFull) {
         if (size_t expected = std::exchange(m_expectedGarbage, 0))
@@ -2721,16 +2722,19 @@ void Heap::updateAllocationLimitsForPython(size_t currentHeapSize)
         m_tracedBytesAfterLastFullCollect = m_tracedBytes;
         m_untracedBytesAfterLastFullCollect = m_untracedBytes;
     }
-    m_maxEdenSize = 2 * m_minBytesPerCycle + m_tracedBytes / 2;
-    m_maxHeapSize = currentHeapSize + m_maxEdenSize;
-    m_shouldDoFullCollection = m_tracedBytes > proportionalHeapSize(std::max(m_tracedBytesAfterLastFullCollect, m_minBytesPerCycle), memoryLimitForGrowth());
+    m_shouldDoFullCollection = (isSharedWithJavaScript && m_shouldDoFullCollection) || m_tracedBytes > proportionalHeapSize(std::max(m_tracedBytesAfterLastFullCollect, m_minBytesPerCycle), memoryLimitForGrowth());
+    m_hasPythonFilledEden = false;
+    m_edenSizeForPython = 2 * m_minBytesPerCycle + m_tracedBytes / 2;
+    if (!isSharedWithJavaScript)
+        m_maxHeapSize = currentHeapSize + (m_maxEdenSize = m_edenSizeForPython);
 }
 
 bool Heap::tryFullCollectionForPython()
 {
     constexpr size_t usualCellSize = 48;
     size_t deadBytes = std::min(m_tracedBytes, oldCellsKnownToBeDead * usualCellSize);
-    size_t expected = deadBytes + m_untracedBytes - std::min(m_untracedBytes, m_untracedBytesAfterLastFullCollect) + m_untracedBytesAllocatedThisCycle;
+    size_t growth = m_untracedBytes - std::min(m_untracedBytes, m_untracedBytesAfterLastFullCollect);
+    size_t expected = deadBytes + (isSharedWithJavaScript ? std::min(growth, m_untracedBytesAllocatedInEarlierCycles) : growth) + m_untracedBytesAllocatedThisCycle;
     if ((expected < m_patience * (2 * m_minBytesPerCycle + m_tracedBytes - deadBytes) && !m_hasLargeGarbage) || m_collectionScope || m_collector->hasPendingGCRequest() || Py::postponesCollection(vm()))
         return false;
     m_expectedGarbage = m_hasLargeGarbage ? 0 : expected;
@@ -2748,7 +2752,7 @@ void Heap::willAllocateMuch(size_t bytes, bool isTraced)
 {
     if (!vm().pythonRuntime)
         return;
-    m_untracedBytesAllocatedThisCycle += isTraced ? 0 : bytes;
+    m_untracedBytesAllocatedThisCycle += isTraced || (isSharedWithJavaScript && !Py::seemsToBeRunning(vm())) ? 0 : bytes;
     Py::freeAbandonedStorage(vm());
 }
 
@@ -3216,6 +3220,8 @@ void Heap::collectIfNecessaryOrDefer(GCDeferralContext* deferralContext)
 
         ASSERT(m_maxHeapSize > m_sizeAfterLastCollect);
         size_t bytesAllowedThisCycle = m_maxHeapSize - m_sizeAfterLastCollect;
+        if (m_hasPythonFilledEden |= isSharedWithJavaScript && totalBytesAllocatedThisCycle() > m_edenSizeForPython && Py::seemsToBeRunning(vm()))
+            bytesAllowedThisCycle = m_edenSizeForPython;
         if (vm().pythonRuntime) // Every collection scans the stack, which can be much larger than the heap.
             bytesAllowedThisCycle += static_cast<char*>(Thread::currentSingleton().stack().origin()) - static_cast<char*>(currentStackPointer());
 
@@ -3241,7 +3247,7 @@ void Heap::collectIfNecessaryOrDefer(GCDeferralContext* deferralContext)
         //  that object is still live and doesn't give us much indication about how much memory we could actually reclaim. That said,
         // if the system is cricital or we have a small heap we want to be very agressive about reclaiming memory to reduce overall
         // pressure on the system.
-        if (!isCritical && m_heapType == HeapType::Large && !vm().pythonRuntime) {
+        if (!isCritical && m_heapType == HeapType::Large && (!vm().pythonRuntime || (isSharedWithJavaScript && !m_hasPythonFilledEden))) {
             if (static_cast<double>(m_lastOversizedAllocationThisCycle) / bytesAllocatedThisCycle > 1.0 / 3.0)
                 return false;
         }

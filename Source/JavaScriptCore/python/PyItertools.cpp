@@ -8,8 +8,9 @@ struct PyTool : PyObject {
     PY_FIELDS(JSValue, function, JSValue, value, JSValue, iterator, JSValue, rest, PyTuple*, lent)
     static PyTool* create(PyType* type, JSValue iterable, JSValue function = { }, JSValue value = { }, ssize count = 0)
     {
+        iterable = iterable ? TRY(iter(iterable)) : iterable;
         auto* self = allocateAs<PyTool>(type);
-        self->iterator = iterable ? TRY(iter(iterable)) : iterable;
+        self->iterator = iterable;
         self->function = function;
         self->value = value;
         self->count = count;
@@ -86,6 +87,7 @@ NEW(count)(PyType* type, JSValue start, JSValue step)
 }
 SLOT(count, tp_iternext)(PyTool* self)
 {
+    TRY(checkTermination());
     JSValue result = noted(self->function);
     self->function = OWN(TRY(add(result, self->count ? pyInt(1) : self->value)));
     return result;
@@ -99,6 +101,7 @@ NEW(cycle)(PyType* type, JSValue iterable) {
 }
 SLOT(cycle, tp_iternext)(PyTool* self)
 {
+    TRY(checkTermination());
     PyList* saved = asList(self->rest);
     if (JSValue item = self->iterator ? TRY(next(noted(self->iterator))) : JSValue())
         return saved->append(item) ? item : JSValue();
@@ -158,6 +161,7 @@ PY_TYPE(repeat, "itertools.repeat", PyTool, object)
 NEW(repeat, "(object, times=<unrepresentable>)")(PyType* type, JSValue object, Opt<ssize> times) { return PyTool::create(type, { }, { }, object, times ? std::max<ssize>(*times, 0) : -1); }
 SLOT(repeat, tp_iternext)(PyTool* self)
 {
+    TRY(checkTermination());
     self->count -= TRY(self->count) > 0;
     return self->value;
 }
@@ -278,7 +282,7 @@ SLOT(_tee, tp_iternext)(PyTool* self)
     auto* link = as<PyTool>(noted(self->value));
     TRY(self->count != ~link->count || runtimeError("cannot re-enter the tee iterator"));
     if (self->count == link->count)
-        asTuple(link->value)->set(valuesPerLink - 1 - self->count, TRY((SetForScope(link->count, ~link->count), rawNext(link->function)))), ++link->count;
+        asTuple(link->value)->set(valuesPerLink - 1 - self->count, TRY((SetForScope(link->count, ~link->count), next(link->function).value_or(JSValue())))), ++link->count;
     return asTuple(link->value)->at(valuesPerLink - ++self->count);
 }
 

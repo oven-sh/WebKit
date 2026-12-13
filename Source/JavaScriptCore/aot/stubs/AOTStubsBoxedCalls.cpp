@@ -189,6 +189,8 @@ static void emitArrayIsArray(StubAssembler& jit, GPRReg scratch, JumpList& calls
     callsHostFunction.append(jit.branch32(CCallHelpers::Equal, scratch, TrustedImm32(ProxyObjectType)));
     jit.sub32(TrustedImm32(FirstArrayType), scratch);
     Jump isArray = jit.branch32(CCallHelpers::BelowOrEqual, scratch, TrustedImm32(DerivedArrayType - FirstArrayType));
+    jit.add32(TrustedImm32(FirstArrayType - PyObjectType), scratch);
+    callsHostFunction.append(jit.branch32(CCallHelpers::BelowOrEqual, scratch, TrustedImm32(PyRangeType - PyObjectType)));
     notCell.link(&jit);
     returnBoxedBoolean(jit, false);
     isArray.link(&jit);

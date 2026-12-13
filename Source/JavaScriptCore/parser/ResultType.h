@@ -241,6 +241,12 @@ namespace JSC {
         Type m_bits;
     };
     
+    struct Term { // What op_to_primitive converts. The terms of a sum count on from the first.
+        enum : unsigned { Flag, AfterEmptyString, BeforeEmptyString, GetsEmptyString, AddedTo, First };
+        static unsigned earlier(unsigned term) { return term > First ? term - First : 0; }
+        static bool isAssignedTo(unsigned term) { return term == GetsEmptyString || term == AddedTo; }
+    };
+
     struct OperandTypes
     {
         OperandTypes(ResultType first = ResultType::unknownType(), ResultType second = ResultType::unknownType())
@@ -249,12 +255,15 @@ namespace JSC {
             m_second = second.m_bits;
         }
         
+        static OperandTypes forAssignment(ResultType second) { return { ResultType(ResultType::TypeInt32), second }; } // No type has only that bit.
+        bool isAssignment() const { return m_first == ResultType::TypeInt32; }
+
         ResultType::Type m_first;
         ResultType::Type m_second;
 
         ResultType first() const
         {
-            return ResultType(m_first);
+            return isAssignment() ? ResultType::unknownType() : ResultType(m_first);
         }
 
         ResultType second() const

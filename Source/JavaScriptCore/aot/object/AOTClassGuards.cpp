@@ -1780,7 +1780,7 @@ void ClassTable::reportReplacementsOnHolder(VM& vm, const LayoutData& layout, Cl
 
 bool ClassTable::addsStaticUnobserved(VM& vm, const Closure& classObject, const LayoutData& layout, Structure* before, UniquedStringImpl* uid) const
 {
-    if (!hasNoGuardLeft(layout, ClassSide::Static) || uid->isSymbol() || isImplicitMemberOfClassHolder(vm, ClassSide::Static, uid) || parseIndex(PropertyName(uid)) || !closureAdmitsName(vm, &classObject, uid))
+    if (!hasNoGuardLeft(layout, ClassSide::Static) || Py::watchesMembers(vm, &classObject) || uid->isSymbol() || isImplicitMemberOfClassHolder(vm, ClassSide::Static, uid) || parseIndex(PropertyName(uid)) || !closureAdmitsName(vm, &classObject, uid))
         return false;
     std::optional<uint32_t> key = identifiersOf(m_state.instance).numberOf(uid);
     for (const LayoutData* current = &layout; current; current = assumedBaseOf(*current)) {
@@ -1847,7 +1847,7 @@ bool ClassTable::memberMayBeOverwritten(const LayoutData& layout, ClassSide side
 
 void ClassTable::noteReplacedMember(VM& vm, const LayoutData& layout, ClassSide side, JSObject* holder, UniquedStringImpl* uid)
 {
-    if (side != ClassSide::Prototype || vm.aotState().instances.size() != 1 || isCompiledObject(holder) || uid->isSymbol() || parseIndex(PropertyName(uid)) || isImplicitMemberOfClassHolder(vm, side, uid) || !m_lateMembers.isEmpty())
+    if (side != ClassSide::Prototype || vm.aotState().instances.size() != 1 || isCompiledObject(holder) || Py::watchesMembers(vm, holder) || uid->isSymbol() || parseIndex(PropertyName(uid)) || isImplicitMemberOfClassHolder(vm, side, uid) || !m_lateMembers.isEmpty())
         return;
     if ((!hasNoGuardLeft(layout, side) && !m_sidesWhereNamesEnded.get(indexOfGuard(layout, side))) || m_memberBeingDefined.classLayout || m_classDefinedFromRecord)
         return;

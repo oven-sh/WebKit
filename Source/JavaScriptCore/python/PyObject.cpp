@@ -54,7 +54,7 @@ JSValue toBytes(JSValue object)
 
 constexpr unsigned manyGuards = 32;
 ReprGuard::ReprGuard(JSValue object)
-    : object(object)
+    : object(object = identityOf(object))
     , previous(std::exchange(rt().topReprGuard, this))
     , all(previous ? previous->all : nullptr)
     , depth(previous ? previous->depth + 1 : 0)
@@ -97,7 +97,7 @@ JSValue idOf(JSValue object)
 }
 uintptr_t addressFromID(uintptr_t id) { return id % 16 == 1 && !(id >> 36) ? JSValue::encode(jsNumber(static_cast<int32_t>(id >> 4))) : id; }
 
-Size identityHash(JSValue object) { return hashPointer(std::bit_cast<void*>(canonical(object))); }
+Size identityHash(JSValue object) { return hashPointer(std::bit_cast<void*>(canonical(identityOf(object)))); }
 Size hashSlow(JSValue value)
 {
     if (isSmallInt(value))
@@ -118,7 +118,7 @@ static Truth compareQuickly(JSValue v, JSValue w, CompareOp op, unsigned depth)
     bool isEquality = op == EQ || op == NE;
     auto isPlain = [&](auto slot) { return slot == objectRichCompare || slot == types.str->tp_richcompare || slot == types.int_->tp_richcompare || slot == types.tuple->tp_richcompare; };
     if (left != right || left == objectRichCompare)
-        return isEquality && isPlain(left) && isPlain(right) ? Truth(isSame(v, w) == (op == EQ)) : std::nullopt;
+        return isEquality && isPlain(left) && isPlain(right) ? Truth(isSameObject(v, w) == (op == EQ)) : std::nullopt;
     if (left == types.str->tp_richcompare)
         return isEquality ? equalStrings(asStr(v), asStr(w)) == (op == EQ) : compareWith(op, compareStrings(asStr(v), asStr(w)), 0);
     if (left == types.int_->tp_richcompare)
@@ -133,12 +133,14 @@ static Truth compareQuickly(JSValue v, JSValue w, CompareOp op, unsigned depth)
 Truth compareQuickly(JSValue v, JSValue w, CompareOp op) { return compareQuickly(v, w, op, 4); }
 
 JSValue richCompare(JSValue v, JSValue w, CompareOp op) { return pyBool(compareQuickly(v, w, op)) ?: compareWithSlots(v, w, op); }
-JSValue compareWithSlots(JSValue v, JSValue w, CompareOp op)
+JSValue tryCompare(JSValue v, JSValue w, CompareOp op)
 {
     TRY(checkStack(" in comparison"));
     PyType* left = typeOf(v);
     PyType* right = typeOf(w);
-    bool reverseFirst = left != right && right->isSubtypeOf(left) && right->tp_richcompare;
+    if (rt().refusal) [[unlikely]]
+        return std::exchange(rt().refusal, { }) == Runtime::OfLeftOperand && right->tp_richcompare ? right->tp_richcompare(w, v, swapped(op)) : NotImplemented;
+    bool reverseFirst = left != right && shown(left) != right && right->isSubtypeOf(shown(left)) && right->tp_richcompare;
     if (reverseFirst) {
         if (JSValue result = right->tp_richcompare(w, v, swapped(op)); result != NotImplemented)
             return result;
@@ -147,12 +149,15 @@ JSValue compareWithSlots(JSValue v, JSValue w, CompareOp op)
         if (JSValue result = slot(v, w, op); result != NotImplemented)
             return result;
     }
-    if (auto slot = typeOf(w)->tp_richcompare; slot && !reverseFirst) {
-        if (JSValue result = slot(w, v, swapped(op)); result != NotImplemented)
-            return result;
-    }
+    auto slot = typeOf(w)->tp_richcompare;
+    return slot && !reverseFirst ? slot(w, v, swapped(op)) : NotImplemented;
+}
+JSValue compareWithSlots(JSValue v, JSValue w, CompareOp op)
+{
+    if (JSValue result = tryCompare(v, w, op); result != NotImplemented || hasStickyError())
+        return hasStickyError() ? JSValue() : result;
     if (op == EQ || op == NE)
-        return pyBool(isSame(v, w) == (op == EQ));
+        return pyBool(isSameObject(v, w) == (op == EQ));
     static constexpr const char* names[] = { "<", "<=", "==", "!=", ">", ">=" };
     return typeError("'%s' not supported between instances of '%.100s' and '%.100s'", names[op], v, w);
 }
@@ -162,7 +167,7 @@ Truth compareSlow(JSValue v, JSValue w, CompareOp op)
     if (v == w && (op == EQ || op == NE))
         return op == EQ;
     Truth result = compareQuickly(v, w, op);
-    return result ? result : TIDY(isTrue((noted(w), compareWithSlots(noted(v), w, op))));
+    return result ? result : (op == EQ || op == NE) && identityOf(v) == identityOf(w) ? op == EQ : TIDY(isTrue((noted(w), compareWithSlots(noted(v), w, op))));
 }
 
 Truth isTrueSlow(JSValue object)
@@ -239,7 +244,7 @@ void setInstanceDict(JSObject* object, PyDict* dict)
     VM& vm = Py::vm();
     TRY_VOID(!isForeign(object));
     if (hasMaterializedDict(object)) {
-        PropertyOffset offset = dictAtHand(object) ? object->structure()->maxOffset() : object->getDirectOffset(vm, dictKey());
+        PropertyOffset offset = dictAtHand(object) ? object->structure()->transitionOffset() : object->getDirectOffset(vm, dictKey());
         if (offset == invalidOffset)
             return setDictOfNative(object, dict);
         object->structure()->didReplaceProperty(offset);
@@ -277,7 +282,7 @@ void setInstanceDict(JSObject* object, PyDict* dict)
 PyDict* instanceDict(JSObject* object)
 {
     if (isForeign(object))
-        return isType(object) ? asType(object)->dict() : viewOfProperties(object);
+        return dictOfForeign(object);
     if (PyDict* dict = hasMaterializedDict(object) ? materializedDict(object) : nullptr)
         return dict;
     if (isType(object))
@@ -320,6 +325,7 @@ ssize sizeOfInstanceDict(JSObject* object)
     return size;
 }
 
+PyDict* dictIfAny(JSObject* object) { return !isInstanceDictEmpty(object) ? instanceDict(object) : hasMaterializedDict(object) && !isForeign(object) ? materializedDict(object) : nullptr; }
 static bool hasOddKeys(JSObject* object) { return hasMaterializedDict(object) && !TRY_OR(return true, dictAtHand(object))->table->hasOnlyStringKeys; } // For all one knows.
 static bool usesProperties(JSObject* object, JSValue name) { return !hasMaterializedDict(object) && name.isString() && PyType::of(object->structure()); }
 
@@ -331,6 +337,8 @@ Maybe instanceAttr(JSObject* object, JSValue name)
         return dict->get(as<JSString>(name));
     if (JSValue found = rt().seesJavaScript ? TRY(concealedAttr(object, name)) : JSValue())
         return found;
+    if (rt().hasGuards && isGuarded(object) && !isType(object) && typeOf(object)->hasDict()) [[unlikely]]
+        return boundIfMethod(object, name, TRY_KEEPING(asDict(noted(instanceDict(object)))->find(name)));
     if (!usesProperties(object, name))
         return (hasMaterializedDict(object) ? !materializedDict(object) : !typeOf(object)->has(InlineValues | TypeSubclass) && object->structure()->maxOffset() == invalidOffset) || (isType(object) && asType(object)->has(StaticBuiltin)) ? JSValue() : TIDY(asDict(noted(instanceDict(object)))->find(name));
     unsigned attributes;
@@ -366,7 +374,7 @@ bool setInstanceAttr(JSObject* object, JSValue name, JSValue value)
     return value ? dict->set(name, value) : dict->remove(name);
 }
 
-JSValue genericGetDict(JSValue object) { return !typeOf(object)->hasDict() ? attributeError("This object has no __dict__") : (object = instanceDict(asObject(object)), hasError()) ? JSValue() : object; }
+JSValue genericGetDict(JSValue object) { return !shownTypeOf(object)->hasDict() ? attributeError("This object has no __dict__") : (object = instanceDict(asObject(object)), hasError()) ? JSValue() : object; }
 
 bool genericSetDict(JSValue object, JSValue value)
 {
@@ -374,8 +382,10 @@ bool genericSetDict(JSValue object, JSValue value)
         return typeError("cannot delete __dict__");
     if (!isDict(value))
         return typeError("__dict__ must be set to a dictionary, not a '%.200s'", value);
-    if (!typeOf(object)->hasDict())
+    if (!shownTypeOf(object)->hasDict())
         return attributeError("This object has no __dict__");
+    if (value = dictBehindView(value); identityOf(object) != object)
+        return setForeignAttr(asObject(object), ID(__dict__), value);
     if (isForeign(object) || isGuarded(asObject(object)))
         return typeError("the __dict__ of this object cannot be replaced");
     setInstanceDict(asObject(object), asDict(value));
@@ -455,6 +465,7 @@ bool setAttr(JSValue object, JSValue name, JSValue value)
     return typeError("'%.100s' object has %s attributes (%s .%U)", object, type->tp_getattro ? "only read-only" : "no", value ? "assign to" : "del", name);
 }
 
+static ALWAYS_INLINE bool isDefinedByJS(JSValue object, JSValue name) { return rt().hasGuards && hasDefinedAttr(object, name); }
 JSValue getMethod(JSValue object, JSValue name, bool& isUnbound, bool willBeCalledWithThis)
 {
     isUnbound = false;
@@ -463,7 +474,7 @@ JSValue getMethod(JSValue object, JSValue name, bool& isUnbound, bool willBeCall
         return getAttr(object, name);
     JSValue descriptor = type->lookup(name);
     bool hasProperties = rt().seesJavaScript && isForeign(object);
-    if (descriptor ? !typeOf(descriptor)->has(MethodDescriptor) : !hasProperties)
+    if (descriptor ? !typeOf(descriptor)->has(MethodDescriptor) || isDefinedByJS(object, name) : !hasProperties)
         return genericGetAttr(object, name);
     if (noted(descriptor); hasProperties || type->hasDict()) {
         if (JSValue value = TRY(hasProperties ? foreignAttr(asObject(object), name, !willBeCalledWithThis) : instanceAttr(asObject(object), name)))
@@ -481,6 +492,8 @@ JSValue genericGetAttrWithDict(JSValue object, JSValue name, PyDict* dict, bool 
     JSValue descriptor = type->lookup(name);
     TernarySlot get;
     if (descriptor) {
+        if (isDefinedByJS(object, name) && !dict) [[unlikely]]
+            return TRY(instanceAttr(asObject(object), name));
         PyType* descriptorType = typeOf(descriptor);
         get = descriptorType->tp_descr_get;
         if (get && descriptorType->tp_descr_set && !isUpToProxy(object, name))
@@ -489,7 +502,7 @@ JSValue genericGetAttrWithDict(JSValue object, JSValue name, PyDict* dict, bool 
     if (dict || type->hasDict() || (rt().seesJavaScript && isForeign(object))) {
         noted(descriptor);
         Maybe value = dict ? dict->find(name) : instanceAttr(asObject(object), name);
-        TRY(value || (suppress && swallow(ty().AttributeError)));
+        TRY(value || (suppress && swallow(ty().AttributeError) && !hasJSType(object, ProxyObjectType)));
         if (value && *value)
             return *value;
     }
@@ -506,12 +519,14 @@ bool genericSetAttrWithDict(JSValue object, JSValue name, JSValue value, PyDict*
 {
     TRY(checkName(name));
     PyType* type = typeOf(object);
+    if (isDefinedByJS(object, name) && !dict) [[unlikely]]
+        return TRY(setConcealedAttr(asObject(object), name, value)) || setInstanceAttr(asObject(object), name, value);
     JSValue descriptor = type->lookup(name);
     if (descriptor) {
         if (auto set = typeOf(descriptor)->tp_descr_set; set && !isUpToProxy(object, name))
             return set(descriptor, object, value);
     }
-    if (!dict && !type->hasDict() && !mayBeForeignDict(object)) {
+    if (!dict && !type->hasDict() && (!mayBeForeignDict(object) || type == rt().arrayLike || type == ty().set)) {
         if (descriptor)
             return attributeError("'%.100s' object attribute '%U' is read-only", object, name);
         if (type->tp_setattro != genericSetAttr)
@@ -521,7 +536,7 @@ bool genericSetAttrWithDict(JSValue object, JSValue name, JSValue value, PyDict*
     }
     if (!dict ? setInstanceAttr(asObject(object), name, value) : value ? dict->set(name, value) : dict->remove(name))
         return true;
-    return errorMatches(ty().KeyError) && noAttribute(object, name);
+    return errorMatches(ty().KeyError) && !(isForeign(object) && currentError()->traceback) && noAttribute(object, name);
 }
 
 bool genericSetAttr(JSValue object, JSValue name, JSValue value) { return genericSetAttrWithDict(object, name, value, nullptr); }

@@ -6,7 +6,7 @@ namespace JSC::Py {
 PyFunction* PyFunction::create(LinkedCode* linked, PyDict* globals, JSValue builtins)
 {
     PyCode* code = linked->code;
-    JSValue module = linked->nameCell ? linked->nameCell->get() : globals->get(ID(__name__));
+    JSValue module = linked->nameCell && !linked->nameCell->hidesValue ? linked->nameCell->get() : globals->get(ID(__name__));
     auto* function = make<PyFunction>(ty().function, linked->executable(Form::Plain));
     initialize(function->ownedCode, code, function->function, function, function->linked, linked, function->globals, globals, function->builtins, builtins, function->name, code->name.bits(), function->qualname, code->qualname.bits(), function->module, module);
     return tellWatchers(WatchedFunctions, 0, function), function;

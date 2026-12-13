@@ -274,8 +274,11 @@ struct LowerDFGToB3::Python {
             for (unsigned i = 0; i < arguments.size(); ++i)
                 out.store64(arguments[i], out.address(heaps.variables.atAnyIndex(), buffer, i * sizeof(JSValue)));
             arguments = { buffer, word(arguments.size()), word(node->pyData().payload) };
-        } else if (unsigned index = Py::indexOfPayload(node); index < 3)
+        } else if (unsigned index = Py::indexOfPayload(node); index < 3) {
+            while (arguments.size() <= index)
+                arguments.append(LValue(arguments[0]));
             arguments[index] = word(node->pyData().payload);
+        }
         auto slowPath = [&] {
             LValue result = call(Py::functionFor(vm, node), arguments);
             if (!Py::neverFails(node))
@@ -523,12 +526,33 @@ struct LowerDFGToB3::Python {
         case I::IsInterrupted: return lower.setBoolean(isInterrupted());
         case I::Hold: case I::Expect: RELEASE_ASSERT_NOT_REACHED();
         case I::CheckAtom: return exitIf(ifCell(a, [&](LValue cell) { return out.logicalNot(lower.isType(cell, JSTypeRange { StringType, SymbolType })); }), BadType);
+        case I::CheckFlags: return exitIf(ifCell(a, [&](LValue cell) { return out.equal(out.bitAnd(lifeOf(cell), out.constInt32(payload | CountsReferences)), out.constInt32(payload)); }), BadCache);
         case I::CheckNotLazy: return exitIf(ifCell(a, [&](LValue cell) { return lower.isType(cell, PyLazyImportType); }), TDZFailure);
-        case I::CheckMutable: {
+        case I::CheckMode: {
             LValue view = any(a);
             Cases cases { out };
             cases.slowIf(out.logicalNot(lower.isCellWithType(view, *JSCastingHelpers::InheritsTraits<JSArrayBufferView>::typeRange, SpecTypedArrayView | SpecDataViewObject, lower.provenType(a))));
-            return exitIf(cases.finish(out.testNonZero32(out.load8ZeroExt32(view, heaps.JSArrayBufferView_mode), out.constInt32(isImmutableMode)), [&] { return out.booleanFalse; }), Py::exitKindOf(node));
+            return exitIf(cases.finish(out.testNonZero32(out.load8ZeroExt32(view, heaps.JSArrayBufferView_mode), out.constInt32(payload >> 8)), [&] { return out.booleanFalse; }), Py::exitKindOf(node));
+        }
+        case I::CheckNotOverloaded: {
+            auto op = Py::Operator::from(payload);
+            LValue left = any(a), right = b ? any(b) : left;
+            auto isOdd = [&](LValue cell) { return op.handlesResults() && !op.asksBase() ? lower.isObject(cell) : out.testNonZero32(lifeOf(cell), out.constInt32(MayOverrideGetPrototype)); };
+            Cases cases { out };
+            if (op.kind >= op.Test) {
+                cases.doneIf(out.logicalNot(ifCell(a, isOdd)), out.booleanFalse);
+                cases.slowIf(lower.isType(left, ProxyObjectType));
+                LValue structure = lower.loadStructure(left), type = out.load64(structure, heaps.Structure_pythonType), flags = out.load16ZeroExt32(structure, heaps.Structure_outOfLineTypeFlags);
+                cases.slowIf(out.testNonZero32(flags, out.constInt32(IsBelowPython >> numberOfInlineBits)));
+                cases.doneIf(out.testIsZero32(flags, out.constInt32(IsPythonObject >> numberOfInlineBits)), out.booleanFalse);
+                cases.slowIf(out.isNull(type));
+                cases.slowIf(out.notZero64(out.load64(at(type, Py::offsetOfTypeBoolSlot))));
+            } else if (op.asksBase()) {
+                cases.doneIf(out.logicalNot(ifCell(op.kind == op.ToKey ? b : a, isOdd)), out.booleanFalse);
+                cases.slowIf(out.testNonZero32(out.load16ZeroExt32(lower.loadStructure(op.kind == op.ToKey ? right : left), heaps.Structure_outOfLineTypeFlags), out.constInt32((IsPythonObject | IsBelowPython) >> numberOfInlineBits)));
+            } else
+                cases.slowIf(ifCell(a, isOdd)), b ? cases.slowIf(ifCell(b, isOdd)) : void();
+            return exitIf(cases.finish(out.booleanFalse, [&] { return out.notZero64(out.call(Int64, out.operation(Py::operationMayOverload), left, right, out.constInt32(payload))); }), PyOverload);
         }
         case I::Retain: case I::Release: return count(kind == I::Retain, payload);
         case I::Borrow: return count(false, payload, PyLastReference);

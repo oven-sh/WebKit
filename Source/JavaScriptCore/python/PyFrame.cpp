@@ -3,6 +3,7 @@
 
 #include "BytecodeStructs.h"
 #include "DFGCommonData.h"
+#include "FrameTracers.h"
 #include "InlineCallFrame.h"
 #include "LLIntData.h"
 #include "PyDFG.h"
@@ -103,8 +104,6 @@ static FrameInfo describe(CallFrame* callFrame, EntryFrame* entryFrame, CodeOrig
     return { linked->code, generator ? generator->function.get() : callee->function.get(), generator, callFrame, entryFrame, origin, keyOf(callFrame, origin), form, apparentLasti(callFrame, origin, lastiAt(codeBlock, origin.bytecodeIndex())) };
 }
 
-// The frames of JavaScript that was compiled ahead of time have no header. There are none between enter() and the next entry.
-static bool mayBeCompiled(EntryFrame* entryFrame) { return vm().hasCompiledCode() && !functionOrNull(vmEntryRecord(entryFrame)->m_context); }
 CallFrame* readableFrom(CallFrame* callFrame, EntryFrame*& entryFrame)
 {
     for (; callFrame && mayBeCompiled(entryFrame); entryFrame = vmEntryRecord(entryFrame)->prevTopEntryFrame())
@@ -238,6 +237,12 @@ static PyFrame* attach(const FrameInfo& info, PyFrame* inner)
     return frame;
 }
 
+void moveCurrentFrameTo(PyGenerator* generator)
+{
+    if (standsFor(rt().topFrame, *frameInfoAt()))
+        (generator->frame = rt().topFrame)->generator = generator, watch(generator);
+}
+
 static PyFrame* findFrame(const auto& isWanted)
 {
     PyFrame* inner = nullptr;
@@ -262,6 +267,58 @@ void keepWhatIsRunning(LinkedCode* linked)
 
 PyFrame* currentFrame(ssize depth) { return findFrame([&](auto&) { return depth-- <= 0; }); }
 
+static bool isHidden(PyFunction* function) { return isPartOfSupport(function) && !rt().config.verbose && !rt().isUnobserved; }
+static std::optional<FrameInfo> shownCallerOf(const FrameInfo& info, PyFrame** inner = nullptr)
+{
+    auto caller = info.caller();
+    for (; caller && isHidden(caller->function); caller = caller->caller())
+        inner && standsFor(nextAfter(*inner), *caller) && (*inner = nextAfter(*inner));
+    return caller;
+}
+static PyFrame* shownBelow(PyFrame* callee, const std::optional<FrameInfo>& info, ssize position, ssize count)
+{
+    PyFrame *inner = callee, *first = nullptr, *last = nullptr;
+    auto caller = info ? shownCallerOf(*info, &inner) : frameInfoAt();
+    ssize toSkip = position;
+    forEachFrameOfJS(info, caller, toSkip, [&](PyFrame* frame) { return last ? void(last->savedBack = frame) : void(first = frame), (last = frame)->inlineDepth = ++position, !!--count; });
+    if (!count)
+        return last->callee = callee, first;
+    PyFrame* rest = caller ? attach(*caller, inner) : nullptr;
+    rest && (rest->isShown = true);
+    return last ? last->savedBack = rest, first : rest;
+}
+void forEachShownFrame(ssize toSkip, const ScopedLambda<bool(PyFunction*, PyCode*, int)>& function)
+{
+    bool goesOn = true;
+    for (std::optional<FrameInfo> inner, outer = frameInfoAt();; outer = shownCallerOf(*(inner = outer))) {
+        if (rt().seesJavaScript)
+            forEachFrameOfJS(inner, outer, toSkip, [&](PyFrame* frame) { return goesOn = function(frame->function, frame->code, frame->savedLasti); });
+        TRY_VOID(goesOn && outer && (toSkip-- > 0 || function(outer->function, outer->code, outer->lasti)));
+    }
+}
+PyFrame* shownFrame(ssize depth)
+{
+    TRY_OR(return currentFrame(depth), rt().seesJavaScript && mayHaveEffects());
+    auto objectOf = [](const FrameInfo& wanted) { return findFrame([&](auto& info) { return info.key == wanted.key && info.callFrame == wanted.callFrame; }); };
+    for (std::optional<FrameInfo> inner, outer = frameInfoAt();; outer = shownCallerOf(*(inner = outer))) {
+        ssize rest = depth + 1;
+        if (forEachFrameOfJS(inner, outer, rest, [](PyFrame*) { return false; }); rest <= 0) {
+            PyFrame* frame = inner ? objectOf(*inner)->back() : shownBelow(nullptr, { }, 0, -1);
+            while (frame && depth-- > 0)
+                frame = frame->back();
+            return frame;
+        }
+        if (TRY(!!outer) && (depth = rest - 2) < 0)
+            return objectOf(*outer)->isShown = true, objectOf(*outer);
+    }
+}
+PyFunction* shownFunction(ssize depth)
+{
+    PyFunction* result = nullptr;
+    return forEachShownFrame(depth, [&](PyFunction* function, PyCode*, int) { return result = function, false; }), result;
+}
+PyDict* shownGlobals() { return TRY(shownFunction())->globals; }
+
 std::optional<FrameInfo> PyFrame::running()
 {
     TRY(mayHaveEffects());
@@ -285,12 +342,24 @@ void PyFrame::detach(const FrameInfo& info)
 {
     ASSERT(rt().topFrame == this);
     savedLasti = info.lasti;
+    if (PoolScope scope; savedBack || isShown) [[unlikely]] {
+        SuspendExceptionScope suspendException(vm());
+        bool isKept = !generator && !isUnique(this);
+        if (isKept && !savedBack)
+            savedBack = shownBelow(this, info, 0, -1);
+        for (PyFrame* frame = savedBack; frame && !frame->key; frame = frame->savedBack) {
+            if (isKept |= !isUnique(frame); frame->callee.take() && isKept)
+                frame->savedBack = shownBelow(this, info, frame->inlineDepth, -1);
+        }
+        generator ? savedBack.clear() : void();
+    }
     if (PoolScope scope; !generator && !isUnique(this)) {
-        if (auto caller = info.caller())
-            savedBack = attach(*caller, this);
+        PyFrame* inner = this;
+        if (auto caller = savedBack ? std::nullopt : shownCallerOf(info, &inner))
+            savedBack = attach(*caller, inner);
         saveSlots(&info), rt().owners.rejuvenate(this);
     }
-    rt().framesWithPendingSlots -= !!pendingSlots;
+    rt().framesWithPendingSlots -= !!pendingSlots, pendingSlots.clear();
     key = nullptr;
     setTopFrame(nextRunning.take());
     releaseInOrder(this);
@@ -298,8 +367,11 @@ void PyFrame::detach(const FrameInfo& info)
 
 PyFrame* PyFrame::back()
 {
-    auto info = TRY_OR(return savedBack, running());
-    return attach(TRY(info.caller()), this);
+    if (auto info = callee ? callee->running() : std::nullopt)
+        return savedBack = shownBelow(callee.take(), info, inlineDepth, inlineDepth);
+    auto info = TRY_OR(return savedBack, savedBack ? std::nullopt : running());
+    PyFrame* result = TRY(rt().seesJavaScript ? shownBelow(this, info, 0, 1) : attach(TRY(info.caller()), this));
+    return result->key ? result : (savedBack = result);
 }
 
 int PyFrame::lasti()
@@ -315,6 +387,8 @@ JSValue PyFrame::slot(int i) { return generator ? generator->slots()[i] : key ? 
 static void setRegister(PyFrame* frame, CallFrame* callFrame, Form form, int i, JSValue value)
 {
     VirtualRegister reg = registerOfSlot(frame->code, form, i);
+    TRY_VOID(callFrame->uncheckedR(reg).jsValue() != value);
+    willAssignVariable(callFrame, reg);
     const FrameLayout* layout = frameLayoutOf(callFrame);
     int32_t bit = !reg.isArgument() ? 0 : reg.toArgument() ? Ownership::bitOfArgument(reg.toArgument() - 2) : Ownership::This;
     bool isOwned = bit ? layout->ownershipIn(callFrame).bits & bit : i < layout->variableCount || std::ranges::contains(layout->temporaries(), reg.offset(), &FrameLayout::Place::offset);
@@ -377,6 +451,9 @@ int inheritedCompilerFlags() { return TRY(frameInfoAt()).code->flags & PyCF_MASK
 
 JSValue currentLocals()
 {
+    PyFrame* shown = nullptr;
+    if (ssize none = 0; forEachFrameOfJS({ }, frameInfoAt(), none, [&](PyFrame* frame) { return shown = frame, false; }), shown)
+        return shown->localsObject();
     FrameInfo info = TRY_OR(return systemError("frame does not exist"), frameInfoAt());
     PyFrame* frame = info.generator ? info.generator->frame.get() : standsFor(rt().topFrame, info) ? rt().topFrame : nullptr;
     return needsProxy(info) ? snapshotOf(info, frame ? frame->extraLocals.get() : nullptr) : info.locals();
@@ -563,6 +640,7 @@ const void* didExitOptimizedCode(CallFrame* innermost, unsigned frameCount, unsi
         noteExit(old, BytecodeIndex(offsetOfRelease), PyLastReference);
     if (static WeakRandom random { 1 }; rt().checksUntilExit < 0)
         rt().checksUntilExit = random.getUint32(Options::stressPythonExits());
+    rt().framesBeforeInstruction.append(hasError() || rt().completedResult ? nullptr : innermost);
     for (CallFrame *callFrame = innermost, *callee = nullptr; frameCount--; callFrame = (callee = callFrame)->callerFrame()) {
         for (PyFrame* frame = rt().topFrame; frame && rt().framesWithPendingSlots; frame = frame->nextRunning) {
             PyTuple* pending = frame->pendingSlots && callFrameOf(frame) == callFrame ? --rt().framesWithPendingSlots, frame->pendingSlots.take() : emptyTuple();
@@ -573,6 +651,7 @@ const void* didExitOptimizedCode(CallFrame* innermost, unsigned frameCount, unsi
         }
         instrumentAfterExit(callFrame, callee);
     }
+    rt().framesBeforeInstruction.removeLast();
     if (drainPool(); hasError() || (!vm().pythonHasToSettle && !hasWork()))
         return innermost->codeBlock() == old ? nullptr : LLInt::getCodePtr<JSEntryPtrTag>(py_reload_frame_trampoline).taggedPtr();
     if (bool isDone = innermost->codeBlock() == old && old->instructions().at(offsetOfRelease).next().offset() == target; !rt().completedResult)
@@ -594,8 +673,10 @@ bool leaveFrame()
 
 void addTraceback(PyException* error, PyFrame* frame, int lasti)
 {
+    TRY_VOID(!isHidden(frame->function));
+    PyTraceback* next = error->wholeTraceback();
     auto* traceback = make<PyTraceback>(ty().traceback);
-    initialize(traceback->next, error->traceback.get(), traceback->frame, frame);
+    initialize(traceback->next, next, traceback->frame, frame);
     traceback->lasti = lasti;
     error->traceback = traceback;
 }
@@ -614,15 +695,16 @@ static void getterMayHaveFailed(const FrameInfo& getter)
 {
     TRY_VOID(getter.origin.inlineCallFrame() || isCalledByPython(getter.callFrame));
     FrameInfo caller = TRY_VOID(getter.caller());
-    if (auto instruction = caller.code->instructionAt(caller.lasti / 2); instruction.op == Op::LOAD_ATTR && getter.slot(0)) {
+    auto instruction = caller.code->instructionAt(caller.lasti / 2);
+    if (JSValue self = instruction.op == Op::LOAD_ATTR ? variableAt(getter, 0) : JSValue(); self && !((instruction.arg & 1) && typeOf(self)->tp_getattro == genericGetAttr)) {
         int unit = instruction.unit;
         while (unit && caller.code->instructionAt(unit - 1).unit == instruction.unit)
             --unit;
-        setAttributeErrorContext(getter.slot(0), caller.code->names->at(caller.code->instructionAt(unit).arg >> 1));
+        setAttributeErrorContext(self, caller.code->names->at(caller.code->instructionAt(unit).arg >> 1));
     }
 }
 
-bool completesSpecialCall(CallFrame* callee) { return returnPCOf(callee) == LLInt::getCodePtr<JSEntryPtrTag>(py_complete_special_call_trampoline).untaggedPtr(); }
+bool completesSpecialCall(CallFrame* callee) { return std::ranges::contains(std::array { py_complete_special_call_trampoline, py_complete_substitute_call_trampoline }, returnPCOf(callee), [](auto id) { return LLInt::getCodePtr<JSEntryPtrTag>(id).untaggedPtr(); }); }
 
 static void letGoOf(CallFrame* callFrame, std::span<const FrameLayout::Place> places)
 {
@@ -651,7 +733,9 @@ static bool unwindFunctions(CallFrame* callFrame)
         Reraising reraising(callFrame, layout, reraiseLasti);
         SetForScope current(rt().life.unwinding, &unwinding);
         unwinding.keep(hasEverMonitored() && keepsOperandsOnFailure(layout) ? unwinding.temporaries.size() : std::min<size_t>(std::max(layout->map.survivorCount(), layout->map.keptCount()), unwinding.temporaries.size())), settle();
-        PyException* error = vm().hasPendingTerminationException() ? nullptr : currentError();
+        if (isTerminationRequested() && mustEnd())
+            restoreError(termination());
+        PyException* error = isTerminating() ? nullptr : currentError();
         FrameInfo info = describe(callFrame, vm().topEntryFrame, layout);
         if (!std::exchange(layout->hasFailed, true))
             noteExit(layout->codeBlock, layout->origin.bytecodeIndex(), PyFailure);
@@ -664,6 +748,7 @@ static bool unwindFunctions(CallFrame* callFrame)
                 addTraceback(currentError(), attach(info, nullptr), info.lasti);
             isReported ? void() : monitorError(reraiseLasti == Runtime::notReraising ? Events::RAISE : Events::RERAISE, info);
         }
+        isCaught &= !isTerminating();
         unwinding.keep(isCaught ? layout->map.keptCount() : info.form == Form::Construct && !layout->map.has(TemporaryMap::IsPrologue)), settle();
         if (isCaught)
             return rt().caughtLasti = info.lasti, rt().comesFromCallee = false, true;
@@ -691,6 +776,8 @@ static bool unwindFunctions(CallFrame* callFrame)
 
 void unwindFrame(CallFrame* callFrame)
 {
+    TRY_VOID(!std::exchange(rt().hasUnwoundTopFrame, false));
+    GoingByResults goingByResults;
     vm().topCallFrame = callFrame;
     if (unwindFunctions(callFrame))
         return rt().stackForPython > 4 * MB ? giveBackStack(belowAllFrames().bytes) : void();
@@ -780,7 +867,7 @@ SLOT(FrameLocalsProxy, mp_ass_subscript)(PyFrameLocals* self, JSValue key, JSVal
 {
     ssize i = TRY(self->indexOf(key, false));
     if (i < 0 || !value)
-        return i >= 0 ? cannotRemove() : value ? self->extra()->set(key, value) : self->extra()->remove(key);
+        return i >= 0 ? cannotRemove() : value ? self->extra()->set(key, value) : self->frame->extraLocals ? self->extra()->remove(key) : keyError(key);
     PyCell* cell = cellAt(*self->frame, i);
     if (JSValue old = self->frame->slot(i); !cell && isCounting(old) && old != value)
         TRY((self->frame->overwritten = self->frame->overwritten.get() ?: newList())->append(old)); // The stack may have borrowed it.

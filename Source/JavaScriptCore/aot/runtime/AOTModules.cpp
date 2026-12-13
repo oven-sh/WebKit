@@ -54,6 +54,7 @@
 #include "ScriptFetchParameters.h"
 #include "SlotVisitorInlines.h"
 #include "SourceProvider.h"
+#include "PyHooks.h"
 #include "TopExceptionScope.h"
 #include "TypeError.h"
 #include "VMInlines.h"
@@ -6398,8 +6399,9 @@ const Identifier& Modules::resolvedKey(ModuleID external)
 {
     ASSERT(data(external).isUncompiledCode());
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
-    m_runsUncompiledCode = true;
-    if (!m_admitsCodeOutsideImage && !isDataURL(m_table.fullPath(external)))
+    bool isPython = m_table.fullPath(external).startsWith("python:"_s);
+    m_runsUncompiledCode |= !isPython;
+    if (!m_admitsCodeOutsideImage && !isPython && !isDataURL(m_table.fullPath(external)))
         m_admitsCodeOutsideImage = true;
     LoadedModule& loaded = ensureLoaded(external);
     if (!loaded.resolvedKey.isNull())
@@ -6440,7 +6442,7 @@ void Modules::admitCodeNamedBy(JSValue specifier)
     RETURN_IF_EXCEPTION(scope, void());
     m_admitsCodeOutsideImage = std::ranges::any_of(m_table.modulesOfUncompiledCode(), [&](const UncompiledModuleData& entry) {
         String name = m_table.fullPath(ModuleID(entry.module));
-        return !isDataURL(name) && (text == name || (text->startsWith(name) && text[name.length()] == '/'));
+        return !isDataURL(name) && !name.startsWith("python:"_s) && (text == name || (text->startsWith(name) && text[name.length()] == '/'));
     });
 }
 
@@ -8687,6 +8689,14 @@ AbstractModuleRecord* moduleRecordForNamespace(JSGlobalObject*, JSCell* cell)
     if (!moduleNamespace)
         return nullptr;
     return moduleNamespace->recordForResolution();
+}
+
+AbstractModuleRecord* moduleRecordIfRunning(JSGlobalObject* globalObject, ModuleID module)
+{
+    Modules* modules = modulesOf(globalObject);
+    if (!modules || !modules->data(module).isESModuleOfProgram())
+        return nullptr;
+    return modules->status(module) == ModuleStatus::Evaluating ? modules->ensureRecord(module) : modules->recordIfExists(module);
 }
 
 AbstractModuleRecord* moduleRecord(JSGlobalObject* realm, ModuleID module)
@@ -11665,6 +11675,11 @@ void ModuleNamespace::refuseToShowExport(PropertyName name)
     modules().refuseToHandOutExportOf(m_module, StringView(name.publicName()));
 }
 
+bool ModuleNamespace::mayReachPython() const
+{
+    return vm().pythonRuntime && modules().data(m_module).hasDynamicStarExport() && modules().data(m_module).reachesUncompiledCode() && !activeMock() && !keepsToModule();
+}
+
 bool ModuleNamespace::getOwnPropertySlot(JSObject* object, JSGlobalObject* globalObject, PropertyName name, PropertySlot& slot)
 {
     using InternalMethodType = PropertySlot::InternalMethodType;
@@ -11681,6 +11696,12 @@ bool ModuleNamespace::getOwnPropertySlot(JSObject* object, JSGlobalObject* globa
         RELEASE_AND_RETURN(scope, thisObject->getOwnPropertySlotOfMock(globalObject, mock, name, slot));
     std::optional<unsigned> index = thisObject->findWhetherShownOrNot(name.uid());
     if (!index && !thisObject->isDynamicExport(name.uid())) {
+        if (thisObject->mayReachPython() && !thisObject->isSymbolLikeKey(name.uid())) [[unlikely]] {
+            bool isFound = Py::getExport(thisObject, thisObject->recordForResolution(), name, slot);
+            RETURN_IF_EXCEPTION(scope, false);
+            if (isFound)
+                return true;
+        }
         if (thisObject->isOrdinaryKey(name))
             RELEASE_AND_RETURN(scope, Base::getOwnPropertySlot(thisObject, globalObject, name, slot));
         if (name != vm.propertyNames->toStringTagSymbol)
@@ -11745,6 +11766,12 @@ void ModuleNamespace::getOwnPropertyNames(JSObject* object, JSGlobalObject* glob
         entries = { };
         dynamicNameCount = 0;
     }
+    WTF::Vector<Identifier> namesOfPython;
+    if (thisObject->mayReachPython()) [[unlikely]] {
+        Py::addExportedNames(thisObject->recordForResolution(), namesOfPython);
+        RETURN_IF_EXCEPTION(scope, void());
+        std::ranges::sort(namesOfPython, [](const Identifier& a, const Identifier& b) { return codePointCompare(StringView(a.string()), StringView(b.string())) > 0; });
+    }
     for (unsigned ownIndex = 0, dynamicIndex = 0; ownIndex < entries.size() || dynamicIndex < dynamicNameCount;) {
         if (ownIndex < entries.size() && thisObject->isHiddenExport(ownIndex)) {
             ++ownIndex;
@@ -11767,8 +11794,12 @@ void ModuleNamespace::getOwnPropertyNames(JSObject* object, JSGlobalObject* glob
             if (!hasProperty)
                 continue;
         }
+        while (!namesOfPython.isEmpty() && codePointCompare(StringView(namesOfPython.last().string()), StringView(name.string())) < 0)
+            names.add(namesOfPython.takeLast());
         names.add(name);
     }
+    while (!namesOfPython.isEmpty())
+        names.add(namesOfPython.takeLast());
     if (!names.includeSymbolProperties())
         return;
     unsigned index = 0;

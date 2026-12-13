@@ -282,7 +282,8 @@ static bool pack(PyMemoryView* self, uint8_t* pointer, JSValue item, const char*
         case 'P':
             return isInt(item) ? intToByteArray(item, { packed, 8 }, true, intSign(item) < 0) : typeError("");
         default:
-            return intToByteArray(TRY(toIndex(item)), { packed, static_cast<size_t>(native->size) }, true, isASCIILower(*format));
+            item = TRY(toIndex(item));
+            return intToByteArray(item, { packed, self->isReleased ? 8 : static_cast<size_t>(native->size) }, true, isASCIILower(*format));
         }
     };
     if (*format == '?')
@@ -512,7 +513,7 @@ DEF(memoryview, cast)(PyMemoryView* self, StrObject formatString, JSValue shape)
         return typeError("memoryview: casts are restricted to C-contiguous views");
     if ((shape || self->ndim != 1) && std::count(self->shape, self->shape + self->ndim, 0))
         return typeError("memoryview: cannot cast view with zeros in shape or strides");
-    if (shape && !isList(shape) && !isTuple(shape))
+    if (shape && !givesList(shape) && !isTuple(shape))
         return typeError("shape must be a list or a tuple");
     ssize ndim = shape ? FastSequence(shape).size() : 1;
     if (ndim > maxDimensions)
@@ -615,7 +616,7 @@ void slotReleaseBuffer(JSValue self, Buffer& buffer)
     }, true);
     callReleaseBuffer(self, view);
     view->release();
-    for (JSValue base : *typeOf(self)->mro) {
+    for (JSValue base : typeOf(self)->order()) {
         if (auto slot = asType(base)->bf_releasebuffer; slot && slot != slotReleaseBuffer)
             return slot(self, buffer);
     }

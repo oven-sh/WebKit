@@ -289,6 +289,8 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
     case ToBoolean:
     case LogicalNot:
     case TypeOf:
+        if (graph.m_decodesPythonFloats) // A class may get or lose __call__().
+            return read(MiscFields);
         def(PureValue(node, graph.globalObjectFor(node->origin.semantic)));
         return;
 
@@ -1780,6 +1782,10 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
         return;
 
     case GetPrototypeOf: {
+        if (node->asksPythonForBaseOfSuper()) {
+            read(Heap);
+            return;
+        }
         switch (node->child1().useKind()) {
         case ArrayUse:
         case FunctionUse:

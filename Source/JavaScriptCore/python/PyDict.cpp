@@ -128,7 +128,9 @@ static GlobalCell* cellIn(PyDict* dict, const DictEntry& entry) { return dict->a
 void GlobalCell::set(JSValue newValue)
 {
     isAbsent.fireAll(Py::vm(), "Python global defined");
-    lazyImport = hidesValue || isLazyImport(newValue) ? std::exchange(newValue, { }) : JSValue();
+    if (bindings) [[unlikely]]
+        publish(this, newValue);
+    lazyImport = hidesValue || isLazyImport(newValue) ? orNone(std::exchange(newValue, { })) : JSValue();
     if (value == newValue)
         return;
     isConstant.touch(Py::vm(), "Python global changed");
@@ -140,21 +142,19 @@ GlobalCell* PyDict::cellFor(JSString* name)
     PoolScope scope;
     if (!absentCells || absentCells == rt().noCells)
         absentCells = newDict();
-    ssize index = indexOf(name, hashStr(name));
-    if (index == lookupFailed)
-        clearError();
+    ssize index = search<[](JSValue key, JSValue name, CompareOp) -> Truth { return key.isString() && equalStrings(asString(key), asString(name)); }, lookupFailed>(this, name, hashStr(name));
     if (JSValue existing = index >= 0 ? cellIn(this, table->entries()[index]) : absentCells->get(name))
         return as<GlobalCell>(existing);
     auto* cell = makeCell<GlobalCell>(plainCellStructure<GlobalCell>(), sizeof(GlobalCell));
     cell->owner = this;
     cell->name = name;
-    cell->hidesValue = (rt().watchedKinds >> WatchedDicts & 1) || isGuarded();
+    cell->hidesValue = (rt().watchedKinds >> WatchedDicts & 1) || isGuarded() || !table->hasOnlyStringKeys;
     if (index >= 0) {
         cell->set(table->entries()[index].value);
         didReplace(this, std::exchange(table->entries()[index].value, cell), cell);
         Py::vm().writeBarrier(this, cell);
     } else
-        absentCells->set(name, cell);
+        absentCells->set(name, cell), cell->hidesValue ? cell->set({ }) : void();
     return cell;
 }
 
@@ -188,7 +188,9 @@ bool PyDict::insertNew(JSValue key, ssize hash, JSValue value)
     if (absentCells) [[unlikely]] {
         TRY(mayChangeItem(this, key, Change::Add));
         tellWatchers(WatchedDicts, 0, this, key, value);
-        if (JSValue cell = isStr(key) ? TRY(absentCells->pop(asStr(key))) : JSValue())
+        if (!key.isString() && table->hasOnlyStringKeys)
+            reportChanges();
+        if (JSValue cell = key.isString() ? TRY(absentCells->pop(key)) : JSValue())
             as<GlobalCell>(cell)->set(std::exchange(value, cell));
     }
     TRY_KEEPING((table->usable && (key.isString() || !table->hasOnlyStringKeys)) || resizeTable(log2SizeFor(used * 3)));
@@ -208,7 +210,7 @@ static void retireCell(PyDict* dict, const DictEntry& entry)
 {
     if (GlobalCell* cell = cellIn(dict, entry)) [[unlikely]] {
         cell->set({ });
-        dict->absentCells->set(isStr(entry.key) ? asStr(entry.key) : emptyStr(), cell);
+        dict->absentCells->set(entry.key, cell);
     }
 }
 
@@ -340,7 +342,7 @@ Maybe PyDict::pop(JSValue key, ssize hash, bool needsValue)
     return absentCells && needsValue && value.isGetterSetter() ? TRY(access(value, { })) : value;
 }
 
-Maybe PyDict::pop(JSValue key) { return !isNative() || used ? pop(key, TRY(hashKey(this, key))) : JSValue(); }
+Maybe PyDict::pop(JSValue key) { return (isNative() ? used : key.isString() || size()) ? pop(key, TRY(hashKey(this, key))) : JSValue(); }
 bool PyDict::remove(JSValue key) { return SUCCEEDS(TRY(pop(key, TRY(hashKey(this, key)), false))) || keyError(key); }
 
 static bool cloneTable(PyDict* dict, PyDict* other)
@@ -407,7 +409,7 @@ bool PyDict::mergePairs(JSValue iterable, Merge mode)
         if (!pair)
             return errorMatches(ty().TypeError) && noteError("Cannot convert dictionary update sequence element #%zd to a sequence", i);
         if (pair->size() != 2)
-            return valueError("dictionary update sequence element #%zd has length %zd; 2 is required", i, pair->size());
+            return valueError("dictionary update sequence element #%zd has length %zd; 2 is required", i, pair->size()), letGoInOrder({ &item, 1 }), false;
         TRY(mode == Merge::Override ? set((*pair)[0], (*pair)[1]) : !!setDefault((*pair)[0], (*pair)[1]));
         ++i;
     }
@@ -428,7 +430,7 @@ PyDict* PyDict::copy()
         result->table->sharesKeysWith = table->sharesKeysWith, Py::vm().writeBarrier(result);
     return result;
 }
-static PyDict* copyOfSameKind(PyDict* dict) { return copyInto(isFrozenDict(dict) ? make<PyFrozenDict>(ty().frozendict) : dict->type() == JSMapType ? asDict(newForeignLike(dict)) : newDict(), dict); }
+static PyDict* copyOfSameKind(PyDict* dict) { return copyInto(isFrozenDict(dict) ? make<PyFrozenDict>(ty().frozendict) : isMap(dict) ? asDict(newForeignLike(dict)) : newDict(), dict); }
 
 enum class Part : uint8_t { Key, Value, Item };
 static JSValue partOf(Part part, JSValue key, JSValue value) { return part == Part::Key ? key : part == Part::Value ? value : tupleOf(key, value); }
@@ -458,8 +460,8 @@ static PyDictIterator* newIterator(PyType* type, PyDict* dict, bool isReversed =
     if (ForeignCursor cursor; !dict->isNative()) [[unlikely]] {
         TRY(cursor.start(dict, isReversed));
         iterator->dict = asDict(LAZY(({ PyDict* standIn = newDict(); standIn->reportChanges(), standIn; }))); // Keeps compiled code away.
-        iterator->source = dict, iterator->state = cursor.state;
-        iterator->used = iterator->remaining = cursor.count;
+        iterator->source = dict, iterator->state = cursor.state, iterator->position = cursor.position;
+        iterator->used = iterator->remaining = isJSArray(cursor.state) ? asArray(cursor.state)->length() : sizeOfForeign(dict);
         return iterator;
     }
     initialize(iterator->dict, dict, iterator->lent, lent);
@@ -470,9 +472,9 @@ static PyDictIterator* newIterator(PyType* type, PyDict* dict, bool isReversed =
 
 static NEVER_INLINE JSValue nextForeignPart(PyDictIterator* self, Part part)
 {
-    ForeignCursor cursor { self->source, self->state, self->position };
+    ForeignCursor cursor { self->source, self->state, self->position, self->used - self->remaining };
     JSValue key, value;
-    bool isFound = self->used >= 0 && (self->source->type() != JSMapType || self->used == sizeOfForeign(self->source)) && TRY(cursor.next(key, value, part != Part::Key));
+    bool isFound = self->used >= 0 && (!knowsItsSize(self->source) || self->used == sizeOfForeign(self->source)) && TRY(cursor.next(key, value, part != Part::Key));
     self->state = cursor.state, self->position = cursor.position;
     if (isFound && value && self->remaining--)
         return partOf(part, key, value);
@@ -576,7 +578,7 @@ static JSValue updatedSet(JSValue self, JSString* method, JSValue other)
 }
 
 GETTER(view, mapping)(PyDictView* self) { return newMappingProxy(self->dict); }
-SLOT(view, sq_length)(PyDictView* self) { return self->dict->size(); }
+SLOT(view, sq_length)(PyDictView* self) { return unlessDeferred<Size>(self->dict->size()); }
 SLOT(view, tp_repr)(JSValue self)
 {
     ReprGuard guard(self);
@@ -722,7 +724,7 @@ SLOT(dict, tp_richcompare)(PyDict* self, JSValue other, CompareOp op)
     return pyBool(isEqual == (op == EQ));
 }
 SLOT(dict, tp_iter)(PyDict* self) { return newIterator(TYPE(dict_keyiterator), self); }
-SLOT(dict, mp_length)(PyDict* self) { return PROFILE_IF_DERIVED(self, __len__), self->size(); }
+SLOT(dict, mp_length)(PyDict* self) { return PROFILE_IF_DERIVED(self, __len__), unlessDeferred<Size>(self->size()); }
 SLOT(dict, mp_subscript)(PyDict* self, JSValue key)
 {
     PROFILE_IF_DERIVED(self, __getitem__);

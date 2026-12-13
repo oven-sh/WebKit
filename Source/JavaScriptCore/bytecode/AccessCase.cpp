@@ -295,9 +295,10 @@ Ref<AccessCase> AccessCase::createSetPrivateBrand(
     return adoptRef(*new AccessCase(vm, owner, SetPrivateBrand, identifier, invalidOffset, newStructure, { }, { }));
 }
 
-Ref<AccessCase> AccessCase::createReplace(VM& vm, JSCell* owner, CacheableIdentifier identifier, PropertyOffset offset, Structure* oldStructure, bool viaGlobalProxy)
+Ref<AccessCase> AccessCase::createReplace(VM& vm, JSCell* owner, CacheableIdentifier identifier, PropertyOffset offset, Structure* oldStructure, bool viaGlobalProxy, WatchpointSet* additionalSet)
 {
     auto result = adoptRef(*new AccessCase(vm, owner, Replace, identifier, offset, oldStructure, { }, { }));
+    result->m_additionalSet = additionalSet;
     result->m_viaGlobalProxy = viaGlobalProxy;
     return result;
 }
@@ -1143,6 +1144,8 @@ bool AccessCase::doesCalls(VM&) const
 
 bool AccessCase::couldStillSucceed() const
 {
+    if (hasLostAdditionalSet())
+        return false;
     for (const ObjectPropertyCondition& condition : m_conditionSet) {
         if (condition.condition().kind() == PropertyCondition::Equivalence) {
             if (!condition.isWatchableAssumingImpurePropertyWatchpoint(PropertyCondition::WatchabilityEffort::EnsureWatchability, Concurrency::MainThread))
@@ -1834,15 +1837,6 @@ NEVER_INLINE void AccessCase::operator delete(AccessCase* accessCase, std::destr
         std::destroy_at(accessCase);
         std::decay_t<decltype(*accessCase)>::freeAfterDestruction(accessCase);
     });
-}
-
-WatchpointSet* AccessCase::additionalSet() const
-{
-    WatchpointSet* result = nullptr;
-    const_cast<AccessCase*>(this)->runWithDowncast([&](auto* accessCase) {
-        result = accessCase->additionalSetImpl();
-    });
-    return result;
 }
 
 JSObject* AccessCase::tryGetAlternateBase() const

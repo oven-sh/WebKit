@@ -278,6 +278,8 @@ JSC_DECLARE_COMMON_SLOW_PATH(slow_path_to_this);
 JSC_DECLARE_COMMON_SLOW_PATH(slow_path_check_tdz);
 JSC_DECLARE_COMMON_SLOW_PATH(slow_path_throw_strict_mode_readonly_property_write_error);
 JSC_DECLARE_COMMON_SLOW_PATH(slow_path_not);
+JSC_DECLARE_COMMON_SLOW_PATH(slow_path_eq_null);
+JSC_DECLARE_COMMON_SLOW_PATH(slow_path_neq_null);
 JSC_DECLARE_COMMON_SLOW_PATH(slow_path_eq);
 JSC_DECLARE_COMMON_SLOW_PATH(slow_path_neq);
 JSC_DECLARE_COMMON_SLOW_PATH(slow_path_stricteq);

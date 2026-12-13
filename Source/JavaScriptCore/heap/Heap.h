@@ -642,6 +642,7 @@ public:
     
     bool isDeferred() const { return !!m_deferralDepth; }
     bool isObservedByPython { false };
+    bool isSharedWithJavaScript { false }; // Which keeps the pace that it has without Python.
     void clearWeakRefsToUnmarkedCells();
     bool isBetweenCollections() const { return !m_collectionScope && !needCollectionEpilogue() && m_mutatorState <= MutatorState::Allocating && !m_objectSpace.isIterating(); }
     void didGiveUp(PreciseAllocation&, size_t bytes); // Its memory, before a collection has found it dead.
@@ -997,10 +998,13 @@ private:
     size_t m_untracedBytes { 0 };
     size_t m_untracedBytesAfterLastFullCollect { 0 };
     size_t m_untracedBytesAllocatedThisCycle { 0 };
+    size_t m_untracedBytesAllocatedInEarlierCycles { 0 };
+    size_t m_edenSizeForPython { SIZE_MAX };
     size_t m_expectedGarbage { 0 };
     size_t m_sizeWithExpectedGarbage { 0 };
     unsigned m_patience { 1 };
     bool m_hasLargeGarbage { false };
+    bool m_hasPythonFilledEden { false };
     size_t m_oldGenerationCellBytesAtStartOfLastFullCollect { 0 };
     // Bytes the visitors have marked this cycle, gathered for the End step.
     Atomic<size_t> m_bytesMarkedThisCycle { 0 };

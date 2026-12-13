@@ -71,6 +71,8 @@ public:
     Ref<TerminationDeadline> add(MonotonicTime);
     void remove(TerminationDeadline&);
     void willDestroyVM();
+    Lock& lock() { return m_lock; }
+    void didFork();
 
 private:
     explicit TerminationDeadlineSet(VM& vm)

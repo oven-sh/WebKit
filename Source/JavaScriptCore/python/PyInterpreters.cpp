@@ -1,4 +1,7 @@
 #include "config.h"
+
+#include <dlfcn.h>
+#include <map>
 #include "PyInterpreters.h"
 #include "PyRemoteDebugging.h"
 
@@ -43,9 +46,10 @@ void whileRegistered(Runtime* runtime, const ScopedLambda<void()>& function)
 void registerInterpreter(Runtime* runtime)
 {
     Locker locker { registryLock };
-    registry().append(runtime);
+    bool isMain = !runtime->isSubinterpreter && !runtime->isInWorker;
+    registry().insert(isMain ? 0 : registry().size(), runtime);
     mainRuntime = registry()[0];
-    runtime->id = nextID++;
+    nextID += !nextID, runtime->id = isMain ? 0 : nextID++;
     publishInterpreters(registry());
 }
 void unregisterInterpreter(Runtime* runtime)
@@ -53,9 +57,40 @@ void unregisterInterpreter(Runtime* runtime)
     Locker locker { registryLock };
     if (registry().removeFirst(runtime) && registry().size())
         mainRuntime = registry()[0];
-    else if (registry().isEmpty() && runtime->config.ownsProcess)
-        mainRuntime = nullptr, nextID = 0;
+    else if (registry().isEmpty() && (runtime->config.ownsProcess || runtime->isInWorker))
+        mainRuntime = nullptr, nextID *= runtime->isInWorker;
     publishInterpreters(registry());
+}
+// What cannot be used in parallel belongs to the first VM that loads it.
+static auto& usersOfLibraries()
+{
+    static NeverDestroyed<std::map<void*, std::map<int64_t, Claim>>> all;
+    return all.get();
+}
+static void* libraryAt(const void* address, Dl_info info = { }) { return dladdr(address, &info) ? info.dli_fbase : nullptr; }
+static Runtime* registered(int64_t id) { return *TRY_KEEPING(std::ranges::contains(registry(), id, &Runtime::id) ? std::ranges::find(registry(), id, &Runtime::id) : nullptr); }
+bool claimLibrary(const void* address, JSValue name, Claim claim)
+{
+    void* library = TRY_OR(return true, rt().root->ownsVM ? nullptr : libraryAt(address));
+    Locker locker { registryLock };
+    auto& users = usersOfLibraries()[library];
+    std::erase_if(users, [](auto& user) { return user.second != ForGood && !registered(user.first); });
+    if (std::ranges::any_of(users, [&](auto& user) { return user.first != rt().root->id && (user.second == ForGood || (user.second && claim)); }))
+        return locker.unlockEarly(), raise(ty().ImportError, "module %U does not support loading in several threads of JavaScript", name);
+    return users[rt().root->id] = std::max(users[rt().root->id], claim), true;
+}
+static NEVER_INLINE Runtime* rootOfCaller()
+{
+    if (currentRuntime || !hasSeveralInterpreters)
+        return currentRuntime ? rt().root : mainRuntime;
+    void* library;
+    for (auto** frame = static_cast<void**>(__builtin_frame_address(0)); (library = libraryAt(frame[1])) == libraryAt(&mainRuntime) && *frame;)
+        frame = static_cast<void**>(*frame);
+    Locker locker { registryLock };
+    Runtime* result = nullptr;
+    for (auto [id, claim] : usersOfLibraries()[library])
+        result = (result && !claim ? nullptr : registered(id)) ?: result;
+    return result ?: mainRuntime;
 }
 int64_t nextInterpreterID() { return nextID; }
 Interpreter findInterpreter(int64_t id)
@@ -142,6 +177,7 @@ void deleteInterpreter()
     // The memory can still be in use, as by threads that will not run again.
     static NeverDestroyed<Vector<Runtime*>> ended;
     unregisterInterpreter(currentRuntime);
+    Runtime* parent = rt().isSubinterpreter ? rt().root : mainRuntime;
     detachAndDelete();
     Vector<Runtime*> unused;
     {
@@ -153,7 +189,7 @@ void deleteInterpreter()
         JSLockHolder holder((makeCurrent(runtime), runtime->vm));
         runtime->vm.derefSuppressingSaferCPPChecking();
     }
-    makeCurrent(mainRuntime);
+    makeCurrent(parent);
 }
 static void endInterpreter() { finalizeInterpreter(), deleteInterpreter(); }
 
@@ -191,13 +227,14 @@ void destroyInterpreter(Interpreter&& interpreter)
 bool endSubinterpreters()
 {
     bool wereAny = false;
+    auto isOwn = [](auto& interpreter) { return interpreter->isSubinterpreter && interpreter->root == currentRuntime; };
     for (auto& interpreter : allInterpreters() | std::views::reverse) {
-        if (interpreter->isSubinterpreter && !std::exchange(wereAny, true) && !warn(ty().RuntimeWarning, STR("remaining subinterpreters; close them with Interpreter.close()"), 0))
+        if (isOwn(interpreter) && !std::exchange(wereAny, true) && !warn(ty().RuntimeWarning, STR("remaining subinterpreters; close them with Interpreter.close()"), 0))
             clearError();
-        if (interpreter->isSubinterpreter)
+        if (isOwn(interpreter))
             destroyInterpreter(WTF::move(interpreter));
     }
-    return wereAny && allInterpreters().containsIf([](auto& interpreter) { return interpreter->isSubinterpreter; });
+    return wereAny && allInterpreters().containsIf(isOwn);
 }
 
 void inInterpreter(Runtime* target, const ScopedLambda<void()>& function)
@@ -261,7 +298,7 @@ void finishPendingCalls()
             badInternalCall(), chainError(error), printError();
     }
 }
-API(Py_AddPendingCall)(int (*function)(void*), void* argument) { return addPendingCall(*mainRuntime, function, argument, ForMainThread); }
+API(Py_AddPendingCall)(int (*function)(void*), void* argument) { return addPendingCall(*rootOfCaller(), function, argument, ForMainThread); }
 
 // Code that can run elsewhere
 
@@ -882,7 +919,7 @@ DEF(interpreters, new_config)(const Args& args)
 {
     CString name;
     InterpreterConfig config;
-    return parseTuple("_interpreters.new_config", args.positional(), 0, name) && config.read(args.get(0)) && config.update(args.keywordsAsDict(), true) ? describe(config) : JSValue();
+    return parseTuple("_interpreters.new_config", args.positional(), 0, name) && config.read(args.get(0)) && config.update(TRY(args.keywordsAsDict()), true) ? describe(config) : JSValue();
 }
 DEF(interpreters, create)(JSValue settings, bool requiresReferences)
 {
@@ -899,11 +936,11 @@ DEF(interpreters, list_all)(bool mustBeReady)
 {
     PyList* result = newList();
     for (auto& interpreter : allInterpreters())
-        (!mustBeReady || interpreter->isReady) && result->append(summaryOf(interpreter.get()));
+        (!mustBeReady || interpreter->isReady) && interpreter->root == rt().root && result->append(summaryOf(interpreter.get()));
     return result;
 }
 DEF(interpreters, get_current)() { return summaryOf(currentRuntime); }
-DEF(interpreters, get_main)() { return summaryOf(mainRuntime); }
+DEF(interpreters, get_main)() { return summaryOf(rt().root); }
 DEF(interpreters, is_running)(JSValue id, bool isRestricted) { return pyBool(isRunningMain(TRY(resolve(id, isRestricted, "check if running for")))); }
 DEF(interpreters, get_config)(JSValue id, bool isRestricted)
 {
@@ -993,7 +1030,7 @@ API(PyInterpreterState_Delete)(Runtime* runtime)
     former ? resumeThread(former) : void();
 }
 API(PyInterpreterState_Get)() { return attachedThread() ? currentRuntime : (fatalError("PyInterpreterState_Get: no current interpreter"), nullptr); }
-API(PyInterpreterState_Main)() { return mainRuntime; }
+API(PyInterpreterState_Main)() { return rootOfCaller(); }
 API(PyInterpreterState_Head)() { return allInterpreters().last().unsafeGet(); }
 API(PyInterpreterState_Next)(Runtime* runtime)
 {
@@ -1046,7 +1083,7 @@ API(_PyInterpreterState_SetRunningMain)(Runtime* runtime) -> bool
 API(_PyInterpreterState_SetNotRunningMain)(Runtime* runtime) { runtime->threadRunningMain = nullptr; }
 API(_PyInterpreterState_GuardCountdown)(Runtime* runtime) { return runtime->guardCount.load(); }
 API(_PyInterpreterGuard_GetInterpreter)(Runtime* guard) { return guard; }
-API(_Py_IsInterpreterFinalizing)(Runtime* runtime) -> int { return !mainRuntime || runtime->isFinalizing || mainRuntime->isFinalizing; }
+API(_Py_IsInterpreterFinalizing)(Runtime* runtime) -> int { return !mainRuntime || runtime->isFinalizing || runtime->root->isFinalizing; }
 API(_PyEval_AddPendingCall)(Runtime* runtime, int (*function)(void*), void* argument, int flags) { return addPendingCall(*runtime, function, argument, flags & 1 ? ForMainThread : ForAnyThread); }
 API(PyEval_AcquireLock)() { swapThread(ownThread()); }
 EXPORT(_PyInterpreterState_ObjectToID, toInterpreterID) EXPORT(_PyInterpreterState_Main, PyInterpreterState_Main_) EXPORT(_PyThreadState_NewBound, newThread) EXPORT(_PyThreadState_New, newThread)
@@ -1061,14 +1098,14 @@ API(PyGILState_Ensure)() -> int
     while (!mainRuntime)
         pause();
     if (wasDetached)
-        attachThread(ownThread() ?: newThread(mainRuntime));
+        attachThread(ownThread() ?: newThread(rootOfCaller())), prepareForExtensions();
     return gilStateCountOf(rt().thread) += isKnown, wasDetached;
 }
 API(PyGILState_Release)(int wasDetached)
 {
     if (!attachedThread())
         fatalError(ownThread() ? "PyGILState_Release: thread state must be current when releasing" : "PyGILState_Release: auto-releasing thread-state, but no thread-state for this thread");
-    if (gilStateCountOf(rt().thread) == 1)
+    if (didRunC(); gilStateCountOf(rt().thread) == 1)
         detachAndDelete();
     else if (--gilStateCountOf(rt().thread); wasDetached)
         drainPool(), settle(), suspendThread();
@@ -1102,7 +1139,7 @@ API(PyInterpreterGuard_Close)(Runtime* runtime)
         wakeThread(runtime->threadWaitingForGuards);
 }
 API(PyInterpreterView_FromCurrent)() { return rt().id + 1; }
-API(PyInterpreterView_FromMain)() { return (mainRuntime ? mainRuntime->id : 0) + 1; }
+API(PyInterpreterView_FromMain)() { return (mainRuntime ? rootOfCaller()->id : 0) + 1; }
 API(PyInterpreterView_Close)() { }
 static PyThread* const noThread = std::bit_cast<PyThread*>(&nextID);
 PyThread* ensureAttachedTo(Runtime* runtime)

@@ -1337,6 +1337,23 @@ void VM::whenIdleInAllThreads(Function<void()>&& callback)
     });
 }
 
+void VM::willFork()
+{
+    heap.completeAllJITPlans();
+    heap.preventCollection();
+    AutomaticThread::willFork(std::array { &traps().signalingLock(), m_terminationDeadlines ? &m_terminationDeadlines->lock() : nullptr });
+}
+
+void VM::didFork(bool isChild)
+{
+    AutomaticThread::didFork(isChild);
+    if (isChild)
+        traps().didFork();
+    if (isChild && m_terminationDeadlines)
+        m_terminationDeadlines->didFork();
+    heap.allowCollection();
+}
+
 void VM::leaveOrderedScope(unsigned outer)
 {
     ASSERT(orderedScopeOfThread == orderedScopeCount);
@@ -1513,7 +1530,7 @@ void VM::pruneUnusedSourceProviderCaches()
 NEVER_INLINE bool VM::hasExceptionsAfterHandlingTraps()
 {
     if (traps().needHandling(VMTraps::NonDebuggerAsyncEvents)) [[unlikely]]
-        traps().handleTraps(VMTraps::NonDebuggerAsyncEvents);
+        traps().handleTrapsIfNeeded(VMTraps::NonDebuggerAsyncEvents & ~(pythonRuntime && Py::isRunningPython() ? VMTraps::NeedTermination : 0));
     return exception();
 }
 
@@ -1655,6 +1672,8 @@ NEVER_INLINE static Exception* createExceptionWithCompiledCode(VM& vm, JSGlobalO
 
 NEVER_INLINE Exception* VM::throwException(JSGlobalObject* globalObject, JSValue thrownValue)
 {
+    if (pythonRuntime) [[unlikely]]
+        Py::captureStack(thrownValue);
     Exception* exception = dynamicDowncast<Exception>(thrownValue);
 #if ENABLE(AOT)
     if (!exception && hasCompiledCode()) [[unlikely]]
@@ -2703,12 +2722,9 @@ void VM::invalidateStructureChainIntegrity(StructureChainIntegrityEvent event, J
         else
             AOT::RuntimeHooks::didChangePrototypeChain(*this, changed, uid);
     }
-#else
-    UNUSED_PARAM(event);
-    UNUSED_PARAM(uid);
 #endif
-    if (pythonRuntime) [[unlikely]]
-        Py::didChangeClass(*this, changed);
+    if (pythonRuntime && event != StructureChainIntegrityEvent::Replace) [[unlikely]]
+        Py::didChangeClass(*this, changed, { &uid, !!uid });
     if (auto* megamorphicCache = this->megamorphicCache())
         megamorphicCache->bumpEpoch();
 }
@@ -2720,11 +2736,9 @@ void VM::invalidateStructureChainIntegrity(StructureChainIntegrityEvent, JSObjec
         for (UniquedStringImpl* uid : uids)
             AOT::RuntimeHooks::didChangePrototypeChain(*this, changed, uid);
     }
-#else
-    UNUSED_PARAM(uids);
 #endif
     if (pythonRuntime) [[unlikely]]
-        Py::didChangeClass(*this, changed);
+        Py::didChangeClass(*this, changed, uids);
     if (auto* megamorphicCache = this->megamorphicCache())
         megamorphicCache->bumpEpoch();
 }

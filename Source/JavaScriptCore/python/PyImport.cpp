@@ -95,13 +95,16 @@ static JSValue absoluteName(JSValue name, JSValue globalsValue, int level)
     return asStr(name)->length() ? format("%U.%U", base, name) : base.string();
 }
 
-static bool adaptPackagingTool(JSValue name, JSValue module)
+bool adaptPackagingTool(JSValue name, JSValue module)
 {
     PoolScope poolScope;
     if (view(asStr(name)).endsWith("packaging.tags"_s) && isModule(module) && as<PyModule>(module)->dict->get(ID(generic_tags)))
         return !!call(TRY(importAttr(ID(_packaging_support), ID(accept_stable_abi))), module);
     if (std::ranges::any_of(std::array { "setuptools", "mesonpy", "scikit_build_core", "maturin", "skbuild", "py_build_cmake" }, [&](const char* tool) { return equalStrings(asStr(name), tool); }))
         return !!call(TRY(importAttr(ID(_packaging_support), ID(wrap_compilers))));
+    static constexpr MethodDef real { "real_file", [](JSValue, const Args& args) -> JSValue { return fsDecode(TRY(realFile(fsConvert(orNone(args.get(0)))))->chars()); } };
+    if (rt().knownMounts && view(asStr(name)).endsWith("resources._common"_s) && isModule(module) && as<PyModule>(module)->dict->get(ID(as_file)))
+        return !!call(TRY(importAttr(ID(_packaging_support), ID(give_real_files))), module, newBuiltin(real, None));
     return true;
 }
 
@@ -128,6 +131,29 @@ static JSValue findAndLoad(JSValue name, JSString* method)
 static bool clearLazySubmodule(JSValue name, bool shouldBind);
 PY_STATIC(hasLazySubmodules)
 
+static JSValue importWithAllFrames(JSValue name, JSValue globals, JSValue fromList, int level);
+static JSValue importUnwatched(JSValue fullName, JSValue fromList)
+{
+    bool wasInitializing = false;
+    JSValue module = TRY(readyModule(fullName, wasInitializing));
+    if (bool mayChange = hasUnfinishedModules(); (!isPresent(module) || wasInitializing) && TRY(waitForModule(fullName, !isPresent(module))) && mayChange)
+        module = TRY(readyModule(fullName, wasInitializing));
+    if (rt().config.importTime == 2 && isPresent(module))
+        printImportTime(fullName, 0, 0);
+    if (!isPresent(module))
+        TRY_KEEPING((module = findAndLoad(fullName, ID(_find_and_load))) && waitForModule(fullName, false));
+    else if (!wasInitializing && partialModules() && asDict(partialModules())->get(asStr(fullName)) == module && asDict(partialModules())->remove(fullName))
+        TRY_KEEPING((module = callMethod(rt().importlib, ID(_load), TRY(getAttr(module, ID(__spec__))))) && waitForModule(fullName, false));
+    else if (!wasInitializing && hasLazySubmodules())
+        TRY(clearLazySubmodule(fullName, true));
+    for (JSValue child : fromList && isTuple(fromList) && partialModules() && asDict(partialModules())->size() ? asTuple(fromList)->span() : Values()) {
+        if (JSString* path = TRY(format("%U.%S", fullName, child)); asDict(partialModules())->get(path))
+            TRY_KEEPING(importWithAllFrames(path, { }, { }, 0));
+    }
+    return fromList && TRY(hasAttr(module, ID(__path__))) ? callMethod(rt().importlib, ID(_handle_fromlist), module, fromList, rt().importFunction) : module;
+}
+JSValue importPlainly(JSValue name, JSValue fromList) { return importUnwatched(name, fromList) ?: removeImportlibFrames(); }
+
 static JSValue importWithAllFrames(JSValue name, JSValue globals, JSValue fromList, int level)
 {
     if (!isStr(name))
@@ -135,16 +161,14 @@ static JSValue importWithAllFrames(JSValue name, JSValue globals, JSValue fromLi
     if (level < 0)
         return valueError("level must be >= 0");
     JSValue fullName = TRY(absoluteName(name, globals, level));
-    bool wasInitializing = false;
-    JSValue module = TRY(readyModule(fullName, wasInitializing));
-    if (rt().config.importTime == 2 && isPresent(module))
-        printImportTime(fullName, 0, 0);
-    if (!isPresent(module))
-        module = TRY(findAndLoad(fullName, ID(_find_and_load)));
-    else if (!wasInitializing && hasLazySubmodules())
-        TRY(clearLazySubmodule(fullName, true));
-    if (fromList && TRY(isTrue(fromList)))
-        return TRY(hasAttr(module, ID(__path__))) ? callMethod(rt().importlib, ID(_handle_fromlist), module, fromList, rt().importFunction) : module;
+    bool isUsual = !fromList || isNone(fromList) || isExactly(fromList, ty().tuple) || isExactly(fromList, ty().list), hasNames = isUsual && fromList && TRY(isTrue(fromList));
+    if (rt().watchedImports != WatchedImports::None && isUsual && (hasNames || !level)) [[unlikely]] {
+        if (JSValue module = TRY(importWatched(fullName, orNone(fromList))))
+            return module;
+    }
+    JSValue module = TRY_KEEPING(importUnwatched(fullName, hasNames ? fromList : JSValue()));
+    if (hasNames || (!isUsual && TRY(isTrue(fromList))))
+        return hasNames || !TRY(hasAttr(module, ID(__path__))) ? module : callMethod(rt().importlib, ID(_handle_fromlist), module, fromList, rt().importFunction);
     ssize dot = Str(name).find('.');
     if (dot < 0 || !level)
         return dot < 0 ? module : importWithAllFrames(Str(name).substring(0, dot), { }, { }, 0);
@@ -174,6 +198,7 @@ JSValue importName(JSValue builtins, JSValue globals, JSValue locals, JSValue na
 
 JSValue importModule(JSValue name)
 {
+    SetRootForScope importer(rt().statedImporter, None);
     PyDict* globals = currentGlobals();
     JSValue builtins = globals ? TRY(getItem(globals, ID(__builtins__))) : TRY(importModuleLevel(ID(builtins), { }, { }, { }, 0));
     if (!globals)
@@ -419,7 +444,7 @@ JSValue reifyLazyImport(JSValue placeholder, JSValue name, JSValue mapping)
     TRY(mayHaveEffects());
     auto* root = as<PyLazyImport>(placeholder);
     JSValue importedModule;
-    JSValue value = TRY_KEEPING(resolve(root, importedModule));
+    JSValue value = TRY_KEEPING((SetRootForScope(rt().statedImporter, isDict(mapping) ? mapping : JSValue()), resolve(root, importedModule)));
     if (!typeOf(mapping)->mp_ass_subscript)
         return value;
     JSValue current = TRY(getOptionalItem(mapping, name));
@@ -493,6 +518,7 @@ static bool registerOnParents(Str name, JSValue source)
     }
     return true;
 }
+bool importOnAccess(JSString* submodule) { return registerOnParents(submodule, None); }
 
 static bool isAtModuleLevel()
 {
@@ -904,7 +930,7 @@ DEF(imp, create_builtin)(JSValue spec)
     if (JSValue hook = addedModules()->get(asStr(name)))
         return createModuleWith(std::bit_cast<void*>(*toInt64(hook)), spec);
     int kind = imp_is_builtin(asStr(name)).asInt32();
-    for (const char* legacy : { "_curses", "_curses_panel", "_tkinter", "_tracemalloc", "readline", rt().config.ownsLock ? "faulthandler" : "" })
+    for (const char* legacy : { "_curses", "_curses_panel", "_tkinter", "readline", rt().isInWorker ? "" : "_tracemalloc", rt().config.ownsLock && !rt().isInWorker ? "faulthandler" : "" })
         TRY(isMainInterpreter() || !equalStrings(asStr(name), legacy) || checkLegacyExtensionIsAllowed(name));
     if (kind >= 0)
         return kind ? createUnexecuted(*builtinSpec(asStr(name)), asStr(name)) : raiseImportError(ty().ModuleNotFoundError, format("no built-in module named %R", name), name, None);
@@ -917,8 +943,8 @@ DEF(imp, create_builtin)(JSValue spec)
 }
 DEF(imp, exec_builtin)(JSValue module) { return !isModule(module) || (execute(as<PyModule>(module)) && executeExtensionModule(module)) ? jsNumber(0) : JSValue(); }
 DEF(imp, extension_suffixes)() { return listOf(format(".%s-315-" PY_MULTIARCH ".so", rt().config.implementationName), STR(".abi3t-" PY_MULTIARCH ".so"), STR(".abi3t.so"), STR(".so")); }
-DEF(imp, create_dynamic)(JSValue spec, JSValue) { return createExtensionModule(spec); }
-DEF(imp, exec_dynamic)(JSValue module) { return executeExtensionModule(module) ? jsNumber(0) : JSValue(); }
+DEF(imp, create_dynamic)(JSValue spec, JSValue) { return SetForScope(rt().depthOfImporter, -1), createExtensionModule(spec); }
+DEF(imp, exec_dynamic)(JSValue module) { return SetForScope(rt().depthOfImporter, -1), executeExtensionModule(module) ? jsNumber(0) : JSValue(); }
 DEF(imp, init_frozen)(JSString* name) { return findFrozen(name) ? importFrozen(*findFrozen(name)) : None; }
 DEF(imp, is_frozen)(JSString* name) { return pyBool(findFrozen(name) && !defectOf(*findFrozen(name))); }
 DEF(imp, is_frozen_package)(StrObject name) { return pyBool(TRY(requireFrozen(name)).isPackage); }
@@ -951,10 +977,11 @@ DEF(imp, _override_frozen_modules_for_tests)(int value)
 }
 DEF(imp, _override_multi_interp_extensions_check)(int value)
 {
-    return isMainInterpreter() ? runtimeError("_imp._override_multi_interp_extensions_check() cannot be used in the main interpreter") : pyInt(std::exchange(rt().extensionCheckOverride, value));
+    return !rt().isSubinterpreter ? runtimeError("_imp._override_multi_interp_extensions_check() cannot be used in the main interpreter") : pyInt(std::exchange(rt().extensionCheckOverride, value));
 }
 DEF(imp, source_hash)(long key, Buffer& source) { return newBytes(asByteSpan(sipHash13(key, source.span()))); }
-DEF(imp, _set_lazy_attributes)(JSValue module, StrObject name) { return noneIf(adaptPackagingTool(name, module) && lazyModules()->discard(name) && clearLazySubmodule(name, false)); }
+bool didLoadModule(JSValue module, JSValue name) { return adaptPackagingTool(name, module) && lazyModules()->discard(name) && clearLazySubmodule(name, false); }
+DEF(imp, _set_lazy_attributes)(JSValue module, StrObject name) { return noneIf(didLoadModule(module, name)); }
 
 #include "PyImport.inc"
 

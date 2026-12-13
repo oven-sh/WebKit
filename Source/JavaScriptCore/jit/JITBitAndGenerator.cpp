@@ -57,6 +57,8 @@ void JITBitAndGenerator::generateFastPath(CCallHelpers& jit)
     }
 
     if (m_leftOperand.definitelyIsBoolean() && m_rightOperand.definitelyIsBoolean()) {
+        m_slowPathJumpList.append(jit.branch64(CCallHelpers::Above, m_left, CCallHelpers::TrustedImm32(JSValue::ValueTrue)));
+        m_slowPathJumpList.append(jit.branch64(CCallHelpers::Above, m_right, CCallHelpers::TrustedImm32(JSValue::ValueTrue)));
         jit.and32(m_left, m_right, m_result);
         jit.and32(CCallHelpers::TrustedImm32(1), m_result);
         jit.boxInt32(m_result, m_result);

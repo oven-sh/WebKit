@@ -299,6 +299,7 @@ public:
     static Structure* removePropertyTransitionFromExistingStructure(Structure*, PropertyName, PropertyOffset&);
     static Structure* removePropertyTransitionFromExistingStructureConcurrently(Structure*, PropertyName, PropertyOffset&);
     static Structure* changePrototypeTransition(VM&, Structure*, JSValue prototype, DeferredStructureTransitionWatchpointFire&, JSObject* pythonType = nullptr);
+    static Structure* hideElementsTransition(VM&, Structure*, Structure* model, DeferredStructureTransitionWatchpointFire&);
     static Structure* changeGlobalProxyTargetTransition(VM&, Structure*, JSGlobalObject*, DeferredStructureTransitionWatchpointFire&);
     JS_EXPORT_PRIVATE static Structure* attributeChangeTransition(VM&, Structure*, PropertyName, unsigned attributes, DeferredStructureTransitionWatchpointFire* = nullptr);
     static Structure* attributeChangeTransitionToExistingStructureConcurrently(Structure*, PropertyName, unsigned attributes, PropertyOffset&);
@@ -355,6 +356,7 @@ public:
     template<typename Func>
     auto addOrReplacePropertyWithoutTransition(VM&, PropertyName, unsigned attributes, NOESCAPE const Func&) -> decltype(auto);
     void setPrototypeWithoutTransition(VM&, JSValue prototype);
+    void setIsBelowPython(bool);
     JSCell* pythonType() const { return m_cachedPrototypeChainOrPythonType.unvalidatedGet(); } // Null for types.
     void setPythonType(VM& vm, JSCell* type) { m_cachedPrototypeChainOrPythonType.set(vm, this, type); }
     static constexpr ptrdiff_t pythonTypeOffset() { return OBJECT_OFFSETOF(Structure, m_cachedPrototypeChainOrPythonType); }

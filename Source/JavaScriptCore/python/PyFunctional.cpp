@@ -57,7 +57,7 @@ static void mergeArguments(MarkedArgumentBuffer& result, PyDeferredCall* partial
 static PyDict* mergeKeywords(PyDeferredCall* partial, const Args& args)
 {
     PyDict* result = TRY(partial->keywords->copy());
-    return !args.keywords || result->merge(args.keywordsAsDict()) ? result : nullptr;
+    return !args.keywords || result->merge(TRY(args.keywordsAsDict())) ? result : nullptr;
 }
 static bool checkLast(Values args) { return args.empty() || args.back() != placeholder() || typeError("trailing Placeholders are not allowed"); }
 NEW(partial)(PyType* type, const Args& args)
@@ -66,7 +66,7 @@ NEW(partial)(PyType* type, const Args& args)
         return typeError(args.size() ? "the first argument must be callable" : "type 'partial' takes at least one argument");
     TRY(checkLast(args.positional()) && (!std::ranges::contains(args.onlyKeywords().all(), placeholder()) || typeError("Placeholder cannot be passed as a keyword argument")));
     auto* self = PyDeferredCall::create(type, args[0], emptyTuple());
-    auto* inner = isInstanceOf(args[0], TYPE(partial)) && !hasMaterializedDict(asObject(args[0])) && isInstanceDictEmpty(asObject(args[0])) ? as<PyDeferredCall>(args[0]) : self;
+    auto* inner = isInstanceOf(args[0], TYPE(partial)) && !dictIfAny(asObject(args[0])) ? as<PyDeferredCall>(args[0]) : self;
     MarkedArgumentBuffer merged;
     mergeArguments(merged, inner, args.positional().subspan(1));
     self->function = inner->function;
@@ -89,7 +89,7 @@ CALL(partial)(PyDeferredCall* self, const Args& args)
 SLOT(partial, tp_repr)(PyDeferredCall* self) { return self->describe(TRY(format("%S.%S", TRY(typeOf(self)->moduleName()), typeOf(self)->qualnameObject())), self->function, STR("...")); }
 DEF(partial, __reduce__)(PyDeferredCall* self)
 {
-    return tupleOf(typeOf(self), tupleOf(self->function), tupleOf(self->function, self->args, self->keywords, !hasMaterializedDict(self) && isInstanceDictEmpty(self) ? None : instanceDict(self)));
+    return tupleOf(typeOf(self), tupleOf(self->function), tupleOf(self->function, self->args, self->keywords, orNone(dictIfAny(self))));
 }
 DEF(partial, __setstate__)(PyDeferredCall* self, JSValue state)
 {
@@ -235,8 +235,10 @@ NEW(attrgetter)(PyType* type, const Args& args)
 {
     auto* self = as<PyDeferredCall>(TRY(itemgetter___new__(type, args)));
     PyList* paths = newList();
-    for (JSValue name : *self->args)
-        paths->append(TRY(isStr(name) ? split(asStr(name), STR(".")) : typeError("attribute name must be a string"))->toTuple());
+    for (ssize i = 0; i < args.size(); ++i) {
+        PyList* parts = TRY(isStr(args[i]) ? split(asStr(args[i]), STR(".")) : typeError("attribute name must be a string"));
+        paths->append(parts->size() == 1 ? tupleOf(args[i]) : (self->args->set(i, asStr(args[i])), parts->toTuple()));
+    }
     self->function = paths->toTuple();
     return self;
 }
@@ -248,7 +250,7 @@ NEW(methodcaller)(PyType* type, const Args& args)
 {
     if (!args.size() || !isStr(args[0]))
         return typeError(args.size() ? "method name must be a string" : "methodcaller needs at least one argument, the method name");
-    return PyDeferredCall::create(type, args[0], newTuple(args.positional().subspan(1)), args.keywordsAsDict());
+    return PyDeferredCall::create(type, args[0], newTuple(args.positional().subspan(1)), TRY(args.keywordsAsDict()));
 }
 CALL(methodcaller, "(obj, /)")(PyDeferredCall* self, JSValue object) { return apply(TRY(getAttr(object, self->function)), self->args->span(), self->keywords); }
 DEF(methodcaller, __reduce__)(PyDeferredCall* self)
@@ -358,7 +360,9 @@ static Size bisect(bool isLeft, JSValue list, JSValue item, ssize low, ssize hig
 }
 static JSValue insort(bool isLeft, JSValue list, JSValue item, ssize low, ssize high, JSValue key)
 {
+    PoolMark mark;
     ssize index = TRY(bisect(isLeft, list, isNone(key) ? item : TRY(call(key, item)), low, high, key));
+    mark.reset(), settle();
     return noneIf(isExactList(list) ? asList(list)->insert(index, item) : !!callAttr(list, ID(insert), pyInt(index), item));
 }
 ONLY_WRITES(bisect, Nothing, bisect_left, bisect_right)
@@ -370,6 +374,14 @@ DEF(bisect, insort_left)(JSValue list, JSValue item, NonNegative low, SizeOrNone
 
 // _heapq
 
+struct HeapArgument {
+    JSValue returning(JSValue result) { return !isArrayLike(given) || (result ? writeBack() : (ErrorSaver(), writeBack())) ? result : JSValue(); }
+    bool writeBack() { return TRY(length(given)) == size ? SUCCEEDS(call(ty().list->lookup(ID(__init__)), given, list)) : runtimeError("list changed size during iteration"); }
+    PyList* list;
+    JSValue given;
+    ssize size;
+};
+static bool convert(JSValue value, HeapArgument& result, Parameter parameter) { return convert(result.given = value, result.list, parameter) && (result.size = result.list->size(), true); }
 struct BinaryHeap {
     Truth precedes(JSValue a, JSValue b) { return isMax ? compare(b, a, LT) : compare(a, b, LT); }
     Truth precedes(ssize i, ssize j)
@@ -519,16 +531,16 @@ Believe me, real good tape sorts were quite spectacular to watch!
 From all times, sorting has always been a Great Art! :-)
 )";
 PY_MODULE(heapq, "_heapq")(PyModule* module) { return module->add("__about__", aboutHeaps); }
-DEF(heapq, heappush)(PyList* list, JSValue item) { return BinaryHeap { list, false }.push(item); }
-DEF(heapq, heappushpop)(PyList* list, JSValue item) { return BinaryHeap { list, false }.pushAndPop(item); }
-DEF(heapq, heappop)(PyList* list) { return BinaryHeap { list, false }.pop(); }
-DEF(heapq, heapreplace)(PyList* list, JSValue item) { return BinaryHeap { list, false }.replace(item); }
-DEF(heapq, heapify)(PyList* list) { return noneIf(BinaryHeap { list, false }.heapify()); }
-DEF(heapq, heappush_max)(PyList* list, JSValue item) { return BinaryHeap { list, true }.push(item); }
-DEF(heapq, heappushpop_max)(PyList* list, JSValue item) { return BinaryHeap { list, true }.pushAndPop(item); }
-DEF(heapq, heappop_max)(PyList* list) { return BinaryHeap { list, true }.pop(); }
-DEF(heapq, heapreplace_max)(PyList* list, JSValue item) { return BinaryHeap { list, true }.replace(item); }
-DEF(heapq, heapify_max)(PyList* list) { return noneIf(BinaryHeap { list, true }.heapify()); }
+DEF(heapq, heappush)(HeapArgument heap, JSValue item) { return heap.returning(BinaryHeap { heap.list, false }.push(item)); }
+DEF(heapq, heappushpop)(HeapArgument heap, JSValue item) { return heap.returning(BinaryHeap { heap.list, false }.pushAndPop(item)); }
+DEF(heapq, heappop)(HeapArgument heap) { return heap.returning(BinaryHeap { heap.list, false }.pop()); }
+DEF(heapq, heapreplace)(HeapArgument heap, JSValue item) { return heap.returning(BinaryHeap { heap.list, false }.replace(item)); }
+DEF(heapq, heapify)(HeapArgument heap) { return heap.returning(noneIf(BinaryHeap { heap.list, false }.heapify())); }
+DEF(heapq, heappush_max)(HeapArgument heap, JSValue item) { return heap.returning(BinaryHeap { heap.list, true }.push(item)); }
+DEF(heapq, heappushpop_max)(HeapArgument heap, JSValue item) { return heap.returning(BinaryHeap { heap.list, true }.pushAndPop(item)); }
+DEF(heapq, heappop_max)(HeapArgument heap) { return heap.returning(BinaryHeap { heap.list, true }.pop()); }
+DEF(heapq, heapreplace_max)(HeapArgument heap, JSValue item) { return heap.returning(BinaryHeap { heap.list, true }.replace(item)); }
+DEF(heapq, heapify_max)(HeapArgument heap) { return heap.returning(noneIf(BinaryHeap { heap.list, true }.heapify())); }
 
 #include "PyFunctional.inc"
 

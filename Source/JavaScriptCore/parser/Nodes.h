@@ -213,6 +213,8 @@ namespace JSC {
         virtual bool isImportMeta() const { return false; }
         virtual bool isBytecodeIntrinsicNode() const { return false; }
         virtual bool isBinaryOpNode() const { return false; }
+        virtual bool hasOverloadableResult() const { return true; }
+        virtual bool isConcatenation() const { return false; }
         virtual bool isFunctionCall() const { return false; }
         virtual bool isDeleteNode() const { return false; }
         virtual bool isOptionalChain() const { return false; }
@@ -858,7 +860,7 @@ namespace JSC {
         bool m_subscriptHasAssignments;
     };
 
-    enum class DotType { Name, PrivateMember };
+    enum class DotType { Name, PrivateMember, Subscript };
     class BaseDotNode : public ExpressionNode {
     public:
         BaseDotNode(const JSTokenLocation&, ExpressionNode* base, const Identifier&, DotType);
@@ -1251,6 +1253,7 @@ namespace JSC {
     class LogicalNotNode final : public UnaryOpNode {
     public:
         LogicalNotNode(const JSTokenLocation&, ExpressionNode*);
+        bool hasOverloadableResult() const final { return false; }
     private:
         void emitBytecodeInConditionContext(BytecodeGenerator&, Label& trueTarget, Label& falseTarget, FallThroughMode) final;
     };
@@ -1276,6 +1279,7 @@ namespace JSC {
 
     protected:
         OpcodeID opcodeID() const { return m_opcodeID; }
+        bool hasOverloadableResult() const final { return m_opcodeID != op_stricteq && m_opcodeID != op_nstricteq && m_opcodeID != op_instanceof; }
 
     protected:
         bool m_rightHasAssignments;
@@ -1312,6 +1316,12 @@ namespace JSC {
         AddNode(const JSTokenLocation&, ExpressionNode* expr1, ExpressionNode* expr2, bool rightHasAssignments);
 
         bool isAdd() const final { return true; }
+        bool isConcatenation() const final { return m_termCount; }
+        unsigned termCount() const { return m_termCount; }
+        static constexpr unsigned mostTermsAtOnce = 128; // Each conversion uses the terms before it.
+
+    private:
+        unsigned m_termCount;
     };
 
     class SubNode final : public BinaryOpNode {
@@ -2420,6 +2430,8 @@ namespace JSC {
 
         bool hasStaticProperty(const Identifier& propName) { return m_classElements && m_classElements->hasStaticallyNamedProperty(propName); }
         bool hasInstanceFields() const { return m_classElements && m_classElements->hasInstanceFields(); }
+        void setIsNamedLater() { m_isNamedLater = true; }
+        void emitTellBaseClass(BytecodeGenerator&, RegisterID* constructor);
 
     private:
         RegisterID* emitBytecode(BytecodeGenerator&, RegisterID* = nullptr) final;
@@ -2434,6 +2446,7 @@ namespace JSC {
         ExpressionNode* m_classHeritage;
         PropertyListNode* m_classElements;
         bool m_needsLexicalScope;
+        bool m_isNamedLater { false };
     };
 
     class DestructuringPatternNode : public ParserArenaFreeable {

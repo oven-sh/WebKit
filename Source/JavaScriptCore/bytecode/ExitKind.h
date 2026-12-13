@@ -68,6 +68,7 @@ enum ExitKind : uint8_t {
     PyLastReference, // We exited because a Python object has not been told of a reference that keeps it alive.
     PyStress, // We exited for a test.
     PyInterrupt, // We exited because Python has signals, finalizers or another thread to attend to.
+    PyOverload, // We exited because an operator of JavaScript has met a Python object that may overload it.
     PyPayload, // We exited because JavaScript has got a number that unboxing would change for Python.
     SparseIndex, // We exited because we encountered a sparse index in a place we didn't want to see it.
 };

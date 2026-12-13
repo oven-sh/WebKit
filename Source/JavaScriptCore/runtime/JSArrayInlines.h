@@ -202,7 +202,7 @@ ALWAYS_INLINE bool JSArray::definitelyNegativeOneMiss() const
     if (getPrototypeDirect() != globalObject->arrayPrototype())
         return false;
 
-    if (structure->seenProperties().bits())
+    if (structure->seenProperties().bits() || structure->typeInfo().isPythonObject())
         return false;
 
     return true;
@@ -350,6 +350,7 @@ ALWAYS_INLINE void JSArray::pushInline(JSGlobalObject* globalObject, JSValue val
         return;
     }
 
+    case NonArrayWithSlowPutArrayStorage:
     case ArrayWithSlowPutArrayStorage: {
         // (A put with such an array as its own receiver fails before the prototype chain is asked for a setter.)
         if (structure()->hasImmutableIndexedProperties()) [[unlikely]] {

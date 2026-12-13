@@ -35,9 +35,13 @@ namespace JSC {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(MachineThreads);
 
+static Lock suspendLock;
+
 MachineThreads::MachineThreads()
     : m_threadGroup(ThreadGroup::create())
 {
+    static std::once_flag once;
+    std::call_once(once, [] { Thread::holdDuringFork(suspendLock); });
 }
 
 SUPPRESS_ASAN
@@ -149,7 +153,6 @@ bool MachineThreads::tryCopyOtherThreadStacks(const AbstractLocker& locker, void
 {
     // Prevent two VMs from suspending each other's threads at the same time,
     // which can cause deadlock: <rdar://problem/20300842>.
-    static Lock suspendLock;
     Locker suspendLocker { suspendLock };
 
     *size = 0;

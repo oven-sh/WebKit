@@ -4,6 +4,7 @@
 
 #include "BlockDirectoryInlines.h"
 #include "HeapIterationScope.h"
+#include "JSGenerator.h"
 #include "MarkedSpaceInlines.h"
 #include <queue>
 
@@ -100,13 +101,19 @@ static bool needsDeallocation(JSCell* cell) { return !isPlain(cell) && !isForeig
 bool hasFinalizer(JSCell* cell)
 {
     TRY(!isPlain(cell) && !(mayBeInTables(cell) && collector().finalized.contains(cell)));
+    TRY(cell->type() != JSGeneratorType || static_cast<JSGenerator*>(cell)->state() > 0);
     auto slot = isForeign(cell) ? slotFinalize : typeOf(cell)->tp_finalize;
     return slot && (slot == slotFinalize || hasWorkLeft(cell));
 }
 bool needsFinalizingSlow(JSCell* cell) { return (isCounting(cell) && mayBeInTables(cell)) || hasFinalizer(cell) || needsDeallocation(cell); }
 bool needsToBeTold(JSCell* cell) { return mayBeInTables(cell) || needsDeallocation(cell); }
+struct Finalization {
+    ~Finalization() { rt().wasCutShort ? rt().requestPendingWork() : void(); }
+    SetForScope<bool> goesOn { rt().finalizesAfterInterrupt, rt().wasCutShort };
+};
 void callFinalizer(JSCell* cell)
 {
+    Finalization finalization;
     if (auto slot = typeOf(cell)->tp_finalize)
         slot(cell);
 }
@@ -136,6 +143,7 @@ static void unlinkIf(JSCell* target, const auto& predicate)
 
 static void callCallbacksOfGarbage(std::span<PyWeakRef* const> refs)
 {
+    Finalization finalization;
     MarkedArgumentBuffer alive;
     for (PyWeakRef* ref : refs)
         isDead(ref) ? void() : alive.appendWithCrashOnOverflow(noted(ref));
@@ -159,6 +167,8 @@ void clearWeakRefs(JSCell* target, bool callsCallbacks)
 
 static void deallocate(JSCell* cell)
 {
+    if (cell == rt().interruptOfRun)
+        rt().interruptOfRun = nullptr;
     if (rt().extensions && mayBeInTables(cell))
         tellExtensionsOfDeath(cell);
     TRY_VOID(needsDeallocation(cell) && (!hasDeallocator(typeOf(cell)) || deallocateNative(asObject(cell))));
@@ -178,14 +188,16 @@ static void clearBeforeWeakRefs(JSCell* cell)
     MarkedArgumentBuffer refs;
     unlinkIf(cell, [&](PyWeakRef* ref) { return refs.appendWithCrashOnOverflow(ref), true; });
     clearProperties(asObject(cell), base->dictOffset > 0 || base == typeOf(cell));
-    hook ? hook(cell), clearProperties(asObject(cell)), settle() : settle();
+    hook ? (PoolScope(), hook(cell), clearProperties(asObject(cell))) : void();
+    settle();
     for (JSValue ref : spanOf(refs) | std::views::reverse)
         as<PyWeakRef>(ref)->next = std::exchange(collector().weakRefs.add(cell, nullptr).iterator->value, as<PyWeakRef>(ref));
 }
 void tellOfDeath(JSCell* cell)
 {
+    Finalization finalization;
     clearBeforeWeakRefs(cell);
-    if (!cell->isObject() || !hasOwnDeallocator(typeOf(cell)))
+    if (!cell->isObject() || !hasOwnDeallocator(nativeTypeOf(cell)))
         clearWeakRefs(cell);
     TRY_VOID(!rt().watchedKinds || !mayBeInTables(cell) || (tellWatchersOfDeath(cell), drainPool(), settle(), !isCounting(cell) || countOf(cell) == 1));
     deallocate(cell);
@@ -203,7 +215,8 @@ void watch(JSCell* cell)
 }
 void watchNew(JSCell* cell) { rt().attempt == Runtime::Attempt::None || !hasFinalizer(cell) || mayHaveEffects() ? watch(cell) : (forEachReference(cell, release), declareDead(cell, true)); }
 using Births = UncheckedKeyHashMap<JSCell*, uint64_t*>;
-static uint64_t* birthOf(JSCell* cell, const Births& births) { return cell->type() == PyGeneratorType ? &static_cast<PyGenerator*>(cell)->birth : births.get(cell); }
+static uint64_t* ownBirthOf(JSCell* cell) { return cell->type() == PyGeneratorType ? &static_cast<PyGenerator*>(cell)->birth : birthOfStream(cell); }
+static uint64_t* birthOf(JSCell* cell, const Births& births) { return ownBirthOf(cell) ?: births.get(cell); }
 static void forEachWatched(int upToGeneration, const auto& function)
 {
     for (auto& list : std::span(collector().watched).first(upToGeneration + 1))
@@ -211,10 +224,10 @@ static void forEachWatched(int upToGeneration, const auto& function)
 }
 static void sortByBirth(Cells& cells)
 {
-    auto sorted = std::span(cells.begin(), std::stable_partition(cells.begin(), cells.end(), [](JSCell* cell) { return cell->type() == PyGeneratorType || !isCounting(cell) || needsFinalizing(cell); }));
+    auto sorted = std::span(cells.begin(), std::stable_partition(cells.begin(), cells.end(), [](JSCell* cell) { return ownBirthOf(cell) || !isCounting(cell) || needsFinalizing(cell); }));
     Births births;
     for (JSCell* cell : sorted.first(sorted.size() > 1 ? sorted.size() : 0))
-        cell->type() == PyGeneratorType || births.add(cell, nullptr);
+        ownBirthOf(cell) || births.add(cell, nullptr);
     size_t missing = births.size();
     forEachWatched(oldest, [&](Birth& entry) {
         if (auto found = births.find(entry); found != births.end() && !found->value)
@@ -227,7 +240,7 @@ static void sortByBirth(Cells& cells)
 
 // Cycles
 
-static bool hasNativePart(JSCell* cell) { return typeOf(cell)->native || (isModule(cell) && as<PyModule>(cell)->native); }
+static bool hasNativePart(JSCell* cell) { return nativeTypeOf(cell)->native || (!isForeign(cell) && isModule(cell) && as<PyModule>(cell)->native); }
 static ALWAYS_INLINE void visitAllReferences(JSCell* cell, const auto& function)
 {
     if (rt().reliesOnMarker || rt().isFinalizing) [[unlikely]]
@@ -283,7 +296,7 @@ static void visitAllReachable(Cells& reachable, int generation, const auto& reac
     for (uint64_t position = 0;; waiting.pop()) {
         while (!reachable.isEmpty()) {
             JSCell* cell = reachable.takeLast();
-            if (uint64_t* birth = !births.isEmpty() && needsFinalizing(cell) ? birthOf(cell, births) : nullptr)
+            if (uint64_t* birth = births.isEmpty() ? nullptr : needsFinalizing(cell) ? birthOf(cell, births) : birthOfStream(cell))
                 waiting.push({ *birth = *birth < position ? rt().birthCount++ : *birth, cell });
             else
                 visitAllReferences(cell, reach);
@@ -388,9 +401,12 @@ static NEVER_INLINE Cells allUnreachable(ssize& candidateCount)
 enum { DEBUG_STATS = 1, DEBUG_COLLECTABLE = 2, DEBUG_UNCOLLECTABLE = 4, DEBUG_SAVEALL = 32 };
 static PyList* garbageList() { return asList(UNTIL(EndOfGarbage, newList())); }
 static PyList* callbackList() { return asList(UNTIL(EndOfCollectorCallbacks, newList())); }
-static bool isTracked(JSValue);
 static bool isVisible(JSCell*);
-static bool isListed(JSCell* cell) { return isVisible(cell) && isTracked(cell); }
+struct Listing {
+    bool isTracked(JSValue);
+    bool operator()(JSCell* cell) { return isVisible(cell) && isTracked(cell); }
+    UncheckedKeyHashMap<JSCell*, bool> nestingTuples;
+};
 static void removeAll(Cells& cells, const Cells& removed)
 {
     Marked set;
@@ -400,7 +416,7 @@ static void removeAll(Cells& cells, const Cells& removed)
 }
 static void report(int flag, const char* kind, const Cells& cells)
 {
-    for (JSCell* cell : collector().debugFlags & flag ? cells.span() : std::span<JSCell* const> { })
+    for (Listing isListed; JSCell* cell : collector().debugFlags & flag ? cells.span() : std::span<JSCell* const> { })
         isListed(cell) ? writeToStderr(format("gc: %s <%s %p>\n", kind, typeOf(cell), cell)) : void();
 }
 static void releaseOrphans() { std::ranges::for_each(std::exchange(collector().orphans, { }), releaseInOrder), settle(); }
@@ -419,12 +435,15 @@ static Cells takeAllFrom(Cells& garbage, const auto& isRoot)
 void clearProperties(JSObject* object, bool onlySlots)
 {
     Runtime::PropertyOrder order;
-    Vector<std::pair<PropertyOffset, bool>, 16> properties;
+    Vector<std::pair<PropertyOffset, RefPtr<UniquedStringImpl>>, 16> properties;
     findOrder(object->structure(), typeOf(object), order);
-    object->structure()->forEachProperty(vm(), [&](auto& entry) { return onlySlots && (!entry.attributes() || entry.key() == rt().dictKey) ? void() : properties.append({ entry.offset(), entry.key() == rt().dictKey }), true; });
+    object->structure()->forEachProperty(vm(), [&](auto& entry) { return onlySlots && (!entry.attributes() || entry.key() == rt().dictKey) ? void() : properties.append({ entry.offset(), entry.key() }), true; });
     std::ranges::sort(properties, { }, [&](auto& property) { return std::pair { std::find(order.offsets, order.offsets + order.count, property.first), property.first }; });
-    for (auto [offset, isDict] : properties)
-        didReplace(object, object->getDirect(offset), { }), object->putDirectWithoutBarrier(offset, isDict ? None : JSValue());
+    for (auto& [offset, key] : properties)
+        didReplace(object, object->getDirect(offset), { }), object->putDirectWithoutBarrier(offset, None);
+    VM::DeletePropertyModeScope mode(vm(), VM::DeletePropertyMode::IgnoreConfigurable);
+    for (DeletePropertySlot slot; auto& [offset, key] : properties)
+        key == rt().dictKey || JSObject::deleteProperty(object, global(), key.get(), slot);
 }
 
 static Cells candidatesUpTo(int generation)
@@ -438,16 +457,18 @@ static Cells withNewcomers(const Cells& garbage)
     return removeAll(result, garbage), result.appendVector(garbage), result;
 }
 
-static void clearGarbage(Cells garbage, bool isDoomed, bool isLast)
+static bool isDeallocatedByC(JSCell* cell) { return isCounting(cell) && cell->isObject() && hasDeallocator(nativeTypeOf(cell)); }
+static void clearGarbage(Cells garbage, bool isDoomed, bool isLast, const UncheckedKeyHashSet<JSCell*>& outsideOfCycles)
 {
     auto& held = collector().held;
     // What C has made dies when its count says so.
     Cells natives, done = garbage;
     for (JSCell* cell : rt().extensions ? garbage.span() : std::span<JSCell* const> { })
-        cell->structure()->typeInfo().isPythonObject() ? clearNative(asObject(cell)), settle() : void();
-    garbage.removeAllMatching([&](JSCell* cell) { return isCounting(cell) && cell->isObject() && hasDeallocator(typeOf(cell)) && (natives.append(cell), true); });
+        cell->structure()->typeInfo().isPythonObject() && !outsideOfCycles.contains(cell) ? clearNative(asObject(cell)), settle() : void();
+    garbage.removeAllMatching([&](JSCell* cell) { return isDeallocatedByC(cell) && (natives.append(cell), true); });
     for (JSCell* cell : natives)
         isLent(cell) ? takeBack(cell), release(cell) : void();
+    bool mayBeSeen = isDoomed || !natives.isEmpty() || garbage.containsIf([](JSCell* cell) { return cell->structure()->typeInfo().isPythonObject() && isExactly(cell, ty().memoryview); });
     for (JSCell* cell : tidily(garbage))
         deallocate(cell), settle();
     settle();
@@ -456,11 +477,11 @@ static void clearGarbage(Cells garbage, bool isDoomed, bool isLast)
     for (JSValue* place : isLast ? std::exchange(collector().stateOfGarbage, { }) : Vector<JSValue*> { })
         isCounting(*place) ? held.append(std::exchange(*place, { }).asCell()) : void();
     if (!isLast)
-        removeAll(held, done);
+        held.shrink(held.size() - done.size());
     for (JSCell* cell : garbage)
         cell->type() == DerivedArrayType && isLent(cell) && asList(cell)->resize(0);
     for (JSCell* cell : garbage)
-        isPrivate(cell) || !isForeign(cell) ? mayBeInTables(cell) && collector().finalized.remove(cell), declareDead(cell, isDoomed || !natives.isEmpty()) : void();
+        isPrivate(cell) || !isForeign(cell) ? mayBeInTables(cell) && collector().finalized.remove(cell), declareDead(cell, mayBeSeen) : void();
     if (!isLast)
         done.removeAllMatching(isDead), collector().orphans.appendVector(done);
     for (JSCell* cell : garbage) {
@@ -469,19 +490,80 @@ static void clearGarbage(Cells garbage, bool isDoomed, bool isLast)
     }
     for (JSCell* cell : garbage)
         releaseReferences(cell, [](JSCell* child) { return !isDead(child); }, collector().orphans);
+    natives.removeAllMatching([&](JSCell* cell) { return outsideOfCycles.contains(cell); });
     for (JSCell* cell : natives)
         clearProperties(asObject(cell));
     for (JSCell* cell : natives.isEmpty() ? natives : (natives.appendVector(garbage), natives))
-        isNativeDict(cell) ? asDict(cell)->clear() : cell->type() == PySetType ? as<PySet>(cell)->clear() : void(cell->isObject() && isList(cell) && asList(cell)->resize(0));
+        isNativeDict(cell) ? asDict(cell)->clear() : cell->type() == PySetType ? as<PySet>(cell)->clear() : void(cell->isObject() && nativeTypeOf(cell)->has(ListSubclass) && asList(cell)->resize(0));
+}
+
+// Deallocators find what they refer to as it was, unless it refers back.
+static void clearFromTheTop(Cells garbage, bool isDoomed, bool isLast)
+{
+    struct Node {
+        Vector<unsigned> children;
+        unsigned index { 0 }, lowest { 0 }, visited { 0 }, component { UINT_MAX };
+    };
+    struct Component {
+        Vector<unsigned, 1> members;
+        unsigned depth { 0 };
+    };
+    Vector<Node> nodes(garbage.containsIf(isDeallocatedByC) ? garbage.size() : 0);
+    Vector<Component> components;
+    UncheckedKeyHashMap<JSCell*, unsigned> places;
+    UncheckedKeyHashSet<JSCell*> outsideOfCycles;
+    for (unsigned i = 0; i < nodes.size(); ++i)
+        places.add(garbage[i], i + 1);
+    for (unsigned i = 0; i < nodes.size(); ++i)
+        visitAllReferences(garbage[i], [&](JSCell* child) { places.contains(child) ? nodes[i].children.append(places.get(child) - 1) : void(); });
+    Vector<unsigned> path, open;
+    for (unsigned first = 0, count = 0; first < nodes.size(); ++first) {
+        for (nodes[first].index ? void() : path.append(first); !path.isEmpty();) {
+            Node& node = nodes[path.last()];
+            if (!node.index)
+                node.index = node.lowest = ++count, open.append(path.last());
+            if (node.visited < node.children.size()) {
+                if (unsigned child = node.children[node.visited]; !nodes[child].index)
+                    path.append(child);
+                else if (++node.visited; nodes[child].component == UINT_MAX)
+                    node.lowest = std::min(node.lowest, nodes[child].lowest);
+                continue;
+            }
+            if (unsigned root = path.takeLast(); node.lowest == node.index) {
+                for (components.append({ }); node.component == UINT_MAX; components.last().members.append(open.takeLast()))
+                    nodes[open.last()].component = components.size() - 1;
+                if (components.last().members.size() == 1 && !node.children.contains(root) && isDeallocatedByC(garbage[root]) && !isLent(garbage[root]))
+                    outsideOfCycles.add(garbage[root]);
+            }
+        }
+    }
+    Vector<Cells> layers(1);
+    for (auto& component : components | std::views::reverse) {
+        bool hasDeallocators = component.members.containsIf([&](unsigned i) { return isDeallocatedByC(garbage[i]); });
+        for (unsigned child : component.members | std::views::transform([&](unsigned i) { return nodes[i].children.span(); }) | std::views::join) {
+            if (auto& other = components[nodes[child].component]; &other != &component)
+                other.depth = std::max(other.depth, component.depth + (hasDeallocators && !outsideOfCycles.contains(garbage[child])));
+        }
+        layers.grow(std::max<size_t>(layers.size(), component.depth + 1));
+    }
+    for (unsigned i = 0; i < garbage.size(); ++i)
+        layers[nodes.isEmpty() ? 0 : components[nodes[i].component].depth].append(garbage[i]);
+    if (!isLast || layers.size() > 1)
+        removeAll(collector().held, garbage), std::ranges::for_each(layers | std::views::reverse, [](auto& layer) { collector().held.appendVector(layer); });
+    for (auto& layer : layers) {
+        bool isLastLayer = isLast && &layer == &layers.last();
+        clearGarbage(WTF::move(layer), isDoomed, isLastLayer, outsideOfCycles), isLastLayer ? void() : releaseOrphans();
+    }
 }
 
 static NEVER_INLINE void dispose(Cells garbage, int generation, Statistics& statistics, bool isDoomed = false)
 {
     rt().owners.hasChangedClasses = false;
     auto& held = collector().held;
+    Listing isListed;
     sortByBirth(garbage);
     collector().seen = garbage;
-    Cells uncollectable = rt().extensions ? takeAllFrom(garbage, [](JSCell* cell) { return cell->isObject() && hasLegacyFinalizer(typeOf(cell)); }) : Cells { };
+    Cells uncollectable = rt().extensions ? takeAllFrom(garbage, [](JSCell* cell) { return cell->isObject() && hasLegacyFinalizer(nativeTypeOf(cell)); }) : Cells { };
     report(DEBUG_COLLECTABLE, "collectable", garbage);
     UncheckedKeyHashSet<JSCell*> doomedRefs;
     for (JSCell* cell : garbage)
@@ -491,11 +573,11 @@ static NEVER_INLINE void dispose(Cells garbage, int generation, Statistics& stat
         mayBeInTables(cell) ? unlinkIf(cell, [&](PyWeakRef* ref) { return ref->callback && (doomedRefs.contains(ref) ? void() : refs.append(ref), true); }) : void();
     callCallbacksOfGarbage(refs);
     statistics.collected += std::ranges::count_if(refs, isDead);
-    bool involvesJavaScript = garbage.containsIf(std::not_fn(isPrivate)), didRunCode = !refs.isEmpty() || involvesJavaScript;
+    bool involvesJavaScript = garbage.containsIf(std::not_fn(isPrivate)), didRunCode = !refs.isEmpty() || involvesJavaScript || garbage.containsIf([](JSCell* cell) { return !isDead(cell) && hasFinalizer(cell); });
     collector().hasFinalizedLoans |= involvesJavaScript && !isDoomed;
-    isDoomed &= involvesJavaScript;
+    SetForScope isClearingLoans(rt().owners.isClearingLoans, isDoomed &= involvesJavaScript);
     for (JSCell* cell : garbage) {
-        if (PoolScope scope; !isDead(cell) && (hasFinalizer(cell) || ((cell->type() == PyGeneratorType || (didRunCode && cell->type() == PyObjectType && typeOf(cell)->tp_finalize)) && !collector().finalized.contains(cell))) && !vm().hasPendingTerminationException())
+        if (PoolScope scope; !isDead(cell) && (hasFinalizer(cell) || ((cell->type() == PyGeneratorType || (didRunCode && cell->type() == PyObjectType && typeOf(cell)->tp_finalize)) && !collector().finalized.contains(cell))))
             didRunCode = true, retain(cell), held.append(cell), markAsFinalized(cell), callFinalizer(cell), release(held.takeLast()), scope.reset(), settle();
     }
     auto spareResurrected = [&](ssize ignored = 0) {
@@ -522,8 +604,8 @@ static NEVER_INLINE void dispose(Cells garbage, int generation, Statistics& stat
     if (garbage.size() > withoutFrames)
         settle(), spareResurrected();
     std::ranges::for_each(held = garbage, retain);
-    statistics.collected += std::ranges::count_if(garbage, isListed);
-    statistics.uncollectable += std::ranges::count_if(uncollectable, isListed);
+    statistics.collected += std::ranges::count_if(garbage, std::ref(isListed));
+    statistics.uncollectable += std::ranges::count_if(uncollectable, std::ref(isListed));
     for (JSCell* cell : garbage) {
         if (auto* ref = static_cast<PyWeakRef*>(cell); isWeakRef(cell) && ref->target)
             unlinkIf(ref->target, [&](PyWeakRef* other) { return other == ref; });
@@ -535,11 +617,11 @@ static NEVER_INLINE void dispose(Cells garbage, int generation, Statistics& stat
     }
     // Instances need the state of their modules.
     if (Cells later = rt().extensions ? takeAllFrom(garbage, [](JSCell* cell) { return isModule(cell) && as<PyModule>(cell)->native; }) : Cells { }; !later.isEmpty())
-        clearGarbage(std::exchange(garbage, WTF::move(later)), isDoomed, false), releaseOrphans();
-    clearGarbage(WTF::move(garbage), isDoomed, true);
+        clearFromTheTop(std::exchange(garbage, WTF::move(later)), isDoomed, false);
+    clearFromTheTop(WTF::move(garbage), isDoomed, true);
     report(DEBUG_UNCOLLECTABLE, "uncollectable", uncollectable);
     for (JSCell* cell : uncollectable)
-        isListed(cell) && ((collector().debugFlags & DEBUG_SAVEALL) || hasLegacyFinalizer(typeOf(cell))) && garbageList()->append(cell);
+        isListed(cell) && ((collector().debugFlags & DEBUG_SAVEALL) || hasLegacyFinalizer(nativeTypeOf(cell))) && garbageList()->append(cell);
     held.removeAllMatching(isDead), collector().seen.clear();
     collector().orphans.appendVector(std::exchange(held, { }));
     releaseOrphans();
@@ -563,6 +645,7 @@ static void invokeCallbacks(JSString* phase, int generation, const Statistics& s
 static Cells listedCells(int first, int last)
 {
     Cells result;
+    Listing isListed;
     rt().owners.forEach(last, [&](JSCell* cell) { rt().owners.generationOf(cell) >= first && isListed(cell) ? result.append(cell) : void(); });
     return result;
 }
@@ -571,7 +654,7 @@ PyList* allInstancesOf(PyType* type)
 {
     PyList* result = newList();
     DeferGC deferGC(vm());
-    rt().owners.forEach(permanent, [&](JSCell* cell) { cell->isObject() && cell != result && (!type || typeOf(cell) == type) && result->append(cell); });
+    rt().owners.forEach(permanent, [&](JSCell* cell) { cell->isObject() && cell != result && (!type || nativeTypeOf(cell) == type) && result->append(cell); });
     return result;
 }
 
@@ -600,8 +683,10 @@ static void runMarker(CollectionScope scope, Statistics& statistics)
     if (!rt().depthBelowJS)
         vm().finalizeSynchronousJSExecution();
     collector().sweptCount = 0, collector().hasFinalizedLoans = false;
-    vm().clearLastException(), Departure(), clearUnusedParts(), vm().heap.collectSync(scope);
+    vm().clearLastException(), Departure(), scope == CollectionScope::Full ? vm().heap.completeAllJITPlans() : void(), clearUnusedParts(), vm().heap.collectSync(scope);
     owners.referentsOfNatives.clear(), owners.explainedByNatives.clear();
+    if (ASSERT_ENABLED && Options::verifyPythonLifetimes())
+        verifyLoans();
     if (rt().reliesOnMarker)
         statistics.collected += collector().sweptCount, disposeOfSuspects(statistics);
 }
@@ -778,16 +863,18 @@ void markingDidConverge(VM& vm, SlotVisitor& visitor)
     std::ranges::fill(rt().propertyOrders, Runtime::PropertyOrder { });
     std::ranges::fill(rt().dictTemplates, Runtime::DictTemplate { });
     rt().futuresWithPromises.removeIf(std::not_fn(isMarked));
+    rt().watchedPrototypes.removeIf([&](auto& entry) { return !isMarked(entry.key); });
     rt().foreign = { }, rt().oddKeys.removeIf([&](auto& entry) { return entry.value.keys || !isMarked(entry.key) || !isMarked(entry.value.storage); });
     hasGarbage() ? rt().requestPendingWork(Runtime::Collection) : vm.recountPythonFrames();
 }
 
 bool runPendingWork(bool collects)
 {
-    if (rt().attempt != Runtime::Attempt::None || rt().isFindingType)
+    if (rt().attempt != Runtime::Attempt::None || rt().isFindingType || rt().isUnobserved)
         return true;
     rt().hasPendingWork &= !collects * Runtime::Collection;
     yieldToOtherThreads();
+    TRY(checkTerminationSlow());
     if (!rt().depthBelowJS)
         vm().finalizeSynchronousJSExecution();
     if (collects && std::exchange(rt().owners.postponedAt, { }))
@@ -796,14 +883,17 @@ bool runPendingWork(bool collects)
         Departure(), vm().heap.reportExtraMemoryAllocated(static_cast<JSCell*>(nullptr), std::exchange(rt().owners.unreportedBytes, 0));
     collects ? freeAbandonedStorage(vm(), true), collectIfNeeded() : void();
     TRY(!hasLimitOnMemory || checkMemory());
-    if (JSValue error = rt().asynchronousError.take())
-        return isException(error) ? restoreError(error) : raiseObject(error);
+    if (JSValue error = rt().deferredError.take() ?: rt().asynchronousError.take())
+        return isException(error) ? restoreError(error) : raiseObject(error), currentError()->isAsynchronous = true, false;
+    if (rt().errorForCaller && rt().depthBelowJS <= rt().depthOfCaller)
+        return restoreError(rt().errorForCaller.take());
     noticeChangesOfClasses();
     return runSignalHandlers() && (!rt().hasPendingCalls || runPendingCalls()) && (runScriptOfDebugger(), true);
 }
 
 JSValue afterPendingWork(Owned result)
 {
+    TRY_OR(return (release(result.value), JSValue()), unlessDeferred(true));
     TRY_OR(return result.value, result.value && (rt().hasPendingWork & Runtime::Events));
     auto caller = frameInfoAt();
     bool entersContext = caller && caller->lasti > 0 && caller->code->instructionAt(caller->lasti / 2 - 1).op == Op::LOAD_SPECIAL;
@@ -815,6 +905,7 @@ JSValue afterPendingWork(Owned result)
 bool deathsCanBeObserved()
 {
     TRY(collector().hasObservers);
+    Cells all;
     auto hasOddKeys = [](PyDict* dict) { return dict && (!dict->isNative() || !dict->table->hasOnlyStringKeys); };
     auto onlyTidiesUp = [](JSValue callback) -> bool {
         TRY_OR(return forgetsClass(callback), isFunction(callback) && !hasEverMonitored());
@@ -828,7 +919,9 @@ bool deathsCanBeObserved()
         return isExactSet(data) || isExactDict(data);
     };
     bool result = (rt().extensions && deathsInterestC()) || isAudited() || garbageList()->size() || callbackList()->size() || collector().debugFlags || rt().config.verbose || hasOddKeys(asDict(rt().modules));
-    rt().owners.forEach(permanent, [&](JSCell* cell) { result = result || (isWeakRef(cell) ? as<PyWeakRef>(cell)->target && as<PyWeakRef>(cell)->callback && !onlyTidiesUp(as<PyWeakRef>(cell)->callback) : !isPlain(cell) && (hasFinalizer(cell) || needsDeallocation(cell) || hasNativePart(cell) || (isModule(cell) && hasOddKeys(as<PyModule>(cell)->dict))) && !closesUnnoticed(cell)); });
+    DeferGCForAWhile deferGC(vm());
+    rt().owners.forEach(permanent, [&](JSCell* cell) { all.append(cell); });
+    std::ranges::for_each(all, [&](JSCell* cell) { result = result || (isWeakRef(cell) ? as<PyWeakRef>(cell)->target && as<PyWeakRef>(cell)->callback && !onlyTidiesUp(as<PyWeakRef>(cell)->callback) : !isPlain(cell) && (hasFinalizer(cell) || needsDeallocation(cell) || hasNativePart(cell) || (isModule(cell) && hasOddKeys(as<PyModule>(cell)->dict))) && !closesUnnoticed(cell)); });
     return collector().hasObservers = result || hasGarbage();
 }
 
@@ -836,13 +929,15 @@ bool deathsCanBeObservedAfter(ssize (*collect)()) { return SetForScope(collector
 
 void finalizeWhatJavaScriptHasSeen()
 {
-    Cells all;
-    UncheckedKeyHashSet<JSCell*> roots;
-    rt().owners.forEach(permanent, [&](JSCell* cell) { all.append(cell); });
-    forEachRoot([&](JSCell* cell) { roots.add(cell); });
-    forEachValueOnStacks([&](JSValue value) { isCounting(value) && roots.add(value.asCell()); }, [](std::span<const uintptr_t>, CallFrame*) { });
-    takeAllFrom(all, [&](JSCell* cell) { return roots.contains(cell) || (isTypeCell(cell) && asType(cell)->spec); });
-    collector().doomed = WTF::move(all), collectIfNeeded();
+    for (bool isFinalized : { false, true }) {
+        Cells all;
+        UncheckedKeyHashSet<JSCell*> roots;
+        rt().owners.forEach(permanent, [&](JSCell* cell) { all.append(cell); });
+        forEachRoot([&](JSCell* cell) { roots.add(cell); });
+        forEachValueOnStacks([&](JSValue value) { isCounting(value) && roots.add(value.asCell()); }, [](std::span<const uintptr_t>, CallFrame*) { });
+        takeAllFrom(all, [&](JSCell* cell) { return roots.contains(cell) || (isTypeCell(cell) && asType(cell)->spec) || (isFinalized && mayBeInCycle(cell) && hasFinalizer(cell)); });
+        (isFinalized ? collector().doomed : collector().suspects) = WTF::move(all), collectIfNeeded();
+    }
 }
 
 void emptySlots(int first, int last)
@@ -898,7 +993,8 @@ static int rankOf(PyType* type, JSValue callback) { return callback ? 2 : type =
 
 static JSValue newRef(PyType* type, JSValue target, JSValue callback)
 {
-    if (!typeOf(target)->weakListOffset && !mayBeForeignDict(target))
+    JSValue object = identityOf(target);
+    if (!typeOf(object)->weakListOffset && (!isForeign(object) || shownTypeOf(object)->has(ListSubclass)))
         return typeError("cannot create weak reference to '%s' object", target);
     int rank = rankOf(type, callback = unlessNone(callback));
     DeferGC deferGC(vm());
@@ -911,6 +1007,8 @@ static JSValue newRef(PyType* type, JSValue target, JSValue callback)
     self->callback = callback;
     self->target = target.asCell();
     self->next = std::exchange(*link, self);
+    if (object != target)
+        keepWithTarget(asObject(target), self);
     if ((self->isShown = showsWeakRefs(self->target)))
         weakRefsDidChange(self->target, firstRef(target));
     if (auto& targets = collector().newTargets; targets.isEmpty() || targets.last() != self->target)
@@ -1037,13 +1135,20 @@ DEF(weakref, proxy)(JSValue target, JSValue callback) { return newRef(isCallable
 extern TypeSpec method_form_spec, frame_slots_spec;
 static bool isVisible(JSCell* cell) { return cell->isString() || cell->isHeapBigInt() || cell->type() == ArrayType || (cell->structure()->typeInfo().isPythonObject() && typeOf(cell) != TYPE(method_form) && typeOf(cell) != TYPE(frame_slots)); }
 
-static bool isTracked(JSValue value)
+bool Listing::isTracked(JSValue value)
 {
-    if (!value || !value.isObject() || !typeOf(value)->has(HaveGC) || (isTypeCell(value) && !asType(value)->has(HeapType)) || value == rt().auditHooks || (value.inherits<PyCapsule>() && !as<PyCapsule>(value)->owner))
+    if (value && isForeign(value))
+        return !isTypedArrayType(value.asCell()->type()) && value != rt().auditHooks;
+    if (!value || !value.isObject() || !typeOf(value)->has(HaveGC) || (isTypeCell(value) && !asType(value)->has(HeapType)) || (value.inherits<PyCapsule>() && !as<PyCapsule>(value)->owner))
         return false;
     if (auto* set = as<PySet>(value); isExactFrozenSet(value))
-        return std::any_of(set->table, set->table + set->mask + 1, [](auto& entry) { return entry.key && (isExactFrozenSet(entry.key) || isTracked(entry.key)); });
-    return typeOf(value)->native ? !isUntracked(value.asCell()) : !isExactTuple(value) || !vm().isSafeToRecurseSoft() || std::ranges::any_of(*asTuple(value), [](JSValue item) { return !item || isTracked(item); });
+        return std::any_of(set->table, set->table + set->mask + 1, [&](auto& entry) { return entry.key && (isExactFrozenSet(entry.key) || isTracked(entry.key)); });
+    if (!isExactTuple(value) || !vm().isSafeToRecurseSoft())
+        return !typeOf(value)->native || !isUntracked(value.asCell());
+    if (auto known = nestingTuples.getOptional(value.asCell()))
+        return *known;
+    bool nests = false, result = std::ranges::any_of(*asTuple(value), [&](JSValue item) { return !item || (nests |= item.isObject(), isTracked(item)); });
+    return nests ? nestingTuples.add(value.asCell(), result).iterator->value : result;
 }
 
 static Vector<JSValue> referentsOf(JSCell* cell)
@@ -1110,7 +1215,7 @@ DEF(gc, get_referents)(Values objects)
     TRY(AUDIT("gc.get_referents", newTuple(objects)));
     PyList* result = newList();
     for (JSValue object : objects)
-        TRY(!object.isObject() || !typeOf(object)->has(HaveGC) || (isTypeCell(object) && !isTracked(object)) || result->extend(referentsOf(object.asCell()).span()));
+        TRY(!object.isObject() || !typeOf(object)->has(HaveGC) || (isTypeCell(object) && !Listing().isTracked(object)) || result->extend(referentsOf(object.asCell()).span()));
     return result;
 }
 DEF(gc, get_objects)(SizeOrNone generation = -1)
@@ -1128,7 +1233,7 @@ DEF(gc, get_stats)()
         result->append(describe(ID(collections), rt().collections.last(generation).collections, rt().collections.last(generation)));
     return result;
 }
-DEF(gc, is_tracked)(JSValue object) { return pyBool(isTracked(object)); }
+DEF(gc, is_tracked)(JSValue object) { return pyBool(Listing().isTracked(object)); }
 DEF(gc, is_finalized)(JSValue object) { return pyBool(object.isCell() && collector().finalized.contains(object.asCell())); }
 DEF(gc, freeze)() { return collector().hasFrozen = true, rt().owners.discover(), rt().owners.promote(oldest, permanent), std::ranges::fill(collector().counts, 0), None; }
 DEF(gc, unfreeze)() { return rt().owners.unfreeze(), None; }

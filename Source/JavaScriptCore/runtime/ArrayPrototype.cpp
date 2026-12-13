@@ -569,6 +569,8 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncPop, (JSGlobalObject* globalObject, CallF
     uint64_t index = length - 1;
     JSValue result = thisObj->get(globalObject, index);
     RETURN_IF_EXCEPTION(scope, { });
+    if (Py::spliced(thisObj, index, 1)) [[unlikely]]
+        RELEASE_AND_RETURN(scope, JSValue::encode(result));
     bool success = thisObj->deleteProperty(globalObject, index);
     RETURN_IF_EXCEPTION(scope, { });
     if (!success) [[unlikely]] {
@@ -604,6 +606,9 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncPush, (JSGlobalObject* globalObject, Call
 
     if (length + argCount > maxSafeIntegerAsUInt64()) [[unlikely]]
         return throwVMTypeError(globalObject, scope, "push cannot produce an array of length larger than (2 ** 53) - 1"_s);
+
+    if (auto newLength = Py::spliced(thisObj, length, 0, ArgList(callFrame))) [[unlikely]]
+        RELEASE_AND_RETURN(scope, JSValue::encode(*newLength));
 
     for (unsigned n = 0; n < argCount; n++) {
         thisObj->putByIndexInline(globalObject, length + n, callFrame->uncheckedArgument(n), true);
@@ -752,6 +757,8 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncShift, (JSGlobalObject* globalObject, Cal
 
     JSValue result = thisObj->getIndex(globalObject, 0);
     RETURN_IF_EXCEPTION(scope, encodedJSValue());
+    if (Py::spliced(thisObj, 0, 1)) [[unlikely]]
+        RELEASE_AND_RETURN(scope, JSValue::encode(result));
     shift<JSArray::ShiftCountForShift>(globalObject, thisObj, 0, 1, 0, length);
     RETURN_IF_EXCEPTION(scope, encodedJSValue());
     scope.release();
@@ -1261,6 +1268,9 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncSplice, (JSGlobalObject* globalObject, Ca
             return JSValue::encode(result);
     }
 
+    if (Py::spliced(thisObj, actualStart, actualDeleteCount, itemCount ? ArgList(callFrame, 2) : ArgList())) [[unlikely]]
+        RELEASE_AND_RETURN(scope, JSValue::encode(result));
+
     if (itemCount < actualDeleteCount) {
         shift<JSArray::ShiftCountForSplice>(globalObject, thisObj, actualStart, actualDeleteCount, itemCount, length);
         RETURN_IF_EXCEPTION(scope, encodedJSValue());
@@ -1295,6 +1305,8 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncUnShift, (JSGlobalObject* globalObject, C
     if (nrArgs) {
         if (length + nrArgs > maxSafeIntegerAsUInt64()) [[unlikely]]
             return throwVMTypeError(globalObject, scope, unshiftArrayLengthExceeded);
+        if (auto newLength = Py::spliced(thisObj, 0, 0, ArgList(callFrame))) [[unlikely]]
+            RELEASE_AND_RETURN(scope, JSValue::encode(*newLength));
         unshift(globalObject, thisObj, 0, 0, nrArgs, length);
         RETURN_IF_EXCEPTION(scope, encodedJSValue());
     }
@@ -1612,7 +1624,7 @@ static JSArray* tryConcatAppendOneNonArray(JSGlobalObject* globalObject, VM& vm,
     // We should not use `isArray` check here since it is side-effectful for ProxyObject. Let's just bail out if it is ProxyObject or DerivedArray.
     if (second.isObject()) {
         JSType type = asObject(second)->type();
-        if (type == ProxyObjectType || type == DerivedArrayType) [[unlikely]]
+        if (mayPassForArray(type) || type == DerivedArrayType) [[unlikely]]
             return { };
     }
 
@@ -1778,7 +1790,7 @@ static JSArray* tryConcatMultipleArraysFast(JSGlobalObject* globalObject, VM& vm
                 continue;
             }
             JSType objectType = argumentObject->type();
-            if (objectType == ProxyObjectType || objectType == DerivedArrayType) [[unlikely]]
+            if (mayPassForArray(objectType) || objectType == DerivedArrayType) [[unlikely]]
                 return nullptr;
         }
         type = indexingTypeOfConcatenation(vm, type, indexingTypeForValue(argumentValue) | IsArray);

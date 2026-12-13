@@ -1491,6 +1491,7 @@ public:
             if (m_codeBlock->isPython()) {
                 Py::unwindFrame(m_callFrame);
                 m_codeBlock = m_callFrame->codeBlock();
+                m_isTermination = m_vm.hasPendingTerminationException();
             } else if (m_vm.pythonRuntime) [[unlikely]]
                 Py::unwindForeignFrame(m_callFrame);
             if (!m_isTermination) {
@@ -1553,7 +1554,7 @@ public:
 
 private:
     CallFrame*& m_callFrame;
-    bool m_isTermination;
+    mutable bool m_isTermination;
     CodeBlock*& m_codeBlock;
     CatchInfo& m_handler;
     JSRemoteFunction*& m_seenRemoteFunction;
@@ -1619,7 +1620,7 @@ NEVER_INLINE CatchInfo Interpreter::unwind(VM& vm, CallFrame*& callFrame, Except
     // FIXME: Revisit this once we can deprecate this legacy behavior of being able to re-enter the VM
     // after termination.
     std::optional<DeferTerminationForAWhile> deferScope;
-    if (!vm.isTerminationException(exception))
+    if (!vm.isTerminationException(exception) && !(vm.pythonRuntime && Py::belongsToPython(callFrame)))
         deferScope.emplace(vm);
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
 

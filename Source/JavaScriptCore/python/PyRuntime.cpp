@@ -67,6 +67,7 @@ GCClient::IsoSubspace* isoSubspace(const ClassInfo* info, unsigned size) { retur
 std::span<JSValue> Runtime::roots() { return { reinterpret_cast<JSValue*>(&global), reinterpret_cast<JSValue*>(statics + staticCount + 1) }; }
 template<typename Visitor> void Runtime::visit(Visitor& visitor)
 {
+    visitor.appendUnbarriered(termination);
     SetRootMarkReasonScope rootScope(visitor, RootMarkReason::StrongHandles);
     hidingEdges(visitor, [&] {
         for (auto values : { roots(), threadRoots() })
@@ -81,8 +82,10 @@ template<typename Visitor> void Runtime::visit(Visitor& visitor)
         visitor.markAuxiliary(noItems->base(0, 0));
     for (auto& [string, expansion] : expandedStrings)
         string ? visitor.markAuxiliary(expansion.memory) : void();
-    for (auto& expansion : displacedStrings[0].values())
-        visitor.markAuxiliary(expansion.memory);
+    for (auto& displaced : std::span(displacedStrings).first(1 + !stringsToRelease.isEmpty())) {
+        for (auto& expansion : displaced.values())
+            visitor.markAuxiliary(expansion.memory);
+    }
     for (auto& string : growingStrings.values())
         string.expansion.empty() ? void() : visitor.markAuxiliary(string.expansion.data());
     visitor.appendValues(reinterpret_cast<WriteBarrier<Unknown>*>(vm.pythonWords) + static_cast<int>(firstKnownCallee), static_cast<int>(Word::Count) - static_cast<int>(firstKnownCallee));
@@ -94,13 +97,14 @@ template void Runtime::visit(AbstractSlotVisitor&);
 Runtime::~Runtime()
 {
     destroyCollector(), destroyThreads(), destroyExtensions();
+    isSubinterpreter ? root->deref() : void();
     delete frameLayouts, delete importLock, delete warningsLock;
 }
 
 void didShutDownHeap(VM& vm)
 {
     Runtime* runtime = vm.pythonRuntime;
-    if (!runtime->ownsVM)
+    if (runtime->isStopping = false; !runtime->ownsVM)
         unregisterInterpreter(runtime), deleteThread(runtime->thread), fastFree(pool.firstToRelease), fastFree(std::exchange(pool, { }).cells);
     if (makeCurrent(nullptr); runtime != mainRuntime && !runtime->useCount)
         delete runtime;
@@ -111,6 +115,8 @@ Runtime::Runtime(JSGlobalObject* global, Config&& initialConfig, bool ownsVM)
     , config(WTF::move(initialConfig))
     , ownsVM(ownsVM)
     , isSubinterpreter(ownsVM && mainRuntime)
+    , isInWorker(!ownsVM && !WTF::isMainThread())
+    , root(isSubinterpreter ? (currentRuntime ?: mainRuntime)->root : this)
     , global(global)
     , reproducibleHashes((hashSeed = config.hashSeed >> 32) ? 0 : 4096)
     , importLock(new RecursiveMutex)
@@ -124,6 +130,7 @@ Runtime::Runtime(JSGlobalObject* global, Config&& initialConfig, bool ownsVM)
     makeCurrent(vm.pythonRuntime = this);
     vm.pythonOperations = operationTable();
     vm.interruptPython();
+    isSubinterpreter ? root->ref(), void(vm.ensureTerminationException()) : void();
     HeapIterationScope { vm.heap }; // Tells of the blocks in use.
     vm.heap.addMarkingConstraint(makeUnique<SimpleMarkingConstraint>("Py"_s, "Python runtime"_s, MAKE_MARKING_CONSTRAINT_EXECUTOR_PAIR(([this](auto& visitor) { visit(visitor); })), ConstraintVolatility::GreyedByExecution));
     vm.heap.allowCollection();

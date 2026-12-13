@@ -167,7 +167,7 @@ static ALWAYS_INLINE bool isArraySlowInline(JSGlobalObject* globalObject, ProxyO
             return true;
 
         if (argument->type() != ProxyObjectType)
-            return false;
+            return Py::apparentType(argument) == DerivedArrayType;
 
         proxy = uncheckedDowncast<ProxyObject>(argument);
     }
@@ -175,9 +175,11 @@ static ALWAYS_INLINE bool isArraySlowInline(JSGlobalObject* globalObject, ProxyO
     ASSERT_NOT_REACHED();
 }
 
-bool isArraySlow(JSGlobalObject* globalObject, ProxyObject* argument)
+bool isArraySlow(JSGlobalObject* globalObject, JSObject* argument)
 {
-    return isArraySlowInline(globalObject, argument);
+    if (argument->type() != ProxyObjectType)
+        return Py::apparentType(argument) == DerivedArrayType;
+    return isArraySlowInline(globalObject, uncheckedDowncast<ProxyObject>(argument));
 }
 
 ALWAYS_INLINE JSArray* fastArrayOf(JSGlobalObject* globalObject, CallFrame* callFrame, size_t length)

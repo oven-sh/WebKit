@@ -34,6 +34,7 @@
 #include "IntlObjectInlines.h"
 #include "JSArray.h"
 #include "JSCInlines.h"
+#include "PyHooks.h"
 #include "JSRegExpStringIterator.h"
 #include "JSStringIterator.h"
 #include "ObjectConstructor.h"
@@ -758,7 +759,7 @@ JSC_DEFINE_HOST_FUNCTION(stringProtoFuncToString, (JSGlobalObject* globalObject,
 
     auto* stringObject = dynamicDowncast<StringObject>(thisValue);
     if (!stringObject)
-        return throwVMTypeError(globalObject, scope);
+        RELEASE_AND_RETURN(scope, Py::retryWithGenuineThis(globalObject, callFrame, DerivedStringObjectType));
 
     Integrity::auditStructureID(stringObject->structureID());
     return JSValue::encode(stringObject->internalValue());

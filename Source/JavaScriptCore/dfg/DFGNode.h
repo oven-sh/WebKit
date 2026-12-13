@@ -292,6 +292,7 @@ struct StackAccessData {
     
     StackAccessData(Operand operand, FlushFormat format)
         : operand(operand)
+        , machineLocal(operand.isArgument() ? operand.virtualRegister() : VirtualRegister())
         , format(format)
     {
     }
@@ -1210,6 +1211,26 @@ public:
         }
     }
 
+    bool isOverloadable()
+    {
+        switch (op()) {
+        case ValueAdd: case ValueSub: case ValueMul: case ValueDiv: case ValueMod: case ValuePow: case ValueNegate: case Inc: case Dec: case ToNumber: case ToNumeric:
+        case ValueBitAnd: case ValueBitOr: case ValueBitXor: case ValueBitLShift: case ValueBitRShift: case ValueBitNot:
+        case CompareLess: case CompareLessEq: case CompareGreater: case CompareGreaterEq: case CompareEq: case Branch: case LogicalNot: case ToBoolean:
+            return true;
+        default:
+            return false;
+        }
+    }
+    bool canWrapAround()
+    {
+        switch (op()) {
+        case ValueAdd: case ValueSub: case ValueMul: case ValueNegate: case ArithAdd: case ArithSub: case ArithMul: case ArithNegate: case Inc: case Dec: case UInt32ToNumber:
+            return true;
+        default:
+            return false;
+        }
+    }
     bool hasPyData() { return op() >= PyOperation && op() <= PyIntrinsic; }
     Py::NodeData pyData() { return std::bit_cast<Py::NodeData>(m_opInfo.as<uint64_t>()); }
     const Py::IntrinsicInfo& pyIntrinsicInfo() { return Py::infoOf(pyData().intrinsic()); }
@@ -2143,6 +2164,12 @@ public:
         return branchData()->forCondition(condition);
     }
     
+    bool asksPythonForBaseOfSuper()
+    {
+        ASSERT(op() == GetPrototypeOf);
+        return m_opInfo.as<bool>();
+    }
+
     bool hasHeapPrediction()
     {
         switch (op()) {

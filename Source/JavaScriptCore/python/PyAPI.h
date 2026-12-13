@@ -26,6 +26,7 @@ bool exceptionMatches(JSValue exceptionOrType, JSValue typeOrTuple);
 bool swallow(PyType*); // Clears the pending exception if it matches.
 Failure raiseObject(JSValue type, JSValue value = { }); // PyErr_SetObject
 void normalizeError(JSValue& type, JSValue& value, JSValue& traceback);
+bool raiseArguments(const Args&); // Of throw(). Fails if they are wrong. Either way an exception is pending.
 Failure restoreError(JSValue type, JSValue value, JSValue traceback);
 Failure raiseList(JSValue type, const char*, FormatArguments);
 Failure raiseListFromCause(JSValue type, const char*, FormatArguments);
@@ -66,7 +67,7 @@ template<typename... Arguments> void reportUnraisable(const char* text, const Ar
 }
 void printError(bool setsVariables = true); // PyErr_PrintEx
 std::optional<int> takeSystemExit(); // The exit code, if SystemExit was pending.
-[[noreturn]] void exitProcess(int code);
+void exitProcess(int code); // In a worker it returns, and everything is unwound.
 bool runBasicREPL(CompilerFlags = { });
 JSValue runString(std::string_view source, JSValue nameOrEmpty, char mode, JSValue globals, JSValue locals, CompilerFlags&);
 char modeOfStartSymbol(int);
@@ -101,11 +102,31 @@ bool stackOverflow(const char* where); // Unless there is more.
 ALWAYS_INLINE bool checkStack(const char* where) { return vm().isSafeToRecurseSoft() || rt().isReadingCode || stackOverflow(where); }
 Failure abandonAttempt();
 ALWAYS_INLINE bool mayHaveEffects() { return rt().attempt == Runtime::Attempt::None || abandonAttempt(); }
-inline bool hasStickyError() { return vm().hasPendingTerminationException() || rt().attempt == Runtime::Attempt::Failed; }
+bool hasStackToStart(VM&);
+bool finishInterruptOfJS();
+void watchForInterrupts();
+void insistOnInterrupt(bool = true);
+inline bool isTerminating() { return vm().hasPendingTerminationException() && !finishInterruptOfJS(); }
+inline bool isTerminationRequested() { return vm().traps().needHandling(VMTraps::NeedTermination); }
+bool mustEnd(); // No more code runs in this thread.
+bool isCutShort(); // By a limit on a run of JavaScript.
+bool checkTerminationSlow();
+inline bool checkTermination() { return !isTerminationRequested() || checkTerminationSlow(); }
+void endOtherThreads();
+PyException* termination();
+inline bool hasStickyError() { return rt().attempt == Runtime::Attempt::Failed; }
 void noteEffects(); // So that the current instruction is not attempted.
-inline bool willHaveEffects() { return mayHaveEffects() && (noteEffects(), true); }
+template<typename T> ALWAYS_INLINE T unlessDeferred(T result)
+{
+    if (rt().deferredError) [[unlikely]]
+        return restoreError(rt().deferredError.take());
+    return result;
+}
+inline bool willHaveEffects() { return mayHaveEffects() && (noteEffects(), unlessDeferred(true)); }
 bool runPendingWork(bool collects = true);
-ALWAYS_INLINE bool checkSignals() { return !rt().hasPendingWork.load(std::memory_order_relaxed) || runPendingWork(); }
+bool interruptIfNewPlace();
+ALWAYS_INLINE bool isSpared() { return !ASSERT_ENABLED || !rt().expectsInterrupt || interruptIfNewPlace(); }
+ALWAYS_INLINE bool checkSignals() { return TRY_KEEPING(isSpared()), !rt().hasPendingWork.load(std::memory_order_relaxed) || runPendingWork(); }
 bool auditSlow(const char* event, Values);
 extern struct NativeAuditHook* firstNativeAuditHook;
 inline bool isAudited() { return rt().auditHooks || firstNativeAuditHook; }
@@ -123,13 +144,22 @@ struct ErrorSaver {
     JSValue owned { std::bit_cast<JSValue>(error) };
 };
 
+JSValue despiteError(const ScopedLambda<JSValue()>&); // Not all extensions stop at once.
+#define UNLESS_FAILED(...) if (hasError() && !hasStickyError() && !isTerminating()) [[unlikely]] return despiteError([&] { return __VA_ARGS__; })
+
 // Types
 PyType* typeOfSlow(JSCell*);
 PyType* knownTypeOf(JSCell* foreignObject);
+PyType* newRestOfOrder(PyType* follows, PyTuple* classes);
+void findRestsOfOrder(PyType*);
+bool derivesFromObjectOfJS(PyType*);
+bool standsIn(PyType*); // For what JavaScript has.
+bool assignBases(PyType*, PyTuple*);
+bool setMember(PyType*, JSString* name, JSValue orEmpty); // Whatever the metaclass has.
 PyType* newHiddenType(JSValue name, PyTuple* bases, PyDict*); // The bases do not hear of it.
 PyType* newHeapType(const char* qualifiedName, Values bases, PyDict* = nullptr);
 PyType* calculateMetaclass(PyType*, PyTuple* bases);
-PyType* bestBase(PyTuple* bases);
+PyType* bestBase(PyTuple* bases, bool mayBeFinal = false);
 bool assignVersion(PyType*);
 JSValue genericNew(PyType*, const Args&);
 JSValue objectRichCompare(JSValue, JSValue, CompareOp);
@@ -163,10 +193,13 @@ Structure* structureWithDict(PyType*);
 std::optional<int> stackEffectOf(int opcode, int argument, bool jumps);
 inline bool hasMaterializedDict(JSObject* object) { return object->structure()->hasReadOnlyOrGetterSetterPropertiesExcludingProto(); }
 PyDict* instanceDict(JSObject*);
+Maybe ownProperty(JSObject* foreign, PropertyName);
+bool setOwnProperty(JSObject* foreign, PropertyName, JSValue);
 void startOver(JSObject*, Structure* empty); // Only with the properties that are no attributes.
 void setInstanceDict(JSObject*, PyDict*);
 ssize sizeOfInstanceDict(JSObject*);
 inline bool isInstanceDictEmpty(JSObject* object) { return !sizeOfInstanceDict(object); }
+PyDict* dictIfAny(JSObject*);
 JSValue storedProperty(JSObject*, PropertyName, unsigned& attributes);
 bool replaceProperty(JSObject*, PropertyName, JSValue old, JSValue valueOrEmpty, unsigned attributes);
 Maybe instanceAttr(JSObject*, JSValue name);
@@ -294,6 +327,13 @@ JSValue divmod(JSValue, JSValue);
 JSValue power(JSValue, JSValue, JSValue modulus = None);
 JSValue inPlacePower(JSValue, JSValue, JSValue modulus = None);
 JSValue binaryOperation(int oparg, JSValue, JSValue);
+JSValue tryBinary(JSValue, JSValue, BinarySlot Slots::*);
+JSValue tryConcat(JSValue, JSValue, bool inPlace);
+JSValue tryPower(JSValue, JSValue);
+Maybe callReflectedMethod(void* slot, JSValue left, JSValue right); // If the slot calls methods.
+JSValue repeat(IndexSlot, JSValue sequence, JSValue count);
+JSValue tryCompare(JSValue, JSValue, CompareOp);
+bool mayOverload(Operator, JSValue, JSValue);
 JSValue negative(JSValue);
 JSValue positive(JSValue);
 JSValue invert(JSValue);
@@ -388,6 +428,7 @@ PyList* mappingItems(JSValue);
 bool hasBuffer(JSValue);
 
 JSValue iter(JSValue);
+JSValue checkIterator(JSValue iterable, JSValue resultOfSlot);
 JSValue aiter(JSValue);
 bool isIterator(JSValue);
 JSValue selfIter(JSValue);
@@ -406,6 +447,11 @@ JSValue newAnextAwaitable(JSValue awaitable, JSValue defaultValue);
 PyTuple* newTuple(Values);
 PyList* newList(ssize size = 0); // Full of holes.
 PyList* newList(Values);
+PyTuple* resolveBases(PyTuple*);
+bool hasSayInItems(PyType*);
+bool showsItems(JSCell*); // As the array that it is.
+bool startsToHideItems(PyType*);
+void hideItems(JSObject* onlyOf = nullptr); // If the class wants it.
 JSValue dictFromKeys(PyType*, JSValue iterable, JSValue value);
 PySet* newSet(JSValue iterable = { });
 PySet* newFrozenSet(JSValue iterable = { });
@@ -503,6 +549,7 @@ void willChangeClass(PyStandIn*, PyType*);
 JSValue utcZone();
 void setDictOfNative(JSObject*, PyDict*);
 JSValue callExtensionMethod(const MethodDef&, JSValue callable, JSValue self, const Args&);
+ssize argumentCountOfExtensionMethod(const MethodDef&); // -1: it varies.
 JSValue callExtensionWrapper(void* def, void* wrapped, JSValue self, const Args&);
 JSValue docOfWrapper(PyWrapperDescriptor*);
 JSValue getFromExtension(const GetSetDef&, JSValue);
@@ -522,6 +569,7 @@ bool hasReferencesFromC();
 bool deathsInterestC();
 bool hasExitFunctions();
 bool forgetsClass(JSValue callback); // For an abstract base class.
+bool addToRegistry(JSValue abstractClass, JSValue data, PyType* subclass);
 void weakRefsDidChange(JSCell* nativeObject, JSCell* first);
 bool deallocateNative(JSObject*); // False if it lives on.
 void clearNative(JSObject*);
@@ -556,6 +604,8 @@ void forgetWhatWasSent();
 bool checkLegacyExtensionIsAllowed(JSValue name);
 PyDict* namespaceOfMain();
 PyThread* ensureAttachedTo(Runtime*);
+enum Claim { WithOthers, ForLife, ForGood };
+bool claimLibrary(const void* address, JSValue name, Claim);
 void releaseAttachment(PyThread* former);
 void parkThread(int64_t timeoutInNanoseconds);
 void wakeThread(PyThread*);
@@ -600,6 +650,9 @@ std::optional<int> openFile(int directory, const char* path, int flags, int mode
 void mountLibrary(const char* installationOrNull);
 void writeLibraryToDisk();
 bool isEmbedded(const char* path);
+std::string realFile(const char* path); // To read, for what only knows the disk.
+PyBytes* realFile(PyBytes* pathOrNull);
+bool isThisProgram(const char* path);
 std::string normalizedPath(std::string_view);
 struct EmbeddedFile {
     EmbeddedFile(const char* path);
@@ -611,7 +664,8 @@ struct EmbeddedFile {
     std::optional<Vector<std::pair<CString, bool>>> list(); // Names, and whether they are directories.
     std::string path, filledIn;
     const uint8_t* contents { nullptr }; // Unless they are compressed.
-    int64_t size;
+    int64_t size, modified { 0 };
+    bool isExecutable { false };
 };
 JSString* localeEncoding();
 bool setInheritable(int file, bool);
@@ -622,25 +676,42 @@ void engineWillFork();
 void engineDidFork(bool isChild);
 // JavaScript
 inline bool isForeign(JSValue value) { return value.isObject() && !value.asCell()->structure()->typeInfo().isPythonObject(); }
-PyType* typeBehind(JSCell* function); // If it is a class.
-void noticeChangesOfClassesSlow(bool adopts);
-inline void noticeChangesOfClasses(bool adopts = true) { rt().changedClasses.isEmpty() ? void() : noticeChangesOfClassesSlow(adopts); }
+PyType* typeBehind(JSCell* function); // If it is a class, or stands for one.
+void noticeChangesOfClassesSlow(bool adopts, CallFrame*);
+inline void noticeChangesOfClasses(bool adopts = true, CallFrame* call = nullptr) { rt().changedClasses.isEmpty() ? void() : noticeChangesOfClassesSlow(adopts, call); }
+void introduce(JSValue); // Where code may run: makes its class.
 JSValue errorNumberNamed(JSString*);
 JSValue newResolverError(JSString* code, JSValue message);
 bool adoptClass(PyType*);
+bool uncover(PyType*, JSString* name);
+bool publishMembers(PyType*); // That the metaclass has changed.
 void updatePrototype(PyType*);
 PyType* ownerOfPrototype(JSObject*); // If that is a class of Python.
 JSValue prototypeOfInstances(PyType*, JSType, const ClassInfo*);
 bool leadsTo(JSValue prototype, JSObject*);
 Maybe staticProperty(PyType*, JSValue name, PyType* after = nullptr);
+Truth setBasesOfForeignClass(PyType*, PyTuple*);
 Truth setInForeignClass(PyType*, JSString* name, JSValue valueOrEmpty); // False if it belongs in the dict.
+Maybe findInForeignClass(PyType*, JSValue name);
 PyDict* dictOfForeignClass(PyType*);
+JSValue viewOfDict(PyType*);
 Maybe constructWithJS(PyType*, const Args&);
 JSValue successorOf(JSValue); // What a constructor has returned instead.
 bool setClassOfForeign(JSObject*, PyType*);
 Truth isInstanceForJS(JSValue, JSObject* constructor);
 bool isSubclassForJS(PyType*, PyType*);
 bool isForeignMember(JSValue);
+JSObject* holderOfMember(JSValue member, bool& isAccessor); // If instances inherit it.
+JSValue bindThis(JSValue value, JSValue object);
+JSValue callGetter(JSValue accessor, JSValue object);
+bool watchPrototypesOf(JSObject*);
+bool watchForJS(JSObject*, PropertyName);
+void forgetSights();
+void profileItem(JSObject*, JSValue key);
+JSValue cachedProperty(JSCell*, JSString* name); // Or nothing. It runs no code.
+EncodedJSValue callFunctionOfJS(CallFrame*);
+void invalidateAttributeCaches(PyType*, JSValue nameOrEmpty);
+inline bool mayNeedBinding(JSValue value) { return value.isCell() && (lifeOf(value.asCell()) & MayOverrideGetCallData) == OverridesGetCallData; }
 JSObject* functionOfForeignMethod(JSValue);
 JSValue callForeign(JSValue function, JSValue thisValue, const Args&);
 Maybe foreignAttr(JSObject*, JSValue name, bool bindsThis = true); // What takes precedence over the type.
@@ -648,16 +719,36 @@ Maybe lastResort(JSValue object, JSValue name);
 bool setForeignAttr(JSObject*, JSValue name, JSValue valueOrEmpty);
 bool addForeignNames(JSValue object, PyDict*);
 PyDict* viewOfProperties(JSObject*);
-bool isArrayForJS(JSValue);
+bool refreshDate(JSCell*); // A Date has room for the fields of a datetime. Fails if it is out of range.
+void showWhatCWroteSlow(std::span<const uintptr_t> to);
+PyType* imitatedBy(PyType*); // Without the layout.
+bool imitates(JSValue object, PyType*);
 Maybe itemOfClass(JSValue, JSValue key);
+JSObject* unproxied(JSObject*);
 bool standsForPythonObject(JSObject* proxy);
+bool isProxyOfStr(JSObject*);
+JSValue selfForNativeCode(JSValue); // The target of a proxy, if that cannot pass for it.
+PyDict* dictOfForeign(JSObject*);
+JSValue dictBehindView(JSValue);
+void keepWithTarget(JSObject* proxy, JSObject* holder); // While both of these live.
+PyList* elementsOf(JSValue arrayLike);
+JSValue descriptorBehind(JSValue method, JSValue self); // If it is bound to that.
 Maybe findInForeign(JSObject*, JSValue key, bool needsValue = true);
 bool putInForeign(JSObject*, JSValue key, JSValue value);
 Maybe popFromForeign(JSObject*, JSValue key, bool needsValue = true);
 bool clearForeign(JSObject*);
+bool isMap(JSObject*); // Or a proxy for one.
 JSObject* newForeignLike(JSObject* mapOrSet);
 enum class Change { Add, Replace, Remove };
+void publish(GlobalCell*, JSValue);
+bool isCalledByPython(); // Rather than the event loop.
+bool callerHoldsUp(JSValue wanted, int64_t itsOrder = -1, JSValue importPromise = { });
+void forEachImportByJS(const ScopedLambda<void(JSValue toWaitFor, JSValue callPromise, JSValue referrerOrder)>&);
+JSValue futureForModule(JSPromise*);
+bool isConstructorOfJS(JSValue);
+JSValue boundIfMethod(JSObject*, JSValue name, JSValue value);
 bool isGuarded(JSObject*);
+bool hasDefinedAttr(JSValue object, JSValue name); // By JavaScript, which comes before what the class has.
 bool mayChange(JSObject*, JSValue name, Change);
 bool mayChangeItem(PyDict*, JSValue key, Change);
 Maybe concealedAttr(JSObject*, JSValue name); // What JavaScript does not enumerate.
@@ -665,17 +756,27 @@ Truth setConcealedAttr(JSObject*, JSValue name, JSValue valueOrEmpty);
 JSValue javaScriptFinder();
 JSValue executorOfNamespaces();
 bool addMountedPackages();
+bool prepareForBundles();
+std::optional<std::string> impliedEnvironment(const struct Config&, const char* installation = nullptr);
+bool adaptPackagingTool(JSValue name, JSValue module);
+JSValue loaderOfText(JSString* name, JSString* file); // If a plugin has written one.
 Maybe awaitIfThenable(JSValue);
 JSValue awaitPromise(JSPromise*);
+bool isFuture(JSValue);
+bool tellsOutcomeAsUsual(JSValue future);
 JSPromise* promiseFor(JSValue awaitable); // Starts it.
-PyList* futuresHoldingUp(JSValue promise);
+PyList* futuresHoldingUp(JSValue promise, JSValue loop = { });
 JSValue runEventLoopAsGuest(); // Returns what to wait for, and how long.
-bool visitRunningLoop();
+bool visitRunningLoop(), visitLoopOfMainThread();
+const void* innermostCaller(Callers atLeast);
+void forgetCallers();
+PyException* asynchronousOriginOf(PyException* requestToExit);
+void insistOn(PyException* requestToExit);
 inline void didCallJS()
 {
-    if (++rt().callsOfJS; std::exchange(rt().isEventLoopAsleep, false))
+    if (++rt().callsOfJS; std::exchange(rt().mustWakeEventLoop, false))
         embedder.wakeEventLoop(global());
-    if (rt().hasPutOffYielding && !rt().depthBelowJS)
+    if ((rt().hasPutOffYielding && !rt().depthBelowJS) || rt().errorForCaller)
         rt().requestPendingWork();
 }
 void waitForLaterScopes();
@@ -683,16 +784,31 @@ struct InOrder {
     ~InOrder() { vm().orderedScopeOfThread ? waitForLaterScopes() : void(); }
 };
 bool runJobsAfterCallback();
-void giveUpEventLoop();
-void returnEventLoopToEmbedder();
-bool mayHelpOtherThreads();
-bool helpOtherThreads(int64_t timeout); // Like parkThread().
-std::optional<int64_t> helpOtherThreads(std::span<const pollfd>, int64_t timeout); // Like yieldToEventLoop().
-int openBell(); // Readable once the thread has been woken.
-void closeBell();
+bool seeJavaScript();
+void setInEventLoop(bool);
+bool runEventLoopAtExitUntil(const bool& isDone, const struct Deadline&);
 PyThread* threadWithSerialNumber(uint64_t);
 PyThread* threadOfContext(); // Whose loop has called the JavaScript that calls back, if that is another one.
 JSValue runUntilComplete(JSValue awaitable);
+JSValue currentContextObject();
+void copyCurrentContextTo(JSValue context);
+JSValue importsOf(JSValue context); // Those that were running when it was made.
+JSValue behindWrappers();
+bool didLoadModule(JSValue module, JSValue name);
+bool runModuleBody(PyDict* globals, PyCode*, bool isAwaited, const ScopedLambda<JSValue()>& start); // Or leaves the rest to the importer.
+Root<JSValue>& partialModules(); // Of JavaScript, by name. The next importer may be able to wait for them.
+bool isPartOfSupport(PyFunction*);
+bool hasUnfinishedModules();
+bool waitForModule(JSValue name, bool orPackages);
+bool importOnAccess(JSString* submodule);
+bool abandonImport(JSString* name); // If it is waiting. Those who wait for it still get the module.
+JSValue importPlainly(JSValue name, JSValue fromListOrEmpty);
+Maybe importWatched(JSValue name, JSValue fromList); // Empty if there is no need.
+bool beginToWait(JSValue unfinishedImport);
+JSValue yieldedByImport(JSValue unfinishedImport);
+JSValue awaitedByImport(JSValue unfinishedImport);
+JSValue currentLoop();
+bool importInTask(JSValue coroutine, JSPromise*& toWaitFor);
 
 void didUseSource(JSValue path);
 
@@ -700,10 +816,15 @@ void didUseSource(JSValue path);
 PyThread* suspendThread();
 void resumeThread(PyThread*); // Preserves errno.
 void runWithoutLock(const ScopedLambda<void()>&);
+void setBlocking(PyThread*, bool);
+struct BlockingCall {
+    BlockingCall() { rt().seesJavaScript ? setBlocking(rt().thread, true) : void(); }
+    ~BlockingCall() { rt().seesJavaScript ? setBlocking(rt().thread, false) : void(); }
+};
 template<typename Function> auto allowingThreads(const Function& function)
 {
     if (!rt().mayHaveThreads() || rt().attempt != Runtime::Attempt::None)
-        return function();
+        return BlockingCall(), function();
     if constexpr (std::is_void_v<decltype(function())>)
         runWithoutLock([&] { function(); });
     else {
@@ -715,6 +836,7 @@ template<typename Function> auto allowingThreads(const Function& function)
 // A system call, again after EINTR. Fails only if a signal handler raises.
 template<typename Function> auto retryingCall(const Function& function) -> std::optional<decltype(function())>
 {
+    TRY(checkTermination());
     while (true) {
         auto result = allowingThreads(function);
         if (result != -1 || (errno != EINTR && !collectForLackOfFiles()))
@@ -732,6 +854,12 @@ std::optional<std::pair<int64_t, long>> splitTime(JSValue, long denominator, Rou
 std::optional<int64_t> toTimeT(JSValue, Round = Round::Floor);
 double timeToSeconds(Nanoseconds);
 Nanoseconds monotonicTime();
+Nanoseconds wallTime();
+void didChangeTimeZone();
+extern thread_local const Vector<CString>* variablesToStartWith; // Unless those of the process.
+const char* variableNamed(const char*);
+Maybe ownVariables(); // Likewise, for the programs that are started.
+JSValue sharedVariables();
 struct Deadline {
     Deadline(Nanoseconds timeout) : time(timeout < 0 ? -1 : std::min<uint64_t>(static_cast<uint64_t>(timeout) + monotonicTime(), INT64_MAX)) { }
     static Deadline at(Nanoseconds time) { return std::bit_cast<Deadline>(time); }
@@ -743,6 +871,7 @@ std::optional<Nanoseconds> yieldToEventLoop(std::span<const pollfd>, Nanoseconds
 bool mayRunEventLoopAtPrompt();
 bool runEventLoopUntilReadable(int file); // Or until a signal has been handled.
 bool willUseEventLoop();
+void renewEventLoop();
 
 struct PySocket : PyObject {
     PY_CELL(PySocket, PyObject)
@@ -757,7 +886,7 @@ struct PySocket : PyObject {
 };
 
 struct Mutex {
-    enum Signals { HandleSignals, IgnoreSignals, AsEvent };
+    enum Signals { HandleSignals, IgnoreSignals, UntilReleased };
     Truth lock(Nanoseconds timeout = -1, Signals signals = HandleSignals) { return isLocked ? lockSlow(timeout, signals) : Truth(isLocked = true); }
     void unlock() { firstWaiter ? unlockSlow() : void(isLocked = false); }
     Truth lockSlow(Nanoseconds timeout, Signals);
@@ -782,6 +911,7 @@ void wakeMainThread(Runtime&); // Safe in a signal handler.
 void forEachThreadState(const ScopedLambda<void(ThreadState&)>&);
 void threadsDidFork();
 void abandonThreads();
+void interruptThreads();
 bool hasThreadsToWaitFor();
 bool runSignalHandlers();
 bool tripSignal(int);
@@ -797,7 +927,7 @@ JSValue newContextVar(JSString* name, JSValue defaultValue = { });
 JSValue contextVarValue(JSValue); // Empty if there is none.
 JSValue setContextVar(JSValue, JSValue value);
 JSValue copyCurrentContext();
-JSValue enterableContext(); // The current one, or else a copy.
+bool isEntered(JSValue context);
 bool enterContext(JSValue);
 bool exitContext(JSValue);
 JSValue exchangeAsyncContext(JSValue); // That of JavaScript.
@@ -819,6 +949,7 @@ bool deathsCanBeObserved(); // From now until the process ends.
 bool deathsCanBeObservedAfter(ssize (*collect)());
 bool closesUnnoticed(JSCell* stream);
 bool isOnlyFinalizedInCycles(JSCell*);
+uint64_t* birthOfStream(JSCell*);
 void finalizeWhatJavaScriptHasSeen();
 void reportUncollectable();
 PyList* allInstancesOf(PyType*);

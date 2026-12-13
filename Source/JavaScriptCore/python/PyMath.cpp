@@ -217,6 +217,8 @@ static double lanczosSum(double x)
 }
 static double gammaOf(double x)
 {
+    if (isnan(x))
+        return x;
     if (x == floor(x) && x <= 23)
         return x <= 0 ? NAN : x == 1 ? 1 : (x - 1) * gammaOf(x - 1);
     double a = fabs(x), y = a + (lanczosG - 0.5);

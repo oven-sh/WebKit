@@ -31,6 +31,7 @@
 #include "JSLock.h"
 #include "JSObjectInlines.h"
 #include "ObjectConstructor.h"
+#include "PyHooks.h"
 #include "VMManager.h"
 #include "VMTrapsInlines.h"
 #include <wtf/DataLog.h>
@@ -98,7 +99,7 @@ static ALWAYS_INLINE bool shouldStopWaitingForTermination(VM& vm)
 {
     if (vm.traps().isDeferringTermination()) [[unlikely]]
         return false;
-    return vm.hasTerminationRequest() || vm.traps().needHandling(VMTraps::NeedTermination);
+    return vm.hasTerminationRequest() || vm.traps().needHandling(VMTraps::NeedTermination) || (vm.pythonRuntime && Py::mustStopBlocking(vm));
 }
 
 
@@ -108,6 +109,7 @@ WaiterListManager& WaiterListManager::singleton()
     static std::once_flag onceKey;
     std::call_once(onceKey, [&] {
         manager.construct();
+        Thread::holdDuringFork(manager->m_waiterListsLock);
     });
     return manager;
 }
@@ -121,9 +123,7 @@ WaiterListManager::WaitSyncResult WaiterListManager::waitSyncImpl(VM& vm, ValueT
     Ref<WaiterList> list = findOrCreateList(ptr);
     MonotonicTime time = MonotonicTime::timePointFromNow(timeout);
 
-    {
-        VMBlockingScope waitScope(vm, StopTheWorldEvent::AtomicsWaitBlocked);
-
+    auto wait = [&] {
         Locker listLocker { list->lock };
         if (WTF::atomicLoad(ptr) != expectedValue)
             return WaitSyncResult::NotEqual;
@@ -167,7 +167,26 @@ WaiterListManager::WaitSyncResult WaiterListManager::waitSyncImpl(VM& vm, ValueT
         ASSERT(didGetDequeued);
         if (!shouldStopWaitingForTermination(vm))
             return WaitSyncResult::TimedOut;
+        return WaitSyncResult::Terminated;
+    };
+
+    WaitSyncResult result;
+    if (vm.pythonRuntime) [[unlikely]] {
+        bool wasTaken = std::exchange(vm.isSyncWaiterTaken, true);
+        if (wasTaken)
+            syncWaiter = adoptRef(*new Waiter(&vm));
+        do
+            Py::whileOtherThreadsRun(vm, [&] { result = wait(); }, syncWaiter.ptr());
+        while (result == WaitSyncResult::Terminated && !Py::isTerminationForThisThread() && (vm.traps().clearTrap(VMTraps::NeedTermination), true));
+        if (result == WaitSyncResult::Terminated)
+            vm.setHasTerminationRequest();
+        vm.isSyncWaiterTaken &= wasTaken;
+    } else {
+        VMBlockingScope waitScope(vm, StopTheWorldEvent::AtomicsWaitBlocked);
+        result = wait();
     }
+    if (result != WaitSyncResult::Terminated)
+        return result;
 
     // The wait was cut short by a termination request: leave with it established and the
     // TerminationException thrown, consuming the trap if another thread's request is what woke us

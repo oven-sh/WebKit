@@ -76,6 +76,7 @@ public:
 
 #if USE(BUN_JSC_ADDITIONS)
     WTF::TriState m_hasESModuleMarker = WTF::TriState::Indeterminate;
+    bool m_reachesPython { false }; // It has more names than m_exports.
 #endif
 
 private:

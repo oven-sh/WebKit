@@ -1,6 +1,9 @@
 #include "config.h"
 #include "PyCode.h"
+#include "PyInterop.h"
 
+#include "HeapIterationScope.h"
+#include "MarkedSpaceInlines.h"
 #include "PySort.h"
 
 namespace JSC::Py {
@@ -10,7 +13,7 @@ namespace JSC::Py {
 template<typename T> static JSValue sequenceRepr(T* self, char open, const char* close)
 {
     ReprGuard guard(self);
-    if (guard.isRecursive)
+    if (guard.isRecursive && self->size())
         return open == '(' ? STR("(...)") : STR("[...]");
     StrBuilder builder;
     builder.append(open);
@@ -156,6 +159,7 @@ PyTuple* PyTuple::create(PyType* type, ssize size, ssize hiddenItems)
 
 void PyTuple::expose()
 {
+    TRY_VOID(isTupleType(type()));
     if (!butterfly())
         setButterfly(Py::vm(), reinterpret_cast<Butterfly*>(data()));
     butterfly()->setPublicLength(std::min<ssize>(size(), butterfly()->publicLength()));
@@ -193,7 +197,7 @@ NEW(tuple)(PyType* type, JSValue iterable)
 SLOT(tuple, tp_repr)(PyTuple* self) { return sequenceRepr(self, '(', self->size() == 1 ? ",)" : ")"); }
 SLOT(tuple, tp_hash)(PyTuple* self)
 {
-    ssize& cached = (&self->cachedHash())[self->classInfo() == PyTuple::info() ? 0 : PyStructSequence::fieldCount(typeOf(self)) - self->size()];
+    ssize& cached = (&self->cachedHash())[isExactTuple(self) || typeOf(self)->layout.classInfo == PyTuple::info() ? 0 : PyStructSequence::fieldCount(typeOf(self)) - self->size()];
     if (cached)
         return cached;
     TRY(checkStack(" while hashing a tuple"));
@@ -263,7 +267,64 @@ PyList* newList(Values items)
     return adopt(list);
 }
 
-JSObject* PyList::allocateDefault(PyType* type) { return type == ty().list ? newList() : make<PyList>(type, Butterfly::fromBase(memset(TRY(allocateAuxiliary(2 * sizeof(IndexingHeader))), 0, sizeof(IndexingHeader)), 0, 0)); }
+static ValueArray* roomFor(ssize count) { return count ? ValueArray::create(count) : as<ValueArray>(LAZY(ValueArray::create(0))); }
+JSObject* PyList::allocateDefault(PyType* type)
+{
+    if (type == ty().list)
+        return newList();
+    return type->instanceStructure(), type->hidesItems ? make<PyList>(type, nullptr, roomFor(0)) : make<PyList>(type, Butterfly::fromBase(memset(TRY(allocateAuxiliary(2 * sizeof(IndexingHeader))), 0, sizeof(IndexingHeader)), 0, 0), nullptr);
+}
+
+bool hasSayInItems(PyType* type)
+{
+    PyType* origin = TRY(type->spec ? nullptr : type->has(ListSubclass) ? rt().hasPrototypes ? ty().list : nullptr : type->has(TupleSubclass) ? ty().tuple : type->has(BytesSubclass) ? ty().bytes : type->layout.classInfo == PyByteArray::info() ? ty().bytearray : type->involvesJS && type->isSubtypeOf(TYPE(array)) ? TYPE(array) : nullptr);
+    return std::ranges::any_of(std::array { ID(__getitem__), ID(__setitem__), ID(__delitem__), ID(__len__), ID(append), ID(insert) }, [&](JSString* name) { return (lookUpPastJS(type, name) ?: origin->lookup(name)) != origin->lookup(name); });
+}
+bool startsToHideItems(PyType* type) { return type->structureIfMade && !type->hidesItems && hasSayInItems(type) && (type->structureIfMade = nullptr, type->instanceStructure()); }
+bool showsItems(JSCell* cell) { return isTypedArrayType(cell->type()) ? !as<JSArrayBufferView>(cell)->isIntercepted() : cell->inherits<JSArray>(); }
+void hideItems(JSObject* onlyOf)
+{
+    DeferGC deferGC(vm());
+    Vector<JSObject*> objects;
+    auto add = [&](JSCell* cell) { showsItems(cell) && (isForeign(cell) ? cell->structure()->typeInfo().isBelowPython() : !isDead(cell) && typeOf(cell)->hidesItems) ? objects.append(asObject(cell)) : void(); };
+    if (onlyOf)
+        TRY_VOID((add(onlyOf), !objects.isEmpty()));
+    else {
+        HeapIterationScope scope(vm().heap);
+        vm().heap.objectSpace().forEachLiveCell(scope, [&](HeapCell* cell, HeapCell::Kind kind) { return isJSCellKind(kind) ? add(static_cast<JSCell*>(cell)) : void(), IterationStatus::Continue; });
+    }
+    vm().heap.forEachCodeBlock([](CodeBlock* codeBlock) { JITCode::isOptimizingJIT(codeBlock->jitType()) ? codeBlock->jettison(Profiler::JettisonDueToUnprofiledWatchpoint) : void(); }); // It takes the kind of a cell for final.
+    if (rt().attempt == Runtime::Attempt::Running)
+        rt().attempt = Runtime::Attempt::ChangedStructure;
+    HashMap<Structure*, Structure*> transitions;
+    for (++rt().epochOfPrototypes; JSObject* object : objects) {
+        if (isForeign(object) && !(isViewOfClass(object) && hasSayInItems(typeOf(object))))
+            continue;
+        if (isTypedArrayType(object->type())) {
+            as<JSArrayBufferView>(object)->intercept();
+            continue;
+        }
+        ssize size = FastSequence(object).size();
+        if (auto* list = static_cast<PyList*>(object); !isTuple(object)) {
+            ValueArray* hidden = roomFor(size);
+            RELEASE_ASSERT(hidden);
+            std::ranges::copy(itemsToCopy(list), hidden->data()), ownsItems(list) ? void() : didAdd(object, rawItems(hidden));
+            vm().mutatorFence(), list->hidden = hidden, list->hiddenCount = size;
+        }
+        Structure* old = object->structure();
+        size_t capacity = old->outOfLineCapacity();
+        Butterfly* properties = capacity ? Butterfly::createUninitialized(vm(), object, 0, capacity, false, 0) : nullptr;
+        capacity ? memcpy(properties->base(0, capacity), object->butterfly()->base(0, capacity), capacity * sizeof(JSValue)) : nullptr;
+        DeferredStructureTransitionWatchpointFire deferred(vm(), old);
+        auto transition = [&] { return Structure::hideElementsTransition(vm(), old, typeOf(object)->instanceStructure(), deferred); };
+        Structure* structure = old->isDictionary() ? transition() : transitions.ensure(old, transition).iterator->value;
+        object->nukeStructureAndSetButterfly(vm(), old->id(), properties), object->setStructure(vm(), structure), vm().writeBarrier(object);
+        if (!isPrivate(object))
+            object->ensureArrayStorage(vm())->setLength(size); // For whoever is going through it.
+        if (object->mayBePrototype())
+            global()->haveABadTime(vm(), object);
+    }
+}
 
 // JavaScript may have left the array in any shape. ArrayStorage is used as it is, without holes.
 bool PyList::normalize()
@@ -285,8 +346,12 @@ bool PyList::normalize()
     return true;
 }
 
+ssize PyList::sizeSlow() { return isOpaque() ? hiddenCount : normalize() ? butterfly()->publicLength() : length() * (length() <= MAX_STORAGE_VECTOR_LENGTH); }
+
 JSValue* PyList::dataSlow()
 {
+    if (isOpaque())
+        return hidden->data();
     TRY(normalize());
     return isPlain() ? data() : reinterpret_cast<JSValue*>(arrayStorage()->m_vector);
 }
@@ -348,6 +413,14 @@ bool PyList::resizeWithoutCounting(ssize newSize)
         return memoryError();
     if (newSize < oldSize)
         std::fill(data() + newSize, data() + oldSize, JSValue());
+    if (isOpaque()) [[unlikely]] {
+        if (ssize capacity = newSize ? newSize + newSize / 2 + 4 : 0; newSize > hidden->size || capacity * 2 < hidden->size) {
+            ValueArray* other = TRY(roomFor(capacity));
+            std::copy_n(hidden->data(), std::min(oldSize, newSize), other->data());
+            vm.mutatorFence(), hidden = other, vm.writeBarrier(this);
+        }
+        return hiddenCount = newSize, true;
+    }
     if (!isPlain()) [[unlikely]] {
         if (newSize > arrayStorage()->vectorLength() && !increaseVectorLength(vm, newSize))
             return memoryError();
@@ -409,12 +482,12 @@ static bool repeatList(PyList* self, ssize n)
 
 bool PyList::extend(JSValue iterable)
 {
-    if (iterable == this)
+    if (iterable == this || (identityOf(iterable) == this && !isArrayLike(iterable)))
         return repeatList(this, 2);
-    if (isExactList(iterable))
-        return extend(itemsToCopy(asList(iterable)));
-    if (isExactTuple(iterable))
-        return extend(asTuple(iterable)->span());
+    if (iteratesByIndex(iterable) && typeOf(iterable)->sq_length == (isTuple(iterable) ? ty().tuple : ty().list)->sq_length)
+        return extend(isTuple(iterable) ? asTuple(iterable)->span() : itemsToCopy(asList(iterable)));
+    if (!isPrivate(this) && isArrayLike(iterable)) // It may stand for this one.
+        return extend(TRY(toList(iterable)));
     PoolMark start;
     JSValue iterator = TRY(iter(iterable));
     auto slot = typeOf(iterator)->tp_iternext;
@@ -529,7 +602,7 @@ bool PyList::sort(JSValue keyFunction, bool reverse)
         Py::vm().writeBarrier(keys);
         return result;
     }();
-    if (settle(); success && (size() || (isPlain() && butterfly()->vectorLength())))
+    if (settle(); success && (size() || (isPlain() ? butterfly()->vectorLength() : isOpaque() && hidden->size)))
         success = valueError("list modified during sort");
     success = (isDense() || !hasError()) && replace(0, size(), values) && success;
     ensureStillAliveHere(roots);
@@ -544,7 +617,7 @@ INIT(list)(PyList* self, JSValue iterable) { return self->resize(0) && (settle()
 SLOT(list, tp_repr)(PyList* self) { return sequenceRepr(self, '[', "]"); }
 SLOT(list, tp_richcompare)(PyList* self, JSValue other, CompareOp op)
 {
-    if (!isList(other))
+    if (!givesList(other))
         return NotImplemented;
     return (op == EQ || op == NE) && self->size() != asList(other)->size() ? pyBool(op == NE) : compareSequences(self, asList(other), op);
 }
@@ -553,7 +626,7 @@ SLOT(list, sq_length)(PyList* self) { return PROFILE_IF_DERIVED(self, __len__), 
 USE_SLOT(list, mp_length, list_sq_length)
 SLOT(list, sq_contains)(PyList* self, JSValue value) { return TRY(find(self, value)) >= 0; }
 SLOT(list, sq_item)(PyList* self, ssize i) { return isValidIndex(i, self->size()) ? self->at(i) : indexError("list index out of range"); }
-SLOT(list, sq_concat)(PyList* self, JSValue other) { return isList(other) ? concatenate(self, asList(other)) : typeError("can only concatenate list (not \"%.200s\") to list", other); }
+SLOT(list, sq_concat)(PyList* self, JSValue other) { return givesList(other) ? concatenate(self, asList(other)) : typeError("can only concatenate list (not \"%.200s\") to list", other); }
 SLOT(list, sq_repeat)(PyList* self, ssize n) { return repeat(self, n); }
 SLOT(list, sq_inplace_concat)(PyList* self, JSValue other) { return self->extend(other) ? self : nullptr; }
 SLOT(list, sq_inplace_repeat)(PyList* self, ssize n) { return repeatList(self, n) ? self : nullptr; }

@@ -569,6 +569,9 @@ namespace JSC {
         void emitSlow_op_jnlesseq(const JSInstruction*, Vector<SlowCaseEntry>::iterator&);
         void emitSlow_op_jngreater(const JSInstruction*, Vector<SlowCaseEntry>::iterator&);
         void emitSlow_op_jngreatereq(const JSInstruction*, Vector<SlowCaseEntry>::iterator&);
+        template<typename Op> void emitSlowEqualityJump(const JSInstruction*, bool jumpsIfEqual);
+        void emitSlow_op_jeq_null(const JSInstruction*, Vector<SlowCaseEntry>::iterator&);
+        void emitSlow_op_jneq_null(const JSInstruction*, Vector<SlowCaseEntry>::iterator&);
         void emitSlow_op_jeq(const JSInstruction*, Vector<SlowCaseEntry>::iterator&);
         void emitSlow_op_jneq(const JSInstruction*, Vector<SlowCaseEntry>::iterator&);
         void emitSlow_op_jstricteq(const JSInstruction*, Vector<SlowCaseEntry>::iterator&);

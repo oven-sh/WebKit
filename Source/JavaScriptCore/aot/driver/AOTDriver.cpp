@@ -316,6 +316,9 @@ void BuildDriver::runStagesAfterRead()
     case Wire::CompileAction::VerifyOnly:
         verify();
         return;
+    case Wire::CompileAction::FindOverloads:
+        m_output.setRecords<Wire::OverloadRecord>(Wire::ResultSection::Overloads, findOverloads(m_prepared, m_context).span());
+        return;
     case Wire::CompileAction::CheckOnly:
         break;
     case Wire::CompileAction::Compile:

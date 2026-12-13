@@ -18,10 +18,12 @@ static JSValue timerError() { return STATE(newExceptionType("signal.ItimerError"
 static bool canHandleSignals() { return isMainInterpreter() && isMainThread(); }
 static bool checkSignalNumber(int signal) { return (signal >= 1 && signal < NSIG) || valueError("signal number out of range"); }
 
+static std::atomic<bool> raisesOnInterrupt;
 static void handleSignal(int signal)
 {
     SetForScope preserveErrno(errno, 0);
-    isTripped[signal] = true;
+    if (isTripped[signal].exchange(true) && signal == SIGINT && raisesOnInterrupt)
+        insistOnInterrupt();
     if (uint8_t byte = signal; wakeupFile != -1 && write(wakeupFile, &byte, 1) < 0 && (warnsOnFullBuffer || errno != EAGAIN))
         wakeupError = errno;
     isTripped[0] = true;
@@ -85,22 +87,24 @@ bool tripSignal(int signal)
     return true;
 }
 
-bool takeInterrupt() { return canHandleSignals() && isTripped[SIGINT].exchange(false); }
+PY_STATIC(defaultHandler, &thisFile)
+bool takeInterrupt() { return canHandleSignals() && isTripped[SIGINT].exchange(false) && (rt().hasHandledInterrupt = true); }
 
 bool runSignalHandlers()
 {
     if (!isTripped[0] || !canHandleSignals())
         return true;
     isTripped[0] = false;
-    ++rt().handledSignalCount;
+    ++rt().handledSignalCount, insistOnInterrupt(false);
     for (int signal = 1, mark = pool.size; signal < NSIG; ++signal, drainPool(mark)) {
         if (!isTripped[signal].exchange(false))
             continue;
+        rt().hasHandledInterrupt |= signal == SIGINT;
         if (JSValue handler = handlers()->at(signal); !handler.isCell()) {
             raise(ty().OSError, "Signal %i ignored due to race condition", signal);
             reportUnraisable("Exception ignored while calling signal handler");
         } else if (!call(handler, pyInt(signal), orNone(currentFrame()))) {
-            isTripped[0] = true;
+            isTripped[0] = currentError()->isAsynchronous = true;
             rt().requestPendingWork();
             return false;
         }
@@ -168,7 +172,7 @@ PY_MODULE(signal, "_signal")(PyModule* module)
         handlers()->set(signal, sigaction(signal, nullptr, &action) ? None : action.sa_handler == SIG_IGN || (isShared(signal) && g_wtfConfig.wasThreadSuspendResumeSignalIgnored) ? pyInt(1) : action.sa_handler == SIG_DFL || reportsCrash(signal) || (isShared(signal) && !rt().isInitialized && !install(signal, SIG_DFL)) ? pyInt(0) : None);
     }
     if (isMainInterpreter() && handlers()->at(SIGINT) == pyInt(0) && !install(SIGINT, handleSignal))
-        handlers()->set(SIGINT, module->dict->get(ID(default_int_handler)));
+        handlers()->set(SIGINT, defaultHandler() = module->dict->get(ID(default_int_handler))), raisesOnInterrupt = true;
     return module->add("SIG_DFL", 0) && module->add("SIG_IGN", 1) && module->add("ItimerError", timerError());
 }
 DEF(signal, default_int_handler)(int, JSValue) { return raiseObject(ty().KeyboardInterrupt); }
@@ -186,6 +190,7 @@ DEF(signal, signal)(int signal, JSValue handler)
         return osError();
     JSValue previous = handlers()->at(signal);
     handlers()->set(signal, handler);
+    raisesOnInterrupt = handlers()->at(SIGINT) == defaultHandler();
     return previous;
 }
 DEF(signal, strsignal)(int signal)
@@ -302,7 +307,7 @@ DEF(atexit, register)(const Args& args)
 {
     if (!args.size() || !isCallable(args[0]))
         return typeError(args.size() ? "the first argument must be callable" : "register() takes at least 1 argument (0 given)");
-    exitCallbacks()->insert(0, tupleOf(args[0], newTuple(args.positional().subspan(1)), args.keywords ? args.keywordsAsDict() : None));
+    exitCallbacks()->insert(0, tupleOf(args[0], newTuple(args.positional().subspan(1)), args.keywords ? TRY(args.keywordsAsDict()) : None));
     return args[0];
 }
 DEF(atexit, unregister)(JSValue function)

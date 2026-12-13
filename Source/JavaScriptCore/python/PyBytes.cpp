@@ -26,7 +26,7 @@ PyBytes* PyBytes::create(PyType* type, ssize size)
     auto* bytes = new (NotNull, memory) PyBytes(vm, structure);
     *reinterpret_cast<uint64_t*>(bytes->data() + (size & ~7)) = 0;
     vm.mutatorFence();
-    bytes->expose(bytes->data(), size);
+    bytes->expose(bytes->data(), size), type->hidesItems ? bytes->intercept() : void();
     return type->spec ? neverCount(bytes), bytes : didAllocate(type, noteNew(bytes));
 }
 
@@ -86,7 +86,7 @@ bool BytesBuilder::grow(ssize count)
     ssize capacity = std::max(m_size + std::min<ssize>(count, 1LL << 60), m_size * 2);
     if (m_failed || !(m_object = replacementFor(m_object, span(), capacity))) {
         if (!std::exchange(m_failed, true))
-            clearError();
+            clearError(), m_isTooLarge = count > ssizeMax - 33;
         return false;
     }
     m_data = m_object->data();
@@ -94,7 +94,7 @@ bool BytesBuilder::grow(ssize count)
     return true;
 }
 
-PyBytes* BytesBuilder::finish() { return m_failed ? memoryError() : m_object ? m_object->shrink(m_size) : newBytes(span()); }
+PyBytes* BytesBuilder::finish() { return m_isTooLarge ? overflowError("byte string is too large") : m_failed ? memoryError() : m_object ? m_object->shrink(m_size) : newBytes(span()); }
 static ssize sipHash13(Bytes bytes)
 {
     auto [k0, k1] = rt().sipHashKey;
@@ -134,7 +134,7 @@ ssize reproducibleHash(JSString* string)
 
 ssize hashBytes(Bytes bytes) { return bytes.empty() ? 0 : !rt().hashSeed ? sipHash13(bytes) : mixHash(StringHasher::computeHashAndMaskTop8Bits(byteCast<Latin1Character>(bytes))); }
 
-PyByteArray::PyByteArray(VM& vm, Structure* structure) : Base(vm, ConstructionContext(structure, 0, nullptr)) { expose(emptyBytes()->data(), 0); }
+PyByteArray::PyByteArray(VM& vm, Structure* structure) : Base(vm, ConstructionContext(structure, 0, nullptr)) { expose(emptyBytes()->data(), 0), PyType::of(structure)->hidesItems ? intercept() : void(); }
 
 constexpr const char* hasExports = "Existing exports of data: object cannot be re-sized";
 bool PyByteArray::canWrite() { return !isImmutable() || typeError("cannot modify read-only memory"); }
@@ -675,7 +675,7 @@ SLOT(bytearray, tp_repr)(PyByteArray* self) { return format("%s(%U)", typeOf(sel
 SLOT(bytearray, tp_str)(PyByteArray* self) { return warnAbout(true, "str() on a bytearray instance") ? bytearray_tp_repr(self) : JSValue(); }
 SLOT(bytearray, tp_richcompare)(JSValue self, JSValue other, CompareOp op)
 {
-    Buffer left, right;
+    Buffer right, left;
     if (hasBuffer(other) && left.acquire(self) && right.acquire(other))
         return compareBytes(left.span(), right.span(), op);
     clearError();
@@ -738,7 +738,9 @@ SLOT(bytearray, mp_ass_subscript)(PyByteArray* self, JSValue key, JSValue value)
     if (!isSlice(key))
         return typeError("bytearray indices must be integers or slices, not %.200s", key);
     auto range = TRY(as<PySlice>(key)->unpack());
-    if (value && !isExactBytes(value) && (value == self || !isByteArray(value) || isForeign(value))) {
+    if (value && isExactBytes(value))
+        range = TRY(as<PySlice>(key)->unpack());
+    else if (value && (value == self || !isByteArray(value) || isForeign(value))) {
         if (isNumber(value) || isStr(value))
             return typeError("can assign only bytes, buffers, or iterables of ints in range(0, 256)");
         return bytearray_mp_ass_subscript(self, key, TRY(call(ty().bytearray, value)));
@@ -765,7 +767,7 @@ DEF(bytearray, __sizeof__)(PyByteArray* self) { return add(pyInt(typeOf(self)->b
 DEF(bytearray, __reduce_ex__)(PyByteArray* self, int protocol)
 {
     JSValue state = TRY(objectGetState(self));
-    return tupleOf(typeOf(self), !self->size() ? emptyTuple() : protocol < 3 ? tupleOf(TRY(decodeLatin1(self->span())), STR("latin-1")) : tupleOf(TRY(newBytes(self->span()))), state);
+    return tupleOf(typeOf(self), !self->size() ? emptyTuple() : protocol < 3 ? tupleOf(TRY(decodeLatin1(self->span())), newStr("latin-1")) : tupleOf(TRY(newBytes(self->span()))), state);
 }
 DEF(bytearray, __reduce__)(PyByteArray* self) { return bytearray___reduce_ex__(self, 2); }
 DEF(bytearray, clear)(PyByteArray* self) { return noneIf(self->resize(0)); }
@@ -775,7 +777,7 @@ DEF(bytearray, insert)(PyByteArray* self, ssize index, JSValue item) { return no
 DEF(bytearray, extend)(PyByteArray* self, JSValue iterable)
 {
     if (hasBuffer(iterable))
-        return noneIf(appendBuffer(self, iterable == self ? TRY(newBytes(self->span())) : iterable, "can't set bytearray slice from %.100s", self->size()));
+        return noneIf(appendBuffer(self, identityOf(iterable) == self ? TRY(newBytes(self->span())) : iterable, "can't set bytearray slice from %.100s", self->size()));
     Iteration iteration = TRY(iterate(iterable, "can't extend bytearray with %.100s"));
     BytesBuilder builder;
     builder.reserve(TRY(lengthHint(iterable, 32)));

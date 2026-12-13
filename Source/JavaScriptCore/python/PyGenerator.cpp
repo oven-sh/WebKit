@@ -3,6 +3,7 @@
 
 #include "BytecodeStructs.h"
 #include "InlineCallFrame.h"
+#include "UnlinkedFunctionCodeBlock.h"
 
 namespace JSC::Py {
 
@@ -15,8 +16,7 @@ static bool isResumableDelegate(JSValue value) { return isGenerator(value) || is
 PyTuple* coroutineOrigin(int depth)
 {
     PyList* origin = newList();
-    for (auto frame = frameInfoAt(); frame && depth-- > 0; frame = frame->caller())
-        origin->append(tupleOf(frame->code->filename, jsNumber(frame->code->lineAt(frame->lasti)), frame->code->name));
+    forEachShownFrame(0, [&](PyFunction*, PyCode* code, int lasti) { return depth-- > 0 && origin->append(tupleOf(code->filename, jsNumber(code->lineAt(lasti)), code->name)); });
     return origin->toTuple();
 }
 
@@ -46,12 +46,24 @@ PyGenerator* newGenerator(PyCallee* callee, JSValue locals)
     return self;
 }
 
+PyGenerator* suspendModule(PyCallee* callee, int unit)
+{
+    LinkedCode* linked = callee->linked;
+    PyGenerator* self = TRY(newGenerator(callee, callee->function->globals));
+    linked->keepTranslation(Form::Resume, monitoringIfInstrumented(linked->code), TRY_KEEPING(translate(self->resumeFunction.get())));
+    auto yields = spanReinterpretCast<const LinkedCode::Yield>(linked->yields->span());
+    return moveCurrentFrameTo(self), self->state = jsNumber(std::ranges::find(yields, unit - 1, &LinkedCode::Yield::unit) - yields.begin()), self;
+}
+
 JSValue PyGenerator::delegate() { return isSuspended() && currentYield().isDelegating ? slots()[code->slotCount() + currentYield().depth - 2] : JSValue(); }
+
+JSValue PyGenerator::unfinishedImport() { return isSuspended() && code->instructionAt(currentYield().unit + 1).op == Op::IMPORT_NAME ? slots()[code->slotCount() + currentYield().depth - 1] : JSValue(); }
+static JSValue awaited(PyGenerator* self) { return orNone(self->unfinishedImport() ? awaitedByImport(self->unfinishedImport()) : self->delegate()); }
 
 int PyGenerator::lasti()
 {
     int unit = isSuspended() ? currentYield().unit : 0;
-    while (!isSuspended() && code->instructionAt(unit).op != Op::RETURN_GENERATOR)
+    while (!isSuspended() && code->isResumable() && code->instructionAt(unit).op != Op::RETURN_GENERATOR)
         unit = code->instructionAt(unit).next;
     return (unit + 1) * 2;
 }
@@ -64,15 +76,15 @@ void PyGenerator::finish(int lasti)
         frame->savedLasti = lasti < code->firstTraceable * 2 ? code->firstTraceable * 2 + 2 : lasti;
         if (!isUnique(frame))
             frame->saveSlots(), rt().owners.rejuvenate(frame);
+        else
+            frame->function.clear(), frame->locals.clear();
         frame->generator.clear();
         frame.clear();
     }
     state = jsNumber(Finished);
     willRemove(this, { slots(), slotCount });
     std::fill_n(slots(), slotCount, JSValue());
-    locals.clear();
-    function.clear();
-    thrown.clear();
+    willRemove(this, { { thrown.leak(), function.leak(), locals.leak() } });
 }
 
 JSValue cannotResume(PyGenerator* self) { return isRunning(self) ? valueError("%s already executing", kindOf(self)) : isCoroutine(self) ? runtimeError("cannot reuse already awaited coroutine") : None; }
@@ -123,6 +135,7 @@ void checkSignalsOnResumption(PyGenerator* self, CallFrame* callFrame)
 }
 
 static JSValue close(PyGenerator*);
+static void settleBeforeResuming(PyGenerator* self, PoolMark& mark) { asIfRunning(self, [&] { return mark.reset(), settle(), true; }); }
 
 static bool closeDelegate(PyGenerator* self, JSValue delegate)
 {
@@ -152,15 +165,14 @@ static JSValue close(PyGenerator* self)
     if (isPlain && unlessNone(rt().handledException))
         raiseObject(ty().GeneratorExit);
     self->thrown = hasError() ? takeError() : None;
-    mark.reset();
+    settleBeforeResuming(self, mark);
     JSValue result;
     if (generatorSend(self, { }, result) == SendResult::Next)
         return mark.reset(), settle(), runtimeError("%s ignored GeneratorExit", kindOf(self));
     return result ? result : noneIf(swallow(ty().GeneratorExit));
 }
 
-// Fails if the arguments are wrong. Either way an exception is pending.
-static bool raiseArguments(const Args& args)
+bool raiseArguments(const Args& args)
 {
     JSValue error = args[0];
     JSValue traceback = unlessNone(args.get(2));
@@ -191,7 +203,7 @@ static JSValue throwIn(PyGenerator* self, bool closesOnExit, Values args)
         mode = None, target = TRY(asIfRunning(self, [&] { return getOptionalAttr(target, ID(throw)); }));
     TRY(target || hasError() || asIfRunning(self, [&] { return raiseArguments(args); }));
     self->thrown = target ? tupleOf(target, mode, newTuple(args)) : JSValue(takeError());
-    return mark.reset(), send(self, { });
+    return settleBeforeResuming(self, mark), send(self, { });
 }
 
 // Returns what the delegate yields, if it handles the exception.
@@ -325,7 +337,7 @@ PY_TYPE(coroutine, "coroutine", PyGenerator, object)
 SHARE(coroutine, generator, tp_repr, tp_finalize, send, throw, close, __sizeof__, __name__, __qualname__)
 SLOT(coroutine, am_await)(PyGenerator* self) { return PyAwaitable::create(TYPE(coroutine_wrapper), self, { }); }
 MEMBER(coroutine, cr_origin, originOrFinalizer)
-GETTER(coroutine, cr_await)(PyGenerator* self) { return orNone(self->delegate()); }
+GETTER(coroutine, cr_await)(PyGenerator* self) { return awaited(self); }
 GETTER(coroutine, cr_running)(PyGenerator* self) { return pyBool(isRunning(self)); }
 GETTER(coroutine, cr_frame)(PyGenerator* self) { return audited(self, ID(cr_frame), frameOrNone(self)); }
 GETTER(coroutine, cr_code)(PyGenerator* self) { return audited(self, ID(cr_code), self->code); }
@@ -394,7 +406,7 @@ SLOT(asend, tp_finalize)(PyAwaitable* self)
         warnUnawaited(self->generator, ID(asend));
 }
 
-// The value is the arguments of athrow(), or empty for aclose().
+// The value is the arguments of athrow() with the first at the end, or empty for aclose().
 PY_TYPE(athrow, "async_generator_athrow", PyAwaitable, object)
 static bool checkNotClosed(PyAwaitable* self) { return self->state != PyAwaitable::Closed || runtimeError("cannot reuse already awaited aclose()/athrow()"); }
 static JSValue finishStep(PyAwaitable* self, JSValue result)
@@ -418,7 +430,9 @@ DEF(athrow, send)(PyAwaitable* self, JSValue value)
         return runtimeError("can't send non-None value to a just-started coroutine");
     self->start();
     generator->isClosed = !self->value;
-    return finishStep(self, throwIn(generator, false, (self->value ? asTuple(self->value) : tupleOf(ty().GeneratorExit))->span()));
+    PyTuple* args = newTuple((self->value ? asTuple(self->value) : tupleOf(ty().GeneratorExit))->span());
+    std::rotate(args->data(), args->data() + args->size() - 1, args->data() + args->size());
+    return finishStep(self, throwIn(generator, false, args->span()));
 }
 DEF(athrow, throw, "($self, /, *args)")(PyAwaitable* self, Values args)
 {
@@ -453,13 +467,15 @@ DEF(async_generator, athrow, "($self, /, *args)")(PyGenerator* self, Values args
 {
     TRY(args.size() <= 1 || deprecationWarning("the (type, exc, tb) signature of athrow() is deprecated, use the single-arg signature instead."));
     TRY(runHooks(self) && checkPositional("athrow", args.size(), 1, 3));
-    return PyAwaitable::create(TYPE(athrow), self, newTuple(args));
+    PyTuple* value = newTuple(args);
+    std::rotate(value->data(), value->data() + 1, value->data() + value->size());
+    return PyAwaitable::create(TYPE(athrow), self, value);
 }
 DEF(async_generator, aclose)(PyGenerator* self) { return runHooks(self) ? PyAwaitable::create(TYPE(athrow), self, { }) : JSValue(); }
 USE_SLOT(async_generator, am_aiter, selfIter)
 SLOT(async_generator, am_anext)(PyGenerator* self) { return async_generator_asend(self, None); }
 GETTER(async_generator, ag_running)(PyGenerator* self) { return pyBool(self->isRunningAsync); }
-GETTER(async_generator, ag_await)(PyGenerator* self) { return orNone(self->delegate()); }
+GETTER(async_generator, ag_await)(PyGenerator* self) { return awaited(self); }
 GETTER(async_generator, ag_frame)(PyGenerator* self) { return audited(self, ID(ag_frame), frameOrNone(self)); }
 GETTER(async_generator, ag_code)(PyGenerator* self) { return audited(self, ID(ag_code), self->code); }
 GETTER(async_generator, ag_suspended)(PyGenerator* self) { return pyBool(self->isSuspended()); }

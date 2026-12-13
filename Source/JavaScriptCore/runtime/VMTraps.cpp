@@ -351,14 +351,26 @@ private:
 
 #endif // ENABLE(SIGNAL_BASED_VM_TRAPS)
 
+static Lock queueLock;
+static WorkQueue* workQueue;
+
 WorkQueue& VMTraps::queue()
 {
-    static LazyNeverDestroyed<Ref<WorkQueue>> workQueue;
-    static std::once_flag onceKey;
-    std::call_once(onceKey, [&] {
-        workQueue.construct(WorkQueue::create("JSC VMTraps Signal Sender"_s));
-    });
-    return workQueue.get();
+    Locker locker { queueLock };
+    if (!workQueue)
+        workQueue = &WorkQueue::create("JSC VMTraps Signal Sender"_s).leakRef();
+    return *workQueue;
+}
+
+void VMTraps::didFork()
+{
+    new (NotNull, &queueLock) Lock;
+    workQueue = nullptr;
+#if ENABLE(SIGNAL_BASED_VM_TRAPS)
+    m_signalSender = nullptr;
+#endif
+    m_threadStopRequested = false;
+    updateThreadStopRequestIfNeeded();
 }
 
 void VMTraps::initializeSignals()
@@ -422,6 +434,8 @@ CONCURRENT_SAFE void VMTraps::requestThreadStopIfNeeded(Locker<Lock>& locker)
 CONCURRENT_SAFE void VMTraps::notifySyncWaiterOfTermination()
 {
     vm().syncWaiter()->notifyOfTerminationRequest();
+    if (vm().pythonRuntime)
+        Py::didRequestTermination(vm());
 }
 
 CONCURRENT_SAFE void VMTraps::updateThreadStopRequestIfNeeded()
@@ -454,8 +468,10 @@ bool VMTraps::handleTraps(VMTraps::BitField mask)
     if (m_trapsDeferred)
         RELEASE_AND_RETURN(scope, false); // We'll service them on the next opportunity after deferring has stopped.
 
-    if (isDeferringTermination())
+    if (isDeferringTermination() || (vm.pythonRuntime && Py::defersTermination()))
         mask &= ~NeedTermination;
+    if (!mask)
+        RELEASE_AND_RETURN(scope, false);
 
     {
         Locker codeBlockSetLocker { vm.heap.codeBlockSet().getLock() };
@@ -507,7 +523,7 @@ bool VMTraps::handleTraps(VMTraps::BitField mask)
             [[fallthrough]];
 
         case NeedTermination:
-            if (vm.hasOtherPythonThreads && !Py::isTerminationForThisThread())
+            if (vm.pythonRuntime && !Py::isTerminationForThisThread() && event == NeedTermination)
                 continue;
             vm.setHasTerminationRequest();
             scope.release();

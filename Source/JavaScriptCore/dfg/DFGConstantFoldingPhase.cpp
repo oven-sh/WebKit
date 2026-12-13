@@ -463,7 +463,7 @@ private:
                     changed = true;
                     break;
                 }
-                if (!node->child1() || !Py::isRedundant(m_graph, node, m_state.forNode(node->child1())))
+                if (!node->child1() || !Py::isRedundant(m_graph, node, m_state.forNode(node->child1()), m_state.forNode(node->child2() ?: node->child1())))
                     break;
                 node->remove(m_graph);
                 eliminated = true;

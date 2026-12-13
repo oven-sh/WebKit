@@ -143,6 +143,8 @@ public:
 private:
     using Parts = Vector<ValueAtPlace, 4>;
 
+    bool callsOverload(BlockID) const;
+    std::optional<BodyIncomingEdge> onlyPlainEdgeInto(BlockID) const;
     BlockID placeBehindLastRelation(BlockID) const;
     uint64_t keyOf(ValueAtPlace) const;
     bool counts(const TypeAsWritten& kept) const { return !kept.countsInItsAskingAlone || kept.asking == m_asking; }
@@ -303,6 +305,25 @@ TypeID TypesAsWritten::typeStatedByCastsOf(ValueID value) const
     return { };
 }
 
+bool TypesAsWritten::callsOverload(BlockID block) const
+{
+    std::optional<BodyIncomingEdge> edge = m_walker.program().hasPython ? m_input.onlyIncomingEdge(block) : std::nullopt;
+    if (!edge || edge->targetIndex || !m_input.terminator(edge->from).isConditionalBranch())
+        return false;
+    ValueID test = m_input.terminator(edge->from).operand(0);
+    return !m_input.isParameter(test) && m_input.opcodeOf(test) == Opcode::MayOverload;
+}
+
+std::optional<BodyIncomingEdge> TypesAsWritten::onlyPlainEdgeInto(BlockID block) const
+{
+    if (!m_walker.program().hasPython || m_input.numberOfIncomingEdges(block) != 2 || m_input.isLoopHead(block) || m_input.isEnteredByHandlerEdge(block))
+        return m_input.onlyIncomingEdge(block);
+    auto edges = m_walker.incomingEdgesOf(m_input, block);
+    if (callsOverload(edges[0].from) == callsOverload(edges[1].from))
+        return std::nullopt;
+    return edges[callsOverload(edges[0].from)];
+}
+
 BlockID TypesAsWritten::placeBehindLastRelation(BlockID place) const
 {
     Vector<BlockID>& places = m_kept.placesBehindLastRelation;
@@ -315,7 +336,7 @@ BlockID TypesAsWritten::placeBehindLastRelation(BlockID place) const
         if (found)
             break;
         climbed.append(block);
-        std::optional<BodyIncomingEdge> edge = m_input.onlyIncomingEdge(block);
+        std::optional<BodyIncomingEdge> edge = onlyPlainEdgeInto(block);
         if (!m_input.immediateDominator(block) || (edge && (boundsProvenOnEdge(m_input, m_input.terminator(edge->from), edge->targetIndex) || sidesOfEqualityOnEdgeForInt32Promises(m_input, m_input.terminator(edge->from), edge->targetIndex))))
             found = block;
     }
@@ -341,8 +362,8 @@ void TypesAsWritten::forEachRelationInFront(ValueAtPlace asked, const BodyIncomi
         lookAtEdge(comesRoundOn->from, comesRoundOn->targetIndex);
     BlockID made = m_input.blockOf(asked.value);
     for (BlockID below = asked.place, block = m_input.immediateDominator(below); below != made && block; below = block, block = m_input.immediateDominator(below)) {
-        if (std::optional<BodyIncomingEdge> edge = m_input.onlyIncomingEdge(below))
-            lookAtEdge(block, edge->targetIndex);
+        if (std::optional<BodyIncomingEdge> edge = onlyPlainEdgeInto(below))
+            lookAtEdge(block = edge->from, edge->targetIndex);
     }
 }
 
@@ -500,6 +521,9 @@ TypesAsWritten::Parts TypesAsWritten::valuesThatMeetIn(ValueID parameter) const
     }
     if (arriving.size() != numberOfEdges)
         return { };
+    arriving.removeAllMatching([&](ValueAtPlace part) {
+        return callsOverload(part.place);
+    });
     return arriving;
 }
 
@@ -530,7 +554,7 @@ TypesAsWritten::Parts TypesAsWritten::partsOfParameterOfHead(ValueID parameter) 
     uint32_t index = *m_input.block(head).indexOfParameter(parameter);
     for (const BodyIncomingEdge& edge : m_walker.incomingEdgesOf(m_input, head)) {
         std::span<const ValueID> arguments = edge.target.arguments();
-        if (edge.from >= head && index < arguments.size() && arguments[index])
+        if (edge.from >= head && index < arguments.size() && arguments[index] && !callsOverload(edge.from))
             parts.appendVector(otherSidesOfRelationsInFront({ m_input.stripCasts(arguments[index]), edge.from }, &edge));
     }
     return parts;
@@ -573,6 +597,11 @@ bool TypesAsWritten::walkKnowsWhoCalls() const
 
 TypeAsWritten TypesAsWritten::typeWhereWaysMeet(ValueID parameter, const Parts& arriving) const
 {
+    if (arriving.size() == 1 && m_input.numberOfIncomingEdges(m_input.blockOf(parameter)) == 2) {
+        TypeAsWritten plain = known(arriving[0]);
+        plain.restsOnWrittenType = true;
+        return plain;
+    }
     TypeAsWritten met;
     for (ValueAtPlace part : arriving) {
         TypeAsWritten typeOfPart = known(part);
@@ -615,7 +644,7 @@ TypeAsWritten TypesAsWritten::typeAtHeadOfLoop(BodyValue parameter, const Parts&
     BlockID head = m_input.blockOf(parameter.id());
     uint32_t index = *m_input.block(head).indexOfParameter(parameter.id());
     for (const BodyIncomingEdge& edge : m_walker.incomingEdgesOf(m_input, head)) {
-        if (edge.from < head)
+        if (edge.from < head || callsOverload(edge.from))
             continue;
         std::span<const ValueID> arguments = edge.target.arguments();
         ValueID loopCarriedValue = index < arguments.size() ? m_input.stripCasts(arguments[index]) : ValueID();
@@ -773,14 +802,21 @@ TypeAsWritten TypesAsWritten::of(ValueID root)
 
 Int32ProofFailure TypesAsWritten::failureNamedByProducerOf(ValueID value) const
 {
+    BlockID place = m_place;
     auto typeOf = [&](ValueID part) {
-        TypeID type = known({ part, m_place }).type;
+        TypeID type = known({ part, place }).type;
         return type ? m_walker.types().at(type) : Type();
     };
     while (true) {
         BodyValue written = m_input.value(value);
-        if (written.isParameter())
-            break;
+        if (written.isParameter()) {
+            Parts arriving = m_input.numberOfIncomingEdges(m_input.blockOf(value)) == 2 ? valuesThatMeetIn(value) : Parts();
+            if (arriving.size() != 1)
+                break;
+            place = arriving[0].place;
+            value = arriving[0].value;
+            continue;
+        }
         Opcode opcode = written.opcode();
         if (std::optional<Int32ProofFailure> failure = int32FailureSpecificTo(opcode))
             return *failure;
@@ -789,7 +825,7 @@ Int32ProofFailure TypesAsWritten::failureNamedByProducerOf(ValueID value) const
         if (opcode != Opcode::Convert && !opcodesFollowedForInt32Failure.contains(opcode))
             break;
 
-        Parts parts = partsOf({ value, m_place });
+        Parts parts = partsOf({ value, place });
         auto found = std::ranges::find_if(parts, [&](ValueAtPlace part) {
             return typeOf(part.value).primitives & Primitive::Double;
         });

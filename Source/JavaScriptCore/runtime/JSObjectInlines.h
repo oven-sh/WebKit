@@ -588,6 +588,12 @@ ALWAYS_INLINE bool JSObject::tryPutDirectByExistingTransition(VM& vm, PropertyNa
     return true;
 }
 
+ALWAYS_INLINE void JSObject::didReplaceValue(VM& vm, PropertyName propertyName, JSValue old, JSValue value, PutPropertySlot& slot)
+{
+    if (mayBePrototype() && vm.pythonRuntime && Py::didReplaceMember(vm, this, propertyName, old, value)) [[unlikely]]
+        slot.disableCaching();
+}
+
 template<JSObject::PutMode mode>
 ALWAYS_INLINE ASCIILiteral JSObject::putDirectInternal(VM& vm, PropertyName propertyName, JSValue value, unsigned newAttributes, PutPropertySlot& slot)
 {
@@ -625,7 +631,7 @@ ALWAYS_INLINE ASCIILiteral JSObject::putDirectInternal(VM& vm, PropertyName prop
 #if ENABLE(AOT)
                 if (error.isNull() && mayBePrototype() && vm.hasCompiledCode()) {
                     slot.disableCaching();
-                    vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Change, this, propertyName.uid());
+                    vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Replace, this, propertyName.uid());
                 }
 #endif
                 return error;
@@ -655,6 +661,7 @@ ALWAYS_INLINE ASCIILiteral JSObject::putDirectInternal(VM& vm, PropertyName prop
                     return ReadonlyPropertyChangeError;
             }
 
+            JSValue old = getDirect(offset);
             putDirectOffset(vm, offset, value);
             structure->didReplaceProperty(offset);
 
@@ -669,10 +676,11 @@ ALWAYS_INLINE ASCIILiteral JSObject::putDirectInternal(VM& vm, PropertyName prop
                 ASSERT(!(attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue));
 #if ENABLE(AOT)
                 if (vm.hasCompiledCode() && mayBePrototype()) [[unlikely]]
-                    vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Change, this, propertyName.uid());
+                    vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Replace, this, propertyName.uid());
                 else
 #endif
                     slot.setExistingProperty(this, offset);
+                didReplaceValue(vm, propertyName, old, value, slot);
             }
             return { };
         }
@@ -716,6 +724,7 @@ ALWAYS_INLINE ASCIILiteral JSObject::putDirectInternal(VM& vm, PropertyName prop
         if (mode == PutModePut && (currentAttributes & PropertyAttribute::ReadOnlyOrAccessorOrCustomAccessor))
             return ReadonlyPropertyChangeError;
 
+        JSValue old = getDirect(offset);
         structure->didReplaceProperty(offset);
         putDirectOffset(vm, offset, value);
 
@@ -732,10 +741,11 @@ ALWAYS_INLINE ASCIILiteral JSObject::putDirectInternal(VM& vm, PropertyName prop
             ASSERT(!(currentAttributes & PropertyAttribute::AccessorOrCustomAccessorOrValue));
 #if ENABLE(AOT)
             if (vm.hasCompiledCode() && mayBePrototype()) [[unlikely]]
-                vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Change, this, propertyName.uid());
+                vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Replace, this, propertyName.uid());
             else
 #endif
                 slot.setExistingProperty(this, offset);
+            didReplaceValue(vm, propertyName, old, value, slot);
         }
 
         return { };
@@ -787,7 +797,7 @@ inline bool JSObject::canGetIndexQuicklyForTypedArray(unsigned i) const
     switch (type()) {
 #define CASE_TYPED_ARRAY_TYPE(name) \
     case name ## ArrayType :\
-        return uncheckedDowncast<JS ## name ## Array>(this)->canGetIndexQuickly(i);
+        return uncheckedDowncast<JS ## name ## Array>(this)->canGetIndexQuickly(i) && !uncheckedDowncast<JS ## name ## Array>(this)->isIntercepted();
         FOR_EACH_TYPED_ARRAY_TYPE_EXCLUDING_DATA_VIEW(CASE_TYPED_ARRAY_TYPE)
 #undef CASE_TYPED_ARRAY_TYPE
     default:
@@ -866,7 +876,7 @@ inline bool JSObject::trySetIndexQuicklyForTypedArray(unsigned i, JSValue v, Arr
 #define CASE_TYPED_ARRAY_TYPE(name) \
     case name ## ArrayType : { \
         auto* typedArray = uncheckedDowncast<JS ## name ## Array>(this);\
-        if (!typedArray->canSetIndexQuickly(i, v))\
+        if (!typedArray->canSetIndexQuickly(i, v) || typedArray->isIntercepted())\
             return false;\
         typedArray->setIndexQuickly(i, v);\
         UPDATE_ARRAY_PROFILE(i, arrayProfile);\

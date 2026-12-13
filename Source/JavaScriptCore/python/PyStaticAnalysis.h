@@ -359,6 +359,13 @@ struct Function {
             reg = code[index].opcode == op_py_store && code[index].a == reg && code[index].lazyUntil ? code[index].dst : reg;
         return code[index].a == reg || code[index].b == reg;
     }
+    bool isPassedOnTwice(int index) const
+    {
+        int count = 0;
+        for (auto& instruction : code.subspan(index + 1, std::max(code[index].lazyUntil - index, 0)))
+            count += instruction.isArithmetic() || instruction.isComparison() || instruction.opcode == op_py_release || instruction.opcode == op_py_jcounts ? 0 : std::ranges::count(std::array { instruction.a, instruction.b, instruction.c }, code[index].dst);
+        return count > 1;
+    }
     bool isDenseWithNumbers(int start, int end) const
     {
         auto range = code.subspan(start, end - start);

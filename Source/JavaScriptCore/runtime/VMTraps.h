@@ -267,6 +267,8 @@ public:
 #endif
 
     static WorkQueue& queue();
+    Lock& signalingLock() { return *m_trapSignalingLock; }
+    void didFork();
 
 #if ENABLE(C_LOOP)
     ALWAYS_INLINE CLoopStack& cloopStack() { return m_stack.cloopStack(); }

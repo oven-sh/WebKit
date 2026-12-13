@@ -434,6 +434,14 @@ private:
             return provider;
         }
 
+        static Ref<SyntheticSourceProvider> createForPython(String sourceURL)
+        {
+            Ref provider = create(nullptr, SourceOrigin(), WTF::move(sourceURL));
+            provider->m_isForPython = true;
+            return provider;
+        }
+
+        bool isForPython() const { return m_isForPython; }
         bool isDeferred() const { return m_isDeferred; }
 
         unsigned hash() const final
@@ -466,6 +474,7 @@ private:
         }
 
         String m_source;
+        bool m_isForPython { false };
         SyntheticSourceGenerator m_generator;
         LazySyntheticSourceGenerator m_lazyGenerator;
         bool m_isDeferred { false };

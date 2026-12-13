@@ -33,6 +33,7 @@
 #include "LLIntData.h"
 #include "LLIntExceptions.h"
 #include "Opcode.h"
+#include "PyHooks.h"
 #include "ShadowChicken.h"
 #include "TopExceptionScope.h"
 #include "VMInlines.h"
@@ -52,6 +53,8 @@ void genericUnwind(VM& vm, CallFrame* callFrame)
     if (auto* shadowChicken = vm.shadowChicken(); shadowChicken && topJSCallFrame)
         shadowChicken->log(vm, topJSCallFrame, ShadowChicken::Packet::throwPacket());
 
+    if (vm.pythonRuntime && vm.hasPendingTerminationException()) [[unlikely]]
+        Py::willUnwindForTermination(topJSCallFrame);
     Exception* exception = scope.exception();
     RELEASE_ASSERT(exception);
     CatchInfo handler = vm.interpreter.unwind(vm, callFrame, exception); // This may update callFrame.

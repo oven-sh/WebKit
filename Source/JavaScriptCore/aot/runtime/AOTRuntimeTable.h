@@ -424,6 +424,7 @@ constexpr ArgumentBufferAccess argumentBufferAccessOf(Entry entry)
     v(ComparisonOperations, CompareStrictEq) \
     v(ConversionOperations, IsCallable) \
     v(ConversionOperations, IsConstructor) \
+    v(ConversionOperations, MayOverload) \
     v(ConversionOperations, ToBoolean) \
     v(ConversionOperations, ToKey) \
     v(ConversionOperations, ToLength) \

@@ -118,7 +118,7 @@ DEF(locale, dcgettext)(const std::optional<CString>& domain, const CString& mess
 DEF(locale, textdomain)(const std::optional<CString>& domain) { return decodeStrictly(TRY_OR(return osError(), textdomain(domain.value_or(CString())))); }
 DEF(locale, bindtextdomain)(const CString& domain, JSValue directory)
 {
-    const char* path = TRY(domain.length() || raise(localeError(), "domain must be a non-empty string")) && isNone(directory) ? nullptr : TRY(fsConvert(directory))->chars();
+    const char* path = TRY(domain.length() || raise(localeError(), "domain must be a non-empty string")) && isNone(directory) ? nullptr : TRY(realFile(fsConvert(directory)))->chars();
     return decodeStrictly(TRY_OR(return osError(), bindtextdomain(domain, path)));
 }
 DEF(locale, bind_textdomain_codeset)(const CString& domain, const std::optional<CString>& codeset) { return newStrOrNone(bind_textdomain_codeset(domain, codeset.value_or(CString()))); }

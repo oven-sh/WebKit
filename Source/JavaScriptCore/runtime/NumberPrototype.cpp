@@ -26,6 +26,7 @@
 #include "IntegrityInlines.h"
 #include "IntlNumberFormat.h"
 #include "JSCInlines.h"
+#include "PyHooks.h"
 #include "OperationsInlines.h"
 #include "ParseInt.h"
 #include "Uint16WithFraction.h"
@@ -109,8 +110,11 @@ NODELETE static ALWAYS_INLINE bool toThisNumber(JSValue thisValue, double& x)
     return false;
 }
 
-static ALWAYS_INLINE EncodedJSValue throwVMToThisNumberError(JSGlobalObject* globalObject, ThrowScope& scope, JSValue thisValue)
+static ALWAYS_INLINE EncodedJSValue throwVMToThisNumberError(JSGlobalObject* globalObject, ThrowScope& scope, CallFrame* callFrame)
 {
+    JSValue thisValue = callFrame->thisValue();
+    if (thisValue.isCell() && Py::apparentType(thisValue.asCell()) == NumberObjectType)
+        RELEASE_AND_RETURN(scope, Py::retryWithGenuineThis(globalObject, callFrame, NumberObjectType));
     auto typeString = jsTypeStringForValue(globalObject, thisValue)->value(globalObject);
     scope.assertNoException();
     return throwVMTypeError(globalObject, scope, WTF::makeString("thisNumberValue called on incompatible "_s, typeString.data));
@@ -384,7 +388,7 @@ JSC_DEFINE_HOST_FUNCTION(numberProtoFuncToExponential, (JSGlobalObject* globalOb
 
     double x;
     if (!toThisNumber(callFrame->thisValue(), x))
-        return throwVMToThisNumberError(globalObject, scope, callFrame->thisValue());
+        return throwVMToThisNumberError(globalObject, scope, callFrame);
 
     JSValue arg = callFrame->argument(0);
     // Perform ToInteger on the argument before remaining steps.
@@ -422,7 +426,7 @@ JSC_DEFINE_HOST_FUNCTION(numberProtoFuncToFixed, (JSGlobalObject* globalObject, 
 
     double x;
     if (!toThisNumber(callFrame->thisValue(), x))
-        return throwVMToThisNumberError(globalObject, scope, callFrame->thisValue());
+        return throwVMToThisNumberError(globalObject, scope, callFrame);
 
     double decimalPlacesDouble = callFrame->argument(0).toIntegerOrInfinity(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
@@ -457,7 +461,7 @@ JSC_DEFINE_HOST_FUNCTION(numberProtoFuncToPrecision, (JSGlobalObject* globalObje
 
     double x;
     if (!toThisNumber(callFrame->thisValue(), x))
-        return throwVMToThisNumberError(globalObject, scope, callFrame->thisValue());
+        return throwVMToThisNumberError(globalObject, scope, callFrame);
 
     JSValue arg = callFrame->argument(0);
     // To precision called with no argument is treated as ToString.
@@ -606,7 +610,7 @@ JSC_DEFINE_HOST_FUNCTION(numberProtoFuncToString, (JSGlobalObject* globalObject,
 
     double doubleValue;
     if (!toThisNumber(callFrame->thisValue(), doubleValue))
-        return throwVMToThisNumberError(globalObject, scope, callFrame->thisValue());
+        return throwVMToThisNumberError(globalObject, scope, callFrame);
 
     auto radix = extractToStringRadixArgument(globalObject, callFrame->argument(0), scope);
     RETURN_IF_EXCEPTION(scope, encodedJSValue());
@@ -621,7 +625,7 @@ JSC_DEFINE_HOST_FUNCTION(numberProtoFuncToLocaleString, (JSGlobalObject* globalO
 
     double x;
     if (!toThisNumber(callFrame->thisValue(), x))
-        return throwVMToThisNumberError(globalObject, scope, callFrame->thisValue());
+        return throwVMToThisNumberError(globalObject, scope, callFrame);
 
     JSValue locales = callFrame->argument(0);
     JSValue options = callFrame->argument(1);
@@ -647,7 +651,7 @@ JSC_DEFINE_HOST_FUNCTION(numberProtoFuncValueOf, (JSGlobalObject* globalObject, 
     double x;
     JSValue thisValue = callFrame->thisValue();
     if (!toThisNumber(thisValue, x))
-        return throwVMToThisNumberError(globalObject, scope, callFrame->thisValue());
+        return throwVMToThisNumberError(globalObject, scope, callFrame);
     return JSValue::encode(jsNumber(x));
 }
 

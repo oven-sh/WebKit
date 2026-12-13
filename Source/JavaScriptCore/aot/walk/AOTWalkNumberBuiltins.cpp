@@ -414,7 +414,7 @@ static Reference buildConversionByCallInNumberBuiltins(Walker& walker, const Cal
 
     if (isNumber && type.isNumberLike())
         return buildOperatorInNumberForms(walker, Opcode::ToNumber, value, { }, call.origin);
-    if (isBoolean)
+    if (isBoolean && !mayInvolvePython(walker, type))
         return buildOperatorInNumberForms(walker, Opcode::ToBoolean, value, { }, call.origin);
     return { };
 }

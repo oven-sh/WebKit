@@ -30,6 +30,7 @@
 #include "BuiltinNames.h"
 #include "JSCInlines.h"
 #include "JSModuleEnvironment.h"
+#include "PyHooks.h"
 #include "JSModuleNamespaceObject.h"
 #include "JSONObject.h"
 
@@ -241,6 +242,8 @@ void SyntheticModuleRecord::materializeLazyExport(JSGlobalObject* globalObject, 
     JSObject* source = m_lazyExportsSource.get();
     if (!source)
         return;
+    if (isPythonBinding())
+        return Py::fillBinding(this);
 
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);

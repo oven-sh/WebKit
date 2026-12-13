@@ -117,7 +117,7 @@ static bool readFields(JSValue object, Node* node, std::span<const FieldInfo> fi
                 fieldOf<int>(node, field) = fieldOf<int>(node, (&field)[-2]);
             continue;
         }
-        if (!value || (field.isSequence && !isList(value)))
+        if (!value || (field.isSequence && !givesList(value)))
             return value ? typeError("%s field \"%s\" must be a list, not a %.200s", owner, field.name, typeOf(value)->shortName()) : typeError("required field \"%s\" missing from %s", field.name, owner);
         TRY(vm().isSafeToRecurseSoft() || stackOverflow((" while traversing '" + std::string(owner) + "' node").c_str()));
         TRY_KEEPING(field.isSequence || fromObject(value, field.sort, arena, fieldOf<void*>(node, field)));
@@ -319,7 +319,7 @@ struct Unparser : StrBuilder {
     {
         if (isExactTuple(value))
             return put("(") && each(asTuple(value)->size(), ", ", [&](ssize i) { return constant(asTuple(value)->at(i)); }) && put(asTuple(value)->size() == 1 ? ",)" : ")");
-        return put(isExactFloat(value) || isImaginary(value) ? replace(repr(value), ID(inf), STR("1e309")) : TRY(repr(value)));
+        return put(isExactFloat(value) || isImaginary(value) ? replace(TRY(repr(value)), ID(inf), STR("1e309")) : TRY(repr(value)));
     }
     bool stringPart(Expr* e, bool isFormatSpec)
     {

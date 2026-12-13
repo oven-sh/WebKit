@@ -16,7 +16,7 @@ ALWAYS_INLINE ssize hashQuickly(JSValue key) // Or -1.
         return hashStr(as<JSString>(key));
     if (isExactTuple(key))
         return asTuple(key)->cachedHash() ?: -1;
-    return TRY_KEEPING_OR(return -1, typeIfKnown(key))->tp_hash == identityHash ? hashPointer(key.asCell()) : -1;
+    return TRY_KEEPING_OR(return -1, typeIfKnown(key))->tp_hash == identityHash ? hashPointer(identityOf(key).asCell()) : -1;
 }
 
 ALWAYS_INLINE auto withIndices(DictTable* table, const auto& function)
@@ -60,10 +60,21 @@ ALWAYS_INLINE DictEntry* entryOfName(DictTable* table, JSString* name, ssize has
     }
     return entryOfNameSlow(table, name, hash);
 }
+ALWAYS_INLINE DictEntry* entryOfName(DictTable* table, StringImpl* name)
+{
+    ssize hash = name->length() ? mixHash(name->hash()) : 0;
+    return withIndices(table, [&](auto* indices) ALWAYS_INLINE_LAMBDA -> DictEntry* {
+        for (Probe probe(table, hash); indices[probe.slot] != PyDict::notFound; probe.next()) {
+            if (DictEntry* entry = table->entries() + indices[probe.slot]; indices[probe.slot] >= 0 && entry->hash == hash && (implOf(as<JSString>(entry->key)) == name || WTF::equal(implOf(as<JSString>(entry->key)), name)))
+                return entry;
+        }
+        return nullptr;
+    });
+}
 ALWAYS_INLINE PyDict* dictAtHand(JSCell* object)
 {
     Structure* structure = object->structure();
-    JSValue last = structure->transitionPropertyName() == rt().dictKey ? asObject(object)->getDirect(structure->maxOffset()) : None;
+    JSValue last = structure->transitionPropertyName() == rt().dictKey ? asObject(object)->getDirect(structure->transitionOffset()) : None;
     return isNativeDict(last) ? as<PyDict>(last) : nullptr;
 }
 ALWAYS_INLINE JSValue& slotAt(JSCell* base, int32_t offset) { return *reinterpret_cast<JSValue*>((offset > 0 ? reinterpret_cast<uint8_t*>(base) : reinterpret_cast<uint8_t*>(asObject(base)->butterfly())) + offset); }

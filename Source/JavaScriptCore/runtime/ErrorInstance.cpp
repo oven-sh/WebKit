@@ -30,6 +30,7 @@
 #include "IntegrityInlines.h"
 #include "Interpreter.h"
 #include "JSCInlines.h"
+#include "PyHooks.h"
 #include "ParseInt.h"
 #include "StackFrame.h"
 #include "VM.h"
@@ -439,6 +440,8 @@ String ErrorInstance::sanitizedMessageString(JSGlobalObject* globalObject)
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     Integrity::auditStructureID(structureID());
+    if (structure()->typeInfo().isPythonObject())
+        return Py::messageOfError(this);
 
     JSValue messageValue;
     auto messagePropertName = vm.propertyNames->message;
@@ -465,6 +468,8 @@ String ErrorInstance::sanitizedNameString(JSGlobalObject* globalObject)
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     Integrity::auditStructureID(structureID());
+    if (structure()->typeInfo().isPythonObject())
+        return Py::nameOfError(this);
 
     JSValue nameValue;
     auto namePropertName = vm.propertyNames->name;
@@ -591,6 +596,14 @@ void ErrorInstance::computeErrorInfo(VM& vm, bool allocationAllowed)
         }
 
     }
+}
+
+String ErrorInstance::framesAsString(VM& vm)
+{
+    if (JSValue stack = getDirect(vm, vm.propertyNames->stack); stack || m_errorInfoMaterialized)
+        return stack && stack.isString() ? asString(stack)->tryGetValue().data : String();
+    computeErrorInfo(vm, true);
+    return m_stackString;
 }
 
 #if USE(BUN_JSC_ADDITIONS)

@@ -35,6 +35,7 @@
 #include "MarkedBlockCage.h"
 #include "PropertyNameArray.h"
 #include "PropertyRun.h"
+#include "PyHooks.h"
 #include "PropertyTable.h"
 #include "WebAssemblyGCStructure.h"
 #include <wtf/CommaPrinter.h>
@@ -306,6 +307,8 @@ Structure::Structure(VM& vm, const Structure& templateStructure, JSValue prototy
     , m_transitionWatchpointSet(IsWatched)
 {
     ASSERT(isCompiledStructure() && !templateStructure.hasRareData() && !templateStructure.m_propertyTableUnsafe);
+    if (vm.pythonRuntime) [[unlikely]]
+        setIsBelowPython(Py::mayLeadToPython(prototype));
     listIfIndexingIsFast(vm, this);
     ASSERT(WTF::roundUpToMultipleOf<Structure::atomSize>(this) == this);
 }
@@ -359,6 +362,8 @@ Structure::Structure(VM& vm, JSGlobalObject* globalObject, JSValue prototype, co
     ASSERT(hasReadOnlyOrGetterSetterPropertiesExcludingProto() == m_classInfo->hasStaticPropertyWithAnyOfAttributes(static_cast<uint8_t>(PropertyAttribute::ReadOnlyOrAccessorOrCustomAccessorOrValue)));
 
     validateFlags();
+    if (vm.pythonRuntime) [[unlikely]]
+        setIsBelowPython(Py::mayLeadToPython(prototype));
 
     ASSERT(WTF::roundUpToMultipleOf<Structure::atomSize>(this) == this);
 }
@@ -669,6 +674,17 @@ void Structure::setPristineBits(PristineBits bits)
     m_blob = TypeInfoBlob(indexingModeIncludingHistory(), TypeInfo(typeInfo.type(), flags, typeInfo.outOfLineTypeFlags()));
     m_outOfLineTypeFlags = typeInfo.outOfLineTypeFlags() | (bits.isPristine ? HasPristineNames >> numberOfInlineBits : 0);
     setHasPristineElements(bits.hasPristineElements);
+}
+
+void Structure::setIsBelowPython(bool isBelowPython)
+{
+    TypeInfo typeInfo = this->typeInfo();
+    isBelowPython |= Py::isInfoOfPrototypes(classInfoForCells());
+    if (isBelowPython ? typeInfo.flags() & (IsBelowPython | MasqueradesAsUndefined) : !typeInfo.isBelowPython())
+        return;
+    typeInfo = TypeInfo(typeInfo.type(), typeInfo.flags() ^ IsBelowPython);
+    m_blob = TypeInfoBlob(indexingModeIncludingHistory(), typeInfo);
+    m_outOfLineTypeFlags = typeInfo.outOfLineTypeFlags();
 }
 
 void Structure::inheritPristineBits(VM& vm, Structure* previous)
@@ -1093,6 +1109,8 @@ Structure* Structure::changePrototypeTransition(VM& vm, Structure* structure, JS
     PropertyTable* table = structure->copyPropertyTableForPinning(vm);
     transition->pin(Locker { transition->m_lock }, vm, table);
     transition->m_prototype.set(vm, transition, prototype);
+    if (vm.pythonRuntime) [[unlikely]]
+        transition->setIsBelowPython(Py::mayLeadToPython(prototype));
     if (pythonType)
         transition->setPythonType(vm, pythonType);
     transition->setTransitionKind(kind);
@@ -1105,6 +1123,21 @@ Structure* Structure::changePrototypeTransition(VM& vm, Structure* structure, JS
 
     transition->checkOffsetConsistency();
     structure->checkOffsetConsistency();
+    return transition;
+}
+
+Structure* Structure::hideElementsTransition(VM& vm, Structure* structure, Structure* model, DeferredStructureTransitionWatchpointFire& deferred)
+{
+    DeferGC deferGC(vm);
+    Structure* transition = Structure::create(vm, structure, &deferred);
+    PropertyTable* table = structure->copyPropertyTableForPinning(vm);
+    transition->pin(Locker { transition->m_lock }, vm, table);
+    transition->setMaxOffset(vm, structure->maxOffset());
+    transition->m_blob = model->m_blob;
+    transition->m_outOfLineTypeFlags = model->m_outOfLineTypeFlags;
+    transition->m_classInfo = model->m_classInfo;
+    transition->setHasImmutableProperties(false);
+    transition->setHasElementsStartOffset(false);
     return transition;
 }
 

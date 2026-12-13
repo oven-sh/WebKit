@@ -1,6 +1,9 @@
 #include "config.h"
 #include "PyCAPI.h"
 
+#include "DateInstance.h"
+#include "PyInterop.h"
+
 #include <time.h>
 
 namespace JSC::Py {
@@ -353,6 +356,24 @@ struct Moment {
     int fold { 0 };
 };
 
+static std::array<uint8_t, 10> dataOf(const Moment& moment)
+{
+    std::array<uint8_t, 10> data;
+    return std::ranges::copy(std::array { moment.year >> 8, moment.year, moment.month, moment.day, moment.hour, moment.minute, moment.second, moment.microsecond >> 16, moment.microsecond >> 8, moment.microsecond }, data.begin()), data;
+}
+static_assert(DateInstance::offsetOfInternalNumber() == OBJECT_OFFSETOF(PyDate, cachedHash) && DateInstance::offsetOfCachedGregorianDateTime() == sizeof(PyDateTime));
+bool refreshDate(JSCell* cell)
+{
+    auto time = TRY(static_cast<DateInstance*>(cell)->gregorianDateTimeUTC(vm().dateCache));
+    int64_t milliseconds = std::floor(static_cast<DateInstance*>(cell)->internalNumber());
+    auto* self = static_cast<PyDateTime*>(TRY(time.year() > 0 && time.year() <= maxYear ? cell : nullptr));
+    std::ranges::copy(dataOf({ time.year(), time.month() + 1, time.monthDay(), time.hour(), time.minute(), time.second(), (carry(milliseconds, 1000), static_cast<int>(milliseconds) * 1000) }), dataOf(self).begin());
+    return reinterpret_cast<JSValue&>(self->zone) = utc(), self->fold = 0, self->isAware = true;
+}
+template<> bool checkSelf<PyDate*>(JSValue self) { return !isForeign(self) || refreshDate(self.asCell()) || valueError("Invalid Date"); }
+template<> bool checkSelf<PyDateTime*>(JSValue self) { return checkSelf<PyDate*>(self); }
+static PyType* typeOfResults(PyType* type) { return type->involvesJS && type->isSubtypeOf(asType(supportAttr(ID(_Date)))) ? TYPE(datetime) : type; }
+
 template<typename T> static T* withData(PyType* type, Bytes data, JSValue zone, bool fold)
 {
     T* cell = allocateAs<T>(type);
@@ -367,14 +388,12 @@ template<typename T> static T* withData(PyType* type, Bytes data, JSValue zone, 
 template<typename T> static T* instantiate(PyType* type, const Moment& moment)
 {
     TRY((std::same_as<T, PyTimeOfDay> || moment.checkDate()) && (std::same_as<T, PyDate> || moment.checkTime()));
-    uint8_t data[10];
-    std::ranges::copy(std::array { moment.year >> 8, moment.year, moment.month, moment.day, moment.hour, moment.minute, moment.second, moment.microsecond >> 16, moment.microsecond >> 8, moment.microsecond }, data);
-    return withData<T>(type, Bytes(data).subspan(std::same_as<T, PyTimeOfDay> * 4, T::size), moment.zone, moment.fold);
+    return withData<T>(type, Bytes(dataOf(moment)).subspan(std::same_as<T, PyTimeOfDay> * 4, T::size), moment.zone, moment.fold);
 }
 // A subclass is called.
 template<typename T> static JSValue construct(PyType* type, const Moment& moment)
 {
-    if (type->spec)
+    if ((type = typeOfResults(type))->spec)
         return type == TYPE(datetime) ? JSValue(instantiate<PyDateTime>(type, moment)) : instantiate<T>(type, moment);
     JSValue values[] = { pyInt(moment.year), pyInt(moment.month), pyInt(moment.day), pyInt(moment.hour), pyInt(moment.minute), pyInt(moment.second), pyInt(moment.microsecond), moment.zone, pyInt(moment.fold) };
     constexpr int first = std::same_as<T, PyTimeOfDay> * 3;
@@ -415,7 +434,7 @@ template<typename T> static Int128 microsecondsOf(T* self)
 }
 template<typename T> static Size hashOf(T* self)
 {
-    if (self->cachedHash != -1)
+    if (self = isForeign(self) ? withFold(self, false) : self; self->cachedHash != -1)
         return self->cachedHash;
     JSValue offset = TRY(utcOffset(self->fold ? withFold(self, false) : self));
     return self->cachedHash = isNone(offset) ? hashBytes(dataOf(self)) : *hash(newDelta(microsecondsOf(self) - as<PyDelta>(offset)->total()));
@@ -589,10 +608,8 @@ static JSValue fromTimestamp(PyType* type, std::pair<int64_t, long> when, bool i
 }
 static std::pair<int64_t, long> now()
 {
-    timespec time;
-    clock_gettime(CLOCK_REALTIME, &time);
-    int64_t microseconds = divideTime(time.tv_nsec, 1000, Round::HalfEven);
-    return { time.tv_sec + microseconds / million, microseconds % million };
+    int64_t microseconds = divideTime(wallTime(), 1000, Round::HalfEven), seconds = divideTime(microseconds, million, Round::Floor);
+    return { seconds, microseconds - seconds * million };
 }
 
 // date
@@ -610,7 +627,7 @@ CLASSMETHOD(date, fromtimestamp)(PyType* type, JSValue timestamp)
     Moment moment = Moment::of(TRY(breakDown(TRY(toTimeT(timestamp)))));
     return construct<PyDate>(type, { moment.year, moment.month, moment.day });
 }
-CLASSMETHOD(date, today)(PyType* type) { return type == TYPE(date) ? date_fromtimestamp(type, pyInt(time(nullptr))) : callMethod(type, ID(fromtimestamp), TRY(call(importAttr(ID(time), ID(time))))); }
+CLASSMETHOD(date, today)(PyType* type) { return type == TYPE(date) ? date_fromtimestamp(type, pyInt(now().first)) : callMethod(type, ID(fromtimestamp), TRY(call(importAttr(ID(time), ID(time))))); }
 CLASSMETHOD(date, fromordinal)(PyType* type, int ordinal)
 {
     Moment moment;
@@ -645,7 +662,7 @@ SLOT(date, nb_subtract)(JSValue a, JSValue b)
 SLOT(date, tp_repr)(PyDate* self) { return format("%s(%d, %d, %d)", self, self->year(), self->data[2], self->data[3]); }
 SLOT(date, tp_str)(JSValue self) { return callMethod(self, ID(isoformat)); }
 SLOT(date, tp_richcompare)(PyDate* self, JSValue other, CompareOp op) { return isDate(other) && !isDateTime(other) ? pyBool(compareWith(op, compareData(self, as<PyDate>(other)), 0)) : NotImplemented; }
-SLOT(date, tp_hash)(PyDate* self) { return self->cachedHash != -1 ? self->cachedHash : self->cachedHash = hashBytes(dataOf(self)); }
+SLOT(date, tp_hash)(PyDate* self) { return isForeign(self) ? hashBytes(dataOf(self)) : self->cachedHash != -1 ? self->cachedHash : self->cachedHash = hashBytes(dataOf(self)); }
 DEF(date, isoformat)(PyDate* self) { return format("%04d-%02d-%02d", self->year(), self->data[2], self->data[3]); }
 DEF(date, ctime)(PyDate* self) { return Moment::ofDate(self).asText(); }
 DEF(date, strftime)(PyDate* self, StrObject pattern) { return formatTime(isDateTime(self) ? Moment::of(as<PyDateTime>(self)) : Moment(), pattern, TRY(callMethod(self, ID(timetuple))), self); }

@@ -386,7 +386,7 @@ std::optional<JSValue> tryGetByVal(JSGlobalObject* globalObject, JSCell* base, J
 std::optional<bool> tryInById(JSGlobalObject* globalObject, JSObject* base, const Identifier& ident)
 {
     Instance* instance = interpreterInstance(globalObject);
-    if (!instance)
+    if (!instance || base->structure()->typeInfo().involvesPython())
         return std::nullopt;
     if (!instance->state->propertyCaches->findByKey(base->structure(), ident.impl(), SlotAccess::Read))
         return hasPropertyAndCache(instance, base, { ident.impl(), std::nullopt });

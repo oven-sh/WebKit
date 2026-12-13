@@ -119,7 +119,7 @@ public:
 
     // For a child process that goes on without exec(). Waits until every automatic thread is idle.
     static void endIdleThreads();
-    static void willFork();
+    static void willFork(std::span<Lock* const> otherLocks = { });
     static void didFork(bool isChild);
     
     // Sometimes it's possible to optimize for the case that there is no underlying thread.

@@ -7,6 +7,7 @@
 
 #if ENABLE(AOT)
 
+#include "LineColumn.h"
 #include <JavaScriptCore/AOTID.h>
 #include <JavaScriptCore/JSCJSValue.h>
 #include <optional>
@@ -55,7 +56,9 @@ enum class DeclaredAs : uint8_t { NotCompiled, Function, AsyncFunction, Generato
 JS_EXPORT_PRIVATE DeclaredAs declaredAs(JSCell*);
 JS_EXPORT_PRIVATE bool hasOwnAwait(JSCell*);
 bool hasThis(JSCell*);
+JSValue onlyCaptureOfBuiltin(JSCell*);
 bool isWrittenAsMethod(JSCell*);
+std::pair<String, LineColumn> placeOfDefinition(JSCell*);
 JS_EXPORT_PRIVATE bool mayImportOwnOriginal(JSCell*);
 JS_EXPORT_PRIVATE Vector<String> requestedOriginals(JSCell*);
 JS_EXPORT_PRIVATE String declaringFilePath(JSCell*);

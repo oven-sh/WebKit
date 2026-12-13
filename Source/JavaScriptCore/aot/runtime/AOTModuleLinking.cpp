@@ -32,6 +32,7 @@
 #include "ObjectConstructor.h"
 #include "PropertyNameArray.h"
 #include "SyntheticModuleRecord.h"
+#include "PyHooks.h"
 #include "TopExceptionScope.h"
 #include <algorithm>
 #include <wtf/BitVector.h>
@@ -2079,6 +2080,27 @@ static void fillDeferredExportFoundThroughRecords(JSGlobalObject* realm, Abstrac
     compiled->readExport(realm, resolution.localName, std::nullopt);
 }
 
+void Modules::checkImportsFromPython(ModuleID importer)
+{
+    auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
+    auto check = [&](ModuleID exporter, const Identifier& name, bool isOptional) {
+        AbstractModuleRecord* record = findsNamesThroughRecords(data(exporter)) ? recordForResolution(exporter) : nullptr;
+        RETURN_IF_EXCEPTION(scope, void());
+        if (record)
+            Py::checkImport(record, name, isOptional);
+    };
+    if (data(importer).hasDynamicStarExport()) {
+        for (ModuleRequestData request : m_table.dynamicStars(importer)) {
+            check(request.targetModule(), Identifier::fromString(*m_instance.vm, "*"_s), false);
+            RETURN_IF_EXCEPTION(scope, void());
+        }
+    }
+    for (const RequiredNameData& requiredName : m_table.requiredNames(importer)) {
+        check(requiredName.exporterModule(), identifier(requiredName.name), requiredName.mayBeAbsent);
+        RETURN_IF_EXCEPTION(scope, void());
+    }
+}
+
 void Modules::fillDeferredExports(ModuleID importer)
 {
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
@@ -2383,7 +2405,10 @@ auto Modules::collectDynamicExports(ModuleID module) -> Vector<DynamicExport>
                 } else if (sourceData.isUncompiledCode()) {
                     JSObject* namespaceObject = uncompiledNamespace(source, ModulePhase::Evaluation, NamespaceUse::CarriesBindings);
                     RETURN_IF_EXCEPTION(scope, { });
-                    if (auto* shown = dynamicDowncast<JSModuleNamespaceObject>(namespaceObject); shown && shown->moduleRecord()->hasLiveExports()) {
+                    auto* shown = dynamicDowncast<JSModuleNamespaceObject>(namespaceObject);
+                    if (shown && shown->moduleRecord()->isPythonModule())
+                        continue;
+                    if (shown && shown->moduleRecord()->hasLiveExports()) {
                         WTF::Vector<Identifier> names = namesOfRecord(*shown->moduleRecord());
                         if (nameSearchedFor)
                             names.removeAllMatching([&](const Identifier& name) { return name != *nameSearchedFor; });

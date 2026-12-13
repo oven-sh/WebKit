@@ -1037,6 +1037,13 @@ RegisterID* PropertyListNode::emitBytecode(BytecodeGenerator& generator, Registe
     return dstOrConstructor;
 }
 
+static void emitSetName(BytecodeGenerator& generator, ExpressionNode* node, RegisterID* value, const auto& name)
+{
+    generator.emitSetFunctionName(value, name);
+    if (node->isClassExprNode())
+        static_cast<ClassExprNode*>(node)->emitTellBaseClass(generator, value);
+}
+
 void PropertyListNode::emitPutConstantProperty(BytecodeGenerator& generator, RegisterID* newObj, PropertyNode& node)
 {
     // Private fields are handled in a synthetic classFieldInitializer function, not here.
@@ -1048,7 +1055,7 @@ void PropertyListNode::emitPutConstantProperty(BytecodeGenerator& generator, Reg
         return;
     }
 
-    bool shouldSetFunctionName = generator.shouldSetFunctionName(node.m_assign);
+    bool shouldSetFunctionName = !(node.name() && node.m_assign->isClassExprNode()) && generator.shouldSetFunctionName(node.m_assign);
 
     RefPtr<RegisterID> propertyName;
     if (!node.name()) {
@@ -1104,7 +1111,7 @@ void PropertyListNode::emitPutConstantProperty(BytecodeGenerator& generator, Reg
     }
 
     if (shouldSetFunctionName)
-        generator.emitSetFunctionName(value.get(), propertyName.get());
+        emitSetName(generator, node.m_assign, value.get(), propertyName.get());
     generator.emitDirectPutByVal(newObj, propertyName.get(), value.get());
 }
 
@@ -1173,7 +1180,7 @@ RegisterID* BracketAccessorNode::emitBytecode(BytecodeGenerator& generator, Regi
 
     if (subscriptIsNonIndexString) {
         generator.emitExpressionInfo(divot(), divotStart(), divotEnd());
-        ret = generator.emitGetById(finalDest.get(), base.get(), static_cast<StringNode*>(m_subscript)->value());
+        ret = generator.emitGetBySubscript(finalDest.get(), base.get(), static_cast<StringNode*>(m_subscript)->value());
     } else {
         RegisterID* property = generator.emitNodeForProperty(m_subscript);
         generator.emitExpressionInfo(divot(), divotStart(), divotEnd());
@@ -1206,6 +1213,8 @@ RegisterID* DotAccessorNode::emitBytecode(BytecodeGenerator& generator, Register
 
     generator.emitExpressionInfo(divot(), divotStart(), divotEnd());
     RegisterID* ret = emitGetPropertyValue(generator, finalDest.get(), base.get());
+    if (m_ident == generator.propertyNames().done && generator.isPartOfEngine())
+        generator.emitToPrimitive(ret, ret, Term::Flag);
 
     generator.emitProfileType(finalDest.get(), divotStart(), divotEnd());
     return ret;
@@ -2366,7 +2375,7 @@ RegisterID* FunctionCallBracketNode::emitBytecode(BytecodeGenerator& generator, 
         if (baseIsSuper)
             generator.emitGetById(function.get(), base.get(), thisRegister.get(), static_cast<StringNode*>(m_subscript)->value());
         else
-            generator.emitGetById(function.get(), base.get(), static_cast<StringNode*>(m_subscript)->value());
+            generator.emitGetBySubscript(function.get(), base.get(), static_cast<StringNode*>(m_subscript)->value());
     } else {
         RefPtr<RegisterID> property = generator.emitNodeForProperty(m_subscript);
         generator.emitExpressionInfo(subexpressionDivot(), subexpressionStart(), subexpressionEnd());
@@ -2443,7 +2452,9 @@ RegisterID* CallFunctionCallDotNode::emitBytecode(BytecodeGenerator& generator, 
         if (m_base->isSuperNode()) {
             RefPtr<RegisterID> thisValue = generator.ensureThis();
             function = generator.emitGetById(generator.tempDestination(dst), base.get(), thisValue.get(), generator.propertyNames().builtinNames().callPublicName());
-        } else
+        } else if (m_type == DotType::Subscript)
+            function = generator.emitGetBySubscript(generator.tempDestination(dst), base.get(), m_ident);
+        else
             function = generator.emitGetById(generator.tempDestination(dst), base.get(), generator.propertyNames().builtinNames().callPublicName());
 
         if (isOptionalCall())
@@ -2599,7 +2610,9 @@ RegisterID* ApplyFunctionCallDotNode::emitBytecode(BytecodeGenerator& generator,
         if (m_base->isSuperNode()) {
             RefPtr<RegisterID> thisValue = generator.ensureThis();
             function = generator.emitGetById(generator.tempDestination(dst), base.get(), thisValue.get(), generator.propertyNames().builtinNames().applyPublicName());
-        } else
+        } else if (m_type == DotType::Subscript)
+            function = generator.emitGetBySubscript(generator.tempDestination(dst), base.get(), m_ident);
+        else
             function = generator.emitGetById(generator.tempDestination(dst), base.get(), generator.propertyNames().builtinNames().applyPublicName());
 
         if (isOptionalCall())
@@ -2844,7 +2857,7 @@ RegisterID* PostfixNode::emitBracket(BytecodeGenerator& generator, RegisterID* d
         // Never double-evaluate the subscript expression;
         // don't even evaluate it once if the base isn't subscriptable.
         generator.emitRequireObjectCoercible(base.get(), "Cannot access property of undefined or null"_s);
-        property = generator.emitToPropertyKeyOrNumber(generator.newTemporary(), property.get());
+        property = generator.emitToPropertyKeyOrNumber(generator.newTemporary(), property.get(), base.get());
     }
 
     generator.emitExpressionInfo(bracketAccessor->divot(), bracketAccessor->divotStart(), bracketAccessor->divotEnd());
@@ -3141,7 +3154,7 @@ RegisterID* PrefixNode::emitBracket(BytecodeGenerator& generator, RegisterID* ds
         // Never double-evaluate the subscript expression;
         // don't even evaluate it once if the base isn't subscriptable.
         generator.emitRequireObjectCoercible(base.get(), "Cannot access property of undefined or null"_s);
-        property = generator.emitToPropertyKeyOrNumber(generator.newTemporary(), property.get());
+        property = generator.emitToPropertyKeyOrNumber(generator.newTemporary(), property.get(), base.get());
     }
     RefPtr<RegisterID> propDst = generator.tempDestination(dst);
 
@@ -3276,19 +3289,6 @@ RegisterID* PrefixNode::emitBytecode(BytecodeGenerator& generator, RegisterID* d
 
 RegisterID* UnaryOpNode::emitBytecode(BytecodeGenerator& generator, RegisterID* dst)
 {
-    if (dst == generator.ignoredResult()) {
-        // op_not is not user-observable. We can skip it completely if the result is not used.
-        // This is used in the wild, for example,
-        // ```
-        //     !(function (a) {
-        //          ...
-        //     })(a);
-        // ```
-        if (opcodeID() == op_not) {
-            generator.emitNodeInIgnoreResultPosition(m_expr);
-            return nullptr;
-        }
-    }
     RefPtr<RegisterID> src = generator.emitNode(m_expr);
     generator.emitExpressionInfo(position(), position(), position());
     return generator.emitUnaryOp(opcodeID(), generator.finalDestination(dst), src.get(), m_expr->resultDescriptor());
@@ -3361,7 +3361,7 @@ RegisterID* BinaryOpNode::emitStrcat(BytecodeGenerator& generator, RegisterID* d
     // Examine the left child of the add.  So long as this is a string add, add its right-child
     // to the list, and keep processing along the left fork.
     ExpressionNode* leftMostAddChild = m_expr1;
-    while (leftMostAddChild->isAdd() && leftMostAddChild->resultDescriptor().definitelyIsString()) {
+    while (leftMostAddChild->isConcatenation()) {
         reverseExpressionList.append(static_cast<AddNode*>(leftMostAddChild)->m_expr2);
         leftMostAddChild = static_cast<AddNode*>(leftMostAddChild)->m_expr1;
     }
@@ -3373,11 +3373,6 @@ RegisterID* BinaryOpNode::emitStrcat(BytecodeGenerator& generator, RegisterID* d
     // op_strcat node handle its conversion if required).
     if (lhs)
         temporaryRegisters.append(generator.newTemporary());
-
-    // Emit code for the leftmost node ((a) in the example).
-    temporaryRegisters.append(generator.newTemporary());
-    RegisterID* leftMostAddChildTempRegister = temporaryRegisters.last().get();
-    generator.emitNode(leftMostAddChildTempRegister, leftMostAddChild);
 
     // Note on ordering of conversions:
     //
@@ -3395,33 +3390,32 @@ RegisterID* BinaryOpNode::emitStrcat(BytecodeGenerator& generator, RegisterID* d
     // And optionally, if there is an assignment:
     //     * convert (d) to primitive   <-  (this would be triggered by the assigning addition)
     //
-    // As such we do not plant an op to convert the leftmost child now.  Instead, use
-    // 'leftMostAddChildTempRegister' as a flag to trigger generation of the conversion
-    // once the second node has been generated.  However, if the leftmost child is an
-    // immediate we can trivially determine that no conversion will be required.
-    // If this is the case
-    if (leftMostAddChild->isString())
-        leftMostAddChildTempRegister = nullptr;
-
-    while (reverseExpressionList.size()) {
-        ExpressionNode* node = reverseExpressionList.last();
-        reverseExpressionList.removeLast();
-
-        // Emit the code for the current node.
+    // One of (a) and (b) is a literal. An operand that overloads the operator needs the literals that follow it.
+    reverseExpressionList.append(leftMostAddChild);
+    auto emitTerm = [&] {
         temporaryRegisters.append(generator.newTemporary());
-        generator.emitNode(temporaryRegisters.last().get(), node);
-
-        // On the first iteration of this loop, when we first reach this point we have just
-        // generated the second node, which means it is time to convert the leftmost operand.
-        if (leftMostAddChildTempRegister) {
-            generator.emitToPrimitive(leftMostAddChildTempRegister, leftMostAddChildTempRegister);
-            leftMostAddChildTempRegister = nullptr; // Only do this once.
-        }
-        // Plant a conversion for this node, if necessary.
-        if (!node->isString())
-            generator.emitToPrimitive(temporaryRegisters.last().get(), temporaryRegisters.last().get());
+        generator.emitNode(temporaryRegisters.last().get(), reverseExpressionList.takeLast());
+    };
+    RegisterID* previous = nullptr;
+    while (reverseExpressionList.size() && temporaryRegisters.size() <= AddNode::mostTermsAtOnce) {
+        bool isLiteral = reverseExpressionList.last()->isString();
+        unsigned index = temporaryRegisters.size();
+        emitTerm();
+        while (reverseExpressionList.size() && reverseExpressionList.last()->isString())
+            emitTerm();
+        if (!isLiteral)
+            previous = generator.emitToPrimitive(temporaryRegisters[index].get(), temporaryRegisters[index].get(), Term::First + index - !!lhs, previous, temporaryRegisters.size() - index - 1);
     }
     ASSERT(temporaryRegisters.size() >= 3);
+    if (reverseExpressionList.size()) [[unlikely]] {
+        ASSERT(!lhs);
+        RefPtr<RegisterID> sum = generator.emitStrcat(temporaryRegisters[0].get(), temporaryRegisters[0].get(), temporaryRegisters.size());
+        for (temporaryRegisters.clear(); reverseExpressionList.size(); reverseExpressionList.removeLast()) {
+            RefPtr<RegisterID> term = generator.emitNode(reverseExpressionList.last());
+            generator.emitBinaryOp<OpAdd>(sum.get(), sum.get(), term.get(), OperandTypes(ResultType::unknownType(), reverseExpressionList.last()->resultDescriptor()));
+        }
+        return generator.move(dst, sum.get());
+    }
 
     // Certain read-modify nodes require expression info to be emitted *after* m_right has been generated.
     // If this is required the node is passed as 'emitExpressionInfoForMe'; do so now.
@@ -3430,7 +3424,7 @@ RegisterID* BinaryOpNode::emitStrcat(BytecodeGenerator& generator, RegisterID* d
     // If there is an assignment convert the lhs now.  This will also copy lhs to
     // the temporary register we allocated for it.
     if (lhs)
-        generator.emitToPrimitive(temporaryRegisters[0].get(), lhs);
+        generator.emitToPrimitive(temporaryRegisters[0].get(), lhs, Term::AddedTo, previous, temporaryRegisters.size() - 1);
 
     return generator.emitStrcat(generator.finalDestination(dst, temporaryRegisters[0].get()), temporaryRegisters[0].get(), temporaryRegisters.size());
 }
@@ -3458,12 +3452,12 @@ NODELETE static inline bool canFoldToBranch(OpcodeID opcodeID, ExpressionNode* b
 {
     ResultType expressionType = branchExpression->resultDescriptor();
 
-    if (expressionType.definitelyIsBoolean() && constant.isBoolean())
+    // What else is supposed to be a boolean can be overloaded.
+    bool isBoolean = expressionType.definitelyIsBoolean() && !branchExpression->hasOverloadableResult();
+    if (isBoolean && constant.isBoolean())
         return true;
-    else if (expressionType.definitelyIsBoolean() && constant.isInt32() && (constant.asInt32() == 0 || constant.asInt32() == 1))
+    else if (isBoolean && constant.isInt32() && (constant.asInt32() == 0 || constant.asInt32() == 1))
         return opcodeID == op_eq || opcodeID == op_neq; // Strict equality is false in the case of type mismatch.
-    else if (expressionType.isInt32() && constant.isInt32() && constant.asInt32() == 0)
-        return true;
 
     return false;
 }
@@ -3562,7 +3556,7 @@ RegisterID* BinaryOpNode::emitBytecode(BytecodeGenerator& generator, RegisterID*
         }
     }
 
-    if (opcodeID == op_add && m_expr1->isAdd() && m_expr1->resultDescriptor().definitelyIsString()) {
+    if (opcodeID == op_add && m_expr1->isConcatenation()) {
         generator.emitExpressionInfo(position(), position(), position());
         return emitStrcat(generator, dst);
     }
@@ -3585,7 +3579,7 @@ RegisterID* BinaryOpNode::emitBytecode(BytecodeGenerator& generator, RegisterID*
     bool wasTypeof = generator.lastOpcodeID() == op_typeof;
     RefPtr<RegisterID> src2 = generator.emitNode(right);
     generator.emitExpressionInfo(position(), position(), position());
-    if (wasTypeof && (opcodeID == op_neq || opcodeID == op_nstricteq)) {
+    if (wasTypeof && right->isString() && (opcodeID == op_neq || opcodeID == op_nstricteq)) {
         RefPtr<RegisterID> tmp = generator.tempDestination(dst);
         if (opcodeID == op_neq)
             generator.emitEqualityOp<OpEq>(generator.finalDestination(tmp.get(), src1.get()), src1.get(), src2.get());
@@ -3813,7 +3807,7 @@ void OptionalChainNode::emitCallee(BytecodeGenerator& generator, RegisterID* fun
 
         if (isNonIndexStringElement(*bracket->subscript())) {
             generator.emitExpressionInfo(bracket->divot(), bracket->divotStart(), bracket->divotEnd());
-            generator.emitGetById(function, thisRegister, static_cast<StringNode*>(bracket->subscript())->value());
+            generator.emitGetBySubscript(function, thisRegister, static_cast<StringNode*>(bracket->subscript())->value());
         } else {
             RefPtr<RegisterID> property = generator.emitNodeForProperty(bracket->subscript());
             generator.emitExpressionInfo(bracket->divot(), bracket->divotStart(), bracket->divotEnd());
@@ -3920,7 +3914,7 @@ static ALWAYS_INLINE RegisterID* emitReadModifyAssignment(BytecodeGenerator& gen
         opcodeID = op_div;
         break;
     case Operator::PlusEq:
-        if (m_right->isAdd() && m_right->resultDescriptor().definitelyIsString()) {
+        if (m_right->isConcatenation() && static_cast<AddNode*>(m_right)->termCount() <= AddNode::mostTermsAtOnce) {
             RegisterID* result = static_cast<AddNode*>(m_right)->emitStrcat(generator, dst, src1, emitExpressionInfoForMe);
             if (emitReadOnlyExceptionIfNeededForMe)
                 generator.emitReadOnlyExceptionIfNeeded(*emitReadOnlyExceptionIfNeededForMe);
@@ -3974,7 +3968,7 @@ static ALWAYS_INLINE RegisterID* emitReadModifyAssignment(BytecodeGenerator& gen
     if (emitExpressionInfoForMe)
         generator.emitExpressionInfo(emitExpressionInfoForMe->divot(), emitExpressionInfoForMe->divotStart(), emitExpressionInfoForMe->divotEnd());
 
-    RegisterID* result = generator.emitBinaryOp(opcodeID, dst, src1, src2, types);
+    RegisterID* result = generator.emitBinaryOp(opcodeID, dst, src1, src2, OperandTypes::forAssignment(types.second()));
     if (oper == Operator::URShift)
         return generator.emitUnaryOp<OpUnsigned>(result, result);
     return result;
@@ -4318,7 +4312,7 @@ RegisterID* AssignBracketNode::emitBytecode(BytecodeGenerator& generator, Regist
             RefPtr<RegisterID> thisValue = generator.ensureThis();
             generator.emitPutById(base.get(), thisValue.get(), static_cast<StringNode*>(m_subscript)->value(), forwardResult);
         } else
-            generator.emitPutById(base.get(), static_cast<StringNode*>(m_subscript)->value(), forwardResult);
+            generator.emitPutBySubscript(base.get(), static_cast<StringNode*>(m_subscript)->value(), forwardResult);
     } else {
         if (m_base->isSuperNode()) {
             RefPtr<RegisterID> thisValue = generator.ensureThis();
@@ -4345,7 +4339,7 @@ RegisterID* ReadModifyBracketNode::emitBytecode(BytecodeGenerator& generator, Re
         // Never double-evaluate the subscript expression;
         // don't even evaluate it once if the base isn't subscriptable.
         generator.emitRequireObjectCoercible(base.get(), "Cannot access property of undefined or null"_s);
-        property = generator.emitToPropertyKeyOrNumber(generator.newTemporary(), property.get());
+        property = generator.emitToPropertyKeyOrNumber(generator.newTemporary(), property.get(), base.get());
     }
 
     generator.emitExpressionInfo(subexpressionDivot(), subexpressionStart(), subexpressionEnd());
@@ -4378,7 +4372,7 @@ RegisterID* ShortCircuitReadModifyBracketNode::emitBytecode(BytecodeGenerator& g
         // Never double-evaluate the subscript expression;
         // don't even evaluate it once if the base isn't subscriptable.
         generator.emitRequireObjectCoercible(base.get(), "Cannot access property of undefined or null"_s);
-        property = generator.emitToPropertyKeyOrNumber(generator.newTemporary(), property.get());
+        property = generator.emitToPropertyKeyOrNumber(generator.newTemporary(), property.get(), base.get());
     }
 
     RefPtr<RegisterID> thisValue;
@@ -5917,10 +5911,10 @@ void DefineFieldNode::emitBytecode(BytecodeGenerator& generator, RegisterID*)
         generator.emitLoad(value.get(), jsUndefined());
     else {
         generator.emitProfileControlFlow(m_type == DefineFieldNode::Type::ComputedName ? startOffsetOfBasicBlock(m_assign) : startOffset(), m_assign->endOffset());
-        generator.emitNode(value.get(), m_assign);
         shouldSetFunctionName = generator.shouldSetFunctionName(m_assign);
+        generator.emitNode(value.get(), m_assign);
         if (shouldSetFunctionName && m_type != DefineFieldNode::Type::ComputedName)
-            generator.emitSetFunctionName(value.get(), m_ident);
+            emitSetName(generator, m_assign, value.get(), m_ident);
     }
 
     switch (m_type) {
@@ -5953,7 +5947,7 @@ void DefineFieldNode::emitBytecode(BytecodeGenerator& generator, RegisterID*)
         RefPtr<RegisterID> privateName = generator.newTemporary();
         generator.emitGetFromScope(privateName.get(), scope.get(), var, ThrowIfNotFound);
         if (shouldSetFunctionName)
-            generator.emitSetFunctionName(value.get(), privateName.get());
+            emitSetName(generator, m_assign, value.get(), privateName.get());
         generator.emitProfileType(privateName.get(), var, m_position, m_position + m_ident.length());
         {
             StrictModeScope strictModeScope(generator);
@@ -5972,6 +5966,15 @@ void ClassDeclNode::emitBytecode(BytecodeGenerator& generator, RegisterID*)
 }
 
 // ------------------------------ ClassExprNode ---------------------------------
+
+// A base class of Python hears of it.
+void ClassExprNode::emitTellBaseClass(BytecodeGenerator& generator, RegisterID* constructor)
+{
+    if (!m_classHeritage || generator.isBuiltinFunction())
+        return;
+    generator.emitExpressionInfo(divot(), divotStart(), divotEnd());
+    generator.emitGetById(generator.newTemporary(), constructor, generator.propertyNames().builtinNames().derivedConstructorPrivateName());
+}
 
 RegisterID* ClassExprNode::emitBytecode(BytecodeGenerator& generator, RegisterID* dst)
 {
@@ -6084,6 +6087,9 @@ RegisterID* ClassExprNode::emitBytecode(BytecodeGenerator& generator, RegisterID
         generator.move(args.thisRegister(), constructor.get());
         generator.emitCallIgnoreResult(generator.newTemporary(), staticFieldInitializer.get(), NoExpectedFunction, args, position(), position(), position(), DebuggableCall::No);
     }
+
+    if (!m_isNamedLater)
+        emitTellBaseClass(generator, constructor.get());
 
     if (hasPrivateNames)
         generator.popPrivateAccessNames();
@@ -6433,7 +6439,7 @@ void ObjectPatternNode::bindValue(BytecodeGenerator& generator, RegisterID* rhs)
                     if (!optionalIndex)
                         generator.emitGetById(temp.get(), rhs, target.propertyName);
                     else {
-                        RefPtr<RegisterID> propertyIndex = generator.emitLoad(nullptr, jsNumber(optionalIndex.value()));
+                        RefPtr<RegisterID> propertyIndex = generator.emitLoad(nullptr, jsNumber(optionalIndex.value()), SourceCodeRepresentation::Integer);
                         generator.emitGetByVal(temp.get(), rhs, propertyIndex.get());
                     }
                     if (m_containsRestElement)
@@ -6447,7 +6453,7 @@ void ObjectPatternNode::bindValue(BytecodeGenerator& generator, RegisterID* rhs)
                     if (!target.propertyExpression->isNumber() && !target.propertyExpression->isString()) {
                         // ToPropertyKey(Number | String) does not have side-effect.
                         // And for Number case, passing it to GetByVal is better for performance.
-                        propertyName = generator.emitToPropertyKeyOrNumber(m_containsRestElement ? args->argumentRegister(indexInArguments) : generator.newTemporary(), propertyName.get());
+                        propertyName = generator.emitToPropertyKeyOrNumber(m_containsRestElement ? args->argumentRegister(indexInArguments) : generator.newTemporary(), propertyName.get(), m_containsRestElement ? generator.emitLoad(nullptr, jsUndefined()) : rhs);
                     }
                     if (m_containsRestElement)
                         indexInArguments++;

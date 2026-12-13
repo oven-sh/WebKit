@@ -2343,6 +2343,11 @@ Position transitAndNext(VM& vm, JSObject* owner, JSCell* storage, uint32_t entry
     return position;
 }
 
+uint32_t usedEntryCount(JSCell* storage)
+{
+    return uncheckedDowncast<CompactTable>(storage)->used();
+}
+
 void setIterationEntry(JSCell* storage, uint32_t entry)
 {
     storage->vm().aotState().runtimeTable->setCompactTableIterationEntry(entry);

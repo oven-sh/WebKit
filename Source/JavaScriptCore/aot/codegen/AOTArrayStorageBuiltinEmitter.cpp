@@ -363,7 +363,11 @@ void ArrayStorageBuiltinEmitter::generateArrayIsArray(const InlineCall& call)
     join.add(boolean(true));
 
     m_out.appendTo(isOtherCell);
-    branch(hasCellType(cell, ProxyObjectType), { rareEdge(missBlockOf(call)), normalEdge(isNotArray) });
+    LBasicBlock isNoProxy = newBlock();
+    branch(hasCellType(cell, ProxyObjectType), { rareEdge(missBlockOf(call)), normalEdge(isNoProxy) });
+
+    m_out.appendTo(isNoProxy);
+    branch(hasCellTypeIn(cell, { PyObjectType, PyRangeType }), { rareEdge(missBlockOf(call)), normalEdge(isNotArray) });
 
     m_out.appendTo(isNotArray);
     join.add(boolean(false));

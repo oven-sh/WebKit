@@ -119,7 +119,7 @@ void dumpExtensionModules(int file, Runtime& runtime)
     print(file, count ? " (total: %d)\n" : "", count);
 }
 
-static Dump watchdogDump;
+static Lock dumpsLock;
 static std::atomic<int> dumpingProcess;
 
 struct SignalDump : Dump {
@@ -131,7 +131,7 @@ struct SignalDump : Dump {
         action.sa_flags = SA_SIGINFO | (fatalError ? SA_ONSTACK | SA_NODEFER : chains ? SA_NODEFER : SA_RESTART);
         return sigaction(signal, &action, old);
     }
-    bool remove(int signal) { return std::exchange(runtime, nullptr) && !sigaction(signal, &previous, nullptr); }
+    bool remove(int signal, Runtime* owner = nullptr) { return Locker { dumpsLock }, (!owner || owner == runtime) && std::exchange(runtime, nullptr) && !sigaction(signal, &previous, nullptr); }
     struct sigaction previous { };
     const char* fatalError { nullptr };
     bool chains { false }; // After a fatal error: shows the native stack.
@@ -140,15 +140,18 @@ static constinit SignalDump signalDumps[NSIG];
 void SignalDump::handle(int signal, siginfo_t* info, void* context)
 {
     SetForScope preserveErrno(errno, errno);
-    SignalDump& self = signalDumps[signal];
+    bool isAlone = dumpingProcess.exchange(getpid()) != getpid();
+    SignalDump self = signalDumps[signal];
+    if (!self.runtime)
+        return isAlone ? void(dumpingProcess = 0) : void(), void(::raise(signal));
     void* pc = MachineContext::instructionPointer(WTF::registersFromUContext(static_cast<ucontext_t*>(context)))->untaggedPtr();
-    if (self.fatalError && self.runtime->seesJavaScript && info->si_code > 0 && (isJITPC(pc) || LLInt::isLLIntPC(pc)) && (self.previous.sa_flags & SA_SIGINFO))
-        return self.previous.sa_sigaction(signal, info, context); // WebAssembly traps this way.
+    if (self.fatalError && (hasSeveralInterpreters || self.runtime->seesJavaScript) && info->si_code > 0 && (isJITPC(pc) || LLInt::isLLIntPC(pc)) && (self.previous.sa_flags & SA_SIGINFO))
+        return isAlone ? void(dumpingProcess = 0) : void(), self.previous.sa_sigaction(signal, info, context); // WebAssembly traps this way.
     if (self.fatalError) {
         ::signal(signal, SIG_DFL);
         print(self.fd, "Fatal Python error: %s\n\n", self.fatalError);
     }
-    if (dumpingProcess.exchange(getpid()) != getpid())
+    if (isAlone)
         self.run(currentThreadIdent(), true, context), dumpingProcess = 0;
     if (self.fatalError && self.chains)
         print(self.fd, "\n"), self.printNativeStack();
@@ -165,11 +168,13 @@ static Root<JSValue>& fileFor(int signal)
 static JSValue dumpOn(int signal, JSValue file, bool allThreads, bool chains, ssize maxThreads, const char* fatalError)
 {
     auto& dump = signalDumps[signal];
-    bool wasInstalled = dump.runtime;
+    Dump wanted;
     prepareToVisitStacks();
-    TRY(dump.configure(fileFor(signal), file, allThreads, maxThreads));
+    TRY(wanted.configure(fileFor(signal), file, allThreads, maxThreads));
+    Locker locker { dumpsLock };
+    bool wasInstalled = std::exchange<Dump>(dump, wanted).runtime;
     std::tie(dump.chains, dump.fatalError) = std::tie(chains, fatalError);
-    return wasInstalled || !dump.install(signal, &dump.previous) ? None : (dump.runtime = nullptr, osError());
+    return wasInstalled || !dump.install(signal, &dump.previous) ? None : (dump.runtime = nullptr, locker.unlockEarly(), osError());
 }
 constexpr std::pair<int, const char*> fatalSignals[] = { { SIGBUS, "Bus error" }, { SIGILL, "Illegal instruction" }, { SIGFPE, "Floating-point exception" }, { SIGABRT, "Aborted" }, { SIGSEGV, "Segmentation fault" } };
 static bool checkUserSignal(int signal)
@@ -198,23 +203,24 @@ DEF(faulthandler, dump_c_stack)(JSValue file = { })
 }
 static Lock watchdogLock;
 static Condition watchdogCondition;
-static unsigned watchdogGeneration;
 DEF(faulthandler, cancel_dump_traceback_later)()
 {
     Locker locker { watchdogLock };
-    ++watchdogGeneration;
+    if (auto isCancelled = std::exchange(rt().root->isWatchdogCancelled, nullptr))
+        *isCancelled = true;
     watchdogCondition.notifyAll();
     return fileFor(0).clear(), None;
 }
 DEF(faulthandler, dump_traceback_later)(JSValue seconds, bool repeats, JSValue file /* = JSValue() */, bool exits, ssize maxThreads)
 {
+    Dump watchdogDump;
     long timeout = divideTime(TRY(timeFromSeconds(seconds)), 1000, Round::Up);
     TRY(timeout > 0 ? faulthandler_cancel_dump_traceback_later() && watchdogDump.configure(fileFor(0), file, true, maxThreads) : valueError("timeout must be greater than 0"));
     prepareToVisitStacks();
-    RefPtr thread = Thread::tryCreate("faulthandler"_s, [=, generation = watchdogGeneration] {
+    RefPtr thread = Thread::tryCreate("faulthandler"_s, [=, isCancelled = rt().root->isWatchdogCancelled = Box<bool>::create(false)] {
         Locker locker { watchdogLock };
         do {
-            TRY_VOID(!watchdogCondition.waitFor(watchdogLock, Seconds::fromMicroseconds(timeout), [&] { return generation != watchdogGeneration; }));
+            TRY_VOID(!watchdogCondition.waitFor(watchdogLock, Seconds::fromMicroseconds(timeout), [&] { return *isCancelled; }));
             print(watchdogDump.fd, timeout % 1'000'000 ? "Timeout (%ld:%02ld:%02ld.%06ld)!\n" : "Timeout (%ld:%02ld:%02ld)!\n", timeout / 3600'000'000, timeout / 60'000'000 % 60, timeout / 1'000'000 % 60, timeout % 1'000'000);
             while (dumpingProcess.exchange(getpid()) == getpid())
                 Thread::yield();
@@ -227,10 +233,14 @@ DEF(faulthandler, register)(int signal, JSValue file /* = JSValue() */, bool all
 DEF(faulthandler, unregister)(int signal) { return checkUserSignal(signal) ? fileFor(signal).clear(), pyBool(signalDumps[signal].remove(signal)) : JSValue(); }
 void stopHandlingFaults()
 {
-    faulthandler_cancel_dump_traceback_later();
-    for (int signal = 1; signal < NSIG; ++signal)
-        signalDumps[signal].runtime && !signalDumps[signal].fatalError && faulthandler_unregister(signal), settle();
-    faulthandler_disable(), settle();
+    if (fileFor(0))
+        faulthandler_cancel_dump_traceback_later();
+    for (bool areFatal : { false, true }) {
+        for (int signal = 1; signal < NSIG; ++signal)
+            signalDumps[signal].runtime == &rt() && !!signalDumps[signal].fatalError == areFatal && signalDumps[signal].remove(signal, &rt()) ? fileFor(signal).clear(), settle() : void();
+    }
+    while (hasSeveralInterpreters && dumpingProcess == getpid())
+        Thread::yield();
 }
 static JSValue crashWith(int signal, const ScopedLambda<void()>& function)
 {
@@ -286,14 +296,14 @@ DEF(termios, tcgetattr)(FileDescriptor fd)
 }
 DEF(termios, tcsetattr)(FileDescriptor fd, int when, JSValue value)
 {
-    PyTuple* attributes = TRY(isList(value) && asList(value)->size() == 7 ? asList(value)->toTuple() : typeError("tcsetattr, arg 3: must be 7 element list"));
+    PyTuple* attributes = TRY(givesList(value) && asList(value)->size() == 7 ? asList(value)->toTuple() : typeError("tcsetattr, arg 3: must be 7 element list"));
     termios mode;
     tcflag_t input, output;
     TRY(!!terminalCall([&] { return tcgetattr(fd, &mode); }));
     for (int i = 0; tcflag_t* flag : { &mode.c_iflag, &mode.c_oflag, &mode.c_cflag, &mode.c_lflag, &input, &output })
         *flag = TRY(toInt64(attributes->at(i++)));
-    TRY((isList(attributes->at(6)) && asList(attributes->at(6))->size() == NCCS) || typeError("tcsetattr: attributes[6] must be %d element list", NCCS));
-    for (int i = 0; JSValue item : asList(attributes->at(6))->span())
+    TRY_KEEPING((givesList(value = attributes->at(6)) && asList(value)->size() == NCCS) || typeError("tcsetattr: attributes[6] must be %d element list", NCCS));
+    for (int i = 0; JSValue item : asList(value)->span())
         mode.c_cc[i++] = TRY(isBytes(item) && asBytesObject(item)->size() == 1 ? *asBytesObject(item)->data() : isInt(item) ? toInt64(item) : typeError("tcsetattr: elements of attributes must be bytes objects of length 1 or integers"));
     return terminalCall([&] { return cfsetispeed(&mode, input) ?: cfsetospeed(&mode, output) ?: tcsetattr(fd, when, &mode); });
 }

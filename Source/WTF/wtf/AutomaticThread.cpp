@@ -136,8 +136,9 @@ static Vector<Lock*>& locksHeldForFork() WTF_REQUIRES_LOCK(allAutomaticThreadsLo
     return locks;
 }
 
-void AutomaticThread::willFork() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
+void AutomaticThread::willFork(std::span<Lock* const> otherLocks) WTF_IGNORES_THREAD_SAFETY_ANALYSIS
 {
+    auto take = [](Lock* lock) WTF_IGNORES_THREAD_SAFETY_ANALYSIS { return !lock || (lock->tryLock() && (locksHeldForFork().append(lock), true)); };
     for (;; Thread::yield()) {
         allAutomaticThreadsLock.lock();
         bool allAreIdle = std::ranges::all_of(allAutomaticThreads(), [](AutomaticThread* thread) WTF_IGNORES_THREAD_SAFETY_ANALYSIS {
@@ -147,7 +148,7 @@ void AutomaticThread::willFork() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
                 locksHeldForFork().append(thread->m_lock.get());
             }
             return !thread->m_hasUnderlyingThread || thread->m_isWaiting;
-        });
+        }) && std::ranges::all_of(Thread::locksOfProcess(), take) && std::ranges::all_of(otherLocks, take);
         Thread::willFork();
         if (allAreIdle)
             return;

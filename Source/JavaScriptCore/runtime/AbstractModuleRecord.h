@@ -378,6 +378,11 @@ public:
     // Vitest. The source's [[Get]] can then throw for such a name, and only an import from the live record itself sees that.
     JSValue getReexportedLiveExport(JSGlobalObject*, PropertyName exportName);
 
+    JSObject* pythonParts() const { return m_pythonParts.get(); }
+    void setPythonParts(VM& vm, JSObject* parts) { m_pythonParts.set(vm, this, parts); }
+    bool isPythonModule() const { return m_pythonParts && m_exportEntries.isEmpty(); }
+    bool isPythonBinding() const { return m_pythonParts && !m_exportEntries.isEmpty(); }
+
     // Options::usePrelinkedModuleInfo(): this record is module `prelinkedIndex()` of an embedder-resolved graph. Its
     // requests, import and export entries live in the graph; a request that names a graph module is answered by the
     // loader's index table, any other request by [[LoadedModules]] as usual (the embedder calls setImportedModule);
@@ -501,6 +506,7 @@ protected:
     bool m_hasLiveExports { false };
     bool m_isCompiledOriginal { false };
     WriteBarrier<JSObject> m_liveExportsSource;
+    WriteBarrier<JSObject> m_pythonParts;
     uint32_t m_prelinkedIndex { 0 };
     RefPtr<PrelinkedModuleGraph> m_prelinked;
     // By import index, filled per import on its first resolveImport (at/after Link, so a memoized target is already

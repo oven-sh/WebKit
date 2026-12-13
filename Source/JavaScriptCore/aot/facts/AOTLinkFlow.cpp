@@ -885,7 +885,7 @@ void LinkFlow::numberNodes(Vector<uint32_t>&& numbersOfMemberNodesOfSides)
             if (!isLibraryCode(program, function))
                 continue;
             whoseFunctionsAre[index] = isOfLibrary;
-            if (RuntimeFunctionID enclosing = function.enclosingRuntimeFunction; enclosing && program.builtins().contains(enclosing) && program.builtins().at(enclosing).role != RuntimeFunctionRole::HostBuiltin)
+            if (isCodeThatRowsSpeakFor(program, function))
                 whoseFunctionsAre[index] |= rowsSpeakForIt;
         }
     });

@@ -1790,6 +1790,7 @@ public:
     bool descriptorsInSightLayValuesAlone(const LinkType& descriptors, const FlowObserver* toldAgain, Vector<FlowNodeID, 4>& values);
     bool isPlainClosureOrConstructorFunction(FunctionID) const;
     void operatorObserved(const FlowObserver&, const LinkType&);
+    void overloaderObserved(FunctionID, const SummaryOperator&);
     std::optional<uint16_t> primitivesThatOperatorGivesWhateverArrives(FunctionID, uint32_t record);
 
     struct ListsOfCalleesOnHeap {
@@ -3238,6 +3239,7 @@ LinkBeforeEvaluation linkBeforeEvaluation(const LinkFlow& flowAtStart, WrappedBo
 void finishReadingsOfLink(Program&, Mechanisms, TurnsOfReadings&, LinkTables& proven, LinkTables& held);
 NamesAskedOfContentsOfFields gatherNamesAskedOfContentsOfFields(const Program&, const LinkFlow&, const LinkTables& held);
 void expectContentsOfFieldsByNamesAsked(Program&, const LinkFlow&, const NamesAskedOfContentsOfFields&, const LayoutsByNames&, LinkTables& held);
+Vector<Wire::OverloadRecord> findOverloads(Program&, const ThinSummaries&, const Families&, const LooksAtBodies&, Mechanisms, BuildContext&, OrderOfWorklist);
 void printBreachesOfClosureOfLink(PrintStream&, Program&, const ThinSummaries&, const Families&, const LooksAtBodies&, Mechanisms, BuildContext&);
 void summarizeCallees(const LinkFlow&, LinkTables&);
 void writePrototypeObjectsThatAreSettled(const LinkFlow&, LinkTables&);

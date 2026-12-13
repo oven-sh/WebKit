@@ -30,6 +30,7 @@
 #include "PropertyDescriptor.h"
 #include "PropertyNameArray.h"
 #include "ProxyObject.h"
+#include "PyHooks.h"
 #include "TopExceptionScope.h"
 #include "TypeError.h"
 #include <wtf/Scope.h>
@@ -957,10 +958,13 @@ void Object::setPrototypeKeepingShape(VM& vm, JSValue prototype)
     if (prototype.isObject())
         asObject(prototype)->didBecomePrototype(vm);
     bool chainAlreadyMayInterceptIndexedAccesses = mayBePrototype() && anyObjectInChainMayInterceptIndexedAccesses();
+    JSValue oldPrototype = getPrototypeDirect();
     setVariantOfStructure(vm, state().objects->structures.withPrototype(vm, compiledStructure(), prototype));
     didChangeOwnProperties(vm, *this, VM::StructureChainIntegrityEvent::Prototype, nullptr);
     if (mayBePrototype() && !chainAlreadyMayInterceptIndexedAccesses && anyObjectInChainMayInterceptIndexedAccesses())
         structure()->realm()->haveABadTime(vm, this);
+    if (vm.pythonRuntime) [[unlikely]]
+        Py::didDerive(vm, this, oldPrototype);
     countEvent(vm, RuntimeCounterID::ObjectPrototypesChanged);
 }
 

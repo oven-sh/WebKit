@@ -250,6 +250,7 @@ BufferMemoryManager& BufferMemoryManager::singleton()
     static LazyNeverDestroyed<BufferMemoryManager> manager;
     std::call_once(onceFlag, []{
         manager.construct();
+        Thread::holdDuringFork(manager->m_lock);
     });
     return manager.get();
 }

@@ -104,7 +104,7 @@ JSC_DEFINE_HOST_FUNCTION(functionProtoFuncToString, (JSGlobalObject* globalObjec
         if (isCompiledCalleeType(object->type()))
             RELEASE_AND_RETURN(scope, JSValue::encode(AOT::CompiledCallee::sourceText(globalObject, object)));
 #endif
-        if (object->type() == PyCallableType)
+        if (object->structure()->typeInfo().isPythonObject() && object->isCallable())
             RELEASE_AND_RETURN(scope, JSValue::encode(Py::sourceText(object)));
         if (object->isCallable())
             RELEASE_AND_RETURN(scope, JSValue::encode(jsMakeNontrivialString(globalObject, "function "_s, object->classInfo()->className, "() { [native code] }"_s)));

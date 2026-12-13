@@ -272,6 +272,16 @@ public:
         return node;
     }
 
+    static bool namesCallOrApply(VM& vm, ExpressionNode* access)
+    {
+        const Identifier* name = nullptr;
+        if (access->isDotAccessorNode())
+            name = &static_cast<DotAccessorNode*>(access)->identifier();
+        else if (access->isBracketAccessorNode() && static_cast<BracketAccessorNode*>(access)->subscript()->isString())
+            name = &static_cast<StringNode*>(static_cast<BracketAccessorNode*>(access)->subscript())->value();
+        return name && (*name == vm.propertyNames->builtinNames().callPublicName() || *name == vm.propertyNames->builtinNames().applyPublicName());
+    }
+
     ExpressionNode* createDotAccess(const JSTokenLocation& location, ExpressionNode* base, const Identifier* property, DotType type, const JSTextPosition& start, const JSTextPosition& divot, const JSTextPosition& end)
     {
         if (base->isSuperNode())
@@ -1298,12 +1308,6 @@ ExpressionNode* ASTBuilder::makeMultNode(const JSTokenLocation& location, Expres
         return createNumberFromBinaryOperation(location, numberExpr1.value() * numberExpr2.value(), numberExpr1, numberExpr2);
     }
 
-    if (expr1->isNumber() && static_cast<NumberNode*>(expr1)->value() == 1)
-        return createUnaryPlus(location, expr2);
-
-    if (expr2->isNumber() && static_cast<NumberNode*>(expr2)->value() == 1)
-        return createUnaryPlus(location, expr1);
-
     return new (m_parserArena) MultNode(location, expr1, expr2, rightHasAssignments);
 }
 
@@ -1467,6 +1471,8 @@ ExpressionNode* ASTBuilder::makeFunctionCallNode(const JSTokenLocation& location
     }
     if (func->isBracketAccessorNode()) {
         BracketAccessorNode* bracket = static_cast<BracketAccessorNode*>(func);
+        if (!previousBaseWasSuper && namesCallOrApply(m_vm, bracket) && !(bracket->base()->isResolveNode() && static_cast<ResolveNode*>(bracket->base())->identifier() == m_vm.propertyNames->Reflect))
+            return makeFunctionCallNode(location, createDotAccess(location, bracket->base(), &static_cast<StringNode*>(bracket->subscript())->value(), DotType::Subscript, bracket->divotStart(), bracket->divot(), bracket->divotEnd()), false, args, divotStart, divot, divotEnd, callOrApplyChildDepth, isOptionalCall);
         FunctionCallBracketNode* node = new (m_parserArena) FunctionCallBracketNode(location, bracket->base(), bracket->subscript(), bracket->subscriptHasAssignments(), args, divot, divotStart, divotEnd, isOptionalCall);
         node->setSubexpressionInfo(bracket->divot(), bracket->divotEnd().offset);
         return node;
