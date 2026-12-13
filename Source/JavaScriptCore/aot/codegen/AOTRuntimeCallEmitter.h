@@ -125,6 +125,7 @@ public:
         LValue loud { nullptr };
     };
     DeedsInFrontOfQuietCall countDeedOf(const ValueContext&);
+    bool isProvenToRunNoOtherCode(const ValueContext&) const;
     void takeBackCountOfExtension();
     void putBackDeedsBehindQuietCall(DeedsInFrontOfQuietCall);
     void saveDeedsForHandler(DeedsInFrontOfQuietCall);

@@ -14,6 +14,7 @@
 #include "AOTCompileUnit.h"
 #include "AOTEffectsNet.h"
 #include "AOTExceptionEmitter.h"
+#include "AOTFacts.h"
 #include "AOTHeaps.h"
 #include "AOTInliningAcrossFiles.h"
 #include "AOTPureOperations.h"
@@ -1119,7 +1120,14 @@ StubCallResult RuntimeCallEmitter::emitCall(const OperationContext* context, con
 
 void RuntimeCallEmitter::beginWatchOfOperation(const ValueContext& context, WatchOfEffects& watch)
 {
+    static constexpr Effects runsNoOtherCode = [] {
+        Effects effects = Effects::unknownCode();
+        effects.mayCallUnknownCode = false;
+        return effects;
+    }();
     const Effects* believed = m_code.effectsBelievedOf(context.id());
+    if (!believed && isProvenToRunNoOtherCode(context))
+        believed = &runsNoOtherCode;
     if (!believed || context.isBranchCondition() || context.returnCall())
         return;
     const Operation& operation = context.value();
@@ -1217,6 +1225,17 @@ static bool someStoreIntoFieldWasCounted(const Code& code, const Operation& undo
     return false;
 }
 
+bool RuntimeCallEmitter::isProvenToRunNoOtherCode(const ValueContext& context) const
+{
+    EffectTraits traits = context->traits();
+    if (!traits.mayCallUnknownCode() || traits.maySuspend() || m_code.unit().role != CodeRole::Body || context.isBranchCondition() || context.returnCall())
+        return false;
+    if (effectRuleOf(context.opcode()) == EffectRule::Call || context.opcode() == Opcode::CallTable)
+        return false;
+    FunctionID function = m_code.unit().function;
+    return !m_facts.effectsOnReturn(function).mayRunOtherCode() && !m_facts.effectsOnThrow(function).mayRunOtherCode();
+}
+
 RuntimeCallEmitter::DeedsInFrontOfQuietCall RuntimeCallEmitter::countDeedOf(const ValueContext& context)
 {
     static constexpr OpcodeSet endsOfWatches { Opcode::CheckIterationRestart, Opcode::CheckInlineeFallback, Opcode::CheckReloadBypass };
@@ -1241,7 +1260,7 @@ RuntimeCallEmitter::DeedsInFrontOfQuietCall RuntimeCallEmitter::countDeedOf(cons
     count->setRunsWithoutFrame(true);
     count->clobber(RegisterSet::macroClobberedGPRs());
     int32_t step = (context.opcode() == Opcode::PutSlot || context.opcode() == Opcode::PutOwnDoubleIndex || context.opcode() == Opcode::PutOwnInt32Index || context.opcode() == Opcode::RestoreArrayStore || context.opcode() == Opcode::RestoreElementWord || context.opcode() == Opcode::PutPropertyOfHeir || context.opcode() == Opcode::PutGlobalBinding || context.opcode() == Opcode::PutKeyedProperty) && context->undoesIterationStore() ? -1 : 1;
-    count->setGenerator([all, loud, step, runsOtherCode = traits.mayRunOtherCode()](CCallHelpers& jit, const Machine::PatchParameters&) {
+    count->setGenerator([all, loud, step, runsOtherCode = traits.mayRunOtherCode() && !isProvenToRunNoOtherCode(context)](CCallHelpers& jit, const Machine::PatchParameters&) {
         AllowMacroScratchRegisterUsage allowScratch(jit);
         jit.add64(CCallHelpers::TrustedImm32(step), CCallHelpers::Address(instanceGPR, all));
         if (runsOtherCode)
