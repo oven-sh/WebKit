@@ -31,6 +31,8 @@ namespace JSC { namespace AOT { namespace Typed {
 
 static constexpr uint32_t mostOperationsOfJoinWalkedForEachWay = 8;
 static constexpr uint32_t maxOperationsAfterForgottenView = 96;
+static constexpr uint32_t maxOperationsAfterManyNumbers = 512;
+static constexpr uint32_t operationsForEachNumber = 8;
 
 static constexpr OpcodeSet operationsWalkedOnceInKnownThreading = opcodesOfFamily(OperationFamily::Iteration) | opcodesOfFamily(OperationFamily::ForIn) | opcodesOfFamily(OperationFamily::Coroutine)
     | opcodesOfFamily(OperationFamily::Exception) | opcodesWhere([](Opcode opcode) { return boundToOf(opcode) != BoundTo::Nothing; }) | OpcodeSet { Opcode::LoopHint };
@@ -130,7 +132,7 @@ private:
     bool terminatorMayBeWalkedAgain();
     bool letTerminatorBeWalkedForEachWay(ValueID firstBuiltOnEachWay);
     bool mayBeWalkedApartFromClosedWays(uint32_t mostOperations = mostOperationsOfJoinWalkedForEachWay, bool passesUnreachedHandler = false);
-    bool closedWaysBoxNumbers(std::span<const uint32_t> passing, std::span<const uint32_t> closed);
+    uint32_t countNumbersThatClosedWaysBox(std::span<const uint32_t> passing, std::span<const uint32_t> closed);
     bool isWhereAllSidesOfOneChoiceMeet();
     std::optional<uint32_t> parameterComparedWithLiteral(unsigned numberOfJumpsFollowed = 0);
     bool terminatorMayBeWalkedByWaysApart();
@@ -903,10 +905,10 @@ bool KnownThreading::leansOnWhatWaysHaveProven(std::span<const uint32_t> passing
     });
 }
 
-bool KnownThreading::closedWaysBoxNumbers(std::span<const uint32_t> passing, std::span<const uint32_t> closed)
+uint32_t KnownThreading::countNumbersThatClosedWaysBox(std::span<const uint32_t> passing, std::span<const uint32_t> closed)
 {
     if (!frame().duplicatedValues)
-        return false;
+        return 0;
     auto areNumbersThatClosedWaysBox = [&](ValueID value) {
         auto formOnWay = [&](uint32_t place) {
             Reference name = frame().duplicatedValues->nameOn(m_walker.m_openEdges[place].names, value);
@@ -915,20 +917,23 @@ bool KnownThreading::closedWaysBoxNumbers(std::span<const uint32_t> passing, std
         return std::ranges::all_of(passing, [&](uint32_t place) { return formOnWay(place) == Representation::Double || formOnWay(place) == Representation::OptionalDouble; })
             && std::ranges::any_of(closed, [&](uint32_t place) { return formOnWay(place) == Representation::JSValue; });
     };
-    bool boxesSome = false;
+    Vector<ValueID, 32> asked;
+    uint32_t numberOfBoxes = 0;
     auto lookAt = [&](BodyBlock block, uint32_t mostOperations) {
-        for (uint32_t place = 0; place < std::min(block.numberOfValues(), mostOperations) && !boxesSome; ++place) {
+        for (uint32_t place = 0; place < std::min(block.numberOfValues(), mostOperations); ++place) {
             m_index.value(ValueID(block.firstValue().index() + place)).forEachOperand([&](ValueID operand, uint32_t) {
-                if (!boxesSome && operand && frame().isDuplicated(operand))
-                    boxesSome = areNumbersThatClosedWaysBox(operand);
+                if (!operand || !frame().isDuplicated(operand) || asked.contains(operand))
+                    return;
+                asked.append(operand);
+                numberOfBoxes += areNumbersThatClosedWaysBox(operand);
             });
         }
     };
-    lookAt(m_block, maxOperationsAfterForgottenView);
+    lookAt(m_block, maxOperationsAfterManyNumbers);
     static constexpr uint32_t mostOperationsBehindBranch = 8;
     for (BodyTarget target : m_block.terminator().targets())
         lookAt(m_index.block(target.block()), mostOperationsBehindBranch);
-    return boxesSome;
+    return numberOfBoxes;
 }
 
 bool KnownThreading::letAnswersOfCopyWalkEndOfBlockApart(ValueID call)
@@ -1056,12 +1061,14 @@ ALWAYS_INLINE bool KnownThreading::walkApartFromClosedWays()
     Vector<uint32_t, 4> closed;
     for (uint32_t place : ways.places)
         (walker.m_openEdges[place].isLedByClosedArm ? closed : passing).append(place);
-    bool keepsNumbersUnboxed = (isShort || mayBeWalkedApartFromClosedWays(maxOperationsAfterForgottenView)) && closedWaysBoxNumbers(passing.span(), closed.span());
+    uint32_t numbersBoxed = isShort || mayBeWalkedApartFromClosedWays(maxOperationsAfterManyNumbers) ? countNumbersThatClosedWaysBox(passing.span(), closed.span()) : 0;
+    uint32_t mostOperationsWithNumbers = std::min(maxOperationsAfterForgottenView + operationsForEachNumber * numbersBoxed, maxOperationsAfterManyNumbers);
+    bool keepsNumbersUnboxed = numbersBoxed && (isShort || mayBeWalkedApartFromClosedWays(mostOperationsWithNumbers));
     if (!isShort && !keepsNumbersUnboxed && !(leavesInBoundsPaths && mayBeWalkedApartFromClosedWays(maxOperationsAfterBoundsExit)) && !(accessesViewOfVariable() && mayBeWalkedApartFromClosedWays(maxOperationsAfterForgottenView)))
         return false;
     if (!isShort && !keepsNumbersUnboxed && !leavesInBoundsPaths && !readsViewThatClosedWaysForgot(passing.span(), closed.span()) && !leansOnWhatWaysHaveProven(passing.span(), closed.span()))
         return false;
-    uint32_t mostOperations = leavesInBoundsPaths ? maxOperationsAfterBoundsExit : isShort && !keepsNumbersUnboxed ? mostOperationsOfJoinWalkedForEachWay : maxOperationsAfterForgottenView;
+    uint32_t mostOperations = leavesInBoundsPaths ? maxOperationsAfterBoundsExit : keepsNumbersUnboxed ? mostOperationsWithNumbers : isShort ? mostOperationsOfJoinWalkedForEachWay : maxOperationsAfterForgottenView;
     if (numberOfOperationsBuiltIn(0, m_block.numberOfValues(), mostOperations) + numberOfNamesBroughtApart(closed.span()) > mostOperations)
         return false;
     passing.reverse();
