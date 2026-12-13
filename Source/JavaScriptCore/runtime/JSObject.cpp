@@ -513,18 +513,6 @@ bool ordinarySetSlow(JSGlobalObject* globalObject, JSObject* object, PropertyNam
     RELEASE_AND_RETURN(scope, ordinarySetWithOwnDescriptor(globalObject, object, propertyName, value, receiver, WTF::move(ownDescriptor), shouldThrow));
 }
 
-static bool definePropertyOnReceiverSlow(JSGlobalObject*, PropertyName, JSValue, JSObject* originalReceiver, JSObject* receiver, bool shouldThrow);
-
-// JSArray::defineOwnProperty() would stop them between the lookup and the definition, and that lets go of the lock.
-static NEVER_INLINE std::optional<bool> trySetOnArrayWithOtherThreadsStopped(JSGlobalObject* globalObject, JSObject* receiver, PropertyName propertyName, JSValue value, bool shouldThrow)
-{
-    VM& vm = globalObject->vm();
-    std::optional<bool> result;
-    if (propertyName == vm.propertyNames->constructor && otherThreadsMayTakeForPristineArray(vm, receiver) && !isValidOffset(receiver->getDirectOffset(vm, propertyName)))
-        vm.group()->runWithOtherThreadsStopped(vm, [&] { result = definePropertyOnReceiverSlow(globalObject, propertyName, value, receiver, receiver, shouldThrow); });
-    return result;
-}
-
 // https://tc39.es/ecma262/multipage/ordinary-and-exotic-objects-behaviours.html#sec-ordinarysetwithowndescriptor
 bool ordinarySetWithOwnDescriptor(JSGlobalObject* globalObject, JSObject* object, PropertyName propertyName, JSValue value, JSValue receiver, PropertyDescriptor&& ownDescriptor, bool shouldThrow)
 {
@@ -591,8 +579,6 @@ bool ordinarySetWithOwnDescriptor(JSGlobalObject* globalObject, JSObject* object
         // 9.1.9.1-4-c Let existingDescriptor be ? Receiver.[[GetOwnProperty]](P).
         JSObject* receiverObject = skipProxiesForwardingOwnPropertyDefinition(asObject(receiver));
         CellLocker threadLocker { targetToLock(receiverObject) };
-        if (auto result = threadsEnabled() ? trySetOnArrayWithOtherThreadsStopped(globalObject, receiverObject, propertyName, value, shouldThrow) : std::nullopt) [[unlikely]]
-            RELEASE_AND_RETURN(scope, *result);
         PropertyDescriptor existingDescriptor;
         bool existingDescriptorFound = receiverObject->getOwnPropertyDescriptor(globalObject, propertyName, existingDescriptor);
         RETURN_IF_EXCEPTION(scope, false);
@@ -974,8 +960,6 @@ bool JSObject::definePropertyOnReceiver(JSGlobalObject* globalObject, PropertyNa
     if (slot.isTaintedByOpaqueObject() || receiver->methodTable()->defineOwnProperty != JSObject::defineOwnProperty) {
         if (mightBeSpecialProperty(vm, receiver->type(), propertyName.uid()) || isRestrictedToThread(receiver))
             return definePropertyOnReceiverSlow(globalObject, propertyName, value, originalReceiver, receiver, slot.isStrictMode());
-        if (auto result = threadsEnabled() ? trySetOnArrayWithOtherThreadsStopped(globalObject, receiver, propertyName, value, slot.isStrictMode()) : std::nullopt) [[unlikely]]
-            return *result;
     }
 
     if (receiver->structure()->hasAnyKindOfGetterSetterProperties()) {
