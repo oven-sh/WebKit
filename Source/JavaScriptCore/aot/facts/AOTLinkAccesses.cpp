@@ -3960,6 +3960,23 @@ NEVER_INLINE void AccessInLinkAccesses::readGatheredArguments()
     m_subject = gathered;
 }
 
+static bool isOnlyInspectedInLinkAccesses(const BodyIndex& index, ValueID id)
+{
+    std::optional<BodyUser> user = index.onlyUser(id);
+    if (!user)
+        return index.isUnused(id);
+    if (user->kind == BodyUseKind::TerminatorOperand)
+        return index.terminator(user->block).kind() == TerminatorKind::Branch;
+    if (user->kind != BodyUseKind::Operand)
+        return false;
+    BodyValue value = index.value(user->value);
+    bool isInspected = true;
+    value.forEachOperand([&](ValueID operand, uint32_t place) {
+        isInspected &= operand != id || (value.operandUses(place) - OperandUses { OperandUse::Inspects }).isEmpty();
+    });
+    return isInspected;
+}
+
 bool AccessInLinkAccesses::answerIsOnlyInspected() const
 {
     const BodyIndex* index = m_shared || !m_access.site ? nullptr : bodiesLookedAt(m_flow.looks).find(m_function);
@@ -3968,18 +3985,14 @@ bool AccessInLinkAccesses::answerIsOnlyInspected() const
     std::optional<BodyUser> user = index->onlyUser(m_access.site);
     if (!user)
         return index->isUnused(m_access.site);
-    if (user->kind == BodyUseKind::TerminatorOperand)
-        return index->terminator(user->block).kind() == TerminatorKind::Branch;
-    if (user->kind != BodyUseKind::Operand)
-        return false;
-    BodyValue value = index->value(user->value);
-    if (value.opcode() == Opcode::PropGet)
-        return m_program.builtinNameOf(value.as<Opcode::PropGet>().key()) == BuiltinNames::name;
-    bool onlyInspects = true;
-    value.forEachOperand([&](ValueID operand, uint32_t place) {
-        onlyInspects &= operand != m_access.site || (value.operandUses(place) - OperandUses { OperandUse::Inspects }).isEmpty();
-    });
-    return onlyInspects;
+    if (user->kind == BodyUseKind::Operand) {
+        BodyValue value = index->value(user->value);
+        if (value.opcode() == Opcode::PropGet) {
+            BuiltinName name = m_program.builtinNameOf(value.as<Opcode::PropGet>().key());
+            return name != BuiltinNames::constructor && name != BuiltinNames::prototype && name != BuiltinNames::__proto__;
+        }
+    }
+    return isOnlyInspectedInLinkAccesses(*index, m_access.site);
 }
 
 void AccessInLinkAccesses::resolve()

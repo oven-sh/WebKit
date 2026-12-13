@@ -2292,6 +2292,42 @@ bool StateOfLinkReach::enterLibraryInReach()
     return hasEntered || somethingHasLeft || m_flow.hasBuiltinsLostAtJoinsToLetGo();
 }
 
+static bool onlyComparesWithTextInLinkReach(const Program& program, const BodyIndex& index, StringID text)
+{
+    if (index.holdsAnyOf(OpcodeSet { Opcode::Data, Opcode::NewTemplateObject }))
+        return false;
+    auto isOnlyCompared = [&](ValueID id) {
+        std::optional<BodyUser> user = index.onlyUser(id);
+        return index.isUnused(id) || (user && user->kind == BodyUseKind::Operand && index.opcodeOf(user->value) == Opcode::StrictEq);
+    };
+    for (uint32_t number = 0; number < index.numberOfBlocks(); ++number) {
+        BodyBlock block = index.block(BlockID(number));
+        for (BodyValue value : block.values()) {
+            switch (value.opcode()) {
+            case Opcode::String:
+                if (value.as<Opcode::String>().string() == text && !isOnlyCompared(value.id()))
+                    return false;
+                break;
+            case Opcode::PropSet: {
+                auto store = value.as<Opcode::PropSet>();
+                if (store.calledBuiltin() && program.at(store.key()).text == text)
+                    return false;
+                break;
+            }
+            case Opcode::NewClosure:
+                if (program.at(value.as<Opcode::NewClosure>().function()).name == text)
+                    return false;
+                break;
+            default:
+                break;
+            }
+        }
+        if (index.terminator(BlockID(number)).kind() == TerminatorKind::SwitchString)
+            return false;
+    }
+    return true;
+}
+
 void StateOfLinkReach::bringAlive(FunctionID id)
 {
     const Function& function = m_program.at(id);
@@ -2322,8 +2358,11 @@ void StateOfLinkReach::bringAlive(FunctionID id)
     }
     if (summary.has(SummaryTrait::HasDirectEval) && !m_flow.leavesOutDirectEvals)
         admitDirectEvalsOf(id);
-    for (PropertyKeyID key : summary.textsThatNameEvents)
-        m_flow.note(LinkFlow::Note::NameRead, key.bits(), LinkFlow::spelledByProgram | LinkFlow::becomesText);
+    for (PropertyKeyID key : summary.textsThatNameEvents) {
+        const BodyIndex* index = bodiesLookedAt(m_flow.looks).find(id);
+        bool becomesText = !index || !onlyComparesWithTextInLinkReach(m_program, *index, m_program.at(key).text);
+        m_flow.note(LinkFlow::Note::NameRead, key.bits(), LinkFlow::spelledByProgram | (becomesText ? LinkFlow::becomesText : 0));
+    }
     for (const ThinSummary::AnswerOfRequire& answer : summary.answersOfRequire) {
         const Module& module = m_program.at(answer.module);
         if (module.requireResult == RequireResult::ModuleExports && module.exportsVariable)
