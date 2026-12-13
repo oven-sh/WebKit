@@ -1288,8 +1288,11 @@ static inline bool pas_is_divisible_by(unsigned value, uint64_t magic_constant)
 enum cpp_initialization_t { cpp_initialization };
 #endif
 
+/* For calls whose failure is ignored. They leave errno alone, so that an allocation that succeeds does too. */
 #define PAS_SYSCALL(x) do { \
+    int pas_saved_errno = errno; \
     while ((x) == -1 && errno == EAGAIN) { } \
+    errno = pas_saved_errno; \
 } while (0)
 
 PAS_END_EXTERN_C;

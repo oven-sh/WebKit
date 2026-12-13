@@ -106,6 +106,7 @@ struct PrototypeChainDebugData {
 class JSObject : public JSCell {
     friend class BatchedTransitionOptimizer;
     friend class JIT;
+    friend class ErrorSettings;
     friend class JSCell;
     friend class JSFinalObject;
     friend class JSObjectWithButterfly;

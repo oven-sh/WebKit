@@ -12,13 +12,16 @@
 #include "AOTObjectModel.h"
 #include "AOTProgramTables.h"
 #include "AOTPropertyWalk.h"
+#include "AOTRemovableFeature.h"
 #include "AOTSharingCheck.h"
 #include "AOTSlotAccess.h"
 #include "ErrorInstanceInlines.h"
 #include "ErrorPrototype.h"
+#include "ErrorSettings.h"
 #include "GetterSetter.h"
 #include "InternalFieldTuple.h"
 #include "InternalFunctionInlines.h"
+#include "JSBoundFunction.h"
 #include "JSCInlines.h"
 #include "JSPromise.h"
 #include "JSThread.h"
@@ -128,6 +131,10 @@ DEFINE_THREAD_FUNCTION(constructThread)
     const AOT::Image* image = AOT::Image::current();
     auto function = image ? AOT::functionOf(callFrame->uncheckedArgument(0).asCell()) : std::nullopt;
     if (image && (!function || function->index() != ThreadCarrier::of(vm).checkedFunction)) [[unlikely]] {
+        for (JSCell* target = callFrame->uncheckedArgument(0).asCell(); auto* bound = dynamicDowncast<JSBoundFunction>(target);) {
+            target = bound->targetFunction();
+            function = AOT::functionOf(target);
+        }
         auto entries = image->programTables().onlyEntriesOfThreads();
         if (!entries.empty() && !(function && std::ranges::binary_search(entries, function->index())))
             return throwVMTypeError(globalObject, scope, "Cannot start a thread here, because the build did not see this use of Thread. Pass Thread to this code from code that is compiled"_s);
@@ -142,6 +149,8 @@ DEFINE_THREAD_FUNCTION(constructThread)
     if (auto* check = AOT::SharingCheck::ifRunning()) [[unlikely]]
         check->willStartThread(vm, ArgList(callFrame));
 #endif
+    if (JSThread::errorSettingsOfTurn(vm)) [[unlikely]]
+        callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, ErrorSettings::endTurn>(vm);
     vm.didReachSynchronizationPoint();
     bool didStart = ThreadCarrier::of(vm).tryStart(thread);
     RETURN_IF_EXCEPTION(scope, { });
@@ -188,6 +197,8 @@ static EncodedJSValue SYSV_ABI beginJoin(JSGlobalObject* globalObject, CallFrame
 {
     assumeThreadsEnabledIs<true>();
     BEGIN_THREAD_METHOD(JSThread, thread, "Thread.prototype.join");
+    if (JSThread::errorSettingsOfTurn(vm)) [[unlikely]]
+        callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, ErrorSettings::endTurn>(vm);
     RELEASE_AND_RETURN(scope, JSValue::encode(thread->join(globalObject, vm, wait)));
 }
 
@@ -880,6 +891,9 @@ static NEVER_INLINE EncodedJSValue performPropertyAtomicUnderLock(JSGlobalObject
 
 static EncodedJSValue SYSV_ABI beginWaitOnProperty(JSGlobalObject* globalObject, CallFrame* callFrame, void*, ThreadWait& wait)
 {
+    VM& vm = globalObject->vm();
+    if (JSThread::errorSettingsOfTurn(vm)) [[unlikely]]
+        callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, ErrorSettings::endTurn>(vm);
     return performPropertyAtomicUnderLock(globalObject, callFrame, PropertyAtomic::Wait, &wait);
 }
 

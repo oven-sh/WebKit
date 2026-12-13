@@ -29,7 +29,9 @@
 #include "ClonedArguments.h"
 #include "CompleteSubspace.h"
 #include "CustomGetterSetter.h"
+#include "ErrorConstructor.h"
 #include "ErrorInstance.h"
+#include "ErrorSettings.h"
 #include "Exception.h"
 #include "GCDeferralContextInlines.h"
 #include "GetterSetter.h"
@@ -5006,6 +5008,10 @@ bool JSObject::defineOwnNonIndexProperty(JSGlobalObject* globalObject, PropertyN
         return result;
     }
 #endif
+    if (threadsEnabled() && isCurrentDefined && classInfo() == ErrorConstructor::info()) [[unlikely]] {
+        if (callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, ErrorSettings::tryRedefine>(this, propertyName, current, descriptor))
+            return true;
+    }
     RELEASE_AND_RETURN(throwScope, validateAndApplyPropertyDescriptor(globalObject, this, propertyName, isExtensible, descriptor, isCurrentDefined, current, throwException));
 }
 

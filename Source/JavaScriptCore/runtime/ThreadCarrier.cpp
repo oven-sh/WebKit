@@ -10,9 +10,11 @@
 #include "AOTInstance.h"
 #include "AOTInstanceViews.h"
 #include "AOTModules.h"
+#include "AOTRemovableFeature.h"
 #include "AOTState.h"
 #include "AOTStubEntrypoints.h"
 #include "CodeBlockSetInlines.h"
+#include "ErrorSettings.h"
 #include "FunctionPrototype.h"
 #include "InternalFieldTuple.h"
 #include "JSCInlines.h"
@@ -793,9 +795,15 @@ NEVER_INLINE void ThreadCarrier::setRegExpStaticsAside(ThreadFiber* fiber)
         if (realm)
             take(realm.get());
     }
-    // Compiled code goes to those of its realm without telling the state.
     state.regExpGlobalDataIn(m_member->thread->realm());
     m_earlierRealms.clear();
+#if ENABLE(AOT)
+    // Compiled code goes to those of its realm without telling the state, on a Thread of any realm.
+    for (AOT::Instance* instance : m_vm->aotState().instances) {
+        if (instance->globalObject != state.realmOfLastRegExpGlobalData)
+            didLeaveRealm(instance->globalObject);
+    }
+#endif
 }
 
 NEVER_INLINE void ThreadCarrier::takeBackRegExpStatics(ThreadFiber& fiber)
@@ -2130,6 +2138,8 @@ ALWAYS_INLINE void ThreadCarrier::finish(JSThread* thread)
         setRegExpStaticsAside(nullptr);
     state.asyncContextData->putInternalField(vm, 0, jsUndefined());
     state.asyncContextData->putInternalField(vm, 1, jsUndefined());
+    if (JSThread::errorSettingsOfTurn(vm)) [[unlikely]]
+        callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, ErrorSettings::endTurn>(vm);
     vm.finalizeSynchronousJSExecution();
     vm.clearLastException();
     if (!m_member->keptWeakRefTargets.isEmpty()) [[unlikely]]
@@ -2211,7 +2221,8 @@ ALWAYS_INLINE bool ThreadCarrier::runFunction(JSThread* thread)
     thread->m_indexOfQueue.store(JSThread::notQueued, std::memory_order_relaxed);
     setCurrentThread(thread);
     if (m_pool.isTerminating()) [[unlikely]] {
-        thread->result().clear();
+        // Its event loop may still run.
+        thread->takeValues();
         return false;
     }
     JSGlobalObject* realm = thread->realm();

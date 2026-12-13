@@ -52,6 +52,8 @@ static void insert(ProgramSymbols& symbols, ProgramSymbol symbol)
     ProgramSymbol* entry = &symbols.entries[symbol.number & symbols.mask];
     while (entry->number)
         ++entry;
+    // A reader's load of the uid can be ahead of that of the number.
+    publicationFence();
     entry->uid = symbol.uid;
     publicationFence();
     entry->number = symbol.number;

@@ -34,7 +34,7 @@ Flow::Flow(const Facts& facts, const Limits& limits)
     m_primitives = newConstant({ numberObject, stringObject, symbolObject });
     m_unknown = newConstant({ unknownObject });
     m_localValue = newConstant({ localObject });
-    for (Node* node : { &m_escaped, &m_exposed, &m_threads, &m_errors, &m_entriesOfThreads, &m_climbsFromUnknown, &m_takesAnyNameFromUnknown, &m_leaksWayToThreads, &m_hooksStackTraces, &m_threadsChangeErrorsOfEngine, &m_mayFindThreadUnseen, &m_threadsRunAnywhere })
+    for (Node* node : { &m_escaped, &m_exposed, &m_threads, &m_errors, &m_climbsFromUnknown, &m_takesAnyNameFromUnknown, &m_leaksWayToThreads, &m_hooksStackTraces, &m_threadsChangeErrorsOfEngine, &m_mayFindThreadUnseen, &m_threadsRunAnywhere })
         *node = newUnboundedNode();
     for (Object* object : { &m_writesToUnknown, &m_writesToPrototypes, &m_writesOfLibrary, &m_takenFromUnknown, &m_aboveUnknown, &m_maybeAboveUnknown })
         *object = newObject(ObjectKind::Plain);
@@ -85,9 +85,20 @@ Flow::Flow(const Facts& facts, const Limits& limits)
     }
     m_mainThread = stale(newInstance(unknownStep, BuiltinClasses::Thread));
     whenFilled(m_threadsRunAnywhere, [this] { flow(m_mainThread, m_threads); });
-    whenFilled(m_mayFindThreadUnseen, [this] {
-        flow(m_mainThread, m_escaped);
-        whenFilled(m_threadsRunAnywhere, [this] { flow(m_threads, m_escaped); });
+    Node currentForUnknownCode = newUnboundedNode();
+    flow(m_mainThread, currentForUnknownCode);
+    whenFilled(m_threadsRunAnywhere, [=, this] { flow(m_threads, currentForUnknownCode); });
+    auto escapeAll = [=, this] { flow(currentForUnknownCode, m_escaped); };
+    whenFilled(m_mayFindThreadUnseen, escapeAll);
+    // The Unknown object may lead to Thread anyway, and nothing refuses a read of Thread.current.
+    whenFilled(m_climbsFromUnknown, [=, this] {
+        whenFilled(foundIn(m_takenFromUnknown, keyOf(builtins.at(Builtins::ThreadCurrent).name), Depth::Own), escapeAll);
+        watch(currentForUnknownCode, [this](Object thread) {
+            watch(storedKeysOf(thread), [this, thread](Object place) {
+                if (places[place.index()].key.isProperty())
+                    add(m_escaped, thread);
+            });
+        });
     });
 
     for (const BuiltinMarkedEntry& entry : builtins.marked(BuiltinMark::MayLayListenerForUncaughtExceptions)) {
@@ -840,40 +851,61 @@ bool Flow::letThreadsSeeEveryEscape()
     return true;
 }
 
-Vector<FunctionID> Flow::onlyEntriesOfThreads()
+// A bound function stands for its target, as it does for the check in the constructor of Thread.
+Vector<Object> Flow::withoutBindings(std::span<const Object> functions)
 {
-    Vector<FunctionID> entries;
-    for (Object object : objectsOf(m_entriesOfThreads)) {
-        const ObjectData& data = at(object);
-        if (data.function)
-            entries.appendIfNotContains(data.function);
-        else if (data.isFunction() || data.kind == ObjectKind::Builtin || isUnknown(object))
-            return { };
+    Vector<Object> found(functions);
+    auto isBound = [&](Object object) { return at(object).kind == ObjectKind::BoundFunction && !at(object).builtin && !contentsOf(object, Slot::Target).empty(); };
+    for (size_t index = 0; index < found.size(); ++index) {
+        if (!isBound(found[index]))
+            continue;
+        for (Object target : contentsOf(found[index], Slot::Target))
+            found.appendIfNotContains(target);
     }
-    return unknownCodeStartsThreads ? Vector<FunctionID>() : entries;
+    found.removeAllMatching(isBound);
+    return found;
 }
 
-// Nearly every large program has some way to Function or to the global object that it does not use for this.
+std::optional<Vector<FunctionID>> Flow::onlyEntriesOfThreads()
+{
+    if (unknownCodeStartsThreads)
+        return std::nullopt;
+    Vector<FunctionID> entries;
+    for (Node start : m_entriesOfThreads) {
+        Vector<Object> functions = withoutBindings(objectsOf(start));
+        auto mayStart = [&](BuiltinID id) { return functions.containsIf([&](Object object) { return at(object).builtin == id; }); };
+        // `jobs[name]` may find every member of Object.prototype, and those are not worth giving up the list for.
+        bool isFromTable = mayStart(Builtins::ObjectPrototypeToLocaleString) && mayStart(Builtins::ObjectPrototypeIsPrototypeOf);
+        for (Object object : functions) {
+            const ObjectData& data = at(object);
+            if (isFromTable && data.kind == ObjectKind::Builtin && (data.builtin == Builtins::Object || data.builtin == Builtins::ObjectPrototype || builtins.at(data.builtin).holder == Builtins::ObjectPrototype))
+                continue;
+            if (data.function)
+                entries.appendIfNotContains(data.function);
+            else if (data.isFunction() || data.kind == ObjectKind::Builtin || isUnknown(object))
+                return std::nullopt;
+        }
+    }
+    return entries;
+}
+
+// Unknown code may have Thread by ways that the flow does not know, such as an addon or the target of a global event.
+// So each start that it could make is either followed here or refused at run time.
 bool Flow::followUnseenStartsOfThreads()
 {
     if (unknownCodeStartsThreads)
         return false;
-    Vector<FunctionID> entries = onlyEntriesOfThreads();
-    // The host hands out the global object too, as the target of an event. Without a list of entries, no start by way of it is refused at run time.
-    if (entries.isEmpty() && objectsOf(m_leaksWayToThreads).empty()) {
-        add(m_leaksWayToThreads, unknownObject);
-        return true;
-    }
-    // A program with no start in sight may get Thread in any way, as from an addon.
-    if (objectsOf(m_mayFindThreadUnseen).empty() && !objectsOf(m_entriesOfThreads).empty())
-        return false;
-    if (entries.isEmpty() || m_spellsThread) {
+    std::optional<Vector<FunctionID>> entries = onlyEntriesOfThreads();
+    // Nearly every large program has some way to Function or to the global object that it does not use for this.
+    if (!entries || (!objectsOf(m_mayFindThreadUnseen).empty() && (entries->isEmpty() || m_spellsThread))) {
         didLeakBuiltin(Builtins::Thread);
         return true;
     }
+    auto isListed = [&](Object object) { return entries->contains(at(object).function); };
+    auto isAdmitted = [&](Object object) { return at(object).kind == ObjectKind::BoundFunction ? withoutBindings(singleElementSpan(object)).containsIf(isListed) : isListed(object); };
     bool hasFoundMore = false;
     for (uint32_t index = 0; index < objects.size(); ++index) {
-        if (objects[index].reach == Reach::Followed || !entries.contains(objects[index].function) || m_entriesOfUnknownCode.set(index))
+        if (objects[index].reach == Reach::Followed || !isAdmitted(Object(index)) || m_entriesOfUnknownCode.set(index))
             continue;
         hasFoundMore = true;
         callModel(objectOf(Builtins::Thread), BuiltinCallMode::Construct, { unknownStep, { }, { nodeOf(Object(index)) }, m_unknown, nodeOf(objectOf(Builtins::Thread)), m_escaped });

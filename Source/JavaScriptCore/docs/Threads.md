@@ -643,7 +643,7 @@ Why the protocols above hold on ARM64. An emulator on x86 cannot show a missing 
 - **A field that moves under the lock.** There is a store fence between the new order word and structure and the emptying of the slot. `GetSharedAtSite` has a load fence between
   an empty slot and its look at those two. A cached read of an extra property ends with a load fence, so a later load of the slot finds it empty.
 - **The copy that `sort()` takes** is made while others may overwrite elements, and is read as the thread's own. So there is a fence that acquires behind it.
-- **A recent `lastIndex`** is a number, stored as one word, so it publishes nothing.
+- **A recent `lastIndex`** is a number, stored as one word, so it publishes nothing. One that has become read-only gets its value first, and has a load fence behind the test of the flag.
 - **The `RegExp` of another thread** has its code of the image before it is published, and keeps it. Its atom is stored once, behind a fence, and reached by an address dependency. Its minimum size is zero or right.
 - **Weak tables.** Every load of a reader acquires. A writer fences between value and key, and behind making the version odd, and it releases the buffer, the capacity and the version in that order.
 - **A copy in line** has a load fence behind its test of the order word. A plan of `Object.assign()` for a shared target has a store fence in front of each field and of the order word.
@@ -684,6 +684,10 @@ declarations are checked and made under the global object's lock, as one step.
 
 An error's `stack` is made by the first thread that uses it. If that runs JavaScript (`Error.prepareStackTrace`), other threads that
 use `stack`, `line`, `column` or `sourceURL` wait for it as they do for a module that is being evaluated.
+
+`Error.stackTraceLimit` and Bun's `Error.prepareStackTrace` are custom values (`ErrorSettings`). A thread copies one at its first use, and publishes the copy, if it differs,
+when the next microtask checkpoint is over, at `join()`, `Atomics.wait()` and `Condition.prototype.wait()`, or when the Thread ends or starts another. It has copies for eight realms at most. Stores are not kept to a Thread for good,
+because a module installs its hook only once, on whichever thread loads it. The main thread's are held back too, or a Thread could save its temporary value.
 
 ## The interpreter
 
@@ -1026,7 +1030,7 @@ Locks play no part: an access under a `Lock` is `Shared`. A write that may add o
 
 A program that takes too much work is followed again more coarsely, and in the end not at all, which makes everything `Shared`. The same goes for test runs, modules that can be reloaded, and builds that admit a debugger.
 
-Nearly every large program has a way to `Function` or to a computed global, and so to `Thread`. The analysis does not take that for a start of a thread, unless the program spells the name in a string or lets the constructor escape. Instead the image lists the functions that the program was seen to start, and `new Thread` refuses any other.
+Nearly every large program has a way to `Function` or to a computed global, and so to `Thread`. The analysis does not take that for a start of a thread, unless the program spells the name in a string or lets the constructor escape. Instead the image lists the functions that the program was seen to start, and `new Thread` refuses any other. The list may be empty, and a bound function counts as its target. The check does not rest on knowing the ways to `Thread`: a listed function that unknown code can reach is taken to be started by it, and where there can be no list, as for a built-in, unknown code is taken to start anything. `Thread.current` has no such check. Where the analysis knows no way to `Thread`, a `Thread` object escapes only if the program climbs from the Unknown object, and either reads `current` of that or stores a property on the `Thread`. A program that computes both names, and joins or writes to what it finds, is not covered.
 
 The prototypes of an escaped object, and their methods, have not escaped themselves. They count as written only by what the program does with a prototype or a method that it takes from the Unknown object. A thread that settles an escaped promise runs unknown code.
 

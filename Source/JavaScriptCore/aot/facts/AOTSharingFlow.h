@@ -300,8 +300,8 @@ public:
     bool letThreadsSeeEveryEscape();
     // Threads run unknown code, or the main thread runs code of the thread side. All three return whether that is news.
     bool letThreadsRunAnywhere();
-    // The executable has to refuse to start a thread with any other function. Empty if it need not.
-    Vector<FunctionID> onlyEntriesOfThreads();
+    // The executable has to refuse to start a thread with any other function. Nothing if it need not.
+    std::optional<Vector<FunctionID>> onlyEntriesOfThreads();
 
     ObjectData& at(Object id) { return objects[id.index()]; }
     NodeData& at(Node id) { return nodes[id.index()]; }
@@ -473,6 +473,7 @@ private:
     bool isSeenWritten(BuiltinID) const;
     void didLeakBuiltin(BuiltinID);
     void didSpell(Key);
+    Vector<Object> withoutBindings(std::span<const Object>);
     bool followUnseenStartsOfThreads();
     void whenInheritsFromUnknown(Node receiver, WTF::Function<void()>&&);
     void willReadByName(Node receiver, Key, Node result);
@@ -658,7 +659,7 @@ private:
     Node m_keptByLibrary; // For every thread.
     Node m_mainThread;
     Node m_threads;
-    Node m_entriesOfThreads;
+    Vector<Node> m_entriesOfThreads; // One for each start.
     Node m_errors;
     std::array<Node, 2> m_errorsOfEngine; // By Side.
     Object m_writesToUnknown; // Has unknownProperty under the keys that the program writes on the Unknown object.
