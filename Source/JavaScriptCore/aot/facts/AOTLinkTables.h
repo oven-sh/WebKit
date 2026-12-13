@@ -393,6 +393,12 @@ struct LinkedNativeCallResult {
     TypeID proven;
 };
 
+struct LinkedCopyOfRecord {
+    FunctionID function;
+    ValueID site;
+    TypeID records;
+};
+
 struct LinkedContentsAtOperation {
     FunctionID function;
     ValueID site;
@@ -699,6 +705,7 @@ struct LinkTables : LinkedFirstStores {
     const LinkedCoroutine* findCoroutine(FunctionID) const;
     Vector<LinkedResultOfRead> resultsOfReadsByKey;
     Vector<LinkedNativeCallResult> nativeCallResults;
+    Vector<LinkedCopyOfRecord> copiesOfRecords;
     BitVector nativeFunctionCallers;
     Vector<LinkedContentsAtOperation> contentsAtOperations;
     Vector<LinkedNameWithoutCallees> namesWithoutCallees;
@@ -1104,6 +1111,13 @@ struct LinkTables : LinkedFirstStores {
             return placeOfSite(call.function, call.site);
         });
         return found ? found->proven : TypeID();
+    }
+    TypeID recordsMadeByCopy(FunctionID function, ValueID site) const
+    {
+        const LinkedCopyOfRecord* found = findListedUnder(copiesOfRecords.span(), placeOfSite(function, site), [](const LinkedCopyOfRecord& copy) {
+            return placeOfSite(copy.function, copy.site);
+        });
+        return found ? found->records : TypeID();
     }
     TypeID resultOfReadByKey(FunctionID function, ValueID site) const
     {

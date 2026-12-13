@@ -5831,6 +5831,7 @@ bool LinkFlow::tieInWhatGrew()
     hasTied |= tieNamesAskedOfLostFunctions();
     hasTied |= openLayoutsThatChanged();
     hasTied |= markFieldsSkippedByCopies();
+    hasTied |= letGoOfCopiesThatMaySkipFields();
     hasTied |= tieStoresUnderUnknownNames();
     hasTied |= letMembersOfLostEscape();
     hasTied |= poolAppendedFields();

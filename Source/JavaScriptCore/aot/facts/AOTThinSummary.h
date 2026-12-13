@@ -371,6 +371,7 @@ struct SummaryChange {
     bool liesOnNoWayToReturn { false };
     bool heirIsMadeByCall { false };
     bool definesWhatItCopies { false };
+    bool makesObjectItCopiesInto { false };
     bool isSpelledByLoop { false };
     bool subjectIsMadeInBody { false };
     bool isUnderNameThatNobodyElseNames { false };

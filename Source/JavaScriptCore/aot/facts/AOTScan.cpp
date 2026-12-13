@@ -3210,6 +3210,14 @@ void ScanOfBody::addInstanceMadeBy(const BodyValue& value, BuiltinClassID builti
         addEdge(constant(TypeTable::undefined), contentsNode(made, SlotOfContents::mayHaveNamesOfEngine()));
 }
 
+static bool isCopyOfWholeObject(const BodyValue& value)
+{
+    if (value.opcode() != Opcode::CopyObject)
+        return false;
+    auto copy = value.as<Opcode::CopyObject>();
+    return !copy.assigns() && copy.excludedKeys().isEmpty() && copy.excludedOperands().empty();
+}
+
 void ScanOfBody::addNatural(const BodyValue& value, const NaturalType& written)
 {
     if (written.opaque)
@@ -3226,7 +3234,8 @@ void ScanOfBody::addNatural(const BodyValue& value, const NaturalType& written)
         addInstanceMadeBy(value, written.builtinClass);
         return;
     }
-    uint32_t made = constant(written.isFunction && !written.isObject ? TypeTable::function : TypeTable::object);
+    bool copiesWholeObject = isCopyOfWholeObject(value);
+    uint32_t made = copiesWholeObject ? newJoin() : constant(written.isFunction && !written.isObject ? TypeTable::function : TypeTable::object);
     addNode(made);
     if (value.opcode() == Opcode::CopyObject) {
         addOperand(value, 0);
@@ -4783,7 +4792,10 @@ ALWAYS_INLINE void ScanOfBody::readOperation(const BodyValue& value, uint32_t bl
     for (ListInScan source : m_sourcesCopiedIntoResult) {
         addChange(SummaryChange::Kind::CopiesInto, value.id(), m_objectCopiedInto ? listOfNode(*m_objectCopiedInto) : result, { }, source);
         m_summary.changes.last().definesWhatItCopies = opcode == Opcode::CopyObject && !value.as<Opcode::CopyObject>().assigns();
+        m_summary.changes.last().makesObjectItCopiesInto = m_objectCopiedInto && isCopyOfWholeObject(value);
     }
+    if (m_objectCopiedInto && isCopyOfWholeObject(value) && m_sourcesCopiedIntoResult.isEmpty())
+        addEdge(constant(TypeTable::object), *m_objectCopiedInto);
     if (m_prototypeOfResult)
         addChange(SummaryChange::Kind::BecomesPrototype, value.id(), *m_prototypeOfResult, { }, result);
 }

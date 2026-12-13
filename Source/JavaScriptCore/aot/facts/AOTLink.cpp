@@ -810,6 +810,7 @@ private:
     void noteCallersThatFindBuiltins();
     void writeResultsOfReadsByKey();
     void writeNativeCallResults();
+    void writeCopiesOfRecords();
     void writeContentsAtOperations();
     void writeReceiversThatStayAsMade();
     void writeReadsOffViewsOfWrittenLengths();
@@ -1015,6 +1016,7 @@ void WriterOfLink::writeWhatMakesTypes(TypeArena& types)
     writeCatches();
     writeResultsOfReadsByKey();
     writeNativeCallResults();
+    writeCopiesOfRecords();
     writeContentsAtOperations();
 }
 
@@ -3639,6 +3641,23 @@ void WriterOfLink::writeNativeCallResults()
     });
     for (const LinkedNativeCallResult& call : m_tables.nativeCallResults)
         m_tables.nativeFunctionCallers.set(call.function.index());
+}
+
+void WriterOfLink::writeCopiesOfRecords()
+{
+    if (writesWhatIsExpected())
+        return;
+    m_tables.copiesOfRecords = collectInParallel<LinkedCopyOfRecord>(loops(), m_numberOfFunctions, [&](unsigned index, Vector<LinkedCopyOfRecord>& copies) {
+        if (!m_flow.reached.get(index))
+            return;
+        FunctionID function(index);
+        size_t first = copies.size();
+        for (const SummaryChange& change : m_flow.summaries.at(function).changes) {
+            if (m_flow.copyKeepsLayouts(function, change))
+                copies.append(LinkedCopyOfRecord { function, change.site, typeIDOf(m_flow.typeAt(m_flow.nodeOf(function, change.subject))) });
+        }
+        std::ranges::sort(copies.mutableSpan().subspan(first), { }, &LinkedCopyOfRecord::site);
+    });
 }
 
 void WriterOfLink::writeContentsAtOperations()

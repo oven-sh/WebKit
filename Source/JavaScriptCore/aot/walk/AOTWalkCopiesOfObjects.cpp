@@ -434,9 +434,71 @@ static Vector<uint32_t, 8> findDefinitionsBehindCopyInWalkCopies(Walker& walker,
     return definitions;
 }
 
-bool buildCopyThatMakesObject(Walker& walker, const BodyValue& value)
+static Reference buildCopyIntoRecordInWalkCopies(Walker& walker, const Draft& written, const BodyValue& value, LayoutID layout, Reference source)
 {
-    if (value.opcode() != Opcode::CopyObject || !walker.has(Mechanism::TypedOperations))
+    Origin origin = written.origin();
+    Draft allocation(Opcode::NewObject, origin);
+    allocation.inputValueGiven = value.id();
+    allocation.expected = written.expected;
+    allocation.setLayout(layout);
+    allocation.restIsDefinedBehind = true;
+    walker.chooseConservativeFields(allocation);
+    Reference object = walker.build(WTF::move(allocation));
+    noteFreshObject(walker, object, 0);
+    if (!object || walker.isUnreachable() || walker.hasFailed())
+        return { };
+    Draft copy(Opcode::CopyDataProperties, origin);
+    copy.setTargetOperand(object);
+    copy.setSourceOperand(source);
+    walker.chooseConservativeFields(copy);
+    walker.build(WTF::move(copy));
+    if (walker.isUnreachable() || walker.hasFailed())
+        return { };
+    walker.showThatObjectHoldsWhatIsHeldFilled(object, layout, true);
+    if (walker.isUnreachable() || walker.hasFailed())
+        return { };
+    Draft finished(Opcode::FinishObject, origin);
+    finished.setObjectOperand(object);
+    walker.chooseConservativeFields(finished);
+    return walker.build(WTF::move(finished));
+}
+
+static Reference buildCopyIntoRecordsInWalkCopies(Walker& walker, const Draft& written, const BodyValue& value, std::span<const LayoutID> layouts, Reference source)
+{
+    if (layouts.size() == 1)
+        return buildCopyIntoRecordInWalkCopies(walker, written, value, layouts.front(), source);
+    BlockID behindCopy = walker.addBlock();
+    Reference made = walker.addParameter(behindCopy, { }, Representation::Cell);
+    for (LayoutID layout : layouts) {
+        BlockID next;
+        if (layout != layouts.back()) {
+            Draft test(Opcode::ShapeTest, written.origin());
+            test.setObjectOperand(source);
+            test.setLayouts(walker.types().at(walker.types().forLayout(layout)).layouts);
+            Reference isOfLayout = walker.build(WTF::move(test));
+            if (walker.isUnreachable() || walker.hasFailed())
+                break;
+            BlockID passed = walker.addBlock();
+            next = walker.addBlock();
+            walker.branch(isOfLayout, passed, next);
+            walker.continueIn(passed);
+        }
+        if (Reference object = walker.isUnreachable() ? Reference() : buildCopyIntoRecordInWalkCopies(walker, written, value, layout, source))
+            walker.jumpTo(behindCopy, singleElementSpan(object));
+        if (walker.hasFailed())
+            return { };
+        if (next)
+            walker.continueIn(next);
+    }
+    if (walker.hasFailed())
+        return { };
+    walker.continueIn(behindCopy);
+    return walker.isUnreachable() ? Reference() : made;
+}
+
+static bool buildCopyThatMakesObject(Walker& walker, const BodyValue& value, std::span<const LayoutID> layoutsOfCopy)
+{
+    if (!walker.has(Mechanism::TypedOperations))
         return false;
     auto operation = value.as<Opcode::CopyObject>();
     Reference source = walker.referenceOf(operation.sourceOperand());
@@ -456,7 +518,7 @@ bool buildCopyThatMakesObject(Walker& walker, const BodyValue& value)
     AccessorsAmongOwnKeys accessors = leavesNamesOut ? AccessorsAmongOwnKeys::AreCalled : AccessorsAmongOwnKeys::AreRefused;
     if (std::optional<OwnKeyOrder> listed = ownKeysInSight(walker, source, accessors)) {
         CopiedOrderInWalkCopies order;
-        if (fillCopiedOrderInWalkCopies(copy, *listed, true, order)) {
+        if (fillCopiedOrderInWalkCopies(copy, *listed, true, order) && (layoutsOfCopy.empty() || std::ranges::contains(layoutsOfCopy, order.keys.layout))) {
             Draft written = walker.draftOf(value);
             if (Reference made = walker.hasFailed() ? Reference() : buildObjectMadeByCopyInWalkCopies(walker, written, value, order, source))
                 walker.bind(value.id(), made);
@@ -468,7 +530,8 @@ bool buildCopyThatMakesObject(Walker& walker, const BodyValue& value)
         return false;
     OwnKeyPlan plan = planOwnKeyWalk(walker, operation.sourceOperand(), source, mostFieldsOfOwnKeyWalk, mostArmsOfOwnKeyWalk, accessors);
     Vector<CopiedOrderInWalkCopies, 2> orders = planCopyByLayoutsInWalkCopies(copy, plan);
-    if (orders.isEmpty() || !shouldOpenGuess(walker, source, walker.types().forLayout(orders[0].keys.layout), plan.isDeclared, closedOperationsOfCopyInWalkCopies))
+    bool keepLayout = layoutsOfCopy.empty() || std::ranges::all_of(orders, [&](const CopiedOrderInWalkCopies& order) { return std::ranges::contains(layoutsOfCopy, order.keys.layout) && !order.fields.isEmpty(); });
+    if (!keepLayout || orders.isEmpty() || !shouldOpenGuess(walker, source, walker.types().forLayout(orders[0].keys.layout), plan.isDeclared, closedOperationsOfCopyInWalkCopies))
         return false;
     Draft written = walker.draftOf(value);
     if (walker.hasFailed())
@@ -503,6 +566,8 @@ bool buildCopyThatMakesObject(Walker& walker, const BodyValue& value)
         std::optional<Walker::ClosedArm> closedArm;
         if (!definitions.isEmpty())
             closedArm.emplace(walker);
+        if (!layoutsOfCopy.empty())
+            return defineNamesBehindCopy(buildCopyIntoRecordsInWalkCopies(walker, written, value, layoutsOfCopy, source));
         Draft asWritten = written;
         asWritten.isTailCall = isTailCall;
         walker.chooseConservativeFields(asWritten);
@@ -512,6 +577,25 @@ bool buildCopyThatMakesObject(Walker& walker, const BodyValue& value)
         walker.bind(value.id(), made);
     if (!definitions.isEmpty())
         walker.walkStretch(inputBlock, walkedUpTo, walkedUpTo);
+    return true;
+}
+
+bool buildCopyThatMakesObject(Walker& walker, const BodyValue& value)
+{
+    if (value.opcode() != Opcode::CopyObject)
+        return false;
+    TypeID records = walker.facts().linked().recordsMadeByCopy(walker.currentFunction(), value.id());
+    Vector<LayoutID, 4> layouts;
+    if (records)
+        layouts.append(walker.types().listOf(walker.types().at(records).layouts));
+    if (buildCopyThatMakesObject(walker, value, layouts.span()))
+        return true;
+    Reference source = layouts.isEmpty() ? Reference() : walker.referenceOf(value.as<Opcode::CopyObject>().sourceOperand());
+    if (!source)
+        return false;
+    Draft written = walker.draftOf(value);
+    if (Reference made = walker.hasFailed() ? Reference() : buildCopyIntoRecordsInWalkCopies(walker, written, value, layouts.span(), source))
+        walker.bind(value.id(), made);
     return true;
 }
 

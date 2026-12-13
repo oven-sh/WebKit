@@ -1857,6 +1857,38 @@ bool LinkFlow::storesCopiedNamesOnPrototype(const FlowObserver& observer, const 
     return true;
 }
 
+static bool isOfPlainRecordsInLinkLayouts(const LinkFlow& flow, const LinkType& type)
+{
+    if (type.objects != LinkType::Objects::Layout && type.objects != LinkType::Objects::Set)
+        return false;
+    if (type.hasUnknownObjects || type.holdsLostBuiltins || type.builtin || type.functions != LinkType::Functions::None || type.classes != LinkType::Classes::None || type.primitives)
+        return false;
+    bool arePlain = true;
+    flow.forEachLayoutOf(type, [&](LayoutID layout) {
+        const Layout& record = flow.program.at(layout);
+        arePlain = arePlain && record.kind == LayoutKind::Record && !record.writtenBuiltinBase && !record.computedKeyCount && !record.has(LayoutFlags::HasMembersWithoutLayout) && !record.has(LayoutFlags::IsOfCreatedObject)
+            && std::ranges::all_of(record.fields, [](const Field& field) { return field.form.isEmpty(); });
+    });
+    return arePlain;
+}
+
+void LinkFlow::giveObjectMadeByCopy(FunctionID function, const SummaryChange& change)
+{
+    FlowNodeID made = nodeOf(function, change.subject);
+    const LinkType copied = typeAt(nodeOf(function, change.other));
+    if (copied.isNever())
+        return;
+    if (isOfPlainRecordsInLinkLayouts(*this, copied))
+        arrive(made, copied);
+    else
+        arriveFromSource(made, TypeID(TypeTable::object));
+}
+
+bool LinkFlow::copyKeepsLayouts(FunctionID function, const SummaryChange& change) const
+{
+    return change.kind == SummaryChange::Kind::CopiesInto && change.makesObjectItCopiesInto && isOfPlainRecordsInLinkLayouts(*this, typeAt(nodeOf(function, change.subject)));
+}
+
 void LinkFlow::changeObserved(const FlowObserver& observer, const LinkType& now)
 {
     switch (observer.kind) {
@@ -1892,6 +1924,11 @@ void LinkFlow::changeObserved(const FlowObserver& observer, const LinkType& now)
         return type;
     };
     const SummaryChange& record = summaries.at(observer.function).changes[observer.record];
+    if (record.makesObjectItCopiesInto) {
+        giveObjectMadeByCopy(observer.function, record);
+        if (copyKeepsLayouts(observer.function, record))
+            return;
+    }
     if (record.keyNode == noSummaryNode && !typeObservedBefore().isNever() && withoutKindsOfPrimitives(typeObservedBefore()) == withoutKindsOfPrimitives(now) && typeObservedBefore().hasDirectUnknownObjects() == now.hasDirectUnknownObjects()
         && !(typeObservedBefore().directPrimitives() & texts) == !(now.directPrimitives() & texts) && typeObservedBefore().directPart().isNever() == now.directPart().isNever())
         return;
@@ -3758,6 +3795,35 @@ bool LinkFlow::canCopySkipField(LayoutID layout) const
     uint32_t index = layout.index();
     return possibleChanges[index].containsAny({ LayoutChange::LosesProperty, LayoutChange::GetsAccessor }) || layoutsDefinedOnUnderWrittenKeys.get(index) || layoutsDefinedOnUnderKeysThatAreNotWritten.get(index)
         || layoutsGivenAccessorsByDescriptorsInSight.get(index) || layoutsWithKnownAccessors.get(index) || lostLayouts.get(index) || escapedLayouts.get(index) || m_parserAllocatedLayouts.quickGet(index);
+}
+
+bool LinkFlow::letGoOfCopiesThatMaySkipFields()
+{
+    if (!m_copiesThatMakeObjects) {
+        m_copiesThatMakeObjects.emplace();
+        for (uint32_t index = 0; index < program.functions.size(); ++index) {
+            const ThinSummary& summary = summaries.at(FunctionID(index));
+            for (uint32_t change = 0; change < summary.changes.size(); ++change) {
+                if (summary.changes[change].makesObjectItCopiesInto)
+                    m_copiesThatMakeObjects->append({ FunctionID(index), change });
+            }
+        }
+    }
+    bool letsGo = false;
+    for (auto [function, record] : *m_copiesThatMakeObjects) {
+        const SummaryChange& change = summaries.at(function).changes[record];
+        if (!reached.get(function.index()) || !copyKeepsLayouts(function, change))
+            continue;
+        bool maySkipField = false;
+        forEachLayoutOf(typeAt(nodeOf(function, change.subject)), [&](LayoutID layout) {
+            maySkipField |= canCopySkipField(layout);
+        });
+        if (!maySkipField)
+            continue;
+        arriveFromSource(nodeOf(function, change.subject), TypeID(TypeTable::object));
+        letsGo = true;
+    }
+    return letsGo;
 }
 
 bool LinkFlow::markFieldsSkippedByCopies()
@@ -7350,6 +7416,8 @@ ALWAYS_INLINE void WriterOfLinkLayouts::lookAtChanges(FunctionID id, const ThinS
                     m_tables.recordsThatSpreadsFill.set(filled.index());
             });
         }
+        if (m_flow.copyKeepsLayouts(id, change))
+            continue;
         if (change.kind == SummaryChange::Kind::DefinesByDescriptor && !change.key && (change.getter != noSummaryNode || change.setter != noSummaryNode || storesAccessorIntoDescriptorInLinkLayouts(m_program, summary, change)))
             noteComputedAccessorsOn(subject);
         if (change.kind == SummaryChange::Kind::ChangesPrototype && change.other != noSummaryNode && subject.objects == LinkType::Objects::Layout) {

@@ -1825,6 +1825,8 @@ public:
     void preparationObserved(const FlowObserver&, const LinkType&);
     void noteKeyOfAccessInLibrary(FunctionID, uint32_t record, const SummaryAccess&);
     void changeObserved(const FlowObserver&, const LinkType&);
+    void giveObjectMadeByCopy(FunctionID, const SummaryChange&);
+    bool copyKeepsLayouts(FunctionID, const SummaryChange&) const;
     void passedToBeNamedObserved(const FlowObserver&, const LinkType&);
     void keyOfMemberObserved(const FlowObserver&, const LinkType&);
     void prototypeHelperCallObserved(const FlowObserver&);
@@ -2564,7 +2566,9 @@ private:
     HashSet<std::pair<uint32_t, uint32_t>> m_prototypeHelperCallsListed;
     HashSet<std::pair<uint64_t, uint64_t>> m_namesStoredByHelpers;
     bool markFieldsSkippedByCopies();
+    bool letGoOfCopiesThatMaySkipFields();
     std::optional<Vector<FunctionID>> m_copyingFunctions;
+    std::optional<Vector<std::pair<FunctionID, uint32_t>>> m_copiesThatMakeObjects;
     BitVector m_plainFieldLayouts;
     bool canCopySkipField(LayoutID) const;
     BitVector m_parserAllocatedLayouts;
