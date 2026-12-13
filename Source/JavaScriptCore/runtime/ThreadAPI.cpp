@@ -12,6 +12,7 @@
 #include "AOTObjectModel.h"
 #include "AOTProgramTables.h"
 #include "AOTPropertyWalk.h"
+#include "AOTRemovableFeature.h"
 #include "AOTSharingCheck.h"
 #include "AOTSlotAccess.h"
 #include "ErrorInstanceInlines.h"
@@ -20,6 +21,7 @@
 #include "GetterSetter.h"
 #include "InternalFieldTuple.h"
 #include "InternalFunctionInlines.h"
+#include "JSBoundFunction.h"
 #include "JSCInlines.h"
 #include "JSPromise.h"
 #include "JSThread.h"
@@ -129,6 +131,10 @@ DEFINE_THREAD_FUNCTION(constructThread)
     const AOT::Image* image = AOT::Image::current();
     auto function = image ? AOT::functionOf(callFrame->uncheckedArgument(0).asCell()) : std::nullopt;
     if (image && (!function || function->index() != ThreadCarrier::of(vm).checkedFunction)) [[unlikely]] {
+        for (JSCell* target = callFrame->uncheckedArgument(0).asCell(); auto* bound = dynamicDowncast<JSBoundFunction>(target);) {
+            target = bound->targetFunction();
+            function = AOT::functionOf(target);
+        }
         auto entries = image->programTables().onlyEntriesOfThreads();
         if (!entries.empty() && !(function && std::ranges::binary_search(entries, function->index())))
             return throwVMTypeError(globalObject, scope, "Cannot start a thread here, because the build did not see this use of Thread. Pass Thread to this code from code that is compiled"_s);
@@ -144,7 +150,7 @@ DEFINE_THREAD_FUNCTION(constructThread)
         check->willStartThread(vm, ArgList(callFrame));
 #endif
     if (JSThread::errorSettingsOfTurn(vm)) [[unlikely]]
-        ErrorSettings::endTurn(vm);
+        callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, ErrorSettings::endTurn>(vm);
     vm.didReachSynchronizationPoint();
     bool didStart = ThreadCarrier::of(vm).tryStart(thread);
     RETURN_IF_EXCEPTION(scope, { });

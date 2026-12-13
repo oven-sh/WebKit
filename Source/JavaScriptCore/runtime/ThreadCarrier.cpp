@@ -10,6 +10,7 @@
 #include "AOTInstance.h"
 #include "AOTInstanceViews.h"
 #include "AOTModules.h"
+#include "AOTRemovableFeature.h"
 #include "AOTState.h"
 #include "AOTStubEntrypoints.h"
 #include "CodeBlockSetInlines.h"
@@ -2129,7 +2130,7 @@ ALWAYS_INLINE void ThreadCarrier::finish(JSThread* thread)
     state.asyncContextData->putInternalField(vm, 0, jsUndefined());
     state.asyncContextData->putInternalField(vm, 1, jsUndefined());
     if (JSThread::errorSettingsOfTurn(vm)) [[unlikely]]
-        ErrorSettings::endTurn(vm);
+        callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, ErrorSettings::endTurn>(vm);
     vm.finalizeSynchronousJSExecution();
     vm.clearLastException();
     if (!m_member->keptWeakRefTargets.isEmpty()) [[unlikely]]
