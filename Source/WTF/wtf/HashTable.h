@@ -737,6 +737,14 @@ static_assert(std::is_trivial_v<StatusBytes>);
             return deletedCountAndBorrowedBitForTable(m_table) & borrowedBit;
         }
 
+#if USE(BUN_JSC_ADDITIONS)
+        // Bun: no code of WTF, JavaScriptCore or bmalloc borrows a hash table (Borrow.h), so a release build does not
+        // compile the check. A build for size left it out of line in each function that changes a table, and took the
+        // destructor out of line with it. A Borrow of a HashMap or of a HashSet does not compile while the function
+        // below is deleted: then this block goes, and upstream's two functions come back.
+        bool setIsBorrowed(bool) const = delete;
+        void crashIfBorrowed() const { ASSERT(!isBorrowed()); }
+#else
         bool setIsBorrowed(bool isBorrowed) const
         {
             bool old = this->isBorrowed();
@@ -750,6 +758,7 @@ static_assert(std::is_trivial_v<StatusBytes>);
         }
 
         void crashIfBorrowed() const { RELEASE_ASSERT(!isBorrowed()); }
+#endif
 
         static ValueType* allocateTable(unsigned size);
         static ValueType* tryAllocateTable(unsigned size);
