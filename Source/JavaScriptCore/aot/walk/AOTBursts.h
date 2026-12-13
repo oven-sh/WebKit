@@ -60,6 +60,7 @@ public:
         bool isWatched { false };
         bool followsTestOfItsPlace { false }; // No other load lies between, so it may take the word of that test.
         bool remembersResult { false }; // It is computed again only if an operand differs from the last one.
+        bool hasBlocks { false }; // Of a BeginBurst. One that nothing relies on has no EndBurst.
         Vector<ValueID> remembered; // Of a BeginBurst.
         bool givesValueToAliases { false };
         Vector<ValueID> aliases; // Earlier reads whose values are still in use. If one is of the same place, this one takes its value.

@@ -9,6 +9,7 @@
 #include "AOTOwnership.h"
 #include "AOTSharingCheck.h"
 #include "AOTStripedTable.h"
+#include "AOTVMState.h"
 #include "CellLockOrderValidation.h"
 #include "EnsureStillAliveHere.h"
 #include "JSCInlines.h"
@@ -1254,6 +1255,42 @@ bool LoopHolds::holdsAny() const
     return std::ranges::any_of(m_slots, [](JSCell* held) { return held && held != revocableHoldOf(held); });
 }
 
+#if ASSERT_ENABLED
+// Not by Ownership::s_wordsOfThread, which a burst without lists does not set.
+LoopHolds* LoopHolds::ofCurrentBurst()
+{
+#if ENABLE(AOT)
+    VM* vm = threadsEnabled() ? VMGroup::currentVM() : nullptr;
+    if (!vm || !vm->group()->isRunning(*vm) || !vm->hasCompiledCode())
+        return nullptr;
+    for (AOT::Instance* instance : vm->aotState().instances) {
+        if (LoopHolds* holds = instance->ownership.loopHolds; holds && (holds->m_isInBurst || holds->holdsAny()))
+            return holds;
+    }
+#endif
+    return nullptr;
+}
+
+void LoopHolds::checkMayStop()
+{
+    ASSERT_WITH_MESSAGE(!ofCurrentBurst(), "A thread may stop, wait or run JavaScript in a burst, outside its pauses");
+}
+
+void LoopHolds::checkMayStopForCollection()
+{
+    LoopHolds* holds = ofCurrentBurst();
+    ASSERT_WITH_MESSAGE(!holds || !holds->holdsAny(), "A thread may stop while a burst holds a list");
+}
+
+void LoopHolds::willThrow()
+{
+    if (LoopHolds* holds = ofCurrentBurst()) {
+        ASSERT(!holds->holdsAny());
+        holds->m_isInBurst = false;
+    }
+}
+#endif
+
 bool LoopHolds::isAnyWanted() const
 {
     return std::ranges::any_of(m_slots, [](JSCell* held) { return held && (ThreadLocks::wordOf(held).load(std::memory_order_relaxed) & ThreadLocks::heldBit); });
@@ -1529,6 +1566,7 @@ auto ThreadLocks::slotOfMachineCode() -> Slot*
 
 unsigned ThreadLocks::suspend()
 {
+    LoopHolds::checkMayStop();
     if (!ThreadLocksInternal::s_current.top[-1].word) [[likely]]
         return 0;
     return ThreadLocksInternal::suspendSlow();

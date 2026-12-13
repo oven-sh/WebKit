@@ -319,6 +319,7 @@ static ExtraPropertyLookup lookUpExtraProperty(VM& vm, const CompiledStructure& 
 
 void holdExtraPropertiesToStructureThatIsNamed(JSGlobalObject* realm, Object& object, ASCIILiteral whatIsDoneHere)
 {
+    ASSERT(!object.isOpenToRunningThreads(realm->vm()) || ThreadLocks::holds(ThreadLocks::wordOf(&object)));
     StructureID named = object.compiledStructure().extraPropertiesStructureID();
     if (!named) {
         Structure* listed = object.compiledStructure().heldStructure();

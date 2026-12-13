@@ -170,6 +170,7 @@ void BurstEmitter::generateBegin(const ValueContext& value)
     m_out.forgetLoadsFrom(m_heaps.root);
     setTurnsLeft(turnsBetweenPauses, true);
     if (const Bursts::Part* part = partOf(m_code, value.id())) {
+        markIsInBurst(part->hasBlocks);
         for (ValueID lookup : part->lookups)
             makeLookup(lookup, partOf(m_code, lookup)->holderAtBegin);
         // No operand has these bits: they are an impure NaN, or no safe integer.
@@ -458,6 +459,19 @@ static void emptySlotOfLoopHolds(CCallHelpers& jit, GPRReg holds, unsigned slot)
 {
     CCallHelpers::Address address(holds, LoopHolds::offsetOfSlot(slot));
     Ordering::storeZeroRelease64(jit, address);
+}
+
+void BurstEmitter::markIsInBurst(bool isInBurst)
+{
+    if (!ASSERT_ENABLED)
+        return;
+    Machine::DeclaredAccessesSuspension suspension(m_out);
+    Machine::PatchOperation* mark = patchOfCounter();
+    mark->numGPScratchRegisters = scratchesForLoopHolds;
+    mark->setGenerator([isInBurst](CCallHelpers& jit, const Machine::PatchParameters& params) {
+        AllowMacroScratchRegisterUsage allowScratch(jit);
+        jit.store8(CCallHelpers::TrustedImm32(isInBurst), CCallHelpers::Address(loadLoopHolds(jit, params), LoopHolds::offsetOfIsInBurst()));
+    });
 }
 
 void BurstEmitter::generateEnd(const ValueContext& value)
