@@ -988,6 +988,133 @@ static BitVector namesUnderWhichTextIsEvaluatedInScan(const BuiltinTable& builti
     return names;
 }
 
+class StepsReturnedByGenerator {
+    WTF_MAKE_NONCOPYABLE(StepsReturnedByGenerator);
+public:
+    explicit StepsReturnedByGenerator(const Body& body)
+    {
+        m_edgesInto.grow(body.numberOfBlocks());
+        body.forEachBlock([&](const BodyBlock& block) {
+            uint32_t from = static_cast<uint32_t>(m_blocks.size());
+            m_blocks.append(block);
+            uint32_t target = 0;
+            for (BodyTarget next : block.terminator().targets())
+                m_edgesInto[next.block().index()].append({ from, target++ });
+            if (block.hasHandler())
+                m_edgesInto[block.handler().block().index()].append({ from, Edge::toHandler });
+        });
+    }
+
+    Vector<ValueID, 2> find(ValueID returned, uint32_t block) const
+    {
+        Finder finder { *this, { }, { } };
+        finder.follow(returned, block, std::nullopt);
+        return WTF::move(finder.steps);
+    }
+
+private:
+    struct Edge {
+        static constexpr uint32_t toHandler = UINT32_MAX;
+
+        uint32_t from { 0 };
+        uint32_t target { 0 };
+    };
+
+    struct Finder {
+        const StepsReturnedByGenerator& body;
+        Vector<ValueID, 2> steps;
+        Vector<ValueID, 4> parametersFollowed;
+
+        void add(ValueID value)
+        {
+            if (!steps.contains(value))
+                steps.append(value);
+        }
+
+        void follow(ValueID value, uint32_t block, std::optional<Edge> leavesBy)
+        {
+            while (!body.m_blocks[block].holds(value)) {
+                const Vector<Edge, 2>& edges = body.m_edgesInto[block];
+                if (edges.size() != 1 || edges[0].target == Edge::toHandler || yields(body.m_blocks[block])) {
+                    add(value);
+                    return;
+                }
+                leavesBy = edges[0];
+                block = edges[0].from;
+            }
+
+            std::optional<uint32_t> parameter = body.m_blocks[block].indexOfParameter(value);
+            if (!parameter) {
+                if (!leavesBy || !body.isSentByReturn(value, *leavesBy))
+                    add(value);
+                return;
+            }
+            if (parametersFollowed.contains(value))
+                return;
+            const Vector<Edge, 2>& edges = body.m_edgesInto[block];
+            bool isHandedOnByEdgesAlone = !edges.isEmpty() && std::ranges::all_of(edges, [&](const Edge& edge) {
+                return edge.target != Edge::toHandler && body.argumentOf(edge, *parameter);
+            });
+            if (!isHandedOnByEdgesAlone || parametersFollowed.size() >= mostParametersFollowed || yields(body.m_blocks[block])) {
+                add(value);
+                return;
+            }
+            parametersFollowed.append(value);
+            for (const Edge& edge : edges)
+                follow(body.argumentOf(edge, *parameter), edge.from, edge);
+        }
+    };
+
+    static constexpr size_t mostParametersFollowed = 32;
+
+    static bool yields(const BodyBlock& block)
+    {
+        for (BodyValue value : block.values()) {
+            if (value.opcode() == Opcode::Yield)
+                return true;
+        }
+        return false;
+    }
+
+    ValueID argumentOf(const Edge& edge, uint32_t parameter) const
+    {
+        std::span<const ValueID> arguments = m_blocks[edge.from].terminator().targets()[edge.target].arguments();
+        return parameter < arguments.size() ? arguments[parameter] : ValueID();
+    }
+
+    bool isSentByReturn(ValueID value, const Edge& leavesBy) const
+    {
+        const BodyBlock& block = m_blocks[leavesBy.from];
+        BodyTerminator end = block.terminator();
+        if (end.kind() != TerminatorKind::Switch || leavesBy.target >= end.numberOfCases())
+            return false;
+        ValueID yielded;
+        ValueID resumedBy;
+        for (BodyValue operation : block.values()) {
+            if (operation.opcode() == Opcode::Yield)
+                yielded = operation.id();
+            else if (operation.id() == value) {
+                if (operation.opcode() != Opcode::ResultAt || operation.as<Opcode::ResultAt>().resultsOperand() != yielded || operation.as<Opcode::ResultAt>().index() != static_cast<uint32_t>(YieldResult::Sent))
+                    return false;
+            } else if (operation.id() == end.operand(0)) {
+                if (operation.opcode() == Opcode::ResultAt && operation.as<Opcode::ResultAt>().index() == static_cast<uint32_t>(YieldResult::Mode))
+                    resumedBy = operation.as<Opcode::ResultAt>().resultsOperand();
+            }
+        }
+        if (!yielded || resumedBy != yielded)
+            return false;
+        uint32_t next = 0;
+        for (int64_t testedValue : end.as<TerminatorKind::Switch>().cases()) {
+            if (next++ == leavesBy.target)
+                return testedValue == static_cast<int64_t>(ResumeMode::Return);
+        }
+        return false;
+    }
+
+    Vector<BodyBlock> m_blocks;
+    Vector<Vector<Edge, 2>> m_edgesInto;
+};
+
 class ScanOfBody {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(ScanOfBody);
     WTF_MAKE_NONCOPYABLE(ScanOfBody);
@@ -1497,7 +1624,7 @@ private:
     void readWhatHostLooksFor(ValueID site);
     void layCallThatHostMakes(VariableID, const HostRead&);
     void readExportsForFacade(const BodyValue& evaluation);
-    void returnFromCoroutine(ListInScan, uint32_t block);
+    void returnFromCoroutine(ListInScan, uint32_t block, ValueID operand, const StepsReturnedByGenerator*);
 
     ObjectBeingMadeInScan& objectBeingMade(uint32_t root);
     void follow(uint32_t root, ObjectBeingMadeKindInScan);
@@ -1799,7 +1926,12 @@ private:
         uint32_t prototypeObject { 0 };
     };
     Vector<HeritageInScan, 1> m_heritages;
-    Vector<std::pair<ListInScan, uint32_t>> m_returnsOfCoroutine;
+    struct ReturnOfCoroutineInScan {
+        ListInScan list;
+        ValueID operand;
+        uint32_t block { 0 };
+    };
+    Vector<ReturnOfCoroutineInScan> m_returnsOfCoroutine;
     Vector<EdgeLeadingBackInScan> m_edgesLeadingBack;
     bool m_listsDefinitions { false };
     struct ValueMadeForVariableInScan {
@@ -7828,7 +7960,7 @@ ALWAYS_INLINE const uint32_t* ScanOfBody::readTerminator(const BodyTerminator& t
         }
     });
     if (kind == TerminatorKind::Return && !terminator.operand(0) && m_function->isCoroutine())
-        m_returnsOfCoroutine.append(std::pair { listOfNode(constant(TypeTable::undefined)), block });
+        m_returnsOfCoroutine.append({ listOfNode(constant(TypeTable::undefined)), ValueID(), block });
     if (kind == TerminatorKind::Return && !terminator.operand(0) && !m_function->isCoroutine()) {
         if (uint32_t result = resultNode(0)) {
             addEdge(constant(TypeTable::undefined), result);
@@ -8068,7 +8200,7 @@ void ScanOfBody::layCallThatHostMakes(VariableID variable, const HostRead& read)
 void ScanOfBody::returnValue(ValueID operand, uint32_t block)
 {
     if (m_function->isCoroutine()) {
-        m_returnsOfCoroutine.append(std::pair { listOf(operand), block });
+        m_returnsOfCoroutine.append({ listOf(operand), operand, block });
         return;
     }
 
@@ -8213,8 +8345,13 @@ void ScanOfBody::readWhatNobodyAskedFor()
             readByName(read);
     }
     RELEASE_ASSERT(nextHeritage == m_heritages.size());
-    for (auto [list, block] : m_returnsOfCoroutine)
-        returnFromCoroutine(list, block);
+    if (m_returnsOfCoroutine.isEmpty())
+        return;
+    std::optional<StepsReturnedByGenerator> steps;
+    if (m_function->has(FunctionFlags::IsGenerator) && !m_function->has(FunctionFlags::IsAsync))
+        steps.emplace(m_function->body);
+    for (const ReturnOfCoroutineInScan& returned : m_returnsOfCoroutine)
+        returnFromCoroutine(returned.list, returned.block, returned.operand, steps ? &*steps : nullptr);
 }
 
 void ScanOfBody::resolveLiteralArguments()
@@ -8237,7 +8374,7 @@ DataID ScanOfBody::findArrayLiteral(ValueID value) const
     return array && !array->elements.isEmpty() ? data : DataID();
 }
 
-void ScanOfBody::returnFromCoroutine(ListInScan list, uint32_t block)
+void ScanOfBody::returnFromCoroutine(ListInScan list, uint32_t block, ValueID operand, const StepsReturnedByGenerator* steps)
 {
     bool isGenerator = m_function->has(FunctionFlags::IsGenerator);
     flowInto(list, contentsNode(objectOfCoroutine(), SlotOfContents::returnedAlone()));
@@ -8245,8 +8382,15 @@ void ScanOfBody::returnFromCoroutine(ListInScan list, uint32_t block)
         escape(list);
         return;
     }
-    if (isGenerator)
-        flowInto(list, contentsNode(objectOfCoroutine(), ContentsSlot::Element));
+    if (isGenerator) {
+        uint32_t element = contentsNode(objectOfCoroutine(), ContentsSlot::Element);
+        if (!operand || !steps) {
+            flowInto(list, element);
+            return;
+        }
+        for (ValueID step : steps->find(operand, block))
+            flowInto(listOf(step), element);
+    }
     else
         flowInto(settle(ValueID(), list, block), contentsNode(objectOfCoroutine(), ContentsSlot::Value));
 }
