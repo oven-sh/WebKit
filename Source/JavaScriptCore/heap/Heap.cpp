@@ -658,7 +658,7 @@ void Heap::reportExtraMemoryAllocatedPossiblyFromAlreadyMarkedCell(const JSCell*
             // object gets marked at some time after this then it will go down the normal marking
             // path. So, we don't have to remember this object. We could return here. But we go
             // further and attempt to re-white the object.
-            ASSERT(m_collectionScope && m_collectionScope.value() == CollectionScope::Full);
+            ASSERT((hasWeakMemoryOrder && threadsEnabled()) || (m_collectionScope && m_collectionScope.value() == CollectionScope::Full));
             return;
         }
     } else
@@ -1583,6 +1583,13 @@ void Heap::addToRememberedSet(const JSCell* constCell)
             // path. So, we don't have to remember this object. We could return here. But we go
             // further and attempt to re-white the object.
             
+            // The marker sets the mark and later stores black, with no fence between them. So the exchange below can take that black
+            // for the old one while this core does not see the mark yet, not even when it asks again. The cell then stays white behind its
+            // visit, and no later store is remembered. Any thread can do that to a cell that all store to. In an eden collection, a new cell
+            // can look like that, so the collection need not be a full one.
+            if (hasWeakMemoryOrder && threadsEnabled()) [[unlikely]]
+                return;
+
             RELEASE_ASSERT(m_collectionScope && m_collectionScope.value() == CollectionScope::Full);
             
             if (cell->atomicCompareExchangeCellStateStrong(CellState::PossiblyBlack, CellState::DefinitelyWhite) == CellState::PossiblyBlack) {
