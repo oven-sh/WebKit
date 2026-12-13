@@ -13207,7 +13207,9 @@ static bool ownLiteralMeetsWhatArrivesForGuesses(Walker& walker, ValueID asked, 
 bool tryGuardInvariantBaseAsArray(Walker& walker, const BodyValue& access)
 {
     bool readsLength = access.opcode() == Opcode::PropGet && !access.isFreeName() && walker.program().nameClassOf(access.key()) == NameClass::Length;
-    if ((access.opcode() != Opcode::ElemGet && !readsLength) || !walker.canBuildIterationGuard() || !walker.canRestartIteration() || !walker.currentGenericVersionSpeculates() || !walker.executesInEverySpecializedIteration())
+    if ((access.opcode() != Opcode::ElemGet && !readsLength) || !walker.canBuildIterationGuard() || !walker.canRestartIteration() || !walker.currentGenericVersionSpeculates())
+        return false;
+    if (!walker.executesInEverySpecializedIteration() && !isReadOfVariableForGuesses(walker.currentBodyIndex(), access.objectOperand()))
         return false;
     Reference base = walker.referenceOf(access.objectOperand());
     if (!base || !base.isValue() || !walker.types().isUninformative(walker.typeOf(base)) || !walker.isInvariantInSpecializedVersion(base) || walker.isHoistedDiamondParameter(base) || findDetailedExpectation(walker, access.objectOperand()).type || hasNonArrayPropertyUse(usesOfValues(walker, walker.currentBodyIndex()), access.objectOperand()))
