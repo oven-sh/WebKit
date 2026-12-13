@@ -7928,6 +7928,21 @@ void buildTestsOfListsReadInLoop(Walker& walker, BlockID inputHead, std::span<co
         if (size_t place = &list - found.lists.begin(); place && !(place % arraysPerBlockRelease))
             walker.releaseEndedPendingBlocks();
     };
+    auto boundsLoop = [&](const HoistedArrayGuard& list) {
+        Reference bound = found.listWhoseLengthBoundsLoop;
+        return bound && bound.isValue() && list.name.isValue() && !list.subclass && !list.isWritable && underlyingCellOf(walker.code(), list.name.id()) == underlyingCellOf(walker.code(), bound.id());
+    };
+    auto startWhereStorageDiffers = [&](const HoistedArrayGuard& list) -> BlockID& {
+        if (list.hasAlternateStorage)
+            return found.alternateStorageEntry;
+        if (!boundsLoop(list))
+            return genericStart;
+        if (!found.startForListOfOtherStorage) {
+            found.startForListOfOtherStorage = walker.addBlock(BlockFrequency::Rare);
+            found.listWhoseLengthBoundsLoop = list.name;
+        }
+        return found.startForListOfOtherStorage;
+    };
     auto checkStorage = [&](HoistedArrayGuard& list) {
         releaseEndedBlocksPeriodically(list);
         if (!hasArrayStorageForm(list.storage) && !list.isWritable)
@@ -7956,7 +7971,7 @@ void buildTestsOfListsReadInLoop(Walker& walker, BlockID inputHead, std::span<co
         hasKindWritten.setAdmitsInt32Storage(list.admitsInt32Storage);
         hasKindWritten.setIsWritable(list.isWritable);
         Reference storageCheck = walker.build(WTF::move(hasKindWritten));
-        if (!walker.shouldSkipStorageChecks() && !continueIfGuardPasses(walker, storageCheck, list.hasAlternateStorage ? found.alternateStorageEntry : genericStart))
+        if (!walker.shouldSkipStorageChecks() && !continueIfGuardPasses(walker, storageCheck, startWhereStorageDiffers(list)))
             return false;
         return true;
     };

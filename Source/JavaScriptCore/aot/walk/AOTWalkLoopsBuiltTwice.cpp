@@ -2034,6 +2034,72 @@ TypeID Walker::backEdgeCheckType(BlockID inputHead, uint32_t parameter) const
     return { };
 }
 
+struct LengthThatBoundsLoop {
+    ValueID list;
+    ValueID readOfLength;
+    uint32_t positionOfCounter;
+};
+
+static std::optional<LengthThatBoundsLoop> findLengthThatBoundsLoop(const Program& program, const BodyIndex& index, BlockID inputHead)
+{
+    BodyBlock head = index.block(inputHead);
+    LoopID loop = index.loopOf(inputHead);
+    BodyTerminator end = head.terminator();
+    if (head.hasHandler() || end.kind() != TerminatorKind::Branch || !index.isInLoop(end.targets()[0].block(), loop) || index.isInLoop(end.targets()[1].block(), loop))
+        return std::nullopt;
+    ValueID compared = end.operand(0);
+    if (compared < head.firstValue() || compared >= head.endOfValues() || index.value(compared).opcode() != Opcode::Less)
+        return std::nullopt;
+    ValueID counter = index.stripCasts(index.value(compared).operand(0));
+    ValueID read = index.stripCasts(index.value(compared).operand(1));
+    if (counter < head.firstParameter() || counter >= head.firstValue() || read < head.firstValue() || read >= head.endOfValues())
+        return std::nullopt;
+    BodyValue length = index.value(read);
+    if (length.opcode() != Opcode::PropGet || length.isFreeName() || length.key() != program.keyOf(BuiltinNames::length) || length.objectOperand() >= head.firstParameter())
+        return std::nullopt;
+    for (uint32_t number = head.firstValue().index(); number < head.endOfValues().index(); ++number) {
+        ValueID value(number);
+        if (value != compared && value != read && index.value(value).opcode() != Opcode::LoopHint)
+            return std::nullopt;
+    }
+    return LengthThatBoundsLoop { length.objectOperand(), read, counter.index() - head.firstParameter().index() };
+}
+
+void Walker::walkExitAtHeadOfLoop(BlockID inputHead, std::span<const Reference> entering, ValueID readOfLength, Reference length)
+{
+    size_t frameIndex = m_frames.size() - 1;
+    const BodyIndex& index = *m_frames[frameIndex].index;
+    BodyBlock head = index.block(inputHead);
+    BlockID blockInFront = m_frames[frameIndex].block;
+    uint32_t walkedUpTo = m_frames[frameIndex].walkedUpTo;
+    bool isInPreheader = m_frames[frameIndex].isInPreheader;
+    Origin origin = m_origin;
+    Vector<std::pair<ValueID, Reference>, 8> boundBefore;
+    for (uint32_t number = head.firstParameter().index(); number < head.endOfValues().index(); ++number)
+        boundBefore.append({ ValueID(number), referenceBoundTo(ValueID(number)) });
+
+    m_frames[frameIndex].block = { };
+    setCurrentInputBlock(inputHead);
+    bindValuesThatLoopBringsRound(inputHead, entering);
+    bind(readOfLength, length);
+    Draft isBelowLength(Opcode::Boolean, origin);
+    isBelowLength.setBoolean(false);
+    isBelowLength.representation = Representation::JSValue;
+    bind(head.terminator().operand(0), constant(WTF::move(isBelowLength)));
+    m_frames[frameIndex].walkedUpTo = head.numberOfValues();
+    walkTerminator(head.terminator());
+    if (m_hasFailed)
+        return;
+
+    m_frames[frameIndex].block = { };
+    setCurrentInputBlock(blockInFront);
+    m_frames[frameIndex].walkedUpTo = walkedUpTo;
+    m_frames[frameIndex].isInPreheader = isInPreheader;
+    m_origin = origin;
+    for (auto [value, reference] : boundBefore)
+        bind(value, reference);
+}
+
 TypeID Walker::narrowToNumberTestedOnBackEdge(BlockID head, size_t parameter, TypeID comingRound)
 {
     for (const VersionedLoop& version : m_versionedLoops) {
@@ -6724,6 +6790,7 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
     }
     bool holdsCounterBelowLengthsOfLists = heldBelowRoom.accesses.containsIf([](const AccessUnderCounterOfLoop& access) { return access.isOfList; });
     std::optional<WalkState> knownInFrontOfTestsOfLists;
+    std::optional<LengthThatBoundsLoop> lengthThatBoundsLoop = findLengthThatBoundsLoop(program(), index, inputHead);
     auto buildTestsOfLists = [&] {
         if (listsRead.lists.containsIf([](const HoistedArrayGuard& list) { return list.hasAlternateStorage; }) && !listsRead.lists.containsIf(isConvertedInPreheader))
             knownInFrontOfTestsOfLists = m_state;
@@ -6732,7 +6799,20 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
             listsRead.counterBound = invariantLoopBound();
             listsRead.clampedCounterBound = lesserOfBoundAndGreatestInt32;
         }
+        bool carriesNumberThatOtherCopyBoxes = false;
+        for (size_t place = 0; place < std::min(entering.size(), preview.typesOfParameters.size()); ++place) {
+            Reference entered = specializedEntryValues[place];
+            bool isRawNumber = entered && entered.isRecord() && representationOf(entered) == Representation::Double;
+            carriesNumberThatOtherCopyBoxes |= isRawNumber && !m_types.isSubset(joinTypes(preview.typesOfParameters[place], ownTypeOf(entering[place])), TypeTable::number);
+        }
+        bool mayPassLoopOverEmptyList = carriesNumberThatOtherCopyBoxes && isInLoop() && lengthThatBoundsLoop && !unswitches && !isPreheaderEnteredFromIteration && !restartsOuter && !isUnderHandler() && steppedAtHead.asTheyEntered.isEmpty() && !exitsChainAtGenericLoop(frameIndex) && !loopCarriesValuesOfConsumerRound(inputHead);
+        listsRead.listWhoseLengthBoundsLoop = mayPassLoopOverEmptyList ? referenceOf(lengthThatBoundsLoop->list) : Reference();
         buildTestsOfListsReadInLoop(*this, inputHead, entering, listsRead, guesses.span(), proofs.span(), genericStart, origin);
+        if (!listsRead.startForListOfOtherStorage)
+            return;
+        if (!genericStart)
+            genericStart = addBlock(BlockFrequency::Rare);
+        hasRareGenericStartEdge = true;
     };
     if (holdsCounterBelowLengthsOfLists)
         buildTestsOfLists();
@@ -7133,6 +7213,25 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
     WalkState ownGenericStartState;
     if (isPreheaderEnteredFromIteration)
         ownGenericStartState = stateWhereTestsPassed;
+    if (listsRead.startForListOfOtherStorage && !m_hasFailed) {
+        continueIn(listsRead.startForListOfOtherStorage);
+        Reference length = isUnreachable() ? Reference() : buildArrayLength(*this, listsRead.listWhoseLengthBoundsLoop, origin);
+        Reference counter = specializedEntryValues[lengthThatBoundsLoop->positionOfCounter];
+        bool isInteger = length && counter && counter.isRecord() && m_types.at(typeOf(counter)).isInteger();
+        Reference isEntered = isInteger && !isUnreachable() ? buildIntegerOperator(*this, Opcode::Less, counter, length, origin) : Reference();
+        if (isEntered && isEntered.isValue() && !m_code.isConstant(isEntered.id()) && !isUnreachable()) {
+            BlockID isEmpty = addBlock(BlockFrequency::Rare);
+            branch(isEntered, genericStart, isEmpty);
+            continueIn(isEmpty);
+            walkExitAtHeadOfLoop(inputHead, specializedEntryValues.span(), lengthThatBoundsLoop->readOfLength, length);
+            count(StatisticID::LoopsOverEmptyListsPassed);
+        } else if (!isUnreachable())
+            jumpTo(genericStart, { });
+        if (m_hasFailed)
+            return true;
+        m_block = specializedStart;
+        m_state = stateWhereTestsPassed;
+    }
     bool visitsGenericVersionLast = unswitches && !m_state.holdsFreshObjects();
     if (!sharedEntry) {
         if (visitsGenericVersionLast) {
