@@ -1880,6 +1880,7 @@ void LinkFlow::changeObserved(const FlowObserver& observer, const LinkType& now)
     case FlowObserver::Kind::PassedToBeLinked:
     case FlowObserver::Kind::OperandOnlyLookedAt:
     case FlowObserver::Kind::KeysAreListed:
+    case FlowObserver::Kind::TestedParameter:
     case FlowObserver::Kind::FieldIsOnlyAsked:
         RELEASE_ASSERT_NOT_REACHED();
     }
@@ -4411,6 +4412,10 @@ private:
     void appendFields();
     void noteStoreOfMaker(const ThinSummary&, const SummaryAccess&, PropertyKeyID);
     void noteLateFieldsFilledByAccess(FunctionID, const ThinSummary&, const SummaryAccess&, PropertyKeyID, const LinkType& subject);
+    void noteLateFieldStoredOnEveryPath(FunctionID, ValueID site, LayoutID);
+    void noteLateFieldStoredInNewObject(FunctionID, ValueID site, LayoutID);
+    void noteLateFieldsOfFunctionsCalledOnEveryTurn();
+    void leaveOutLayoutsMadeAtSeveralSites(BitVector& layouts) const;
     void findLateFieldsFilledTogether();
     Traits traitsOfStoreOfMaker(FunctionID, const ThinSummary&, const SummaryAccess&) const;
     void finishRunsOfMakersIn(FunctionID);
@@ -4666,12 +4671,15 @@ private:
             uint32_t elements = laid >> shiftOfElements;
             uint32_t madeElements = made >> shiftOfElements;
             laid = builtinAmongMadeClasses(laid) | (!elements ? madeElements : !madeElements ? elements : severalElements) << shiftOfElements;
-        } else if (!laid || (isBuiltinAmongMadeClasses(laid) && builtinAmongMadeClasses(laid) == array && isTypedArrayAmongMadeClasses(made)))
+        } else if (isListOfTypedArrays(laid, made))
+            return;
+        else if (!laid || isListOfTypedArrays(made, laid) || (isBuiltinAmongMadeClasses(laid) && builtinAmongMadeClasses(laid) == array && isTypedArrayAmongMadeClasses(made)))
             laid = made;
         else if (!isBuiltinAmongMadeClasses(made) || builtinAmongMadeClasses(made) != array || !isTypedArrayAmongMadeClasses(laid))
             laid = severalClasses;
     }
     bool isTypedArrayAmongMadeClasses(uint32_t made) const { return isBuiltinAmongMadeClasses(made) && isTypedView(m_program.builtins().typedArrayTypeOf(BuiltinClassID(builtinAmongMadeClasses(made) - 1))); }
+    bool isListOfTypedArrays(uint32_t list, uint32_t element) const { return isTypedArrayAmongMadeClasses(element) && list == ((BuiltinClassID(BuiltinClasses::Array).index() + 1) | builtinAmongMadeClasses(element) << shiftOfElements); }
     uint32_t elementsOfArraysFilledIn(FunctionID);
     TypeID storedElementClass(uint32_t cell)
     {
@@ -4696,6 +4704,8 @@ private:
     };
     ReturnedClasses findReturnedClasses(FunctionID) const;
     uint32_t classReturnedByCall(FunctionID caller, const SummaryCall&, uint32_t numberOfCall, AsksForElements);
+    uint32_t typedArrayReturnedByBuiltin(const SummaryCall&) const;
+    uint32_t arrayOfTypedArraysMappedBy(const ThinSummary&, const SummaryCall&);
     Lock m_lockOfReturnedClasses;
     HashMap<uint32_t, ReturnedClasses, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_returnedClasses;
     Vector<std::pair<uint32_t, uint32_t>> m_copiesBetweenFields;
@@ -4869,6 +4879,9 @@ private:
     void addCalledMethods(FunctionID, uint32_t object, LayoutID, Vector<FunctionID, 8>& methods) const;
     void noteLateFieldsOfMethods();
     Vector<LateFieldsFilled, 2> m_lateFieldsFilledInFunction;
+    Vector<std::pair<FunctionID, LayoutID>> m_lateFieldsStoredByFunctionsOnEveryPath;
+    static constexpr uint32_t mostLateStoresOfFunction = 16;
+    uint32_t m_numberOfLateStoresInFunction { 0 };
     Vector<LateFieldsFilled> m_lateFieldsFilled;
     Vector<RunOfMaker, 4> m_runsOfMakersInFunction;
     static constexpr size_t longestListGoneThrough = 8;
@@ -5065,8 +5078,13 @@ uint32_t WriterOfLinkLayouts::whatIsMadeInSightAt(FunctionID id, const ThinSumma
         const SummaryCall& call = summary.calls[made.first];
         if (made.second || call.newTarget != noSummaryNode)
             return 0;
-        if (!call.isConstruction)
+        if (!call.isConstruction) {
+            if (uint32_t returned = typedArrayReturnedByBuiltin(call))
+                return returned;
+            if (uint32_t mapped = asksForElements == AsksForElements::Yes ? arrayOfTypedArraysMappedBy(summary, call) : 0)
+                return mapped;
             return classReturnedByCall(id, call, made.first, asksForElements);
+        }
         if (call.callee == SummaryCall::Callee::Builtin) {
             BuiltinClassID builtinClass = call.builtin ? classMadeByHeritage(m_program.builtins(), call.builtin) : BuiltinClassID();
             return builtinClass ? builtinClass.index() + 1 : 0;
@@ -5403,7 +5421,12 @@ auto WriterOfLinkLayouts::findReturnedClasses(FunctionID id) const -> ReturnedCl
             edges.append(Edge { target.block(), block, targetIndex++, target.arguments() });
     }
     std::ranges::stable_sort(edges, { }, &Edge::to);
+    const ThinSummary& summary = m_flow.summaries.at(id);
     auto classMadeAt = [&](const BodyValue& value) -> uint32_t {
+        if (value.opcode() == Opcode::Call) {
+            auto call = std::ranges::find(summary.calls, value.id(), &SummaryCall::site);
+            return call != summary.calls.end() && !call->isConstruction ? typedArrayReturnedByBuiltin(*call) : 0;
+        }
         if (value.opcode() == Opcode::NewArray || (value.opcode() == Opcode::Data && m_program.at(value.as<Opcode::Data>().data()).root.tryAs<DataNode::Array>()))
             return BuiltinClassID(BuiltinClasses::Array).index() + 1;
         if (value.opcode() != Opcode::Construct)
@@ -5441,6 +5464,48 @@ auto WriterOfLinkLayouts::findReturnedClasses(FunctionID id) const -> ReturnedCl
         result.classes.append(returned);
     }
     return result;
+}
+
+uint32_t WriterOfLinkLayouts::typedArrayReturnedByBuiltin(const SummaryCall& call) const
+{
+    BuiltinID builtin = call.builtin ? call.builtin : call.expectsCalleeItself ? call.expectedBuiltin : BuiltinID();
+    if (!builtin)
+        return 0;
+    const BuiltinTable& builtins = m_program.builtins();
+    BuiltinClassID returned;
+    for (const BuiltinOverload& overload : builtins.overloadsOf(builtins.canonicalID(builtin))) {
+        if (!overload.result.type)
+            return 0;
+        const BuiltinType& type = builtins.at(overload.result.type);
+        if (type.isNever())
+            continue;
+        if (type.isAnything() || !type.primitives.isEmpty() || type.parts.size() != 1 || type.parts[0].kind != BuiltinTypePartKind::Instance || (returned && returned != type.parts[0].builtinClass))
+            return 0;
+        returned = type.parts[0].builtinClass;
+    }
+    uint32_t made = returned ? returned.index() + 1 : 0;
+    return isTypedArrayAmongMadeClasses(made) ? made : 0;
+}
+
+uint32_t WriterOfLinkLayouts::arrayOfTypedArraysMappedBy(const ThinSummary& summary, const SummaryCall& call)
+{
+    if (call.callee != SummaryCall::Callee::Name || call.key != m_program.keyOf(BuiltinNames::map) || call.passesList || !call.numberOfArguments)
+        return 0;
+    uint32_t callback = summary.arguments[call.firstArgument];
+    if (callback == noSummaryNode || summary.nodes[callback].kind != SummaryNode::Kind::Closure)
+        return 0;
+    uint32_t elements = 0;
+    {
+        Locker locker { m_lockOfReturnedClasses };
+        const ReturnedClasses& returned = m_returnedClasses.ensure(summary.nodes[callback].first, [&] {
+            return findReturnedClasses(FunctionID(summary.nodes[callback].first));
+        }).iterator->value;
+        for (const ReturnedClass& returnedClass : returned.classes)
+            noteWhatMakerLays(elements, returnedClass.made);
+    }
+    if (!isTypedArrayAmongMadeClasses(elements))
+        return 0;
+    return (BuiltinClassID(BuiltinClasses::Array).index() + 1) | builtinAmongMadeClasses(elements) << shiftOfElements;
 }
 
 uint32_t WriterOfLinkLayouts::elementsOfArraysFilledIn(FunctionID id)
@@ -6378,6 +6443,7 @@ ALWAYS_INLINE void WriterOfLinkLayouts::lookAtAccesses(FunctionID id, const Thin
             m_lateFieldsFilled.append(WTF::move(filled));
     }
     m_lateFieldsFilledInFunction.shrink(0);
+    m_numberOfLateStoresInFunction = 0;
     if (!m_runsOfMakersInFunction.isEmpty() || m_asksWhatBodyHandsOn)
         finishRunsOfMakersIn(id);
     if (!m_runsOnObjectsInFieldsInFunction.isEmpty())
@@ -6536,12 +6602,20 @@ void WriterOfLinkLayouts::noteLateFieldsFilledByAccess(FunctionID id, const Thin
 {
     const SummaryNode& stored = summary.nodes[access.subject];
     bool isAllocatedHere = stored.kind == SummaryNode::Kind::Allocation || (stored.kind == SummaryNode::Kind::ResultOfCall && summary.calls[stored.first].isConstruction);
-    if (!key || access.kind != SummaryAccess::Kind::Store || access.isPartOfConstruction || isAllocatedHere || subject.objects != LinkType::Objects::Layout || findField(m_program, subject.layout, key))
+    if (!key || access.kind != SummaryAccess::Kind::Store || subject.objects != LinkType::Objects::Layout || findField(m_program, subject.layout, key))
+        return;
+    if (isAllocatedHere) {
+        if (access.site)
+            noteLateFieldStoredInNewObject(id, access.site, subject.layout);
+        return;
+    }
+    if (access.isPartOfConstruction)
         return;
     if (stored.kind == SummaryNode::Kind::Parameter && stored.first == m_program.at(id).thisParameterIndex())
         m_lateFieldsOfMethods.append({ subject.layout, id, key });
     if (!access.site)
         return;
+    noteLateFieldStoredOnEveryPath(id, access.site, subject.layout);
     size_t place = m_lateFieldsFilledInFunction.findIf([&](const LateFieldsFilled& filled) {
         return filled.layout == subject.layout;
     });
@@ -6553,6 +6627,95 @@ void WriterOfLinkLayouts::noteLateFieldsFilledByAccess(FunctionID id, const Thin
     }
     if (Vector<std::pair<PropertyKeyID, ValueID>, 8>& stores = m_lateFieldsFilledInFunction[place].stores; stores.size() < maxFieldsInOrder)
         stores.append({ key, access.site });
+}
+
+void WriterOfLinkLayouts::noteLateFieldStoredOnEveryPath(FunctionID id, ValueID site, LayoutID layout)
+{
+    if (m_program.at(layout).kind != LayoutKind::Record || m_tables.layoutsThatGetLateFields.get(layout.index()))
+        return;
+    const BodyIndex* index = bodiesLookedAt(m_flow.looks).find(id);
+    if (!index || index->isParameter(site) || m_numberOfLateStoresInFunction++ >= mostLateStoresOfFunction)
+        return;
+    BlockID block = index->blockOf(site);
+    if (!runsOnEveryPath(id, *index, block))
+        return;
+    if (index->loopOf(block))
+        m_tables.layoutsThatGetLateFields.set(layout.index());
+    else if (m_lateFieldsStoredByFunctionsOnEveryPath.isEmpty() || m_lateFieldsStoredByFunctionsOnEveryPath.last() != std::pair { id, layout })
+        m_lateFieldsStoredByFunctionsOnEveryPath.append({ id, layout });
+}
+
+void WriterOfLinkLayouts::noteLateFieldStoredInNewObject(FunctionID id, ValueID site, LayoutID layout)
+{
+    if (m_program.at(layout).kind != LayoutKind::Record || m_tables.layoutsThatGetLateFields.get(layout.index()))
+        return;
+    const BodyIndex* index = bodiesLookedAt(m_flow.looks).find(id);
+    if (!index || index->isParameter(site) || index->opcodeOf(site) != Opcode::PropSet || m_numberOfLateStoresInFunction++ >= mostLateStoresOfFunction)
+        return;
+    ValueID object = index->stripCasts(index->value(site).objectOperand());
+    bool isInBlockOfObject = !index->isParameter(object) && index->blockOf(object) == index->blockOf(site);
+    if (isInBlockOfObject || runsOnEveryPath(id, *index, index->blockOf(site)))
+        m_tables.layoutsThatGetLateFields.set(layout.index());
+}
+
+void WriterOfLinkLayouts::noteLateFieldsOfFunctionsCalledOnEveryTurn()
+{
+    static constexpr uint32_t mostCallsOfFunction = 16;
+    if (m_lateFieldsStoredByFunctionsOnEveryPath.isEmpty())
+        return;
+    BitVector functionsThatStore(m_program.functions.size());
+    for (auto [function, layout] : m_lateFieldsStoredByFunctionsOnEveryPath)
+        functionsThatStore.quickSet(function.index());
+    BitVector functionsCalledOnEveryTurn(m_program.functions.size());
+    auto callees = m_flow.calleesOfCallsAsSettled();
+    for (uint32_t number = 0; number < m_program.functions.size(); ++number) {
+        FunctionID caller(number);
+        const BodyIndex* index = m_flow.reached.get(number) ? bodiesLookedAt(m_flow.looks).find(caller) : nullptr;
+        if (!index || !index->hasLoops() || index->hasIrreducibleFlow())
+            continue;
+        const ThinSummary& summary = m_flow.summaries.at(caller);
+        uint32_t numberOfCallsLookedAt = 0;
+        for (uint32_t call = 0; call < summary.calls.size() && numberOfCallsLookedAt < mostCallsOfFunction; ++call) {
+            if (!summary.calls[call].isInLoop)
+                continue;
+            ValueID site = summary.calls[call].site;
+            auto listed = callees[m_flow.firstCallOfFunction[number] + call].listed();
+            bool callsOneThatStores = std::ranges::any_of(listed, [&](FunctionID callee) { return functionsThatStore.quickGet(callee.index()) && !functionsCalledOnEveryTurn.quickGet(callee.index()); });
+            if (!callsOneThatStores || !site || index->isParameter(site) || !index->loopOf(index->blockOf(site)))
+                continue;
+            ++numberOfCallsLookedAt;
+            if (!runsOnEveryPath(caller, *index, index->blockOf(site)))
+                continue;
+            for (FunctionID callee : listed)
+                functionsCalledOnEveryTurn.quickSet(callee.index());
+        }
+    }
+    for (auto [function, layout] : m_lateFieldsStoredByFunctionsOnEveryPath) {
+        if (functionsCalledOnEveryTurn.quickGet(function.index()))
+            m_tables.layoutsThatGetLateFields.set(layout.index());
+    }
+}
+
+void WriterOfLinkLayouts::leaveOutLayoutsMadeAtSeveralSites(BitVector& layouts) const
+{
+    BitVector functions;
+    for (const AllocatedLayout& allocated : m_allocatedLayouts) {
+        if (layouts.get(allocated.layout.index()))
+            functions.set(allocated.function.index());
+    }
+    BitVector layoutsMade;
+    for (size_t function : functions) {
+        const BodyIndex* index = bodiesLookedAt(m_flow.looks).find(FunctionID(function));
+        for (uint32_t block = 0; index && block < index->numberOfBlocks(); ++block) {
+            for (BodyValue value : index->block(BlockID(block)).values()) {
+                LayoutID layout = value.opcode() == Opcode::NewObject ? value.as<Opcode::NewObject>().layout() : LayoutID();
+                if (!layout || !layouts.get(layout.index()))
+                    continue;
+                if (layoutsMade.set(layout.index()))
+                    layouts.clear(layout.index());
+            }
+        }
+    }
 }
 
 BlockID WriterOfLinkLayouts::blockAboveReturns(FunctionID id, const BodyIndex& index) const
@@ -9350,6 +9513,8 @@ void WriterOfLinkLayouts::appendFields()
         }
     }
     findLateFieldsFilledTogether();
+    noteLateFieldsOfFunctionsCalledOnEveryTurn();
+    leaveOutLayoutsMadeAtSeveralSites(m_tables.layoutsThatGetLateFields);
     m_tables.appendedFields.fill(LinkedCell { }, m_tables.appendedKeys.size());
     for (size_t place = 0; place < m_formsOfAppendedKeys.size(); ++place)
         m_tables.appendedFields[place].formThatDefinitionsCreate = m_formsOfAppendedKeys[place];

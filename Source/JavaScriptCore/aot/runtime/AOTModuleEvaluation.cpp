@@ -39,6 +39,7 @@
 #include "ModuleLoadingContext.h"
 #include "ModuleRegistryEntry.h"
 #include "ObjectConstructor.h"
+#include "ThreadCarrier.h"
 #include "TopExceptionScope.h"
 #include "VMGroup.h"
 #include "VMInlines.h"
@@ -1100,7 +1101,7 @@ void Modules::didThrowInBody(ModuleID module, JSValue error)
             if (isFetched)
                 ensureLoaded(module).throwAfterFetchLoad = ofThread().outermostSynchronousLoad;
             if (LoadedModule* loaded = loadedIfExists(module); loaded && !loaded->wasFetchedDuringEvaluation)
-                loaded->wasLoadedDuringEvaluation = false;
+                loaded->wasLoadedDuringEvaluation = loaded->wasRequestedDuringEvaluation = false;
             discardFailedEvaluation(module);
         }
         return;
@@ -1519,7 +1520,7 @@ bool Modules::isLinkStepBlocked(const VM::SynchronousModuleTask& step, std::opti
         if (file == finishedModule || status(file) != ModuleStatus::Evaluating)
             return false;
         LoadedModule* loaded = loadedIfExists(file);
-        return !loaded || !loaded->wasLoadedDuringEvaluation;
+        return !loaded || !(loaded->wasLoadedDuringEvaluation || loaded->wasRequestedDuringEvaluation);
     });
 }
 
@@ -3361,11 +3362,13 @@ void Modules::noteLoadOfFile(ModuleID module, LoadOfFile load)
         return;
     if (threadsEnabled() && wouldWaitForOtherThreads(module)) [[unlikely]]
         return;
-    if (load == LoadOfFile::IsRequested && loaderKeepsErrorsOfFetchedFiles(*m_instance.vm)) [[unlikely]]
-        return;
     bool isFetchedInsideCall = load == LoadOfFile::IsRootOfImport && (hostLoadsSynchronously(file) || (host().hasSourceCache && host().hasSourceCache(m_instance.globalObject)));
     if (load == LoadOfFile::IsRootOfImport && isFileOfProgram(file) && !m_instance.vm->synchronousModuleQueue() && !isFetchedInsideCall)
         return;
+    if (load == LoadOfFile::IsRequested && loaderKeepsErrorsOfFetchedFiles(*m_instance.vm)) [[unlikely]] {
+        ensureLoaded(file).wasRequestedDuringEvaluation = true;
+        return;
+    }
     ensureLoaded(file).wasLoadedDuringEvaluation = true;
     ensureLoaded(file).wasLoadedSynchronouslyDuringEvaluation |= !!m_instance.vm->synchronousModuleQueue();
     if (isFetchedInsideCall && !m_instance.vm->synchronousModuleQueue()) {
@@ -5019,6 +5022,25 @@ void Modules::evaluateSynchronously(ModuleID module, SynchronousEvaluationReason
         return;
     }
     promise->markAsHandled();
+    if (threadsEnabled() && promise->status() == JSPromise::Status::Pending && !m_ofOtherThreads.isEmpty()) [[unlikely]] {
+        waitForOtherThreads(module);
+        RETURN_IF_EXCEPTION(scope, void());
+        // The load only waits for a step of another one. In a cycle the refusal stands, unless that can be the step of a thread that waits.
+        auto isCycleOfThisThreadAlone = [&] {
+            return !ThreadCarrier::numberOfWaitsForModules.load() && anyImportedModule(module, EvaluatedModules::Skip, [&](ModuleID each) {
+                return isCommonJSModuleOrFacade(each) && status(fileOf(each)) == ModuleStatus::Evaluating && !wouldWaitForOtherThreads(each);
+            });
+        };
+        if (status(module) <= ModuleStatus::Linked && moduleData.isSynchronous() && !moduleData.reachesUncompiledCode() && !statementThatEndsLoad(module) && !isTestRun() && !isCycleOfThisThreadAlone()) {
+            if (moduleData.isLoadedByLoader()) {
+                evaluateFilesInPlaceOfLoader(module);
+                RETURN_IF_EXCEPTION(scope, void());
+            }
+            promise = evaluate(module, std::nullopt, nullptr);
+            RETURN_IF_EXCEPTION(scope, void());
+            promise->markAsHandled();
+        }
+    }
     if (promise->status() == JSPromise::Status::Rejected)
         throwException(realm, scope, promise->result());
     else if (status(module) == ModuleStatus::Failed)

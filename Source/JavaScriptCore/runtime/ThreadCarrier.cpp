@@ -17,6 +17,7 @@
 #include "InternalFieldTuple.h"
 #include "JSCInlines.h"
 #include "JSThread.h"
+#include "LoopHolds.h"
 #include "MachineStackMarker.h"
 #include "MicrotaskQueue.h"
 #include "OwnLastIndices.h"
@@ -672,7 +673,8 @@ ALWAYS_INLINE bool ThreadCarrier::hasRareState() const
 {
     VM& vm = *m_vm;
     if (m_isPreempting || !vm.m_defaultMicrotaskQueue->isEmpty() || vm.hasOwnLastIndices() || !m_member->keptWeakRefTargets.isEmpty()
-        || !vm.m_aboutToBeNotifiedRejectedPromises.isEmpty() || vm.stringRecursionCheckFirstObject || vm.topJSPIContext || vm.watchdog() || modules.numberOfClaims) [[unlikely]]
+        || !vm.m_aboutToBeNotifiedRejectedPromises.isEmpty() || vm.stringRecursionCheckFirstObject || vm.topJSPIContext || vm.watchdog() || modules.numberOfClaims
+        || vm.traps().isDeferringTermination()) [[unlikely]]
         return true;
 #if ENABLE(AOT)
     if (auto& instances = vm.aotState().instances; !instances.isEmpty())
@@ -817,6 +819,23 @@ NEVER_INLINE void ThreadCarrier::takeBackRegExpStatics(ThreadFiber& fiber)
     takeBackRegExpStatics(fiber);
 }
 
+#if ENABLE(AOT)
+// A Thread can load the modules of any realm, and its own may have none.
+static void setLoadsOfCompiledModulesAside(std::span<AOT::Instance* const> instances, const ScopedLambda<void()>& function)
+{
+    if (instances.empty())
+        return function();
+    auto others = [&] {
+        setLoadsOfCompiledModulesAside(instances.subspan(1), function);
+    };
+    AOT::Modules* modules = instances[0]->state ? instances[0]->state->modules.get() : nullptr;
+    if (!modules)
+        return others();
+    EnsureStillAliveScope keepsRealm { instances[0]->globalObject };
+    modules->setStateOfThreadAside(others);
+}
+#endif
+
 NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& function)
 {
     VM& vm = *m_vm;
@@ -951,8 +970,8 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
         m_client->setThreadAside(vm, keep, swapState);
     };
 #if ENABLE(AOT)
-    if (AOT::Instance* instance = isPinned ? m_member->thread->realm()->aotInstance() : nullptr; instance && instance->state->modules && modules.wasEverUsed)
-        instance->state->modules->setStateOfThreadAside(swapWithClient);
+    if (isPinned && modules.wasEverUsed)
+        setLoadsOfCompiledModulesAside(compiled.instances.span(), swapWithClient);
     else
 #endif
         swapWithClient();
@@ -1602,6 +1621,7 @@ NEVER_INLINE void ThreadCarrier::suspend(ThreadFiber& fiber)
 
 ALWAYS_INLINE bool ThreadCarrier::mayParkAtOnce(ThreadFiber& fiber) const
 {
+    LoopHolds::checkMayStop();
     return !fiber.isWoken && !m_vm->traps().needHandling(VMTraps::NeedTermination | VMTraps::NeedWatchdogCheck | VMTraps::NeedExceptionHandling)
         && !m_vm->hasTerminationRequest() && !m_member->isTerminated.load() && m_pool.m_hasMonitor.load();
 }
@@ -1620,6 +1640,7 @@ ALWAYS_INLINE ParkResult ThreadCarrier::park(ThreadFiber& fiber, MonotonicTime d
 
 NEVER_INLINE ParkResult ThreadCarrier::parkSlow(ThreadFiber& fiber, MonotonicTime deadline)
 {
+    LoopHolds::checkMayStop();
     VM& vm = *m_vm;
     auto scope = DECLARE_THROW_SCOPE(vm);
     for (;;) {
@@ -2258,6 +2279,7 @@ ALWAYS_INLINE void ThreadCarrier::inviteHelper()
 
 void ThreadCarrier::join(JSThread* thread, ThreadWait* wait)
 {
+    LoopHolds::checkMayStop();
     assumeThreadsEnabledIs<true>();
     m_vm->didReachSynchronizationPoint();
     uint32_t index = thread->m_indexOfQueue.load(std::memory_order_acquire);

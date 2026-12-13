@@ -1976,7 +1976,7 @@ static void runImportModuleNamespace(JSGlobalObject* globalObject, VM& vm, Inter
     // requestImportModule: namespace getter
     // argument0 = resultPromise
     // argument1 = module namespace (from dynamic import pipeline) or error
-    // argument2 = unused
+    // argument2 = undefined, or what contextOfImportJob() made of it
     auto* resultPromise = uncheckedDowncast<JSPromise>(argument0);
     auto status = static_cast<JSPromise::Status>(payload);
     if (status == JSPromise::Status::Fulfilled) {

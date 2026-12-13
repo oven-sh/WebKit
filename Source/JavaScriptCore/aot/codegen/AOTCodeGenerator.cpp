@@ -4184,6 +4184,8 @@ void CodeGenerator::generateBlock(BlockID id, const Block& block)
     else
         m_out.appendTo(blockFor(id));
     m_out.setOrigin(Machine::Origin());
+    if (ASSERT_ENABLED && code().bursts() && std::ranges::contains(values, Opcode::EndBurst, [&](ValueID value) { return opcodeOf(value); }))
+        BurstEmitter(*this).markIsInBurst(false);
     m_isAheadOfWhatMayThrow = true;
     if (m_notesHeadsOfBlocks) [[unlikely]] {
         if (m_rows)

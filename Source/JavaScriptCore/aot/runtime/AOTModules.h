@@ -2313,6 +2313,8 @@ private:
         Identifier resolvedKey;
         Identifier keyOfLatestLoad;
         bool wasLoadedDuringEvaluation { false };
+        // In place of that where the file keeps its error.
+        bool wasRequestedDuringEvaluation { false };
         bool wasLoadedSynchronouslyDuringEvaluation { false };
         bool wasFetchedDuringEvaluation { false };
         bool isAnsweredWithNamespace { false };
@@ -2441,6 +2443,7 @@ private:
     bool tryCaptureFields(ModuleID, JSValue exports);
     JSValue capturedField(const LoadedModule&, UniquedStringImpl* name) const;
     void makeTableOfCapturedFields(LoadedModule&);
+    JSValue getWithoutLocks(JSObject* source, const Identifier&);
     bool fillsVariablesOfExports(ModuleID);
     void fillCapturedExports(ModuleID);
     void fillDeferredExports(ModuleID importer);
@@ -4244,6 +4247,7 @@ private:
     const void* keyOfCycle(ModuleID) const;
     bool wouldWaitForOtherThreads(ModuleID) const;
     bool canLoadWithoutLoader(ModuleID);
+    void evaluateFilesInPlaceOfLoader(ModuleID root);
     JS_EXPORT_PRIVATE void forgetThatThreadsHaveRequired(ModuleID);
     void didRequireOnThisThread(ModuleID);
 

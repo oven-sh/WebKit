@@ -3547,7 +3547,7 @@ void CallInLinkCalls::flowReturnsOf(FunctionID callee, const Passed& passed)
     const ThinSummary& summary = m_flow.summaries.at(callee);
     const Function& function = m_program.at(callee);
     uint32_t firstPositional = function.firstParameterIndex();
-    for (const SummaryReturn& returned : summary.returnStatements) {
+    for (const SummaryRecordBehindTests& returned : summary.returnStatements()) {
         std::span<const SummaryParameterTest> tests = summary.testsOf(returned);
         bool mayBeReached = std::ranges::all_of(tests, [&](const SummaryParameterTest& test) {
             return mayPassTests(callee, test.parameter, tests, passed);
@@ -3556,7 +3556,7 @@ void CallInLinkCalls::flowReturnsOf(FunctionID callee, const Passed& passed)
             m_state.callsWithDroppedReturns[m_number] = 1;
             continue;
         }
-        for (const SummaryEdge& edge : std::ranges::equal_range(summary.edges.span(), returned.node, { }, &SummaryEdge::to)) {
+        for (const SummaryEdge& edge : std::ranges::equal_range(summary.edges.span(), returned.index, { }, &SummaryEdge::to)) {
             const SummaryNode& from = summary.nodes[edge.from];
             bool isOperand = from.kind == SummaryNode::Kind::Parameter && from.first >= firstPositional && from.first < firstPositional + function.numberOfPositionalParameters();
             Values values;

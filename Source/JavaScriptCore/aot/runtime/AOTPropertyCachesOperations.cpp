@@ -186,6 +186,7 @@ JSValue getAndCache(const NamedAccess& access, JSValue base, JSValue receiver, S
 
 void fileReadWithoutCode(Instance* instance, JSObject* base, const Identifier& ident)
 {
+    SharedCellLocker locker { cellToLock(base) };
     VM& vm = *instance->vm;
     JSGlobalObject* globalObject = instance->globalObject;
     NamedAccess access { instance, ident, std::nullopt };

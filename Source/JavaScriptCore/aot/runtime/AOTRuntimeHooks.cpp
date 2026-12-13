@@ -298,7 +298,7 @@ void didMoveStorageOf(VM& vm, JSCell* view)
         instance->state->statics->didMoveStorageOf(view);
 }
 
-void didChangeMicrotaskQueueing(VM& vm)
+static ALWAYS_INLINE void updateMicrotaskQueueingOfInstances(VM& vm)
 {
     for (Instance* instance : vm.aotState().instances) {
         instance->realm.microtaskQueue = &instance->globalObject->microtaskQueue();
@@ -306,6 +306,17 @@ void didChangeMicrotaskQueueing(VM& vm)
         if (instance->awaitMustSuspend)
             takeAwayRightToContinue(*instance);
     }
+}
+
+// Leaf operations get here, so this must not allocate or go on with a load.
+void didChangeHasOwnLastIndices(VM& vm)
+{
+    updateMicrotaskQueueingOfInstances(vm);
+}
+
+void didChangeMicrotaskQueueing(VM& vm)
+{
+    updateMicrotaskQueueingOfInstances(vm);
     if (vm.hostObservesMicrotaskBoundaries() && vm.aotState().modulesWithEagerLoads) [[unlikely]]
         transferEagerLoadsToLoader(vm);
 }

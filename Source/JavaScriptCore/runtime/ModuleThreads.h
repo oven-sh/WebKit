@@ -56,6 +56,8 @@ public:
         RefPtr<Record> outer;
         // The claims of the modules that this one saw half evaluated. To other threads it is not finished before they are.
         Vector<Record*> unfinished;
+        // The claims that have ended and have this one in that list.
+        Vector<Record*> endedInCycle;
         // The IDs of the threads whose wait for it was a deadlock.
         Vector<uint64_t> threadsThatGaveUp;
         std::atomic<bool> wasSeenByOtherThread { false };

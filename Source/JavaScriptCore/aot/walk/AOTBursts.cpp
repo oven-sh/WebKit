@@ -8,6 +8,7 @@
 
 #if ENABLE(AOT)
 
+#include "AOTBuiltinMembers.h"
 #include "AOTBuiltinPristine.h"
 #include "AOTOwnership.h"
 #include "AOTPlan.h"
@@ -263,6 +264,8 @@ private:
     bool canLeaveRopeAlone(const Operation&) const;
     bool isGuessAtCapacity(ValueID) const;
     bool makesConstantCell(std::span<const ValueID> operands) const;
+    void noteBuiltin(ValueID use, BuiltinID);
+    void noteBuiltinsAmong(std::span<const ValueID> operands);
     bool mayWaitOrLeave(const Operation&) const;
     bool readSamePlace(const Operation&, const Operation&) const;
     bool believesOneLengthOf(ValueID list) const;
@@ -361,6 +364,22 @@ bool BurstChecker::makesConstantCell(std::span<const ValueID> operands) const
     });
 }
 
+void BurstChecker::noteBuiltin(ValueID use, BuiltinID builtin)
+{
+    // The program can tell when that code runs, and the loop may never get to this use.
+    if (isMadeWithCodeOfLibrary(m_program.builtins(), builtin))
+        return fail(use, "needs a built-in that code of the library makes"_s);
+    partOf(m_burst.begin).usesOfBuiltins.appendIfNotContains(use);
+}
+
+void BurstChecker::noteBuiltinsAmong(std::span<const ValueID> operands)
+{
+    for (ValueID operand : operands) {
+        if (operand && m_code.isConstant(operand) && m_code.at(operand).opcode == Opcode::Builtin)
+            noteBuiltin(operand, m_code.at(operand).builtin());
+    }
+}
+
 bool BurstChecker::mayWaitOrLeave(const Operation& operation) const
 {
     if (makesConstantCell(operation.operands()))
@@ -448,6 +467,9 @@ void BurstChecker::followHolds()
         uint16_t takenByBranch = 0;
         for (ValueID id : valuesOf(block)) {
             const Operation& operation = m_code.at(id);
+            noteBuiltinsAmong(operation.operands());
+            if (operation.opcode == Opcode::TypeTest)
+                forEachBuiltinOf(m_types, m_types.at(operation.testedType()), [&](BuiltinID builtin) { noteBuiltin(id, builtin); });
             if (canLeaveRopeAlone(operation)) {
                 partOf(id);
                 continue;
@@ -479,6 +501,7 @@ void BurstChecker::followHolds()
             BlockID to = m_code.at(end.edge(edge)).to;
             if (holds.perhapsAny && makesConstantCell(m_code.at(end.edge(edge)).arguments()))
                 return fail(m_burst.begin, "passes a constant cell while a list is held"_s);
+            noteBuiltinsAmong(m_code.at(end.edge(edge)).arguments());
             if (to == m_begin || !m_burst.blocks.get(to.index())) {
                 std::span<const ValueID> values = m_code.valuesOf(to);
                 auto first = std::ranges::find_if(values, [&](ValueID id) { return m_code.at(id).opcode == Opcode::EndBurst ? m_burst.ends.contains(id) : !m_code.at(id).traits().isPure() || mayWaitOrLeave(m_code.at(id)); });
@@ -951,8 +974,10 @@ bool BurstChecker::tryShareLength(ValueID list, ValueID other)
 
 String BurstChecker::findFault(LocationMasks& aliased)
 {
-    if (m_code.isReached(m_begin) && m_burst.blocks.get(m_begin.index()))
+    if (m_code.isReached(m_begin) && m_burst.blocks.get(m_begin.index())) {
+        partOf(m_burst.begin).hasBlocks = true;
         followHolds();
+    }
     for (ValueID undo : m_burst.undoingStores) {
         ValueID old = m_code.at(undo).valueOperand();
         if (readsForUndoingInBursts.contains(m_code.at(old).opcode) && m_code.isNeeded(old))

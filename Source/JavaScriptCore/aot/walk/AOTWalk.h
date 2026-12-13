@@ -122,6 +122,7 @@ bool canEvaluateEntryBlock(const Walker&, FunctionID callee);
 bool callsItself(const Walker&, const BodyIndex&, FunctionID);
 bool isRecursiveThroughPrototype(const Walker&, const BodyIndex&, FunctionID);
 TypeID typeThatMapIsExpectedToGive(Walker&, const BodyValue& call);
+TypeID expectedCallees(Walker&, const BodyValue& call);
 bool hasFewExpectedCallees(Walker&, const BodyValue& call);
 Vector<FunctionID, 4> fewExpectedCallees(Walker&, const BodyValue& call);
 bool isMathCall(const Walker&, const BodyIndex&, const BodyValue& operation);

@@ -33,6 +33,8 @@ public:
     void askLimit(const TerminatorContext&);
     void generateGuard(const ValueContext&);
     void generateEnd(const ValueContext&);
+    // For LoopHolds::checkMayStop().
+    void markIsInBurst(bool);
     static bool remembersResult(const Code&, ValueID);
     void generateRemembered(const ValueContext&);
     void generateAccess(const ValueContext&, const Bursts::Part&);
@@ -59,6 +61,7 @@ private:
     Vector<ValueID, 2> keysOf(ValueID remembered);
     TypedPointer rememberedWord(ValueID, unsigned index);
     void takeValueOfAliases(const ValueContext&, const Bursts::Part&);
+    void makeBuiltinsOf(ValueID);
     void makeLookup(ValueID, ValueID holder);
     MadeLookup lastMade(ValueID lookup);
     void tryHoldInLine(CellPointer list, const Bursts::Part&, LBasicBlock otherwise);

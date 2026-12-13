@@ -1750,6 +1750,13 @@ PristineAspectSet CallInWalkBuiltins::aspectsSeenOf(const Operand& operand) cons
         return seen;
     if (operand.heirBehindLook && operand.value && findKnown(m_walker, KnownNote::ElementsOfSubclassAreSeen, operand.value))
         seen.add(PristineAspects::Storage);
+    // Their native functions look up a name of the receiver again, such as `then`, which another thread can add without a stop.
+    if (m_walker.accessesShared(AbstractHeap::NamedProperties)) {
+        for (BuiltinID builtin : { BuiltinID(Builtins::ArrayPrototypeToString), BuiltinID(Builtins::DatePrototypeToJSON), BuiltinID(Builtins::PromisePrototypeFinally), BuiltinID(Builtins::TypedArrayPrototypeSlice), BuiltinID(Builtins::TypedArrayPrototypeSubarray) }) {
+            if (m_builtin == builtin)
+                return seen;
+        }
+    }
     return seen | (isKnownPristine(m_walker, operand.written) ? aspectsOfObjectAsMade : PristineAspectSet());
 }
 
@@ -2016,7 +2023,7 @@ bool CallInWalkBuiltins::chooseForm()
         m_inlineForm = chooseInlineForm({ context, *m_overload, *implementation.inlineBuiltin, BuiltinCallForm::Whole, received, !!implementation.otherwise, isDoneInPlace(), isHiddenInStackTraces });
         if (m_inlineForm == InlineForm::TwoWay && *implementation.inlineBuiltin != InlineBuiltin::ReflectConstruct && ((!m_walker.isInLoop() && runsAtMostOnce()) || m_walker.isOutsideLoopsOfAsyncBody()))
             m_inlineForm = InlineForm::Call;
-        bool stubDoesSameWork = !m_walker.isInLoop() && implementation.inlineBuiltin == InlineBuiltin::ArrayAt;
+        bool stubDoesSameWork = !m_walker.isInLoop() && implementation.inlineBuiltin == InlineBuiltin::ArrayAt && !m_walker.accessesSharedState();
         bool pushesSeveralOnce = implementation.inlineBuiltin == InlineBuiltin::ArrayPush && m_arguments.size() > 1 && !m_walker.isInRepeatedCode();
         bool needsLockOfDate = implementation.inlineBuiltin == InlineBuiltin::DateSetTime && m_walker.accessesSharedState();
         bool mayRefuseThread = implementation.inlineBuiltin == InlineBuiltin::GetPrototypeOf && m_inlineForm == InlineForm::Whole && m_walker.accessesSharedState() && m_walker.facts().sharing().mayRestrictObjects();

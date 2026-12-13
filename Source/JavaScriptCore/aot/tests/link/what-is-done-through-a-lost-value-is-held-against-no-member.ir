@@ -1,5 +1,5 @@
 # const a = { tag: 1 };  const b = { mark: 2 };  const c = { note: 3 };  const d = { sign: 3 };  const e = { word: 3 };  function drop(o) { delete o.tag; }  drop(a);  drop(b);  drop(c);  drop(d);  drop(e);  report(a.tag);  report(b.mark);
-# Five strangers meet at one parameter, one more than a set takes, so they are lost, and through the parameter a property is deleted. Which of them loses it nobody knows, so a PROOF charges all five.
+# Nine strangers meet at one parameter, one more than a set takes, so they are lost, and through the parameter a property is deleted. Which of them loses it nobody knows, so a PROOF charges all nine.
 # What is held is what is expected of an object of the layout: on a large program strangers meet until most layouts are one family, in which everything is done to somebody. It charges none of them, and the look at the object sees the rest
 # RUN: link layouts mechanisms=all
 # CHECK: layout L0 {{*}}changes=[{{*}}LosesProperty
@@ -15,7 +15,7 @@
 # HELD: layout L4 {{*}}changes=[]
 # RUN(LOST): link functions mechanisms=all
 # LOST: function f1 callers-known one-callee
-# LOST-NEXT: parameter 0 {{*}}proven=L0|L1|L2|L3|L4
+# LOST-NEXT: parameter 0 {{*}}proven=L0|L1|L2|L3|L4|L5|L6|L7|L8
 # RUN(ANSWER): run-in-shell globalThis.report = value => print(String(value));
 # ANSWER: undefined
 # ANSWER-NEXT: 2
@@ -30,6 +30,10 @@ layout L1 module=m0 fields=[{key="mark" declared={type=anything} flags=[IsRequir
 layout L2 module=m0 fields=[{key="note" declared={type=anything} flags=[IsRequired]}]
 layout L3 module=m0 fields=[{key="sign" declared={type=anything} flags=[IsRequired]}]
 layout L4 module=m0 fields=[{key="word" declared={type=anything} flags=[IsRequired]}]
+layout L5 module=m0 fields=[{key="p" declared={type=anything} flags=[IsRequired]}]
+layout L6 module=m0 fields=[{key="q" declared={type=anything} flags=[IsRequired]}]
+layout L7 module=m0 fields=[{key="r" declared={type=anything} flags=[IsRequired]}]
+layout L8 module=m0 fields=[{key="s" declared={type=anything} flags=[IsRequired]}]
 module m0 path="main.js" displayPath="main.js" body=f0
 entry module=m0
 function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] {
@@ -55,11 +59,23 @@ function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anythi
     v18 = Call v2, -, v11 calleeName="drop"
     v19 = Call v2, -, v13 calleeName="drop"
     v20 = Call v2, -, v15 calleeName="drop"
-    v21 = PropGet v5 key="tag"
-    v22 = Call v1, -, v21 calleeName="report"
-    v23 = PropGet v8 key="mark"
-    v24 = Call v1, -, v23 calleeName="report"
-    Return v24
+    v21 = NewObject -, v9 layout=L5 fields=[0]
+    v22 = FinishObject v21
+    v23 = NewObject -, v9 layout=L6 fields=[0]
+    v24 = FinishObject v23
+    v25 = NewObject -, v9 layout=L7 fields=[0]
+    v26 = FinishObject v25
+    v27 = NewObject -, v9 layout=L8 fields=[0]
+    v28 = FinishObject v27
+    v29 = Call v2, -, v22 calleeName="drop"
+    v30 = Call v2, -, v24 calleeName="drop"
+    v31 = Call v2, -, v26 calleeName="drop"
+    v32 = Call v2, -, v28 calleeName="drop"
+    v33 = PropGet v5 key="tag"
+    v34 = Call v1, -, v33 calleeName="report"
+    v35 = PropGet v8 key="mark"
+    v36 = Call v1, -, v35 calleeName="report"
+    Return v36
 }
 function f1 name="drop" module=m0 length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] {
   b0(v0: anything):
