@@ -702,12 +702,13 @@ bool ErrorInstance::materializeErrorInfoIfNeeded(VM& vm)
     if (fn && m_stackTrace && !m_stackTrace->isEmpty()) {
         ModuleClaim claim { vm, this };
         m_errorInfoMaterialized = true;
-        DeferGCForAWhile deferGC(vm);
+        std::optional<DeferGCForAWhile> deferGC;
         if (threadsEnabled()) [[unlikely]] {
-            // That does not keep other threads from collecting.
+            // The formatter can wait for a thread that needs a collection. So the frames are marked instead.
             m_framesAreBeingFormatted = true;
             vm.writeBarrier(this);
-        }
+        } else
+            deferGC.emplace(vm);
 
         JSValue stack;
         if (!m_stackPropertyProvidedByCapturedStackTrace)
