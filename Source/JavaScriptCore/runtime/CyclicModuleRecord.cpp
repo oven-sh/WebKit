@@ -655,7 +655,7 @@ JSPromise* CyclicModuleRecord::evaluate(JSGlobalObject* globalObject)
     }
     auto didEvaluate = makeScopeExit([&] {
         if (threadsEnabled()) [[unlikely]]
-            resumePostponedEndsOfAsyncEvaluation(globalObject);
+            didEvaluateWithThreads(globalObject, this);
     });
 
     // 1. Assert: This call to Evaluate is not happening at the same time as another call to Evaluate within the surrounding agent.

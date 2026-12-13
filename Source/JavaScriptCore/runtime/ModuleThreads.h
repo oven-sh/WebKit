@@ -194,9 +194,18 @@ JS_EXPORT_PRIVATE void waitForEvaluationByOtherThreads(JSGlobalObject*, Abstract
 // After that: whether the module's evaluation has begun on another thread, and may not end before this thread goes on.
 bool isCyclicAcrossThreads(VM&, CyclicModuleRecord*);
 
+// When a top-level await ends on a Thread, that hands the importers which no Thread needs to a job of the main thread. This is for
+// a caller that needs the module before then. May throw termination.
+void executeHandedOverImports(JSGlobalObject*, CyclicModuleRecord*);
+// For InnerModuleEvaluation, in place of executing a module. If the walk has passed importers of the same await that were
+// handed over, this one becomes asynchronous too, as it would be if that await had not ended yet.
+bool tryQueueBehindHandedOverModules(VM&, CyclicModuleRecord*, std::span<AbstractModuleRecord* const> stack);
+
 // A top-level await can end on one thread while another is still in Evaluate() for the module or an importer.
 bool tryPostponeEndOfAsyncEvaluation(VM&, CyclicModuleRecord*, uint8_t status, JSValue result);
 void resumePostponedEndsOfAsyncEvaluation(JSGlobalObject*);
+// The end of Evaluate().
+void didEvaluateWithThreads(JSGlobalObject*, CyclicModuleRecord*);
 // Steps 8 to 12 of AsyncModuleExecutionFulfilled.
 void executeImportersWithThreads(JSGlobalObject*, CyclicModuleRecord*);
 

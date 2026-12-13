@@ -1452,6 +1452,7 @@ public:
 
     void notifyDebuggerHookInjected() { m_isDebuggerHookInjected = true; }
     bool isDebuggerHookInjected() const { return m_isDebuggerHookInjected; }
+    int64_t moduleAsyncEvaluationCount() const { return m_rootVM->m_moduleAsyncEvaluationCount; }
     int64_t incrementModuleAsyncEvaluationCount() { return m_rootVM->m_moduleAsyncEvaluationCount++; }
 
 #if ENABLE(WEBASSEMBLY_DEBUGGER)
