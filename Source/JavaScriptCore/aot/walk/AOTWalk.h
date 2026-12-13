@@ -4474,6 +4474,7 @@ private:
         bool otherHoldersAreAskedForLists { false };
         bool boundIsAskedForText { false };
         bool isEnteredFromIteration { false };
+        bool buildsOtherKindOfStorage { false };
     };
     Vector<SharedGenericVersion, 2> m_sharedGenericVersions;
     Reference m_listAskedForStorageOfNumbersInVain;

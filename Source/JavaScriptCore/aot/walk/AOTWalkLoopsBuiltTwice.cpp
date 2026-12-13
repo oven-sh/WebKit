@@ -4926,6 +4926,7 @@ bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& previe
         m_sharedGenericVersions.last().start = whereFrontFails;
         m_sharedGenericVersions.last().otherHoldersAreAskedForLists = start.asksOtherHoldersForLists;
         m_sharedGenericVersions.last().boundIsAskedForText = start.asksBoundForText;
+        m_sharedGenericVersions.last().buildsOtherKindOfStorage = isRest && asksForTextAlone;
         if (whereFrontFails == startOfRest)
             count(StatisticID::LoopVersionsFailingIntoFallback);
         for (uint32_t number = 0; number < carriedInFrontOfLoop.size(); ++number)
@@ -5397,6 +5398,7 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
     BlockID sharedStart = shared && !isPreheaderEnteredFromIteration ? shared->start : BlockID();
     BlockID sharedEntry = shared ? shared->entry : BlockID();
     bool sharedCopyIsPlainWalk = shared && shared->isPlainWalk;
+    bool sharedCopyBuildsOtherKindOfStorage = shared && shared->buildsOtherKindOfStorage;
     bool frontLeadsToNextStartOfMember = shared && shared->otherHoldersAreAskedForLists;
     if (sharedCopyIsPlainWalk)
         m_sharedGenericVersions.removeLast();
@@ -5635,7 +5637,7 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
             list.admitsInt32Storage = false;
             takesInt32s = true;
         }
-        if (!list.hasAlternateStorage || (!m_walksCopyForAnotherKindOfStorage && (!shared || sharedCopyIsPlainWalk || list.holdsIndices || list.prefersInt32s || needsAlternateForDoubles(list)) && genericVersionHasEntry && !stepsByProtocol && !m_coldCopyDepth && !m_walksCopyWithoutSomeIterationGuesses))
+        if (!list.hasAlternateStorage || (!m_walksCopyForAnotherKindOfStorage && (!shared || sharedCopyIsPlainWalk || sharedCopyBuildsOtherKindOfStorage || list.holdsIndices || list.prefersInt32s || needsAlternateForDoubles(list)) && genericVersionHasEntry && !stepsByProtocol && !m_coldCopyDepth && !m_walksCopyWithoutSomeIterationGuesses))
             continue;
         if (list.keepsStorageWithoutAlternate) {
             list.hasAlternateStorage = false;
