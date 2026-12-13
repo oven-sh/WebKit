@@ -2745,9 +2745,11 @@ ALWAYS_INLINE void BodyLookOfProgramFacts::lookAtEnd(const BodyBlock& block)
             return;
         if (result.test && !result.isOnTakenEdge && m_index.opcodeOf(result.test) == Opcode::ToBoolean && !originOfURL(result.subject))
             return;
-        if (result.parameter.index() >= block.endOfValues().index() && m_index.onlyIncomingEdge(m_index.blockOf(result.parameter)))
+        if (result.parameter.index() >= block.endOfValues().index() && m_index.onlyIncomingEdge(m_index.blockOf(result.parameter))) {
             handOn(result.subject, result.parameter);
-        else
+            if (!linkHoldsAsTheObject(result.subject))
+                m_parametersNotHeldByLink.set(result.parameter.index());
+        } else
             noteFate(result.subject, Fate::IsLetGo, terminator);
     });
 }
