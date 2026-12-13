@@ -385,6 +385,11 @@ void LoadsWithoutCells::requestFromLoader(uint32_t number, ModuleRecord& record,
 {
     VM& vm = *m_modules.m_instance.vm;
     auto scope = DECLARE_THROW_SCOPE(vm);
+    // The registry may have dropped the module since: a CommonJS file that throws leaves it.
+    if (auto loaded = record.loadedModules().find(ModuleMapKey { request.m_specifier.impl(), request.type() }); loaded != record.loadedModules().end()) {
+        if (auto* target = dynamicDowncast<ModuleRecord>(loaded->value.m_module.get()))
+            RELEASE_AND_RETURN(scope, continueLoad(number, target->module()));
+    }
     ModuleGraphLoadingState* payload = payloadOf(number);
     uint8_t flagsBefore = record.willLoadImportedModule(request.m_specifier);
     JSPromise* promise = m_modules.loader()->hostLoadImportedModule(m_modules.m_instance.globalObject, static_cast<CyclicModuleRecord*>(&record), request, payload, nullptr, false);
