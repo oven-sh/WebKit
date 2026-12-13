@@ -899,6 +899,8 @@ TypeID typeReadByNameOffObjectsOf(const Program& program, const LinkTables& link
     if (!plan && isAppended && program.at(layout).has(LayoutFlags::IsOfCreatedObject))
         return types.withPrimitives(types.withoutPrimitives(atDoors, Primitive::Absent), Primitive::Undefined);
     bool isNamedAbove = record && record->flags.contains(FieldFlags::IsMethod);
+    if (!plan && !isNamedAbove && cell.leavesOutWhatArrives)
+        return types.withPrimitives(types.withoutPrimitives(atDoors, Primitive::Absent), Primitive::Undefined);
     if (isNamedAbove || possibleChangesForbid(possibleChangesForTypedAccess(link, layout), TypedAccess::ReadsSlotThatMayBeEmpty))
         return { };
     if (nothingAnswersAboveObjectsOfForTypedAccess(program, link, layout, key))
@@ -7324,6 +7326,28 @@ static void appendKeysStoredByMethodsCalledInConstructor(const Walker& walker, L
         keys.appendVector(storedByMethods);
 }
 
+static bool isMadeWhereWaysMeetForOrderWord(Walker& walker, const BodyIndex& index, ValueID written, LayoutID layout)
+{
+    if (!written || !index.isParameter(written))
+        return false;
+    BlockID block = index.blockOf(written);
+    if (block == entryBlock || index.isLoopHead(block) || index.isEnteredByHandlerEdge(block))
+        return false;
+    uint32_t position = written.index() - index.block(block).parameter(0).index();
+    bool someWayMakesObjectOfLayout = false;
+    for (const BodyIncomingEdge& edge : walker.incomingEdgesOf(index, block)) {
+        std::span<const ValueID> arguments = edge.target.arguments();
+        ValueID made = position < arguments.size() ? valueBehindOtherNamesForTypedAccess(index, arguments[position]) : ValueID();
+        if (!made || index.isParameter(made))
+            return false;
+        bool makesObjectOfLayout = index.opcodeOf(made) == Opcode::NewObject && index.value(made).as<Opcode::NewObject>().layout() == layout;
+        if (!makesObjectOfLayout && index.opcodeOf(made) != Opcode::Call)
+            return false;
+        someWayMakesObjectOfLayout |= makesObjectOfLayout;
+    }
+    return someWayMakesObjectOfLayout;
+}
+
 std::optional<uint32_t> findLikelyOrderWordInFrontOfStores(Walker& walker, ValueID firstOfStretch, std::span<const ValueID> stores, Reference object, TypeID typeOfObject)
 {
     std::optional<ReceiversOfTypedAccess> receivers = findReceiversOfTypedAccess(walker, typeOfObject ? typeOfObject : walker.typeOf(object));
@@ -7339,7 +7363,7 @@ std::optional<uint32_t> findLikelyOrderWordInFrontOfStores(Walker& walker, Value
         LayoutID allocated = index.value(written).as<Opcode::NewObject>().layout();
         return !allocated || walker.program().at(allocated).kind != LayoutKind::Instance;
     };
-    bool isThisBeingMade = written && !isLiteral() && isBeingMadeByBodyBeingReadInTypedAccess(walker, written);
+    bool isThisBeingMade = (written && !isLiteral() && isBeingMadeByBodyBeingReadInTypedAccess(walker, written)) || isMadeWhereWaysMeetForOrderWord(walker, index, written, layout);
     bool isAnswerOfCallOfBody = written && !index.isParameter(written) && (index.opcodeOf(written) == Opcode::Call || index.opcodeOf(written) == Opcode::CallDirect || index.opcodeOf(written) == Opcode::Construct);
     auto isAnswerOfCall = [&](ValueID value) {
         return value && !index.isParameter(value) && (index.opcodeOf(value) == Opcode::Call || index.opcodeOf(value) == Opcode::CallDirect || index.opcodeOf(value) == Opcode::Construct);

@@ -1936,7 +1936,7 @@ bool LinkFlow::PrototypeHelperReader::asksOwnName(const SummaryCall& call)
 bool LinkFlow::PrototypeHelperReader::isUsed(uint32_t node) const
 {
     return isUsedOutsideResult(node) || std::ranges::any_of(m_summary.edges, [&](const SummaryEdge& edge) { return edge.from == node; })
-        || std::ranges::any_of(m_summary.returnStatements, [&](const SummaryReturn& returned) { return returned.node == node; })
+        || std::ranges::any_of(m_summary.returnStatements(), [&](const SummaryRecordBehindTests& returned) { return returned.index == node; })
         || std::ranges::any_of(m_summary.members, [&](const SummaryMember& member) { return member.value == node; })
         || std::ranges::any_of(m_summary.inspections, [&](const ThinSummary::Inspection& inspection) { return inspection.subject == node; })
         || std::ranges::any_of(m_summary.copiesOfMembers, [&](const SummaryCopyOfMembers& copy) { return copy.target == node || copy.source == node; })
@@ -1951,7 +1951,7 @@ bool LinkFlow::PrototypeHelperReader::isUsedOutsideResult(uint32_t node) const
         return named == node;
     };
     auto isReturned = [&](const SummaryEdge& edge) {
-        return m_summary.nodes[edge.to].kind == SummaryNode::Kind::Result || std::ranges::any_of(m_summary.returnStatements, [&](const SummaryReturn& returned) { return returned.node == edge.to; });
+        return m_summary.nodes[edge.to].kind == SummaryNode::Kind::Result || std::ranges::any_of(m_summary.returnStatements(), [&](const SummaryRecordBehindTests& returned) { return returned.index == edge.to; });
     };
     return std::ranges::any_of(m_summary.edges, [&](const SummaryEdge& edge) { return names(edge.from) && !isReturned(edge); }) || std::ranges::any_of(m_summary.arguments, names)
         || std::ranges::any_of(m_summary.accesses, [&](const SummaryAccess& access) { return names(access.subject) || names(access.receiver) || names(access.keyNode) || (names(access.value) && access.kind != SummaryAccess::Kind::Read); })

@@ -59,6 +59,7 @@ private:
     Vector<ValueID, 2> keysOf(ValueID remembered);
     TypedPointer rememberedWord(ValueID, unsigned index);
     void takeValueOfAliases(const ValueContext&, const Bursts::Part&);
+    void makeBuiltinsOf(ValueID);
     void makeLookup(ValueID, ValueID holder);
     MadeLookup lastMade(ValueID lookup);
     void tryHoldInLine(CellPointer list, const Bursts::Part&, LBasicBlock otherwise);

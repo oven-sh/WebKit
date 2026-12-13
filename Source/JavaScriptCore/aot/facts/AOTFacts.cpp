@@ -271,6 +271,7 @@ static void layKeysThatHeldAloneAppendsOver(const Program& program, LinkTables& 
     linked.initialNames.appendVector(held.initialNames);
     linked.computedLiterals.merge(held.computedLiterals);
     linked.singletonRecords.merge(held.singletonRecords);
+    linked.layoutsThatGetLateFields.merge(held.layoutsThatGetLateFields);
     linked.sortInitialNames();
     linked.lateFieldsStoredThroughThis.appendVector(held.lateFieldsStoredThroughThis);
     std::ranges::sort(linked.lateFieldsStoredThroughThis);

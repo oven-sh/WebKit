@@ -1484,12 +1484,13 @@ private:
     uint32_t sharedParameterTests(uint32_t first, uint32_t second) const;
     ALWAYS_INLINE void carryParameterTests(uint32_t to, uint32_t targetIndex, const BodyValue& test)
     {
-        if (to <= m_blockBeingRead || m_parameterTestInForce != noParameterTest || (test && test.opcode() == Opcode::TypeTest)) [[unlikely]]
+        if (to <= m_blockBeingRead || m_parameterTestInForce != noParameterTest || (test && (test.opcode() == Opcode::TypeTest || test.opcode() == Opcode::ToBoolean))) [[unlikely]]
             carryParameterTestsSlow(to, targetIndex, test);
     }
     void carryParameterTestsSlow(uint32_t to, uint32_t targetIndex, const BodyValue& test);
     void takeParameterTestsAtBlock(uint32_t block);
     void listReturnStatements();
+    void listRecordsBehindTests();
     void readNamesThatLoaderTakesOff(ValueID returned);
     void readWhatHostLooksFor(ValueID site);
     void layCallThatHostMakes(VariableID, const HostRead&);
@@ -2256,7 +2257,7 @@ ThinSummary::ThinSummary(SummaryBeingMade& made)
         visit(storesOnPrototypes, made.storesOnPrototypes);
         visit(firstUsesOfVariables, made.firstUsesOfVariables);
         visit(nodesHandedToEvals, made.nodesHandedToEvals);
-        visit(returnStatements, made.returnStatements);
+        visit(recordsBehindTests, made.recordsBehindTests);
         visit(parameterTests, made.parameterTests);
     };
 
@@ -8120,12 +8121,13 @@ void ScanOfBody::carryParameterTestsSlow(uint32_t to, uint32_t targetIndex, cons
         return;
     }
     uint32_t carried = m_parameterTestInForce;
-    if (test && test.opcode() == Opcode::TypeTest && test.operand(0)) {
+    if (test && (test.opcode() == Opcode::TypeTest || test.opcode() == Opcode::ToBoolean) && test.operand(0)) {
         uint32_t root = m_roots[test.operand(0).index()];
         for (auto viewed = m_valuesViewed.find(root); viewed != m_valuesViewed.end(); viewed = m_valuesViewed.find(root))
             root = m_roots[viewed->value.index()];
         if (isPositionalParameter(root)) {
-            m_parameterTests.append({ { root, test.as<Opcode::TypeTest>().testedType(), !targetIndex }, carried, carried == noParameterTest ? 1 : m_parameterTests[carried].depth + 1 });
+            TypeID tested = test.opcode() == Opcode::TypeTest ? test.as<Opcode::TypeTest>().testedType() : SummaryParameterTest::truthiness;
+            m_parameterTests.append({ { root, tested, !targetIndex }, carried, carried == noParameterTest ? 1 : m_parameterTests[carried].depth + 1 });
             carried = m_parameterTests.size() - 1;
         }
     }
@@ -8157,7 +8159,44 @@ void ScanOfBody::listReturnStatements()
         uint32_t firstTest = static_cast<uint32_t>(m_summary.parameterTests.size());
         for (uint32_t test = m_parameterTestsAreVoid ? noParameterTest : returned.test; test != noParameterTest; test = m_parameterTests[test].above)
             m_summary.parameterTests.append(m_parameterTests[test].test);
-        m_summary.returnStatements.append({ join, firstTest, static_cast<uint32_t>(m_summary.parameterTests.size()) - firstTest });
+        m_summary.recordsBehindTests.append({ SummaryRecordBehindTests::Kind::Return, join, firstTest, static_cast<uint32_t>(m_summary.parameterTests.size()) - firstTest });
+    }
+}
+
+void ScanOfBody::listRecordsBehindTests()
+{
+    if (!m_someEntryHasTest || m_parameterTestsAreVoid || m_function->isCoroutine() || m_function->isModuleBody() || m_summary.has(SummaryTrait::UsesArguments) || m_summary.has(SummaryTrait::HasDirectEval))
+        return;
+    uint32_t firstTest = static_cast<uint32_t>(m_summary.parameterTests.size());
+    size_t numberOfReturns = m_summary.recordsBehindTests.size();
+    auto list = [&](SummaryRecordBehindTests::Kind kind, size_t index, ValueID site) {
+        if (!site || site.index() >= m_blocks.size())
+            return;
+        if (uint32_t test = m_parameterTestsAtBlocks[m_blocks[site.index()]]; test != noParameterTest)
+            m_summary.recordsBehindTests.append({ kind, static_cast<uint32_t>(index), firstTest + test, 1 });
+    };
+    for (size_t index = 0; index < m_summary.calls.size(); ++index) {
+        const SummaryCall& call = m_summary.calls[index];
+        if (!call.isMadeByHost && !call.isMadeByProtocol && !call.continuesConstruction && !call.describesPrototypeInSight && !call.copiesIntoPrototype)
+            list(SummaryRecordBehindTests::Kind::Call, index, call.site);
+    }
+    for (size_t index = 0; index < m_summary.accesses.size(); ++index) {
+        const SummaryAccess& access = m_summary.accesses[index];
+        if (access.kind == SummaryAccess::Kind::Store && !access.isPartOfConstruction && !access.standsForObjectMadeAtSite && !access.isSpelledByCopy)
+            list(SummaryRecordBehindTests::Kind::Access, index, access.site);
+    }
+    for (size_t index = 0; index < m_summary.changes.size(); ++index) {
+        const SummaryChange& change = m_summary.changes[index];
+        if (change.kind != SummaryChange::Kind::ChangesPrototype && change.kind != SummaryChange::Kind::BecomesPrototype && !change.heirIsMadeByCall && !change.isSpelledByLoop)
+            list(SummaryRecordBehindTests::Kind::Change, index, change.site);
+    }
+    if (m_summary.recordsBehindTests.size() == numberOfReturns)
+        return;
+    for (const ParameterTestInScan& listed : m_parameterTests) {
+        SummaryParameterTest test = listed.test;
+        if (listed.above != noParameterTest)
+            test.enclosingTest = firstTest + listed.above;
+        m_summary.parameterTests.append(test);
     }
 }
 
@@ -10498,6 +10537,7 @@ void ScanOfBody::finish()
             return m_summary.calls[call].site.index();
         });
     }
+    listRecordsBehindTests();
 }
 
 void ScanOfBody::listWhatWalkAsksOfNodesAndCalls()

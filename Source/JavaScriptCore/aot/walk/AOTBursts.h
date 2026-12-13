@@ -67,6 +67,7 @@ public:
         Vector<ValueID> watched; // Of a BurstGoesOn: what was read in front of the loop, and other threads may write.
         Vector<ValueID> askedAgain; // Of a BurstGoesOn: tests of views that have passed in front of the loop.
         Vector<ValueID> lookups; // Of a BeginBurst: they are made there, since they may lock.
+        Vector<ValueID> usesOfBuiltins; // Of a BeginBurst: constants and type tests. Their cells are made in front of it, since that may stop the thread.
         ValueID holderAtBegin; // Of such a lookup. The BeginBurst reads it, although it is not its operand.
     };
     // A shared operation that has one gets the code that it has without threads.

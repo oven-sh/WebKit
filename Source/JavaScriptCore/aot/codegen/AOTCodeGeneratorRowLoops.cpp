@@ -449,8 +449,10 @@ bool RowLoopFinder::addOperation(BlockID block, ValueID value)
         m_found.poll = value;
         return true;
     }
-    if (operation.opcode == Opcode::BeginBurst)
-        return !m_found.innerHead;
+    if (operation.opcode == Opcode::BeginBurst) {
+        const Bursts::Part* part = BurstEmitter::partOf(m_code, value);
+        return !m_found.innerHead && (!part || part->usesOfBuiltins.isEmpty());
+    }
     if (operation.opcode == Opcode::EndBurst) {
         m_found.numberOfSlotsHeld = std::max<unsigned>(m_found.numberOfSlotsHeld, BurstEmitter::partOf(m_code, value)->numberOfSlots);
         if (!m_found.innerHead)
