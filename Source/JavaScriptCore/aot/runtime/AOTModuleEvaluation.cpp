@@ -1556,8 +1556,16 @@ bool Modules::isLinkStepBlocked(const VM::SynchronousModuleTask& step, std::opti
     if (!compiled)
         return false;
     ModuleID root = compiled->module();
-    if (root == ofThread().innermostSyncLoadRoot)
+    bool isRequired = root == ofThread().innermostSyncLoadRoot;
+    if (isRequired && !threadsEnabled())
         return false;
+    auto isRunByThisRequire = [&](ModuleID file) {
+        for (EagerLoad* load = ofThread().innermostEagerLoad; load; load = load->outer) {
+            if (load->synchronousLoadOfStep == ofThread().activeSynchronousLoad && fileOf(load->root) == file)
+                return true;
+        }
+        return false;
+    };
     return anyImportedModule(root, EvaluatedModules::Skip, [&](ModuleID module) {
         if (module == root || !isCommonJSModuleOrFacade(module))
             return false;
@@ -1565,6 +1573,9 @@ bool Modules::isLinkStepBlocked(const VM::SynchronousModuleTask& step, std::opti
         if (file == finishedModule || status(file) != ModuleStatus::Evaluating)
             return false;
         LoadedModule* loaded = loadedIfExists(file);
+        // Another thread can have settled the entry of a file that this very require() is running.
+        if (isRequired && !(loaded && loaded->keepsErrorForOtherThread && isRunByThisRequire(file)))
+            return false;
         return !loaded || !(loaded->wasLoadedDuringEvaluation || loaded->wasRequestedDuringEvaluation);
     });
 }
@@ -3523,6 +3534,7 @@ void Modules::evaluateLoadedCommonJSFile(ModuleID module)
     }
     {
         EagerLoad eagerLoad { module, module, ofThread().innermostEagerLoad };
+        eagerLoad.synchronousLoadOfStep = ofThread().activeSynchronousLoad;
         SetForScope innermostEagerLoad(ofThread().innermostEagerLoad, &eagerLoad);
         m_loadsInFlight.didRunFile();
         bool shouldBypassPendingMock = false;
