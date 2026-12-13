@@ -69,7 +69,8 @@ Outside of this section and the one above, "thread" means a carrier.
 - **System calls** that can wait for another Thread are made by a helper if the carrier has other Threads (`tryRunElsewhere()`).
   On Linux any read, write, open or close of a pipe can, since a blocked `splice()` holds its mutex. For a call that is likely to be brief the carrier waits, and in a burst of them both sides spin.
   It waits for a second if the Thread `holdsForeignLock()`, or if thousands are parked in the same `Lane` and it has no started Thread to run.
-  It also waits for a second while an uncaught error is printed. Bun still prints some of its own warnings, and annotations for GitHub Actions, from the carrier. It opens a FIFO there if that is done without blocking (streams, `Bun.write()`,
+  Bun prints uncaught errors and some of its own warnings from the carrier. If a helper did, the other Threads could write into an error, or exit ahead of it, while the reader is slow.
+  `Bun.serve()` reads pipes on the carrier. Bun also opens a FIFO there if that is done without blocking (streams, `Bun.write()`,
   a `FileSink`, `Bun.serve()`), and closes one there in the shell and for `closeSync()`.
 - **FFI.** With its first call a Thread reserves its carrier, out of the same number as those that block on their descriptor. One that cannot, or that shares its carrier,
   gets a helper for the rest of its life, which makes its calls and hands the callbacks back (`FFI::CallsOfThread`). A call that takes or returns a `JSValue` needs the VM,
