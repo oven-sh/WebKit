@@ -3991,6 +3991,18 @@ Reference Walker::convert(Reference reference, Representation wanted, Origin ori
         return made;
     Reference asHandedIn = reference;
     Representation held = representationOf(reference);
+    static constexpr RepresentationSet formsOfUnboxedNumbers { Representation::Int32, Representation::Int64, Representation::Double };
+    if (held == Representation::JSValue && formsOfUnboxedNumbers.contains(wanted)) {
+        for (Representation form : { Representation::Int32, Representation::Int64 }) {
+            Reference integer = findConversionMade(*this, reference, form);
+            if (!integer || !isLegalRepresentation(m_types, typeOf(integer), wanted) || (m_numberOfLoopsThatMayBeLeft < m_openLoops.size() && !isInvariantInLoop(m_numberOfLoopsThatMayBeLeft, integer)))
+                continue;
+            Reference converted = convert(integer, wanted, origin);
+            if (converted)
+                noteConversionMade(*this, asHandedIn, wanted, converted);
+            return converted;
+        }
+    }
     ConversionInSteps path;
     if (held != Representation::Unchosen)
         path = findConversionInSteps(m_types, typeOf(reference), held, wanted);
