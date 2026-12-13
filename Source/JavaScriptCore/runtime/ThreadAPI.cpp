@@ -191,6 +191,8 @@ static EncodedJSValue SYSV_ABI beginJoin(JSGlobalObject* globalObject, CallFrame
 {
     assumeThreadsEnabledIs<true>();
     BEGIN_THREAD_METHOD(JSThread, thread, "Thread.prototype.join");
+    if (JSThread::errorSettingsOfTurn(vm)) [[unlikely]]
+        callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, ErrorSettings::endTurn>(vm);
     RELEASE_AND_RETURN(scope, JSValue::encode(thread->join(globalObject, vm, wait)));
 }
 
@@ -883,6 +885,9 @@ static NEVER_INLINE EncodedJSValue performPropertyAtomicUnderLock(JSGlobalObject
 
 static EncodedJSValue SYSV_ABI beginWaitOnProperty(JSGlobalObject* globalObject, CallFrame* callFrame, void*, ThreadWait& wait)
 {
+    VM& vm = globalObject->vm();
+    if (JSThread::errorSettingsOfTurn(vm)) [[unlikely]]
+        callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, ErrorSettings::endTurn>(vm);
     return performPropertyAtomicUnderLock(globalObject, callFrame, PropertyAtomic::Wait, &wait);
 }
 
