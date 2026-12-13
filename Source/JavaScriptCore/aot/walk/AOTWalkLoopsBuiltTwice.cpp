@@ -4884,7 +4884,8 @@ bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& previe
             for (BlockID member : index.membersOf(loop)) {
                 for (BodyValue read : index.block(member).values()) {
                     bool isOfField = members[0].fieldInPreheader && read.opcode() == Opcode::PropGet && !read.isFreeName() && read.objectOperand() == members[0].fieldInPreheader->name && keyOfAccessToSlot(program(), read) == members[0].fieldInPreheader->key;
-                    bool isOfVariable = members[0].readOfVariableInLoop && read.opcode() == Opcode::GetModuleVariable && read.variable() == index.value(members[0].readOfVariableInLoop).variable();
+                    ValueID checked = read.opcode() == Opcode::CheckInitialized ? index.stripCasts(read.operand(0)) : read.id();
+                    bool isOfVariable = members[0].readOfVariableInLoop && !index.isParameter(checked) && index.opcodeOf(checked) == Opcode::GetModuleVariable && index.value(checked).variable() == index.value(members[0].readOfVariableInLoop).variable();
                     if (!isOfField && !isOfVariable)
                         continue;
                     RememberedExpectation& remembered = rememberedExpectationOf(read.id());

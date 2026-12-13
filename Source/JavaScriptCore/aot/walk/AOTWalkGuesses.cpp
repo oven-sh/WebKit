@@ -20827,6 +20827,21 @@ Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker& walker, 
         ValueID key = access.opcode() == Opcode::ElemGet ? index.stripCasts(access.propertyOperand()) : ValueID();
         return key && !index.isParameter(key) && index.opcodeOf(key) == Opcode::PropGet && text.comparesElementsWithCharacters(walker, valueBehindCastsAndTestsForGuesses(index, access.objectOperand()));
     };
+    bool storesOfLoopAreRead = false;
+    HashSet<PropertyKeyID> keysStoredInLoop;
+    HashSet<VariableID> variablesStoredInLoop;
+    auto readStoresOfLoop = [&] {
+        if (std::exchange(storesOfLoopAreRead, true))
+            return;
+        for (BlockID member : index.membersOf(loop)) {
+            for (BodyValue store : index.block(member).values()) {
+                if (store.opcode() == Opcode::PropSet && store.key())
+                    keysStoredInLoop.add(store.key());
+                else if (store.opcode() == Opcode::PutModuleVariable)
+                    variablesStoredInLoop.add(store.variable());
+            }
+        }
+    };
     auto fieldHoldingCharacters = [&](const BodyValue& access) -> std::optional<HoistedSpeculation::FieldInPreheader> {
         ValueID read = valueBehindCastsAndTestsForGuesses(index, access.objectOperand());
         if (access.opcode() != Opcode::ElemGet || !read || read.index() < firstValueOfLoop || index.isParameter(read) || index.opcodeOf(read) != Opcode::PropGet)
@@ -20835,12 +20850,8 @@ Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker& walker, 
         Reference holder = field.isFreeName() ? Reference() : valueInFront(field.objectOperand());
         if (!holder || !text.comparesElementsWithCharacters(walker, read))
             return std::nullopt;
-        bool isStoredInLoop = std::ranges::any_of(index.membersOf(loop), [&](BlockID member) {
-            return std::ranges::any_of(index.block(member).values(), [&](BodyValue store) {
-                return store.opcode() == Opcode::PropSet && store.key() == field.key();
-            });
-        });
-        if (isStoredInLoop || !types.isUninformative(typeInLook(read)))
+        readStoresOfLoop();
+        if (keysStoredInLoop.contains(field.key()) || !types.isUninformative(typeInLook(read)))
             return std::nullopt;
         PropertyKeyID key = keyOfAccessToSlot(walker.program(), field);
         HoistedSpeculation::FieldInPreheader found { holder, key, field.objectOperand() };
@@ -20869,21 +20880,16 @@ Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker& walker, 
         found.layouts = chosen->layouts;
         return found;
     };
-    auto variableHoldingCharacters = [&](const BodyValue& access) -> ValueID {
+    auto moduleVariableToSpeculateOn = [&](const BodyValue& access) -> ValueID {
         ValueID read = valueBehindCastsAndTestsForGuesses(index, access.objectOperand());
-        if (access.opcode() != Opcode::ElemGet || !read || read.index() < firstValueOfLoop || !text.comparesElementsWithCharacters(walker, read))
+        if (access.opcode() != Opcode::ElemGet || !read || read.index() < firstValueOfLoop)
             return { };
         if (!index.isParameter(read) && index.opcodeOf(read) == Opcode::CheckInitialized)
             read = index.stripCasts(index.value(read).operand(0));
         if (index.isParameter(read) || index.opcodeOf(read) != Opcode::GetModuleVariable)
             return { };
-        VariableID variable = index.value(read).variable();
-        bool isStoredInLoop = std::ranges::any_of(index.membersOf(loop), [&](BlockID member) {
-            return std::ranges::any_of(index.block(member).values(), [&](BodyValue store) {
-                return store.opcode() == Opcode::PutModuleVariable && store.variable() == variable;
-            });
-        });
-        return isStoredInLoop || !types.isUninformative(typeInLook(read)) ? ValueID() : read;
+        readStoresOfLoop();
+        return variablesStoredInLoop.contains(index.value(read).variable()) || !types.isUninformative(typeInLook(read)) ? ValueID() : read;
     };
     auto withNames = [&](Vector<HoistedSpeculation, 4> members) {
         NamesBeforeLoop names(walker, inputHead);
@@ -20892,14 +20898,18 @@ Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker& walker, 
         return members;
     };
 
+    Vector<HoistedSpeculation, 4> variableSpeculations;
     for (BlockID member : index.membersOf(loop)) {
         for (BodyValue access : index.block(member).values()) {
             if (!accessesByIndex.contains(access.opcode()) || (!keySpeaksForIndexForGuesses(index, access) && !readsCharacterUnderField(access)))
                 continue;
             Reference value = valueInFront(access.objectOperand());
             std::optional<HoistedSpeculation::FieldInPreheader> field = value ? std::nullopt : fieldHoldingCharacters(access);
-            ValueID readOfVariable = value || field ? ValueID() : variableHoldingCharacters(access);
+            ValueID readOfVariable = value || field ? ValueID() : moduleVariableToSpeculateOn(access);
             if (!value && !field && !readOfVariable)
+                continue;
+            bool readsCharacters = readOfVariable && text.comparesElementsWithCharacters(walker, valueBehindCastsAndTestsForGuesses(index, access.objectOperand()));
+            if (readOfVariable && !readsCharacters && !variableSpeculations.isEmpty())
                 continue;
             Vector<HoistedSpeculation, 4> members;
             for (TypeID kind : kindsOfIndexedValueForGuesses(walker, access, value ? walker.typeOf(value) : TypeID(TypeTable::anything), text, typesOfLook)) {
@@ -20910,6 +20920,10 @@ Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker& walker, 
             for (HoistedSpeculation& member : members) {
                 member.fieldInPreheader = field;
                 member.readOfVariableInLoop = readOfVariable;
+            }
+            if (readOfVariable && !readsCharacters) {
+                variableSpeculations = WTF::move(members);
+                continue;
             }
             if (!members.isEmpty() && !value)
                 return members;
@@ -20946,8 +20960,9 @@ Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker& walker, 
     }
 
     Vector<HoistedSpeculation, 4> receivers = findReceiversToldApartThatCalleesTake(walker, index, loop, firstValueOfLoop);
-    if (!receivers.isEmpty())
-        walker.count(StatisticID::ReceiversOfCalleesToldApart);
+    if (receivers.isEmpty())
+        return variableSpeculations;
+    walker.count(StatisticID::ReceiversOfCalleesToldApart);
     return withNames(WTF::move(receivers));
 }
 
