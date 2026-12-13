@@ -868,6 +868,16 @@ bool ModuleClaim::wouldWaitFor(VM& vm, const void* key)
     });
 }
 
+bool ModuleClaim::isUnfinishedOnOtherThread(VM& vm, const void* key)
+{
+    using namespace ModuleThreadsInternal;
+    Claims& claims = Claims::singleton();
+    Locker locker { claims.lock };
+    return claims.unfinishedOf(vm, key).containsIf([&](Record* claim) {
+        return claim->owner != ownerFor(vm) && !wasStartedIn(vm, claim);
+    });
+}
+
 bool ModuleClaim::isUnfinished(VM& vm, const void* key)
 {
     auto& claims = ModuleThreadsInternal::Claims::singleton();

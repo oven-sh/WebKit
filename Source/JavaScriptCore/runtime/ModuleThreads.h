@@ -113,6 +113,7 @@ public:
     static bool wouldWaitFor(VM&, const void* key);
     // Whether the module or the rest of its cycle is being evaluated, other than in a claim that this thread was started in.
     static bool isUnfinished(VM&, const void* key);
+    static bool isUnfinishedOnOtherThread(VM&, const void* key);
 
     // For JSThread.
     static Record* claimForNewThread(VM&);

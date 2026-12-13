@@ -5329,8 +5329,12 @@ void Modules::didRequireOnThisThread(ModuleID module)
     RETURN_IF_EXCEPTION(scope, void());
     if (storedStatus(module) != StoredModuleStatus::Evaluated)
         return;
-    if (m_instance.vm->group()->hasThreads() && ModuleClaim::isUnfinished(*m_instance.vm, nameOfClaim(module).impl()))
-        m_requiredWhileUnfinished.appendIfNotContains(module);
+    if (m_instance.vm->group()->hasThreads() && ModuleClaim::isUnfinished(*m_instance.vm, nameOfClaim(module).impl())) {
+        // Only a thread that is in the cycle's own claims is sure to be set aside before its carrier runs another.
+        if (ModuleClaim::isUnfinishedOnOtherThread(*m_instance.vm, nameOfClaim(module).impl()))
+            return;
+        ofThread().requiredWhileUnfinished.appendIfNotContains(module);
+    }
     unsafeMakeSpan(instance().modules.status, m_table.size())[module.index()] = static_cast<uint8_t>(StoredModuleStatus::Evaluated);
 }
 

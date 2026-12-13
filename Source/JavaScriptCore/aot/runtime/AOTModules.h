@@ -4148,6 +4148,7 @@ public:
     struct OfThread {
         WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(OfThread);
 
+        Vector<ModuleID> requiredWhileUnfinished;
         uint32_t activeSynchronousLoad { 0 };
         StoredResolutions* answersKept { nullptr };
         const ArgList* argumentsOfOriginal { nullptr };
@@ -4239,7 +4240,6 @@ private:
     JSC_THREADS_CALL OfThread& ofThreadSlow() const;
     mutable OfThread m_ofRootThread;
     mutable Vector<std::unique_ptr<OfThread>> m_ofOtherThreads;
-    Vector<ModuleID> m_requiredWhileUnfinished;
 
     // The rest is for threadsEnabled() only. The first may throw termination.
     std::unique_ptr<ModuleClaim> claimEvaluation(ModuleID);
@@ -4250,6 +4250,7 @@ private:
     void evaluateFilesInPlaceOfLoader(ModuleID root);
     JS_EXPORT_PRIVATE void forgetThatThreadsHaveRequired(ModuleID);
     void didRequireOnThisThread(ModuleID);
+    void forgetRequiresOfUnfinishedModules();
 
 public:
     // Returns whether it waited. May throw termination.
