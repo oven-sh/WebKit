@@ -95,6 +95,8 @@ struct Claims {
     // Those that have ended before the rest of their cycle.
     HashMap<const void*, Vector<Ref<Record>, 1>> endedByKey;
     Vector<Wait> waits;
+    // By owner. Unlike a wait, which ends when it is woken, this lasts until the thread goes on.
+    HashMap<const void*, Ref<Record>> awaitedBySleepers;
     Vector<PostponedEnd> postponedEnds;
     Vector<Ref<Record>> kept;
 };
@@ -260,6 +262,7 @@ bool Claims::waitFor(VM& vm, const void* key, Locker<Lock>& locker, bool& isCycl
 
         Ref waiter = ThreadWaiter::createSync(vm);
         waits.append({ ownerFor(vm), *awaited, waiter.ptr() });
+        awaitedBySleepers.set(ownerFor(vm), Ref { **awaited });
         ++ThreadCarrier::numberOfWaitsForModules;
         auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
         bool isDeadlock;
@@ -268,6 +271,7 @@ bool Claims::waitFor(VM& vm, const void* key, Locker<Lock>& locker, bool& isCycl
             isDeadlock = waiter->sleepAndFindDeadlock(periodOfDeadlockCheckForClaims);
         }
         --ThreadCarrier::numberOfWaitsForModules;
+        awaitedBySleepers.remove(ownerFor(vm));
         bool wasStillWaiting = waits.removeFirstMatching([&](auto& wait) {
             return wait.owner == ownerFor(vm);
         });
@@ -611,7 +615,14 @@ static void registerOutcome(JSGlobalObject* globalObject, JSModuleLoader* loader
 // The main thread only loads directly for a require() that its loader has refused. In a cycle, the refusal stands.
 static bool isCycleOfMainThread(VM& vm, const Identifier& key)
 {
-    return !vm.isThreadVM() && ModuleClaim::isUnfinished(vm, key.impl()) && !ModuleClaim::wouldWaitFor(vm, key.impl());
+    if (vm.isThreadVM())
+        return false;
+    Claims& claims = Claims::singleton();
+    Locker locker { claims.lock };
+    auto unfinished = claims.unfinishedOf(vm, key.impl());
+    return !unfinished.isEmpty() && !unfinished.containsIf([&](Record* claim) {
+        return claims.canWaitFor(vm, claim);
+    });
 }
 
 AbstractModuleRecord* DirectLoad::obtainRecord(JSGlobalObject* globalObject, const Identifier& key, const Request& request, const String& referrer)
@@ -857,6 +868,25 @@ bool ModuleClaim::isInCycleWithOtherThread(VM& vm) const
     return m_record->unfinished.containsIf([&](Record* claim) {
         return claim->owner != m_record->owner && !ModuleThreadsInternal::wasStartedIn(vm, claim);
     });
+}
+
+bool ModuleClaim::involvesWaitingThread(VM& vm, const void* key)
+{
+    auto& claims = ModuleThreadsInternal::Claims::singleton();
+    Locker locker { claims.lock };
+    auto unfinished = claims.unfinishedOf(vm, key);
+    for (auto& [owner, awaited] : claims.awaitedBySleepers) {
+        if (awaited->key == key && awaited->group == vm.group())
+            return true;
+        for (Record* claim : unfinished) {
+            Record* each = awaited.ptr();
+            while (each && each != claim && (!each->owner || each->owner == claim->owner))
+                each = each->outer.get();
+            if (each == claim || owner == claim->owner)
+                return true;
+        }
+    }
+    return false;
 }
 
 bool ModuleClaim::wouldWaitFor(VM& vm, const void* key)
