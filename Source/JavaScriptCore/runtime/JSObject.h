@@ -1371,6 +1371,10 @@ ALWAYS_INLINE bool JSObject::getPropertySlot(JSGlobalObject* globalObject, Prope
             if (!structure) [[unlikely]]
                 CRASH_WITH_INFO(object->type(), object->structureID().bits());
         }
+        // The lookup may collect after another thread has replaced the structure. The collector does not see a StructureID.
+        bool mayBeReplaced = threadsEnabled();
+        if (mayBeReplaced) [[unlikely]]
+            structure = WTF::opaque(structure);
         if constexpr (debugLLIntGetById) {
             PrototypeChainDebugData debugData { .bottomOfChain = this, .previousInChain = previous };
             if (object->getOwnNonIndexPropertySlot<debugLLIntGetById>(vm, structure, propertyName, slot, &debugData))
@@ -1381,6 +1385,12 @@ ALWAYS_INLINE bool JSObject::getPropertySlot(JSGlobalObject* globalObject, Prope
         }
         if (TypeInfo::hasStaticPropertyTable(object->inlineTypeFlags()))
             structure = object->structure();
+        else if (mayBeReplaced) [[unlikely]] {
+            // The prototype has to be that of the structure in which the lookup missed.
+            WTF::loadLoadFence();
+            if (object->structure() != structure)
+                continue;
+        }
         // FIXME: This doesn't look like it's following the specification:
         // https://bugs.webkit.org/show_bug.cgi?id=172572
         JSValue prototype = structure->storedPrototype(object);
