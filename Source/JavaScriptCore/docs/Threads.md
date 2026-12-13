@@ -587,6 +587,8 @@ order, and iterators see a table that has grown. So does whoever gets the lock b
 - Contention is recorded by address, so it is forgotten at a collection that could have freed the table: its first, and each full one.
 - To machine code a striped table passes for a table in the image, which it leaves to the runtime in a program with threads. So code that is wrongly taken to be unshared
   gets the right answer or traps. `--contendedWritesToStripeMap=1` stripes every table that the runtime writes to, which tests that.
+- No operation declares that it settles, since another reader can do so at any moment. All that code can keep of a striped table is the pointer to it. Each user of that tests
+  `keysAreInImage`, or that the table is not `Live`, and settling changes neither. A place is found only in a live table, and its user loads the pointer anew (`storageWithPlaces()`).
 
 ## `Lock` in compiled code
 
