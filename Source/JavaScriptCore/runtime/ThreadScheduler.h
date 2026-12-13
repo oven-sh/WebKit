@@ -252,7 +252,7 @@ public:
     // Lets the other Threads of the VM run. May throw termination.
     JS_EXPORT_PRIVATE static void sleep(VM&, Seconds);
     // For native frames that may hold ThreadLocks, with no JavaScript below them to tell so.
-    JS_EXPORT_PRIVATE static void sleepWithLocksSetAside(VM&, Seconds);
+    JS_EXPORT_PRIVATE static void waitWithLocksSetAside(VM&, const ScopedLambda<void()>& wait);
 
     // The failure is an uncaught exception, unless the thread has been joined when its starter's event loop comes to it.
     void threadDidFail(JSThread*);
@@ -265,9 +265,6 @@ public:
 
     // From any thread. The running threads end as soon as they can, and no other starts until they have.
     JS_EXPORT_PRIVATE void terminateThreads();
-    // The monitor calls the function then, whatever the Threads do, so no native thread has to be started. It replaces the previous one.
-    // The function returns the seconds until it is to be called again, or zero. That replaces one that was set during the call.
-    JS_EXPORT_PRIVATE void setAlarm(MonotonicTime, double (*)(const void*), const void*);
     // From before the first of them is interrupted until the last has ended.
     JS_EXPORT_PRIVATE bool isTerminatingThreads() const;
     // On the root VM's thread, which checks failed threads meanwhile. False if that VM has been asked to terminate.

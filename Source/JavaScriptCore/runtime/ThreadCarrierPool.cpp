@@ -931,13 +931,6 @@ void ThreadCarrierPool::stopKeepingThreadsApart()
     m_keepsThreadsApart = false;
 }
 
-void ThreadCarrierPool::setAlarm(Alarm alarm)
-{
-    Locker locker { m_lock };
-    m_alarm = alarm;
-    wakeMonitor();
-}
-
 void ThreadCarrierPool::runMonitor()
 {
     Locker locker { m_lock };
@@ -1025,14 +1018,8 @@ void ThreadCarrierPool::runMonitor()
             m_monitorIsAsleep.store(false);
         if (std::exchange(wasBusy, isBusy) || isBusy)
             next = std::min(next, now + std::min(2_ms, Seconds::fromMicroseconds(Options::jsThreadTimeSlice())));
-        Alarm due = now >= m_alarm.time ? std::exchange(m_alarm, { }) : Alarm { };
-        next = std::min(next, m_alarm.time);
         m_deadlineOfMonitor.store(next);
         DropLockForScope dropLock { locker };
-        if (due.function) [[unlikely]] {
-            if (Seconds delay { due.function(due.argument) })
-                setAlarm({ now + delay, due.function, due.argument });
-        }
         m_monitorIsWoken.sleepIf(0, next - MonotonicTime::now());
     }
 }

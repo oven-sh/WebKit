@@ -5,7 +5,6 @@
 
 #pragma once
 
-#include <atomic>
 #include <wtf/MonotonicTime.h>
 
 namespace JSC {
@@ -30,12 +29,6 @@ struct ThreadSynchronizationState {
     Seconds backOff();
     MonotonicTime endOfLastBackOff;
     Seconds lastBackOff;
-
-    // These are only used in the root VM.
-    CompiledHold* innermostNativeHold { nullptr };
-    std::atomic<int> numberOfAsyncHolds { 0 };
-    // The id of a Thread that waits for the root for good, or zero. A wait for it, its Lock or its module ends as it would there.
-    std::atomic<uint64_t> standsInFor { 0 };
 };
 
 } // namespace JSC

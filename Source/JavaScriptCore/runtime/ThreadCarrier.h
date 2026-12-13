@@ -680,12 +680,6 @@ public:
     ThreadCarrier& root() { return m_root; }
     bool isTerminating() const { return m_isTerminating.load(); }
     void terminateThreads();
-    struct Alarm {
-        MonotonicTime time { MonotonicTime::infinity() };
-        double (*function)(const void*) { nullptr };
-        const void* argument { nullptr };
-    };
-    void setAlarm(Alarm);
     // False if no thread is left.
     bool addWaiterForAllThreads(ThreadWaiter&);
     void wakeWaitersForAllThreads();
@@ -826,7 +820,6 @@ private:
     Lock m_lock;
     Condition m_didChangeState;
     RefPtr<Thread> m_monitor;
-    Alarm m_alarm WTF_GUARDED_BY_LOCK(m_lock);
     Vector<FixedVector<ThreadCarrier*>> m_listsOfCarriers;
     Vector<std::unique_ptr<ThreadStacks>> m_reservedStacks;
     JSGlobalObject* m_realm { nullptr };

@@ -456,11 +456,17 @@ bool ThreadScheduler::tryRunElsewhere(VM& vm, const ScopedLambda<void()>& functi
     return true;
 }
 
-void ThreadScheduler::sleepWithLocksSetAside(VM& vm, Seconds duration)
+void ThreadScheduler::waitWithLocksSetAside(VM& vm, const ScopedLambda<void()>& wait)
 {
-    SuspendLocksScope unlocked;
-    ThreadCarrier::PinScope pin { vm };
-    sleep(vm, duration);
+    unsigned token = ThreadLocks::suspend();
+    // A pin keeps the Threads that share this stack from running.
+    if (!token)
+        return wait();
+    {
+        ThreadCarrier::PinScope pin { vm };
+        wait();
+    }
+    ThreadLocks::resume(token);
 }
 
 void ThreadScheduler::sleep(VM& vm, Seconds duration)
@@ -538,11 +544,6 @@ void ThreadScheduler::willPrintFatalError([[maybe_unused]] VM& vm)
 bool ThreadScheduler::isTerminatingThreads() const
 {
     return m_pool->isTerminating();
-}
-
-void ThreadScheduler::setAlarm(MonotonicTime time, double (*function)(const void*), const void* argument)
-{
-    m_pool->setAlarm({ time, function, argument });
 }
 
 void ThreadScheduler::terminateThreads()
