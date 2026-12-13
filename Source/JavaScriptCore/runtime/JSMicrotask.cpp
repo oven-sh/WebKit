@@ -2524,9 +2524,9 @@ static void runCompiledModuleImportStep(JSGlobalObject*, VM&, InternalMicrotask,
     AOT::runCompiledModuleImportStep(argument0, argument1, argument2, payload);
 }
 
-static void runCompiledModuleLoadStep(JSGlobalObject* globalObject, VM&, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue, JSValue, MicrotaskCallCache*)
+static void runCompiledModuleLoadStep(JSGlobalObject* globalObject, VM&, InternalMicrotask, uint8_t, JSValue argument0, JSValue, JSValue, JSValue, MicrotaskCallCache*)
 {
-    AOT::runCompiledModuleLoadStep(globalObject, payload, argument0, argument1);
+    AOT::runCompiledModuleLoadStep(globalObject, argument0);
 }
 #endif
 

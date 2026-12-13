@@ -4039,11 +4039,11 @@ private:
     void walkInPlaceOfCallsHeldForTextOf(ModuleID file);
     uint32_t m_sourceArrivalCount { 0 };
     uint32_t m_numberOfTextsAskedFor { 0 };
-    HashMap<ModuleID, uint32_t> m_turnsInWhichTextsCame;
+    Vector<uint32_t> m_turnsInWhichTextsCame;
     void noteThatTextHasCome(ModuleID);
     uint32_t turnInWhichTextCame(ModuleID module) const
     {
-        uint32_t turn = m_turnsInWhichTextsCame.get(fileOf(module));
+        uint32_t turn = m_turnsInWhichTextsCame.isEmpty() ? 0 : m_turnsInWhichTextsCame[fileOf(module).index()];
         return turn ? turn : m_sourceArrivalCount;
     }
     void enqueueFetch(JSPromise*, ModuleID, ModuleRecord* requested, std::optional<int64_t> referrerAsyncOrder, uint32_t turnOfRequest, bool isImportAwaitingSource = false);

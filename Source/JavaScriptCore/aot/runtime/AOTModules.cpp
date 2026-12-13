@@ -6021,7 +6021,9 @@ bool Modules::hasUnreadSource(ModuleID module)
 
 void Modules::noteThatTextHasCome(ModuleID module)
 {
-    m_turnsInWhichTextsCame.set(fileOf(module), ++m_sourceArrivalCount);
+    if (m_turnsInWhichTextsCame.isEmpty())
+        m_turnsInWhichTextsCame.fill(0, m_table.size());
+    m_turnsInWhichTextsCame[fileOf(module).index()] = ++m_sourceArrivalCount;
 }
 
 void Modules::enqueueFetch(JSPromise* promise, ModuleID module, ModuleRecord* requested, std::optional<int64_t> referrerAsyncOrder, uint32_t turnOfRequest, bool isImportAwaitingSource)
@@ -7306,7 +7308,7 @@ bool Modules::canTellHowGraphIsLoaded(ModuleID root)
         if (task.job() >= InternalMicrotask::ModuleRegistryFetchSettled && task.job() <= InternalMicrotask::ImportModuleNamespace)
             return true;
         if (task.job() == InternalMicrotask::CompiledModuleLoadStep)
-            return !LoadsWithoutCells::isPipeOfFetch(task.payload());
+            return !m_loadsWithoutCells->hasFetchToPipe(task.arguments()[0].asInt32());
         if (task.job() != InternalMicrotask::PromiseResolveThenableJobFast)
             return false;
         auto* promise = dynamicDowncast<JSPromise>(task.arguments()[0]);
