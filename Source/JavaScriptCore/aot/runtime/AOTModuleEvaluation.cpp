@@ -39,6 +39,7 @@
 #include "ModuleLoadingContext.h"
 #include "ModuleRegistryEntry.h"
 #include "ObjectConstructor.h"
+#include "ThreadCarrier.h"
 #include "TopExceptionScope.h"
 #include "VMGroup.h"
 #include "VMInlines.h"
@@ -5343,13 +5344,17 @@ void Modules::didRequireOnThisThread(ModuleID module)
     RETURN_IF_EXCEPTION(scope, void());
     if (storedStatus(module) != StoredModuleStatus::Evaluated)
         return;
+    uint8_t& mark = unsafeMakeSpan(instance().modules.status, m_table.size())[module.index()];
     if (m_instance.vm->group()->hasThreads() && ModuleClaim::isUnfinished(*m_instance.vm, nameOfClaim(module).impl())) {
-        // Only a thread that is in the cycle's own claims is sure to be set aside before its carrier runs another.
+        // This thread may have to wait for it the next time.
         if (ModuleClaim::isUnfinishedOnOtherThread(*m_instance.vm, nameOfClaim(module).impl()))
             return;
         ofThread().requiredWhileUnfinished.appendIfNotContains(module);
+        static_assert(!static_cast<uint8_t>(StoredModuleStatus::Unlinked));
+        if (m_instance.vm->isThreadVM() && !mark)
+            ThreadCarrier::of(*m_instance.vm).modules.marksOfThread.append(&mark);
     }
-    unsafeMakeSpan(instance().modules.status, m_table.size())[module.index()] = static_cast<uint8_t>(StoredModuleStatus::Evaluated);
+    mark = static_cast<uint8_t>(StoredModuleStatus::Evaluated);
 }
 
 // In place of the start that the file has without threads. The code behind it reads `module.exports`, which may be a getter.

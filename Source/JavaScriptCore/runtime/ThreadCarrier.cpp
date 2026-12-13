@@ -631,8 +631,17 @@ void ThreadCarrier::scanOtherStacks(const ScopedLambda<void(void*, void*)>& func
 
 // The state of a Thread that is kept in the VM.
 
+NEVER_INLINE void ThreadCarrier::clearModuleMarksOfThread()
+{
+    for (uint8_t* mark : modules.marksOfThread)
+        *mark = 0;
+    modules.marksOfThread.shrink(0);
+}
+
 ALWAYS_INLINE void ThreadCarrier::setCurrentThread(JSThread* thread)
 {
+    if (!modules.marksOfThread.isEmpty() && thread != m_member->thread) [[unlikely]]
+        clearModuleMarksOfThread();
     m_member->thread = thread;
     m_member->threadID = thread ? thread->id() : 0;
     m_vm->synchronizationState().setThreadID(m_member->threadID);

@@ -105,6 +105,7 @@
 #include "StringConstructor.h"
 #include "SubspaceInlines.h"
 #include "Symbol.h"
+#include "ThreadCarrier.h"
 #include "VM.h"
 #include "VMManager.h"
 #include "VMTrapsInlines.h"
@@ -711,6 +712,9 @@ void Instance::destroy(Instance* instance)
 
 void Instance::destroyDeadInstances(VM& vm)
 {
+    // The marks may lie in their tables.
+    if (vm.isThreadVM() && vm.groupMember() && vm.groupMember()->thread)
+        ThreadCarrier::of(vm).clearModuleMarksOfThread();
     while (!vm.aotState().instancesToDestroy.isEmpty())
         destroy(vm.aotState().instancesToDestroy.last());
 }

@@ -280,6 +280,8 @@ Modules::OfThread& Modules::ofThreadSlow() const
 
 void Modules::forgetRequiresOfUnfinishedModules()
 {
+    if (m_instance.vm->isThreadVM())
+        ThreadCarrier::of(*m_instance.vm).clearModuleMarksOfThread();
     for (ModuleID required : std::exchange(ofThread().requiredWhileUnfinished, { }))
         unsafeMakeSpan(instance().modules.status, m_table.size())[required.index()] = static_cast<uint8_t>(StoredModuleStatus::Unlinked);
 }
