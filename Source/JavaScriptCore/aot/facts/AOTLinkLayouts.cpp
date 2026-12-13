@@ -4782,6 +4782,7 @@ private:
         bool isStoredUnderWrittenName { false };
         bool isStoredByMaker { false };
         bool isStoredBehindMaker { false };
+        bool isOneOfManyDefinedBehindMaker { false };
         OptionSet<FieldForm> formToPlanFor() const
         {
             uint32_t forms = formsThatDescriptorsCreate;
@@ -4792,7 +4793,7 @@ private:
             return OptionSet<FieldForm>::fromRaw(static_cast<uint8_t>(WTF::ctz(forms)));
         }
 
-        bool isRequiredByTypeOfThis() const { return (isRequiredBySomeTypeOfThis && !isOptionalInSomeTypeOfThis) || isGivenByConstructor || isGivenBySecondConstructor || isLaidOnObjectsOfLibrary || isStoredThroughWhatIsExpected || isBroughtByCopy || isStoredByModuleLoop || hasDefaultOnPrototype || isStoredUnderListedKey || !formToPlanFor().isEmpty(); }
+        bool isRequiredByTypeOfThis() const { return (isRequiredBySomeTypeOfThis && !isOptionalInSomeTypeOfThis) || isGivenByConstructor || isGivenBySecondConstructor || isLaidOnObjectsOfLibrary || isStoredThroughWhatIsExpected || isBroughtByCopy || isStoredByModuleLoop || hasDefaultOnPrototype || isStoredUnderListedKey || (!isOneOfManyDefinedBehindMaker && !formToPlanFor().isEmpty()); }
     };
     Vector<NameNotListed> m_namesNotListed;
     HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_namesThatConstructorsStore;
@@ -9449,7 +9450,18 @@ void WriterOfLinkLayouts::appendFields()
         size_t first = next;
         while (next < m_namesNotListed.size() && m_namesNotListed[next].layout.index() == index)
             ++next;
-        std::span<const NameNotListed> names = m_namesNotListed.span().subspan(first, next - first);
+        size_t numberListed = m_program.layouts[index].fields.size();
+        size_t mostOutOfLine = maxAppendedFieldsOf(numberListed);
+        // One literal makes the exports of every CommonJS module of a bundle, and each module defines names of its own on them.
+        auto isDefinedBehindMaker = [](const NameNotListed& name) {
+            return name.isStoredBehindMaker && !name.formToPlanFor().isEmpty();
+        };
+        std::span<NameNotListed> namesOfLayout = m_namesNotListed.mutableSpan().subspan(first, next - first);
+        if (static_cast<size_t>(std::ranges::count_if(namesOfLayout, isDefinedBehindMaker)) > mostOutOfLine && !isSingletonRecord(LayoutID(index))) {
+            for (NameNotListed& name : namesOfLayout)
+                name.isOneOfManyDefinedBehindMaker = isDefinedBehindMaker(name);
+        }
+        std::span<const NameNotListed> names = namesOfLayout;
         auto append = [&](const NameNotListed& name) {
             if (name.isRequiredBySomeWrittenType)
                 m_tables.appendedFieldsThatSomeWrittenTypeRequires.set(m_tables.appendedKeys.size());
@@ -9470,10 +9482,8 @@ void WriterOfLinkLayouts::appendFields()
             }
             m_formsOfAppendedKeys.append(name.formToPlanFor());
         };
-        size_t numberListed = m_program.layouts[index].fields.size();
         size_t roomInKeyOrder = maxFieldsInOrder - std::min<size_t>(maxFieldsInOrder, numberListed);
         size_t numberOutOfLine = names.size() - std::ranges::count_if(names, &NameNotListed::isRequiredByTypeOfThis);
-        size_t mostOutOfLine = maxAppendedFieldsOf(numberListed);
         bool isSingleton = numberOutOfLine > mostOutOfLine && isSingletonRecord(LayoutID(index));
         if (isSingleton)
             m_tables.singletonRecords.set(index);
