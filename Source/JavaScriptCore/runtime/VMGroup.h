@@ -79,6 +79,9 @@ public:
     bool hasGarbage() const { return m_hasGarbage.load(std::memory_order_relaxed); }
     static constexpr Seconds sleepBeforeSweeping = 50_ms;
 
+    // While it runs no JSThread.
+    JSCell* errorSettingsOfTurn { nullptr };
+
     // What this thread has got out of the WeakRefs of other threads. It stays alive until this thread's job ends.
     class KeptWeakRefTargets {
     public:

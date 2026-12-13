@@ -899,6 +899,7 @@ runtime/ErrorConstructor.cpp
 runtime/ErrorHandlingScope.cpp
 runtime/ErrorInstance.cpp
 runtime/ErrorPrototype.cpp
+runtime/ErrorSettings.cpp @no-unify
 runtime/ErrorType.cpp
 runtime/EvacuatedStack.cpp
 runtime/EvalExecutable.cpp

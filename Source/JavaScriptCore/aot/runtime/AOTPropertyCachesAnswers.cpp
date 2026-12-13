@@ -268,6 +268,12 @@ static PropertyAnswer classifyAbsentClosurePrototype(const ReadQuery& query)
     return answerForCustomAccessor(query.globalObject->vm(), SlotAccess::Read, query.mode, record, true, WTF::move(walk.changeableObjects));
 }
 
+// See ErrorSettings. Without a cache all threads would take turns at the lock of the constructor, whose put() only rejects new properties.
+static bool storesErrorSetting(const StoreQuery& query)
+{
+    return threadsEnabled() && query.slot.base() == query.base && query.base->classInfo() == ErrorConstructor::info();
+}
+
 static PropertyAnswer classifyCustomSetter(const StoreQuery& query)
 {
     VM& vm = query.globalObject->vm();
@@ -277,7 +283,7 @@ static PropertyAnswer classifyCustomSetter(const StoreQuery& query)
     Structure* structureBefore = query.structureBefore;
     if (base->structure() != structureBefore)
         return uncacheableOnce(access);
-    if (!structureBefore->propertyAccessesAreCacheable() || structureBefore->isDictionary() || structureBefore->typeInfo().overridesPut() || structureBefore->isImmutableProperty(query.uid))
+    if (!structureBefore->propertyAccessesAreCacheable() || structureBefore->isDictionary() || (structureBefore->typeInfo().overridesPut() && !storesErrorSetting(query)) || structureBefore->isImmutableProperty(query.uid))
         return PropertyAnswer::uncacheable(access);
     ChainWalk walk;
     if (holder != base) {
@@ -1234,7 +1240,7 @@ PropertyAnswer classifyStore(const StoreQuery& query)
         if (auto answer = rule(query))
             return WTF::move(*answer);
     }
-    if (access == SlotAccess::Store && query.slot.isCustomAccessor() && query.slot.isCacheableCustom())
+    if (access == SlotAccess::Store && query.slot.isCacheableCustom() && (query.slot.isCustomAccessor() || storesErrorSetting(query)))
         return classifyCustomSetter(query);
     return classifyStoreDecidedByChain(query).value_or(PropertyAnswer::uncacheable(access));
 }

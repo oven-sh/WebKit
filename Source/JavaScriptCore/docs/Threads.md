@@ -682,6 +682,10 @@ declarations are checked and made under the global object's lock, as one step.
 An error's `stack` is made by the first thread that uses it. If that runs JavaScript (`Error.prepareStackTrace`), other threads that
 use `stack`, `line`, `column` or `sourceURL` wait for it as they do for a module that is being evaluated.
 
+`Error.stackTraceLimit` and Bun's `Error.prepareStackTrace` are custom values (`ErrorSettings`). A thread copies one at its first use, and publishes the copy, if it differs,
+when the next microtask checkpoint is over, or the Thread ends or starts another. It has copies for eight realms at most. Stores are not kept to a Thread for good,
+because a module installs its hook only once, on whichever thread loads it. The main thread's are held back too, or a Thread could save its temporary value.
+
 ## The interpreter
 
 `LowLevelInterpreterThreads.asm` replaces the handlers that use an object's storage or that write to the shared
