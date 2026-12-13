@@ -12,6 +12,7 @@
 #include "AOTBuiltinFamilyState.h"
 #include "AOTBuiltinOperationSupport.h"
 #include "AOTInstance.h"
+#include "AOTModuleNamespace.h"
 #include "AOTNativeHelpers.h"
 #include "AOTObject.h"
 #include "AOTObjectInternal.h"
@@ -147,6 +148,35 @@ static JSArray* tryListOwnKeys(JSGlobalObject* globalObject, Object& compiled, O
     return list;
 }
 
+static JSArray* tryCreateValuesArray(JSGlobalObject* globalObject, unsigned count, const Invocable<JSValue(unsigned)> auto& valueAt)
+{
+    VM& vm = globalObject->vm();
+    JSArray* values = JSArray::tryCreate(vm, globalObject->arrayStructureForIndexingTypeDuringAllocation(ArrayWithContiguous), count);
+    if (!values)
+        return nullptr;
+    auto elements = values->butterfly()->contiguous();
+    for (unsigned index = 0; index < count; ++index) {
+        JSValue value = valueAt(index);
+        if (!value)
+            return nullptr;
+        elements.at(values, index).set(vm, values, value);
+    }
+    return values;
+}
+
+static JSArray* tryListExportNames(JSGlobalObject* globalObject, ModuleNamespace* moduleNamespace)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    Vector<UniquedStringImpl*, 8> names;
+    MarkedArgumentBuffer values;
+    bool didReadExports = moduleNamespace->tryReadExports(globalObject, names, values);
+    RETURN_IF_EXCEPTION(scope, nullptr);
+    if (!didReadExports)
+        return nullptr;
+    return tryCreateValuesArray(globalObject, static_cast<unsigned>(names.size()), [&](unsigned index) -> JSValue { return jsOwnedStringKeepingImpl(vm, String(names[index])); });
+}
+
 JSC_DEFINE_JIT_OPERATION(operationAOTOwnPropertyKeys, JSCell*, (Instance* instance, EncodedJSValue encodedValue, uint32_t encodedKind))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTOwnPropertyKeys);
@@ -180,6 +210,12 @@ JSC_DEFINE_JIT_OPERATION(operationAOTOwnPropertyKeys, JSCell*, (Instance* instan
         if (JSArray* keys = tryListOwnKeys(globalObject, *compiled, kind))
             OPERATION_RETURN(scope, keys);
     }
+    if (auto* moduleNamespace = kind == OwnKeysKind::Keys && !compiled && !globalObject->isHavingABadTime() ? dynamicDowncast<ModuleNamespace>(object) : nullptr; moduleNamespace && !moduleNamespace->someMockIsSeen()) {
+        JSArray* names = tryListExportNames(globalObject, moduleNamespace);
+        OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
+        if (names)
+            OPERATION_RETURN(scope, names);
+    }
     switch (kind) {
     case OwnKeysKind::Keys:
         OPERATION_RETURN(scope, ownPropertyKeys(globalObject, object, PropertyNameMode::Strings, DontEnumPropertiesMode::Exclude));
@@ -191,22 +227,6 @@ JSC_DEFINE_JIT_OPERATION(operationAOTOwnPropertyKeys, JSCell*, (Instance* instan
         OPERATION_RETURN(scope, ownPropertyKeys(globalObject, object, PropertyNameMode::StringsAndSymbols, DontEnumPropertiesMode::Include));
     }
     RELEASE_ASSERT_NOT_REACHED();
-}
-
-static JSArray* tryCreateValuesArray(JSGlobalObject* globalObject, unsigned count, const Invocable<JSValue(unsigned)> auto& valueAt)
-{
-    VM& vm = globalObject->vm();
-    JSArray* values = JSArray::tryCreate(vm, globalObject->arrayStructureForIndexingTypeDuringAllocation(ArrayWithContiguous), count);
-    if (!values)
-        return nullptr;
-    auto elements = values->butterfly()->contiguous();
-    for (unsigned index = 0; index < count; ++index) {
-        JSValue value = valueAt(index);
-        if (!value)
-            return nullptr;
-        elements.at(values, index).set(vm, values, value);
-    }
-    return values;
 }
 
 static JSArray* tryCreateEntry(VM& vm, Structure* structure, JSValue key, JSValue value)
@@ -407,6 +427,30 @@ static NEVER_INLINE JSArray* tryListCallingGetters(JSGlobalObject* globalObject,
     return array;
 }
 
+static JSArray* tryListExports(JSGlobalObject* globalObject, ModuleNamespace* moduleNamespace, OwnPropertyList list)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    Vector<UniquedStringImpl*, 8> names;
+    MarkedArgumentBuffer values;
+    bool didReadExports = moduleNamespace->tryReadExports(globalObject, names, values);
+    RETURN_IF_EXCEPTION(scope, nullptr);
+    if (!didReadExports)
+        return nullptr;
+    unsigned count = static_cast<unsigned>(values.size());
+    auto keyAt = [&](unsigned index) -> JSValue { return jsOwnedStringKeepingImpl(vm, String(names[index])); };
+    auto valueAt = [&](unsigned index) { return values.at(index); };
+    switch (list) {
+    case OwnPropertyList::Values:
+        return tryCreateValuesArray(globalObject, count, valueAt);
+    case OwnPropertyList::FlatEntries:
+        return tryCreateFlatEntriesArray(globalObject, count, keyAt, valueAt);
+    case OwnPropertyList::Entries:
+        return tryCreateEntriesArray(globalObject, count, keyAt, valueAt);
+    }
+    RELEASE_ASSERT_NOT_REACHED();
+}
+
 static JSValue listOwnProperties(Instance* instance, JSValue value, OwnPropertyList list)
 {
     JSGlobalObject* globalObject = instance->globalObject;
@@ -421,6 +465,12 @@ static JSValue listOwnProperties(Instance* instance, JSValue value, OwnPropertyL
             if (array)
                 return array;
         }
+    }
+    if (auto* moduleNamespace = value.isCell() && !globalObject->isHavingABadTime() ? dynamicDowncast<ModuleNamespace>(value.asCell()) : nullptr) {
+        JSArray* array = tryListExports(globalObject, moduleNamespace, list);
+        RETURN_IF_EXCEPTION(scope, { });
+        if (array)
+            return array;
     }
     JSValue listed;
     if (value.isUndefinedOrNull() && list != OwnPropertyList::FlatEntries) {

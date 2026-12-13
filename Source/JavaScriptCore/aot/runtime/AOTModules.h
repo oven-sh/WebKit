@@ -870,6 +870,7 @@ public:
         return data(module).hasDynamicStarExport() && namesBehindStarsAreInTables(module, search);
     }
     enum class TablesBehindStars : bool { MayLackName, HaveName };
+    bool leavesOutSomeExport() const { return !m_exportsLeftOut.isEmpty() || !m_removedMocksInUse.isEmpty(); }
     bool leavesNameToStars(ModuleID module, unsigned exportIndex) const
     {
         const ModuleExportData& moduleExport = m_table.exports(module)[exportIndex];
@@ -879,7 +880,7 @@ public:
     {
         if (leavesNameToStars(module, exportIndex)) [[unlikely]]
             return true;
-        if (m_exportsLeftOut.isEmpty() && m_removedMocksInUse.isEmpty()) [[likely]]
+        if (!leavesOutSomeExport()) [[likely]]
             return false;
         SearchBehindStars search;
         return isLeftOut(module, exportIndex, tables, search);

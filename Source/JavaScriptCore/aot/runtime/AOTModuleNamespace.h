@@ -46,6 +46,7 @@ public:
     ModuleID module() const { return m_module; }
     bool isDeferred() const { return m_isDeferred; }
     bool isAnsweredByMock() const;
+    bool someMockIsSeen() const;
     JSObject* activeMock() const;
     void setKeepsToModule(bool);
     bool keepsToModule() const;

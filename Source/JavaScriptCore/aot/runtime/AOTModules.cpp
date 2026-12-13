@@ -12473,7 +12473,16 @@ bool ModuleNamespace::tryReadExports(JSGlobalObject* globalObject, Vector<Unique
         return false;
     Environment* instance = bindModuleInstance();
     RETURN_IF_EXCEPTION(scope, true);
+    bool readsVariablesAlone = !m_hasInstances && !m_hasHiddenExports && !keepsToModule() && !modules.someMockIsSeen() && !modules.leavesOutSomeExport() && modules.status(m_module) != ModuleStatus::Linked;
     for (unsigned index = 0; index < entries.size(); ++index) {
+        const ModuleExportData& entry = entries[index];
+        if (readsVariablesAlone && entry.kind() == ModuleExportKind::Variable && !entry.isHiddenUntilInitialized && !entry.isFromStarExport) [[likely]] {
+            if (JSValue value = ProgramStatics::readVariable(*globalObject->aotInstance(), entry.variable)) [[likely]] {
+                names.append(modules.identifier(entry.name).impl());
+                values.appendWithCrashOnOverflow(value);
+                continue;
+            }
+        }
         if (isHiddenExport(index))
             continue;
         JSValue value = modules.readExport(m_module, index, Modules::MockMode::Use, instance);
@@ -12503,6 +12512,11 @@ JSObject* ModuleNamespace::activeMock() const
     if (JSObject* ofView = m_mockOfView.get()) [[unlikely]]
         return ofView;
     return keepsToModule() ? nullptr : modules().activeMock(m_module);
+}
+
+bool ModuleNamespace::someMockIsSeen() const
+{
+    return modules().someMockIsSeen();
 }
 
 bool ModuleNamespace::isAnsweredByMock() const
