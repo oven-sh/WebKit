@@ -698,6 +698,7 @@ Compiled code reads single words of these tables without the lock. No stub fills
   than the home's make a variant with extra properties and the usual prototype before they take the lock.
 - Classes stay lazy until the first thread starts. Then those that have been evaluated get all their members, and a later one gets
   them before it is entered in the tables.
+- A lazily made built-in is entered as locked before it is immutable. Other threads do not take it from there until that and its initializer are over (`isBeingMadeByOtherThread()`).
 - Static fields stay in variables. They move to properties with the other threads stopped, so each store tests its variable.
 - A global is read at its place without a lock, and stored there under the lock of the global object.
 
