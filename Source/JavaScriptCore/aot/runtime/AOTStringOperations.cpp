@@ -695,8 +695,17 @@ static ALWAYS_INLINE bool blockIsASCII(const Latin1Character* block)
     return !((word(0) | word(1) | word(2) | word(3) | word(4) | word(5) | word(6) | word(7)) & 0x8080808080808080ULL);
 }
 
+static NEVER_INLINE size_t AOT_PRESERVE_MOST_LEAF_ATTRIBUTES utf8LengthOfLongLatin1(const Latin1Character* characters, uint32_t length)
+{
+    const char* bytes = byteCast<char>(characters);
+    return simdutf::validate_ascii(bytes, length) ? length : simdutf::utf8_length_from_latin1(bytes, length);
+}
+
 extern "C" size_t AOT_PRESERVE_MOST_LEAF_ATTRIBUTES operationAOTStringUTF8Length8(const Latin1Character* characters, uint32_t length)
 {
+    constexpr uint32_t leastLongLength = 512;
+    if (length >= leastLongLength) [[unlikely]]
+        return utf8LengthOfLongLatin1(characters, length);
     static_assert(std::endian::native == std::endian::little);
     constexpr uint64_t highBits = 0x8080808080808080ULL;
     constexpr uint32_t blockLength = 8 * sizeof(uint64_t);
