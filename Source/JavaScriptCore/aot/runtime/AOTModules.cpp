@@ -11545,14 +11545,19 @@ void ModuleRecord::didFailToLoad(JSGlobalObject* globalObject, const ModuleGraph
     Exception* exception = scope.exception();
     if (exception)
         TRY_CLEAR_EXCEPTION(scope, void());
-    state.iterateVisited([&](CyclicModuleRecord* visited) {
-        auto* compiled = dynamicDowncast<ModuleRecord>(visited);
-        if (!compiled || scope.exception())
-            return;
+    // What follows can let another load go on, which adds what it visits to its root state.
+    MarkedArgumentBuffer visited;
+    state.iterateVisited([&](CyclicModuleRecord* module) {
+        visited.appendWithCrashOnOverflow(module);
+    });
+    for (size_t i = 0; i < visited.size() && !scope.exception(); ++i) {
+        auto* compiled = dynamicDowncast<ModuleRecord>(visited.at(i));
+        if (!compiled)
+            continue;
         compiled->modules().didFailToLoadGraph(compiled->m_module);
         if (!scope.exception() && compiled->modules().hasDeferredLoads()) [[unlikely]]
             compiled->modules().didSettleLoad(state);
-    });
+    }
     if (!scope.exception() && exception)
         throwException(globalObject, scope, exception);
 }
