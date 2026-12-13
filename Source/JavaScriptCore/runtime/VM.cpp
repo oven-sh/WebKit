@@ -2198,7 +2198,7 @@ void VM::setHasOwnLastIndices(bool value)
 #if ENABLE(AOT)
     m_aotState.hasOwnLastIndices = value;
     if (hasCompiledCode())
-        AOT::RuntimeHooks::didChangeMicrotaskQueueing(*this);
+        AOT::RuntimeHooks::didChangeHasOwnLastIndices(*this);
 #endif
 }
 
