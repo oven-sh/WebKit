@@ -847,6 +847,7 @@ static LockedModules modulesIfInitialized(Instance* instance)
 
 bool fulfillDeferredFetches(VM& vm, uint64_t completedDiskReads)
 {
+    ModuleLocker moduleLocker;
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
     VMState& state = vm.aotState();
     for (Instance* instance : state.instances) {
