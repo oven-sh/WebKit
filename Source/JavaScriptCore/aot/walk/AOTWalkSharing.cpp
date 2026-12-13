@@ -2462,6 +2462,7 @@ static bool closeBurst(Walker& walker, const SharingLedger::Entry& begin, std::s
         reads.insert(place, &entry);
     }
     burst.readsOfTurn = reads.map([](const Entry* read) { return Bursts::Read { read->record, read->locations, read->cells[0], read->cells[1], read->followsOwnStore }; });
+    burst.loadsInPlace = !ledger.readInPlace.get(begin.burst.first).isEmpty();
     burst.tellsListsApart = ledger.loopsThatTellListsApart.contains(begin.burst.first);
     Bursts::addEnds(code, burst);
     if (!ledger.bursts->delayUndoableStores(code, burst))
@@ -2520,7 +2521,7 @@ std::shared_ptr<SharingLedger> SharedAccesses::ledgerForNextWalkBehindSweep(Walk
             atFault.append(copy);
     }
     if (atFault.isEmpty() && aliases.isEmpty()) {
-        ledger.bursts->countUsesByAliases(walker.code());
+        ledger.bursts->countAddedUses(walker.code());
         return nullptr;
     }
     auto next = ledgerBehind(ledger, atFault.span());
