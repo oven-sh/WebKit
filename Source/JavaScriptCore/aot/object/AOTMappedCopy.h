@@ -120,6 +120,7 @@ struct MappedCopy {
     bool extensionWordOfSourceIsWide { false };
     bool readsOrdinaryObject { false };
     bool servesAssignments { false };
+    bool servesLockedAssignments { false }; // Also between objects that threads may share.
     StructureID structureOfTarget;
     StructureID structureOfSource;
     StructureID structureOfSourceForStub;

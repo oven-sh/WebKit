@@ -578,6 +578,8 @@ static ALWAYS_INLINE OperationReturnType<size_t> assignSource(Instance* instance
         OPERATION_RETURN(scope, PropertyWalk::tryAssign(vm, object, from));
     CellLocker targetLocker { cellToLock(object) };
     SharedCellLocker sourceLocker { cellToLock(from) };
+    if (threadsEnabled() && tryAssignFollowingPlanUnderLocks(*instance, target, encodedSource)) [[unlikely]]
+        OPERATION_RETURN(scope, true);
     if (!mayCallGetters && isCompiledObject(from) && PropertyWalk::hasGetterToCall(from))
         OPERATION_RETURN(scope, false);
     if (Object* record = compiledObjectOrNull(object))

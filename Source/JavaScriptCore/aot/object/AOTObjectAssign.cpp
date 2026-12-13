@@ -1602,7 +1602,7 @@ static ALWAYS_INLINE bool tryCopyFollowingPlan(Instance& instance, const MappedC
     return true;
 }
 
-enum class CopiedBy : bool { Definitions, Assignments };
+enum class CopiedBy : uint8_t { Definitions, Assignments, LockedAssignments };
 
 template<CopiedBy copiedBy>
 static ALWAYS_INLINE bool tryCopyFollowingPlanWithoutFrame(Instance& instance, JSCell* target, EncodedJSValue encodedSource, uint32_t excludedRunNumberPlusOne)
@@ -1620,6 +1620,8 @@ static ALWAYS_INLINE bool tryCopyFollowingPlanWithoutFrame(Instance& instance, J
         return false;
     if (copiedBy == CopiedBy::Assignments && !copy->servesAssignments)
         return false;
+    if (copiedBy == CopiedBy::LockedAssignments && !copy->servesLockedAssignments)
+        return false;
     return tryCopyFollowingPlan(instance, *copy, target, source);
 }
 
@@ -1631,6 +1633,11 @@ bool tryCopyFollowingPlanWithoutFrame(Instance& instance, JSCell* target, Encode
 bool tryAssignFollowingPlanWithoutFrame(Instance& instance, JSCell* target, EncodedJSValue source)
 {
     return tryCopyFollowingPlanWithoutFrame<CopiedBy::Assignments>(instance, target, source, 0);
+}
+
+bool tryAssignFollowingPlanUnderLocks(Instance& instance, JSCell* target, EncodedJSValue source)
+{
+    return tryCopyFollowingPlanWithoutFrame<CopiedBy::LockedAssignments>(instance, target, source, 0);
 }
 
 static NEVER_INLINE void offerCopyWithoutFrame(VM& vm, State& state, AssignmentPlan& plan, const Object& target, const AssignmentSource& source, uint32_t excludedRunNumberPlusOne)
@@ -1646,7 +1653,9 @@ static NEVER_INLINE void offerCopyWithoutFrame(VM& vm, State& state, AssignmentP
         if (!plan.mayCopyWithoutFrame)
             return;
         copy->state = MappedCopy::State::IsServed;
-        copy->servesAssignments = !plan.servesDefinitionsOnly && !plan.storesNameAfterSymbol;
+        copy->servesLockedAssignments = !plan.servesDefinitionsOnly && !plan.storesNameAfterSymbol;
+        bool needsLocks = threadsEnabled() && (target.layout().mayBeShared || !source.compiledObject || source.compiledObject->layout().mayBeShared);
+        copy->servesAssignments = copy->servesLockedAssignments && !needsLocks;
         plan.copyWithoutFrame = WTF::move(copy);
     }
     MappedCopy& copy = *plan.copyWithoutFrame;
