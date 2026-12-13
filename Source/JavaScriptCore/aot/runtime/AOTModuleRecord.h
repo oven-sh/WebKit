@@ -58,10 +58,13 @@ public:
     bool waitForOtherThreads();
     void waitForImportsOnOtherThreads();
     // For DirectLoad in ModuleThreads.cpp. Taking a step runs a CommonJS file, captures the exports of a built-in module (of all of
-    // them, if the step is this module), or gives the request for uncompiled code.
+    // them, if the step is this module), or gives the request for uncompiled code. One without a module throws the error of a
+    // statement that the build could not resolve.
     static bool canLoadDirectly(JSGlobalObject*, const Identifier& key);
     WTF::Vector<ModuleID> stepsOfDirectLoad();
     std::optional<ModuleRequest> takeStepOfDirectLoad(ModuleID);
+    void keepErrorOfDirectLoad(JSValue);
+    bool isEvaluatingOnOtherThread();
     AbstractModuleRecord* boundUncompiledRecord(ModuleID external) const;
     void bindUncompiledRecord(ModuleID external, AbstractModuleRecord*);
     bool isMocked() const;
