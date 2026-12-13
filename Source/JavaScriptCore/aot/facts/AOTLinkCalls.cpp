@@ -1368,6 +1368,7 @@ private:
     void askAgain(uint32_t step);
     bool holdsMoreThanUndefined(FlowNodeID, uint8_t distance);
     bool mayFindAbove(LayoutID, PropertyKeyID, uint8_t distance);
+    Lookup findAboveRecord(PropertyKeyID);
     bool mayFind(const LinkType& objects, PropertyKeyID, uint8_t distance, bool membersOfTableAnswerNothing, bool primitivesAnswerNothing, bool ownPropertiesAnswerNothing = false);
 
     LinkFlow& m_flow;
@@ -8593,6 +8594,14 @@ bool CallInLinkCalls::mayFindAbove(LayoutID layout, PropertyKeyID key, uint8_t d
     return foundOnPrototypes && holdsMoreThanUndefined(foundOnPrototypes, distance);
 }
 
+CallInLinkCalls::Lookup CallInLinkCalls::findAboveRecord(PropertyKeyID key)
+{
+    BuiltinID prototype = m_builtins.at(BuiltinClassID(BuiltinClasses::Object)).prototype;
+    MembersUnderKey members(m_program, key);
+    Lookup outcome = findAbove(prototype, key, members).outcome;
+    return outcome == Lookup::Unknown && isNameUndefinedFrom(prototype, key, members, 1, LinkFlow::LockAbsentName::No) ? Lookup::Absent : outcome;
+}
+
 bool CallInLinkCalls::mayFind(const LinkType& objects, PropertyKeyID key, uint8_t distance, bool membersOfTableAnswerNothing, bool primitivesAnswerNothing, bool ownPropertiesAnswerNothing)
 {
     auto holdsWhatAnswers = [&](FlowNodeID node) { return holdsMoreThanUndefined(node, distance); };
@@ -8601,12 +8610,13 @@ bool CallInLinkCalls::mayFind(const LinkType& objects, PropertyKeyID key, uint8_
         NameClass nameClass = m_flow.nameClassOf(key);
         bool isArguments = objects.builtinClass == BuiltinClasses::Arguments;
         BuiltinClassID above = classAboveInstances(objects.builtinClass);
-        if (nameClass == NameClass::Proto || mayBeElementKey(nameClass) || (isArguments ? key == m_program.keyOf(BuiltinNames::callee) : !m_builtins.mayHavePristineInstances(above)))
+        bool isRecordJustMade = ownPropertiesAnswerNothing && objects.builtinClass == BuiltinClasses::Object && m_flow.layoutOfRecordsOfFamilyOf(objects.site);
+        if (nameClass == NameClass::Proto || mayBeElementKey(nameClass) || (isArguments ? key == m_program.keyOf(BuiltinNames::callee) : !isRecordJustMade && !m_builtins.mayHavePristineInstances(above)))
             return true;
         if (!ownPropertiesAnswerNothing && (holdsWhatAnswers(m_flow.contentsOf(objects, SlotOfContents::underUnknownNames())) || holdsWhatAnswers(m_flow.contentsOf(objects, SlotOfContents::under(key)))))
             return true;
         bool isOwnArgumentsProperty = isArguments && (key == m_program.keyOf(BuiltinNames::length) || key == m_program.keyOf(m_builtins.nameOf(WellKnownSymbol::Iterator)));
-        Lookup outcome = isOwnArgumentsProperty ? Lookup::Found : (!isArguments && isOfClassItself(objects, static_cast<uint8_t>(distance + 1)) ? findOnObjectsOfClassItself(above, key) : findOnInstancesOf(above, key)).outcome;
+        Lookup outcome = isOwnArgumentsProperty ? Lookup::Found : isRecordJustMade ? findAboveRecord(key) : (!isArguments && isOfClassItself(objects, static_cast<uint8_t>(distance + 1)) ? findOnObjectsOfClassItself(above, key) : findOnInstancesOf(above, key)).outcome;
         if (outcome == Lookup::Unknown && !isArguments && nothingIsLaidAbove(above, key, static_cast<uint8_t>(distance + 1)))
             outcome = Lookup::Absent;
         if (outcome == Lookup::Unknown || (outcome == Lookup::Found && !membersOfTableAnswerNothing))
