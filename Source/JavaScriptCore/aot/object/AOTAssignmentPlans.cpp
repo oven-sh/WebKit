@@ -385,7 +385,8 @@ CopyOfTwoPlan* AssignmentPlanCache::planForCopyOfTwo(VM& vm, JSGlobalObject* rea
     }
     fillPlanForCopyOfTwo(vm, plan, realm, first, second);
     // As in makePlan(), of the other source.
-    if (threadsEnabled() && !plan.isFor(first, second)) [[unlikely]]
+    auto isReordered = [](const AssignmentSource* source) { return source && source->compiledObject && source->compiledObject->orderWord() != source->orderWord; };
+    if (threadsEnabled() && (!plan.isFor(first, second) || isReordered(first) || isReordered(second))) [[unlikely]]
         plan.structure = nullptr;
     m_writes.recordAll();
     countEvent(vm, RuntimeCounterID::AssignmentPlansCreated);
