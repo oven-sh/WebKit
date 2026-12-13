@@ -352,8 +352,13 @@ std::expected<JSCell*, BuiltinLookupFailure> BuiltinCells::find(BuiltinCellKey k
 {
     bool wasWritten = m_writtenMembers.quickGet(key.builtin().index());
     auto found = findUnlessWrittenMeanwhile(key);
-    if (threadsEnabled() && !wasWritten && m_writtenMembers.quickGet(key.builtin().index())) [[unlikely]]
-        return findUnlessWrittenMeanwhile(key);
+    if (!threadsEnabled()) [[likely]]
+        return found;
+    if (!wasWritten && m_writtenMembers.quickGet(key.builtin().index()))
+        found = findUnlessWrittenMeanwhile(key);
+    // findKnownObject() may hide a module, to which no holder leads. loadModuleOf() has waited for it.
+    if (JSObject* object = !found && key.kind() == BuiltinCellKey::Kind::Object ? lockedObject(key.builtin()) : nullptr)
+        return static_cast<JSCell*>(object);
     return found;
 }
 
@@ -405,7 +410,7 @@ void BuiltinCells::loadModuleOf(BuiltinID id)
 {
     const BuiltinTable& table = BuiltinTable::singleton();
     BuiltinID root = rootOf(table, id);
-    if (root == Builtins::GlobalThis || lockedObject(root))
+    if (root == Builtins::GlobalThis || (lockedObject(root) && !(threadsEnabled() && isBeingMadeByOtherThread(root))))
         return;
     RuntimeModuleID module = findModuleWithNamespace(table, root);
     if (!module)
