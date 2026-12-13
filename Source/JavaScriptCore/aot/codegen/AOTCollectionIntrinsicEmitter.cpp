@@ -53,9 +53,11 @@ public:
     LValue storageOf(CellPointer owner) { return m_out.loadPtr(m_out.address(m_heaps.entire(AbstractHeap::CollectionStorage), owner.value(), JSMap::offsetOfStorage())); }
     TypedPointer tableField(LValue table, ptrdiff_t offset) { return m_out.address(m_heaps.entire(AbstractHeap::CollectionStorage), table, offset); }
 
-    // The load may be an earlier one, and a striped table is settled by operations that are not known to write.
+    // Another reader may have settled a striped table since an earlier load, and the place is then in the new table.
     LValue storageWithPlaces(const OperationContext& context, CellPointer owner)
     {
+        if (m_program.usesThreads)
+            m_out.forgetLoadsFrom(m_heaps.entire(AbstractHeap::CollectionStorage));
         LValue table = storageOf(owner);
         if (m_program.usesThreads)
             emitter<ThrowEmitter>().requireOrCrash(context, isZero(Word32(m_out.load8ZeroExt32(tableField(table, CompactTable::offsetOfStatus())))), std::nullopt, ProofSource::RememberedFact);

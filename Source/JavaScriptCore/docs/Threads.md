@@ -178,6 +178,8 @@ is not locked. Replaced storage stays valid until the next collection, which can
 
 Things that are done once (installing a function's code, initializing a lazy property, firing a watchpoint) are done under one of the
 group's `EngineLock`s, which follow the same rules. None is held while JavaScript runs.
+A thread that waits for another's lazy property can be stopped for any change only if that one is, or is switched out. So compiled code may make a built-in behind its
+tests, unless code of the library makes it.
 
 ## Locks
 
@@ -586,6 +588,8 @@ order, and iterators see a table that has grown. So does whoever gets the lock b
 - Contention is recorded by address, so it is forgotten at a collection that could have freed the table: its first, and each full one.
 - To machine code a striped table passes for a table in the image, which it leaves to the runtime in a program with threads. So code that is wrongly taken to be unshared
   gets the right answer or traps. `--contendedWritesToStripeMap=1` stripes every table that the runtime writes to, which tests that.
+- No operation declares that it settles, since another reader can do so at any moment. All that code can keep of a striped table is the pointer to it. Each user of that tests
+  `keysAreInImage`, or that the table is not `Live`, and settling changes neither. A place is found only in a live table, and its user loads the pointer anew (`storageWithPlaces()`).
 
 ## `Lock` in compiled code
 
@@ -695,6 +699,7 @@ Compiled code reads single words of these tables without the lock. No stub fills
   than the home's make a variant with extra properties and the usual prototype before they take the lock.
 - Classes stay lazy until the first thread starts. Then those that have been evaluated get all their members, and a later one gets
   them before it is entered in the tables.
+- A lazily made built-in is entered as locked before it is immutable. Other threads do not take it from there until that and its initializer are over (`isBeingMadeByOtherThread()`).
 - Static fields stay in variables. They move to properties with the other threads stopped, so each store tests its variable.
 - A global is read at its place without a lock, and stored there under the lock of the global object.
 
@@ -965,6 +970,7 @@ Every 2048 turns it *pauses* (16384 if it is vectorized), and goes on in the loo
   All this rests on two loads of one address staying in order, which needs no fence on any processor. The elements of views are left out, as in a `SharedArrayBuffer`.
 - **Built-ins.** The first use of a built-in object makes it, which takes locks, and can run code of the library or wait for another thread. So those that a burst
   passes or compares with are made in front of it. A loop that needs one which code of the library makes is no burst, since the program can tell when that runs.
+  The symbols that it tests for are made in front of it too. A unit that would still make a cell while a list is held is compiled closed (`checkPureCall()`).
 - **Lookups.** A property of an object with no known layout is read by a stub that may lock. So that is done before the first list is held, and a pause *lends* the
   lists while it looks again: it marks the slots, a writer empties a marked slot instead of waiting, and the loop takes each back by a compare-and-swap or ends.
   So nobody waits for a thread that waits in a lookup, and that wait is no safepoint. A lent list has `sharedBit`, since the lookup may lock and unlock that very list.

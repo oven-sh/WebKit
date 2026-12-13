@@ -369,7 +369,7 @@ void BurstChecker::noteBuiltin(ValueID use, BuiltinID builtin)
     // The program can tell when that code runs, and the loop may never get to this use.
     if (isMadeWithCodeOfLibrary(m_program.builtins(), builtin))
         return fail(use, "needs a built-in that code of the library makes"_s);
-    partOf(m_burst.begin).usesOfBuiltins.appendIfNotContains(use);
+    partOf(m_burst.begin).usesOfLazyCells.appendIfNotContains(use);
 }
 
 void BurstChecker::noteBuiltinsAmong(std::span<const ValueID> operands)
@@ -468,8 +468,11 @@ void BurstChecker::followHolds()
         for (ValueID id : valuesOf(block)) {
             const Operation& operation = m_code.at(id);
             noteBuiltinsAmong(operation.operands());
-            if (operation.opcode == Opcode::TypeTest)
+            if (operation.opcode == Opcode::TypeTest) {
                 forEachBuiltinOf(m_types, m_types.at(operation.testedType()), [&](BuiltinID builtin) { noteBuiltin(id, builtin); });
+                if (m_types.at(operation.testedType()).symbolLiterals)
+                    partOf(m_burst.begin).usesOfLazyCells.appendIfNotContains(id);
+            }
             if (canLeaveRopeAlone(operation)) {
                 partOf(id);
                 continue;

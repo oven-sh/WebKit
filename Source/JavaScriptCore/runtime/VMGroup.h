@@ -194,6 +194,8 @@ public:
 
     // Whether the VM's thread, which must be the caller, has access to the heap.
     JS_EXPORT_PRIVATE bool isRunning(const VM&) const;
+    // Of another thread, so it may no longer be true.
+    static bool isStoppedForAnyChange(const VMGroupMember& member) { return member.m_state.load() & stoppedForAnyChange; }
     // Whether the caller could stop for a pause of the collector where it is.
     bool mayBeCollectedHere(VM& vm) { return whatMayBeDoneHere(vm, WhileBlocked::Collect); }
 
