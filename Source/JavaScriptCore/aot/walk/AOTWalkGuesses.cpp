@@ -4660,35 +4660,8 @@ static bool isStableAcrossIterations(Walker& walker, ValueID input)
     return !walker.plan().promotedEnvironments().find(variable) && walker.program().at(variable).flags.contains(VariableFlags::IsImmutable);
 }
 
-static bool isListThatFrontEndGuessedByNamesAloneForGuesses(Walker& walker, ValueID list)
+static TypeID typeOfElementWithoutLayoutsThatStayWithCompiledCodeForGuesses(Walker& walker, ValueID element, ValueID readThatIsHeld, TypeID expected)
 {
-    ValueID behind = walker.currentBodyIndex().stripCasts(list);
-    const Function& function = walker.program().at(walker.currentFunction());
-    const DeclaredType* declared = behind && behind.index() < function.numberOfEntryParameters() ? function.declaredEntryParameter(behind.index()) : nullptr;
-    if (!declared || !declared->isExpected() || !declared->written())
-        return false;
-    TypeArena& types = walker.types();
-    TypeID lists = types.withoutNullish(declared->written());
-    if (isNeverType(lists) || !types.isSubset(lists, types.builtinClass(BuiltinClasses::Array)))
-        return false;
-    TypingContext expecting { walker.program(), types, walker.positionsKnowingNothing(), TypeLevel::Expected };
-    Type element = types.at(typeOfContentsRead(expecting, lists, ContentsSlot::Element));
-    return element.hasObjects() && (element.primitives & Primitive::Number) && (element.primitives & Primitive::AnyString) && (element.primitives & Primitive::BigInt);
-}
-
-static bool isInferredParameterUnseen(Walker& walker, ValueID value)
-{
-    ValueID parameter = walker.currentBodyIndex().stripCasts(value);
-    if (!parameter || !isParameterInferredFromUse(walker, parameter))
-        return false;
-    TypeID seen = typeSeenToArrive(walker, parameter.index());
-    return !seen || !walker.types().at(seen).hasObjects();
-}
-
-static TypeID typeOfElementWithoutLayoutsThatStayWithCompiledCodeForGuesses(Walker& walker, ValueID list, ValueID element, ValueID readThatIsHeld, TypeID expected)
-{
-    if (!expected || (!isListThatFrontEndGuessedByNamesAloneForGuesses(walker, list) && !isInferredParameterUnseen(walker, list)))
-        return expected;
     TypeID left = withoutLayoutsThatStayWithCompiledCodeForGuesses(walker, element, element, expected, [&] { return walker.facts().held().resultOfReadByKey(walker.currentFunction(), readThatIsHeld); });
     if (left != expected)
         walker.count(StatisticID::UnescapedShapesDroppedForElements);
@@ -5536,7 +5509,7 @@ static DetailedExpectation findExpectationAnewForGuesses(Walker& walker, ValueID
             }
         }
         if (opcode == Opcode::ElemGet)
-            expectation.type = typeOfElementWithoutLayoutsThatStayWithCompiledCodeForGuesses(walker, definition.operand(OperandIndex::ElemGet::object), input, input, expectation.type);
+            expectation.type = typeOfElementWithoutLayoutsThatStayWithCompiledCodeForGuesses(walker, input, input, expectation.type);
         if (opcode == Opcode::ElemGet && types.isUninformative(expectation.type))
             expectation = { walker.facts().held().resultOfReadByKey(walker.currentFunction(), input), true, true };
     } else if (opcode == Opcode::ResultAt) {
@@ -5549,7 +5522,7 @@ static DetailedExpectation findExpectationAnewForGuesses(Walker& walker, ValueID
                     expectation = { TypeTable::string, ofIterable.isDeclared, ofIterable.isHeld };
                 else
                     expectation = { pairs ? pairs : typeOfContentsRead(expecting, iterated, ContentsSlot::Element), ofIterable.isDeclared, ofIterable.isHeld };
-                expectation.type = typeOfElementWithoutLayoutsThatStayWithCompiledCodeForGuesses(walker, iterable, input, definition.operand(0), expectation.type);
+                expectation.type = typeOfElementWithoutLayoutsThatStayWithCompiledCodeForGuesses(walker, input, definition.operand(0), expectation.type);
             }
             if (types.isUninformative(expectation.type))
                 expectation = { walker.facts().held().resultOfReadByKey(walker.currentFunction(), definition.operand(0)), true, true };
