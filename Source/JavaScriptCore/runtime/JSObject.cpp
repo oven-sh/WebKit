@@ -2276,8 +2276,11 @@ void JSObject::setPrototypeDirect(VM& vm, JSValue prototype)
         // Prototype-chain gets changed for the already cached structures. Invalidate the cache.
         if (mayBePrototype()) [[unlikely]]
             vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Prototype, this);
-    } else
+    } else {
         putDirectOffset(vm, knownPolyProtoOffset, prototype);
+        if (threadsEnabled()) [[unlikely]]
+            ++VMGroup::polyProtoChanges(this);
+    }
 
     if (!anyObjectInChainMayInterceptIndexedAccesses())
         return;
@@ -2587,10 +2590,15 @@ void JSObject::putDirectNonIndexAccessorWithoutTransition(VM& vm, PropertyName p
 }
 
 // https://tc39.es/ecma262/#sec-hasproperty
-bool JSObject::hasProperty(JSGlobalObject* globalObject, PropertyName propertyName) const
+ALWAYS_INLINE bool JSObject::hasPropertyImpl(JSGlobalObject* globalObject, PropertyName propertyName) const
 {
     PropertySlot slot(this, PropertySlot::InternalMethodType::HasProperty);
     return const_cast<JSObject*>(this)->getPropertySlot(globalObject, propertyName, slot);
+}
+
+bool JSObject::hasProperty(JSGlobalObject* globalObject, PropertyName propertyName) const
+{
+    return JSC_CALL_MEMBER_WITH_COPY_FOR_THREADS(hasPropertyImpl, globalObject, propertyName);
 }
 
 bool JSObject::hasProperty(JSGlobalObject* globalObject, unsigned propertyName) const
@@ -2901,7 +2909,7 @@ static ALWAYS_INLINE JSValue callToPrimitiveFunction(JSGlobalObject* globalObjec
 }
 
 // ECMA 7.1.1
-JSValue JSObject::ordinaryToPrimitive(JSGlobalObject* globalObject, PreferredPrimitiveType hint) const
+ALWAYS_INLINE JSValue JSObject::ordinaryToPrimitiveImpl(JSGlobalObject* globalObject, PreferredPrimitiveType hint) const
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -2935,6 +2943,11 @@ JSValue JSObject::ordinaryToPrimitive(JSGlobalObject* globalObject, PreferredPri
     }
 
     return throwTypeError(globalObject, scope, "No default value"_s);
+}
+
+JSValue JSObject::ordinaryToPrimitive(JSGlobalObject* globalObject, PreferredPrimitiveType hint) const
+{
+    return JSC_CALL_MEMBER_WITH_COPY_FOR_THREADS(ordinaryToPrimitiveImpl, globalObject, hint);
 }
 
 JSValue JSObject::toPrimitive(JSGlobalObject* globalObject, PreferredPrimitiveType preferredType) const
