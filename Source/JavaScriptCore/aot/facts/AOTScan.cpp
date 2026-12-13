@@ -1003,12 +1003,14 @@ public:
                 m_edgesInto[next.block().index()].append({ from, target++ });
             if (block.hasHandler())
                 m_edgesInto[block.handler().block().index()].append({ from, Edge::toHandler });
+            m_yields.append(yields(block));
         });
+        numberBlocksBelowOnlyWaysIn();
     }
 
     Vector<ValueID, 2> find(ValueID returned, uint32_t block) const
     {
-        Finder finder { *this, { }, { } };
+        Finder finder { *this };
         finder.follow(returned, block, std::nullopt);
         return WTF::move(finder.steps);
     }
@@ -1023,12 +1025,13 @@ private:
 
     struct Finder {
         const StepsReturnedByGenerator& body;
-        Vector<ValueID, 2> steps;
-        Vector<ValueID, 4> parametersFollowed;
+        Vector<ValueID, 2> steps { };
+        HashSet<uint32_t, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> indicesOfSteps { };
+        Vector<ValueID, 4> parametersFollowed { };
 
         void add(ValueID value)
         {
-            if (!steps.contains(value))
+            if (indicesOfSteps.add(value.index()).isNewEntry)
                 steps.append(value);
         }
 
@@ -1037,21 +1040,21 @@ private:
             ValueID sent = body.returnHandedToDelegateThatFinishes(value, leavesBy);
             if (!sent)
                 return false;
-            Finder ofSent { body, { }, parametersFollowed };
+            Finder ofSent { body };
+            ofSent.parametersFollowed = parametersFollowed;
             ofSent.follow(sent, leavesBy.from, std::nullopt);
             return ofSent.steps.isEmpty();
         }
 
         void follow(ValueID value, uint32_t block, std::optional<Edge> leavesBy)
         {
-            while (!body.m_blocks[block].holds(value)) {
-                const Vector<Edge, 2>& edges = body.m_edgesInto[block];
-                if (edges.size() != 1 || edges[0].target == Edge::toHandler || yields(body.m_blocks[block])) {
+            if (!body.m_blocks[block].holds(value)) {
+                leavesBy = body.onlyWayFromDefinition(value, block);
+                if (!leavesBy) {
                     add(value);
                     return;
                 }
-                leavesBy = edges[0];
-                block = edges[0].from;
+                block = leavesBy->from;
             }
 
             std::optional<uint32_t> parameter = body.m_blocks[block].indexOfParameter(value);
@@ -1066,7 +1069,7 @@ private:
             bool isHandedOnByEdgesAlone = !edges.isEmpty() && std::ranges::all_of(edges, [&](const Edge& edge) {
                 return edge.target != Edge::toHandler && body.argumentOf(edge, *parameter);
             });
-            if (!isHandedOnByEdgesAlone || parametersFollowed.size() >= mostParametersFollowed || yields(body.m_blocks[block])) {
+            if (!isHandedOnByEdgesAlone || parametersFollowed.size() >= mostParametersFollowed || body.m_yields[block]) {
                 add(value);
                 return;
             }
@@ -1075,6 +1078,61 @@ private:
                 follow(body.argumentOf(edge, *parameter), edge.from, edge);
         }
     };
+
+    bool hasOnlyWayIn(uint32_t block) const
+    {
+        const Vector<Edge, 2>& edges = m_edgesInto[block];
+        return edges.size() == 1 && edges[0].target != Edge::toHandler && !m_yields[block];
+    }
+
+    void numberBlocksBelowOnlyWaysIn()
+    {
+        size_t numberOfBlocks = m_blocks.size();
+        m_blocksBelow.grow(numberOfBlocks);
+        for (uint32_t block = 0; block < numberOfBlocks; ++block) {
+            if (hasOnlyWayIn(block))
+                m_blocksBelow[m_edgesInto[block][0].from].append(block);
+        }
+        m_firstNumber.fill(0, numberOfBlocks);
+        m_endNumber.fill(0, numberOfBlocks);
+        uint32_t nextNumber = 1;
+        struct Visit {
+            uint32_t block;
+            size_t next;
+        };
+        Vector<Visit, 16> stack;
+        for (uint32_t root = 0; root < numberOfBlocks; ++root) {
+            if (hasOnlyWayIn(root))
+                continue;
+            m_firstNumber[root] = nextNumber++;
+            stack.append({ root, 0 });
+            while (!stack.isEmpty()) {
+                Visit& visit = stack.last();
+                if (visit.next == m_blocksBelow[visit.block].size()) {
+                    m_endNumber[visit.block] = nextNumber;
+                    stack.removeLast();
+                    continue;
+                }
+                uint32_t below = m_blocksBelow[visit.block][visit.next++];
+                m_firstNumber[below] = nextNumber++;
+                stack.append({ below, 0 });
+            }
+        }
+    }
+
+    std::optional<Edge> onlyWayFromDefinition(ValueID value, uint32_t block) const
+    {
+        auto behind = std::ranges::upper_bound(m_blocks, value.index(), { }, [](const BodyBlock& each) { return each.firstParameter().index(); });
+        if (behind == m_blocks.begin())
+            return std::nullopt;
+        uint32_t definition = static_cast<uint32_t>(behind - m_blocks.begin() - 1);
+        uint32_t number = m_firstNumber[block];
+        if (!m_blocks[definition].holds(value) || number <= m_firstNumber[definition] || number >= m_endNumber[definition])
+            return std::nullopt;
+        const Vector<uint32_t, 2>& below = m_blocksBelow[definition];
+        auto next = std::ranges::upper_bound(below, number, { }, [&](uint32_t each) { return m_firstNumber[each]; });
+        return m_edgesInto[below[next - below.begin() - 1]][0];
+    }
 
     ValueID returnHandedToDelegateThatFinishes(ValueID value, const Edge& leavesBy) const
     {
@@ -1148,6 +1206,10 @@ private:
 
     Vector<BodyBlock> m_blocks;
     Vector<Vector<Edge, 2>> m_edgesInto;
+    Vector<bool> m_yields;
+    Vector<Vector<uint32_t, 2>> m_blocksBelow;
+    Vector<uint32_t> m_firstNumber;
+    Vector<uint32_t> m_endNumber;
 };
 
 class ScanOfBody {
