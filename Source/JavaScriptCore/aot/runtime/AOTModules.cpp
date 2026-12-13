@@ -190,6 +190,9 @@ Modules::Modules(State& state)
     if (m_loadsModulesIndividually) {
         m_momentsOfLoads.fill(0, m_table.size());
         m_loadedInPreload.ensureSize(m_table.size());
+        // The table does not say which uncompiled modules may be mocked.
+        for (uint32_t index = 0; threadsEnabled() && index < m_table.size(); ++index)
+            m_testRunMayMock |= mayBeMocked(ModuleID(index)) || data(ModuleID(index)).isUncompiledCode();
     }
     state.caches->add(CacheKind::StrongRoots, "modules"_s, *this, RootVolatility::GreyedByExecution);
 }
@@ -371,9 +374,22 @@ bool Modules::canLoadWithoutLoader(ModuleID module)
     return !data(module).isLoadedByLoader() && !data(module).reachesUncompiledCode() && !statementThatEndsLoad(module);
 }
 
+// A direct load knows nothing of mocks, which can come in the middle of it, nor of plugins that redirect a compiled import.
+bool Modules::threadsShareLoader() const
+{
+    return m_testRunMayMock || (isTestRun() && host().hasResolvePlugins && host().hasResolvePlugins(m_instance.globalObject));
+}
+
 bool Modules::hasOwnLoads() const
 {
-    return threadsEnabled() && m_instance.vm->isThreadVM() && !isTestRun();
+    return threadsEnabled() && m_instance.vm->isThreadVM() && !threadsShareLoader();
+}
+
+// A plugin can be registered while the file runs.
+bool Modules::isInOwnLoad(ModuleID file) const
+{
+    LoadedModule* loaded = threadsEnabled() ? loadedIfExists(file) : nullptr;
+    return (loaded && loaded->isRunByDirectLoad) || hasOwnLoads();
 }
 
 bool Modules::needsDirectLoad(ModuleID module)
@@ -7964,7 +7980,7 @@ bool Modules::comesToCodeThatDoesNotLoad(ModuleID root)
 bool Modules::canLoadUncompiledCodeDirectly(ModuleID module)
 {
     const ModuleData& moduleData = data(module);
-    return moduleData.reachesUncompiledCode() && moduleData.isESModuleOfProgram() && !statementThatEndsLoad(module) && !isTestRun();
+    return moduleData.reachesUncompiledCode() && moduleData.isESModuleOfProgram() && !statementThatEndsLoad(module) && !threadsShareLoader();
 }
 
 WTF::Vector<ModuleID> Modules::stepsOfDirectLoad(ModuleID root)
@@ -11876,7 +11892,7 @@ AbstractModuleRecord* ModuleRecord::nextRequestedRecord(JSGlobalObject*, const I
 bool ModuleRecord::canLoadDirectly(JSGlobalObject* globalObject, const Identifier& key)
 {
     auto modules = modulesOf(globalObject);
-    return modules && !modules->isTestRun() && !key.isSymbol() && (globalObject->vm().isThreadVM() || !modules->table().findByPath(key.string()));
+    return modules && !modules->threadsShareLoader() && !key.isSymbol() && (globalObject->vm().isThreadVM() || !modules->table().findByPath(key.string()));
 }
 
 WTF::Vector<ModuleID> ModuleRecord::stepsOfDirectLoad()

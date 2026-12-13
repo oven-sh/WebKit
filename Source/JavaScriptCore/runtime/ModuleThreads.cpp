@@ -768,9 +768,7 @@ AbstractModuleRecord* DirectLoad::run(JSGlobalObject* globalObject, [[maybe_unus
             }).iterator->value;
             RETURN_IF_EXCEPTION(scope, nullptr);
             // A load inside one of the steps can have finished this one.
-            if (vm.isThreadVM() && compiled->status() > Status::Linked)
-                steps.clear();
-            if (index >= steps.size()) {
+            if (index == steps.size() || (vm.isThreadVM() && compiled->status() > Status::Linked)) {
                 stack.removeLast();
                 continue;
             }
