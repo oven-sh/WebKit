@@ -92,6 +92,7 @@ static void generateTruthiness(StubAssembler& jit, bool answersInFlags)
         if (answersInFlags)
             return jit.returnFlagsConstant(constant);
         jit.move(TrustedImm32(constant), jit.result());
+        jit.testOnFlags32(jit.result());
         jit.returnToCaller();
     };
     auto returnIsNotZero = [&](GPRReg word) {
@@ -471,6 +472,7 @@ static void emitCompareStringImplsAndReturn(StubAssembler& jit, GPRReg leftImpl,
     });
     if (form == Equality::StrictInFlags)
         return jit.returnFlags32(CCallHelpers::Equal, result, TrustedImm32(1));
+    jit.testOnFlags32(result);
     jit.returnToCaller();
 }
 
@@ -498,12 +500,17 @@ void generateEqual(StubAssembler& jit)
         if (answersInFlags)
             return jit.returnFlagsConstant(answer);
         jit.move(TrustedImm32(answer), result);
+        if (form == Equality::Strict)
+            jit.testOnFlags32(result);
         jit.returnToCaller();
     };
     auto callOperationAndReturn = [&](Entry entry, bool checksException) {
         OperationCall call = equalityOperationCall(isStrict, left, right, checksException);
-        if (!answersInFlags)
-            return jit.callOperationAndReturn(entry, call);
+        if (!answersInFlags) {
+            return jit.callOperationAndReturn(entry, call, [&] {
+                jit.testOnFlags32(result);
+            }, SavedRegistersAreRead::ByCallerAlone);
+        }
         call.valueDestination = leftValue;
         jit.callOperationAndReturn(entry, call, [&] {
             jit.compareOnFlags32(leftValue, TrustedImm32(1));

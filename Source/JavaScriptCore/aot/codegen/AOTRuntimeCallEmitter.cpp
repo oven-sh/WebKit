@@ -1087,7 +1087,7 @@ StubCallResult RuntimeCallEmitter::emitCall(const OperationContext* context, con
         m_out.recordPurePatch(patchpoint);
 
     if (returns && isCallOfStub)
-        patchpoint->setLeavesTestOfResultInFlags(isX86_64() && (bodyOf(key) == stringsAreEqual() || leavesTestOfResultInFlags(key)));
+        patchpoint->setLeavesTestOfResultInFlags(isX86_64() && (bodyOf(key) == stringsAreEqual() || key.family() == StubFamily::ToBoolean || key == AOT::equal(true) || leavesTestOfResultInFlags(key)));
     if (returns && isCallOfStub && !request.firstRead && !options.immediate && !options.throwSite && !options.emitterOfStubCall && !receiverIsInAnyRegister && !resultIsInAnyRegister) {
         if (std::optional<StubKey> tests = readThatTestsResult(key)) {
             Machine::RegisterMask clobbered = Machine::maskOf(inputs().stubCatalog.summaryOf(*tests).clobbered);
