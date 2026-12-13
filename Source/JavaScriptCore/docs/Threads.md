@@ -532,8 +532,9 @@ Everything else is left to an operation or
 to the native function, which lock. The unit is compiled again closed, in generic forms, if a shared operation loads storage itself, or calls a stub or an operation for which
 `needsUnsharedOperand()` is true. The entry of a built-in function has no caller to ask, so it is the safe one if any array or collection is shared.
 
-Compiled code tests that an array is pristine and then counts on running no JavaScript. So an array gets an accessor, a `constructor`, another
+Compiled code tests that an array is pristine and then counts on running no JavaScript. So an array gets an indexed accessor, a `constructor`, another
 prototype or a restriction while the other threads are stopped. A restricted array keeps its cell type there, and any thread can read its `length`.
+Other names are added without a stop, to arrays as to other built-in objects. So the test does not count for a built-in whose native function looks one up again: `aspectsSeenOf()` lists those.
 A typed array of a built-in class gets a `length` of its own in a stop too, which ends the bursts. It gets another prototype without one, since libraries do that for each view.
 A burst does not notice that, and a loop that uses nothing shared but views notices neither.
 
@@ -965,6 +966,8 @@ Every 2048 turns it *pauses* (16384 if it is vectorized), and goes on in the loo
   only where no place that they load once is loaded a second time, or where both loads are found to agree (`OwnRow`). Another thread may append to a list
   unless an older length of it could show behind a later one (`mayShowOlderLengthOf()`).
   All this rests on two loads of one address staying in order, which needs no fence on any processor. The elements of views are left out, as in a `SharedArrayBuffer`.
+- **Built-ins.** The first use of a built-in object makes it, which takes locks, and can run code of the library or wait for another thread. So those that a burst
+  passes or compares with are made in front of it. A loop that needs one which code of the library makes is no burst, since the program can tell when that runs.
 - **Lookups.** A property of an object with no known layout is read by a stub that may lock. So that is done before the first list is held, and a pause *lends* the
   lists while it looks again: it marks the slots, a writer empties a marked slot instead of waiting, and the loop takes each back by a compare-and-swap or ends.
   So nobody waits for a thread that waits in a lookup, and that wait is no safepoint. A lent list has `sharedBit`, since the lookup may lock and unlock that very list.
@@ -984,6 +987,9 @@ Every 2048 turns it *pauses* (16384 if it is vectorized), and goes on in the loo
 The walk builds a burst on trust, and `Bursts::findFault()` checks the swept code against a list of opcodes. At a fault the unit is walked again without that
 burst. A burst is unrolled and vectorized. Of the rewrites of loop nests it gets only the sums of several columns at once, which hold no list while they store.
 One that has ended begins again only when its loop is next entered.
+
+A compiler with assertions marks the thread from the begin of a burst to its exits. `LoopHolds::checkMayStop()` then fails wherever the thread may stop, wait, let go of its locks
+or enter JavaScript outside a pause, whether or not another thread wants anything. While a list is held it may not get to the slow path of an allocation either.
 
 ## Which compiled programs have threads
 

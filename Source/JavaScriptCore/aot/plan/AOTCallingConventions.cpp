@@ -784,11 +784,37 @@ static bool tellsAbsentFromUndefinedInConvention(const Program& program, const D
     return written && (program.at(written).primitives & Primitive::Absent);
 }
 
-static Representation formOfParameterInConvention(const Program& program, const DeclaredType& parameter, TypeID proven)
+static bool calculatesWithParameterInConvention(const Facts& facts, FunctionID id, unsigned entryParameter)
 {
+    static constexpr OpcodeSet calculations { Opcode::Sub, Opcode::Mul, Opcode::Div };
+    static constexpr OpcodeSet accesses { Opcode::ElemGet, Opcode::ElemSet };
+    static constexpr OpcodeSet steps = opcodesThatStateTypes | OpcodeSet { Opcode::Increment, Opcode::Decrement, Opcode::ToNumeric };
+    const BodyIndex* body = facts.bodies().find(id);
+    if (!body || !body->holdsAnyOf(calculations) || entryParameter >= body->block(entryBlock).numberOfParameters())
+        return false;
+    Vector<ValueID, 8> names { body->block(entryBlock).parameter(entryParameter) };
+    bool isCalculatedWith = false;
+    for (BlockID block : body->blocksInDominatorOrder()) {
+        for (BodyValue operation : body->block(block).values()) {
+            if (steps.contains(operation.opcode()) && names.contains(operation.operand(0)))
+                names.append(operation.id());
+            else if (accesses.contains(operation.opcode()) && names.contains(operation.propertyOperand()))
+                return false;
+            else if (calculations.contains(operation.opcode()))
+                isCalculatedWith = isCalculatedWith || names.contains(operation.operand(0)) || names.contains(operation.operand(1));
+        }
+    }
+    return isCalculatedWith;
+}
+
+static Representation formOfParameterInConvention(const Program& program, const Facts& facts, FunctionID id, unsigned entryParameter, const DeclaredType& parameter)
+{
+    TypeID proven = facts.typeOfEntryParameter(id, entryParameter).proven;
+    if (!proven || representationOf(program.at(proven)) != Representation::OptionalDouble)
+        return formOfParameterProvenToBe(program, proven);
     TypeID written = parameter.written();
-    bool isOptionalNumber = written && proven && representationOf(program.at(written)) == Representation::OptionalDouble && representationOf(program.at(proven)) == Representation::OptionalDouble;
-    return isOptionalNumber ? Representation::OptionalDouble : formOfParameterProvenToBe(program, proven);
+    bool isWrittenAsOptionalNumber = written && representationOf(program.at(written)) == Representation::OptionalDouble;
+    return isWrittenAsOptionalNumber || calculatesWithParameterInConvention(facts, id, entryParameter) ? Representation::OptionalDouble : Representation::JSValue;
 }
 
 static bool isIntegerOfLoopInConvention(const Facts& facts, FunctionID id, unsigned entryParameter, bool hasNoFraction)
@@ -865,7 +891,7 @@ static void fillFormsOfEntryParameters(const Program& program, const Facts& fact
         Representation form = boxedFormOfEntryParameter(program, function, index);
         bool isPositional = index >= firstPositionalParameter && index - firstPositionalParameter < numberOfPositionalParameters;
         if (mayTakeUnboxedNumbers && isPositional && form == Representation::JSValue && !tellsAbsentFromUndefinedInConvention(program, function.parameters[index - firstPositionalParameter]))
-            form = formOfParameterInConvention(program, function.parameters[index - firstPositionalParameter], facts.typeOfEntryParameter(id, index).proven);
+            form = formOfParameterInConvention(program, facts, id, index, function.parameters[index - firstPositionalParameter]);
         if (form == Representation::Double && !declaresNumberInConvention(program, function.parameters[index - firstPositionalParameter]) && isIntegerOfLoopInConvention(facts, id, index, program.at(facts.typeOfEntryParameter(id, index).proven).isNumberWithoutFraction()))
             form = Representation::JSValue;
         forms[index] = form;

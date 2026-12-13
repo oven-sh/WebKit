@@ -795,7 +795,9 @@ bool canAccessAtKeyedAddress(Walker& walker, const BodyValue& access)
     if (!walker.isInvariantInSpecializedVersion(object, purity) || !walker.isInvariantInSpecializedVersion(key, purity))
         return false;
     if (!canReadInPreheader(walker, access, object)) {
-        if (!storesUnderKeys(walker.currentBodyIndex(), access) && (hasFewNames(walker, walker.typeOf(object)) || hasFewTexts(walker, access)) && walker.currentBodyIndex().loopOf(walker.currentBodyIndex().blockOf(access.id())))
+        const BodyIndex& index = walker.currentBodyIndex();
+        bool isToldApart = hasFewTexts(walker, access) || (!storesUnderKeys(index, access) && hasFewNames(walker, walker.typeOf(object)));
+        if (isToldApart && index.loopOf(index.blockOf(access.id())))
             return false;
         bool mayFit = access.opcode() != Opcode::ElemSet || !findsOnlyFields(walker, walker.typeOf(object)) || storedFits(walker, access, object);
         return mayFit && walker.canHoistKeyedAddress(false);

@@ -106,6 +106,7 @@
 #include "LLIntExceptions.h"
 #include "LLIntThreads.h"
 #include "LLIntThunks.h"
+#include "LoopHolds.h"
 #include "MarkedBlockInlines.h"
 #include "MegamorphicCache.h"
 #include "MicrotaskCall.h"
@@ -1701,6 +1702,8 @@ void VM::throwTerminationExceptionIfNeeded()
 
 NEVER_INLINE Exception* VM::throwException(JSGlobalObject* globalObject, Exception* exceptionToThrow)
 {
+    LoopHolds::willThrow();
+
     // The TerminationException should never be overridden.
     if (hasPendingTerminationException())
         return m_exception;
@@ -2198,7 +2201,7 @@ void VM::setHasOwnLastIndices(bool value)
 #if ENABLE(AOT)
     m_aotState.hasOwnLastIndices = value;
     if (hasCompiledCode())
-        AOT::RuntimeHooks::didChangeMicrotaskQueueing(*this);
+        AOT::RuntimeHooks::didChangeHasOwnLastIndices(*this);
 #endif
 }
 

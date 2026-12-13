@@ -10,6 +10,7 @@
 
 #include "AOTAccessEmitter.h"
 #include "AOTBarrierEmitter.h"
+#include "AOTConstantEmitter.h"
 #include "AOTElementAccessEmitter.h"
 #include "AOTHintEmitter.h"
 #include "AOTOwnership.h"
@@ -142,11 +143,34 @@ auto BurstEmitter::lastMade(ValueID lookup) -> MadeLookup
     return { Boxed(loads[index - 1].second), loads[index].second };
 }
 
+void BurstEmitter::makeBuiltinsOf(ValueID id)
+{
+    Machine::DeclaredAccessesSuspension suspension(m_out);
+    auto make = [&](BuiltinID builtin) {
+        if (BuiltinCellKey::object(builtin).hasCell(m_program.builtins()))
+            emitter<ConstantEmitter>().builtinCell(builtin);
+    };
+    const Operation& use = m_code.at(id);
+    if (use.opcode == Opcode::Builtin)
+        return make(m_program.builtins().canonicalID(use.builtin()));
+    const ValueID tested = use.valueOperand();
+    const TypeTestPlan& plan = use.asksInFull() ? typeTestPlanFor(TypeTable::anything, Representation::JSValue, use.testedType()) : typeTestPlanFor(typeIDOf(tested), representationOf(tested), use.testedType());
+    for (const CellTest& test : plan.cellTests) {
+        if (test.kind == CellTestKind::IsBuiltinCell)
+            make(test.builtin);
+    }
+}
+
 void BurstEmitter::generateBegin(const ValueContext& value)
 {
+    if (const Bursts::Part* part = partOf(m_code, value.id())) {
+        for (ValueID use : part->usesOfBuiltins)
+            makeBuiltinsOf(use);
+    }
     m_out.forgetLoadsFrom(m_heaps.root);
     setTurnsLeft(turnsBetweenPauses, true);
     if (const Bursts::Part* part = partOf(m_code, value.id())) {
+        markIsInBurst(part->hasBlocks);
         for (ValueID lookup : part->lookups)
             makeLookup(lookup, partOf(m_code, lookup)->holderAtBegin);
         // No operand has these bits: they are an impure NaN, or no safe integer.
@@ -435,6 +459,19 @@ static void emptySlotOfLoopHolds(CCallHelpers& jit, GPRReg holds, unsigned slot)
 {
     CCallHelpers::Address address(holds, LoopHolds::offsetOfSlot(slot));
     Ordering::storeZeroRelease64(jit, address);
+}
+
+void BurstEmitter::markIsInBurst(bool isInBurst)
+{
+    if (!ASSERT_ENABLED)
+        return;
+    Machine::DeclaredAccessesSuspension suspension(m_out);
+    Machine::PatchOperation* mark = patchOfCounter();
+    mark->numGPScratchRegisters = scratchesForLoopHolds;
+    mark->setGenerator([isInBurst](CCallHelpers& jit, const Machine::PatchParameters& params) {
+        AllowMacroScratchRegisterUsage allowScratch(jit);
+        jit.store8(CCallHelpers::TrustedImm32(isInBurst), CCallHelpers::Address(loadLoopHolds(jit, params), LoopHolds::offsetOfIsInBurst()));
+    });
 }
 
 void BurstEmitter::generateEnd(const ValueContext& value)

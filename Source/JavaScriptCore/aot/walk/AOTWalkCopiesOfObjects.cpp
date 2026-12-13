@@ -416,6 +416,24 @@ static Reference buildObjectMadeByCopyInWalkCopies(Walker& walker, const Draft& 
     return object;
 }
 
+static Vector<uint32_t, 8> findDefinitionsBehindCopyInWalkCopies(Walker& walker, const BodyValue& copy)
+{
+    Vector<uint32_t, 8> definitions;
+    if (!walker.isInLoop() || walker.someFrameWalksStretchInsideAnother() || walker.hasStringsInBuilders())
+        return definitions;
+    const BodyIndex& index = walker.currentBodyIndex();
+    uint32_t firstValue = index.block(index.blockOf(copy.id())).firstValue().index();
+    for (uint32_t place = copy.id().index() - firstValue + 1; place < walker.endOfStretchBeingWalked(); ++place) {
+        BodyValue next = index.value(ValueID(firstValue + place));
+        bool isDefinition = next.opcode() == Opcode::PropDefine && next.as<Opcode::PropDefine>().objectOperand() == copy.id() && next.as<Opcode::PropDefine>().valueOperand() != copy.id();
+        if (isDefinition)
+            definitions.append(place);
+        else if (!mayStandBehindCopy(walker, index, next, copy.id()))
+            break;
+    }
+    return definitions;
+}
+
 bool buildCopyThatMakesObject(Walker& walker, const BodyValue& value)
 {
     if (value.opcode() != Opcode::CopyObject || !walker.has(Mechanism::TypedOperations))
@@ -458,16 +476,42 @@ bool buildCopyThatMakesObject(Walker& walker, const BodyValue& value)
     written.resultIsReturnedAtOnce = false;
     bool isTailCall = std::exchange(written.isTailCall, false);
 
+    Vector<uint32_t, 8> definitions = leavesNamesOut || operation.assigns() ? Vector<uint32_t, 8>() : findDefinitionsBehindCopyInWalkCopies(walker, value);
+    BlockID inputBlock = walker.currentBodyIndex().blockOf(value.id());
+    uint32_t walkedUpTo = value.id().index() - walker.currentBodyIndex().block(inputBlock).firstValue().index() + 1;
+    for (uint32_t place : definitions) {
+        walker.walkStretch(inputBlock, walkedUpTo, place);
+        walkedUpTo = place + 1;
+        if (walker.isUnreachable() || walker.hasFailed())
+            return true;
+    }
+    auto defineNamesBehindCopy = [&](Reference object) -> Reference {
+        if (!object || definitions.isEmpty())
+            return object;
+        walker.bind(value.id(), object);
+        for (uint32_t place : definitions) {
+            walker.walkStretch(inputBlock, place, place + 1);
+            if (walker.isUnreachable() || walker.hasFailed())
+                return { };
+        }
+        return walker.referenceOf(value.id());
+    };
+
     Reference made = buildArmsInWalkCopies(walker, source, orders.span(), plan.layoutsAreProven, written.origin(), [&](const CopiedOrderInWalkCopies& order, Reference tested) {
-        return buildObjectMadeByCopyInWalkCopies(walker, written, value, order, tested);
+        return defineNamesBehindCopy(buildObjectMadeByCopyInWalkCopies(walker, written, value, order, tested));
     }, [&] {
+        std::optional<Walker::ClosedArm> closedArm;
+        if (!definitions.isEmpty())
+            closedArm.emplace(walker);
         Draft asWritten = written;
         asWritten.isTailCall = isTailCall;
         walker.chooseConservativeFields(asWritten);
-        return walker.build(WTF::move(asWritten));
+        return defineNamesBehindCopy(walker.build(WTF::move(asWritten)));
     });
     if (made)
         walker.bind(value.id(), made);
+    if (!definitions.isEmpty())
+        walker.walkStretch(inputBlock, walkedUpTo, walkedUpTo);
     return true;
 }
 

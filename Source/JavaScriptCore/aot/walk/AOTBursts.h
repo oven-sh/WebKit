@@ -60,6 +60,7 @@ public:
         bool isWatched { false };
         bool followsTestOfItsPlace { false }; // No other load lies between, so it may take the word of that test.
         bool remembersResult { false }; // It is computed again only if an operand differs from the last one.
+        bool hasBlocks { false }; // Of a BeginBurst. One that nothing relies on has no EndBurst.
         Vector<ValueID> remembered; // Of a BeginBurst.
         bool givesValueToAliases { false };
         Vector<ValueID> aliases; // Earlier reads whose values are still in use. If one is of the same place, this one takes its value.
@@ -67,6 +68,7 @@ public:
         Vector<ValueID> watched; // Of a BurstGoesOn: what was read in front of the loop, and other threads may write.
         Vector<ValueID> askedAgain; // Of a BurstGoesOn: tests of views that have passed in front of the loop.
         Vector<ValueID> lookups; // Of a BeginBurst: they are made there, since they may lock.
+        Vector<ValueID> usesOfBuiltins; // Of a BeginBurst: constants and type tests. Their cells are made in front of it, since that may stop the thread.
         ValueID holderAtBegin; // Of such a lookup. The BeginBurst reads it, although it is not its operand.
     };
     // A shared operation that has one gets the code that it has without threads.

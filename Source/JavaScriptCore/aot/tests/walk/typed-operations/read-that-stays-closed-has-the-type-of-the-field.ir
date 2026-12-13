@@ -1,5 +1,5 @@
 # one layout of the family lists the field, which lies in its cell, and the other is stored it and two more later, so there it lies out of line: the read stays closed. Its receiver is proven all the same, so it gives what Link has proven of the field in either layout and not `anything`
-# interface Shape { }  type Circle = { inner: Point }  type Square = { side: string }  function get(s: Shape) { return s.inner.x; }  square.inner = point; square.next = square.last = "a";  get(circle); get(square);
+# interface Shape { }  type Circle = { inner: Point }  type Square = { side: string }  function get(s: Shape) { return s.inner.x; }  if (isStored === "a") { square.inner = point; square.next = square.last = "a"; }  get(circle); get(square);
 # RUN: walk f1 mechanisms=none+TypedOperations+DirectCalls+Arrivals
 # CHECK-LABEL: code f1:Body
 # CHECK: [[inner]]: undefined|L3 {{*}} = PropGet {{*}}key="inner"
@@ -20,12 +20,19 @@ function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anythi
     v2 = NewObject -, v1 layout=L1 fields=[0]
     v3 = NewObject -, v0 layout=L2 fields=[0]
     v4 = FinishObject v3
+    v5 = Builtin builtin=GlobalThis
+    v6 = PropGet v5 key="isStored" [isFreeName]
+    v7 = StrictEq v6, v0
+    Branch v7 -> taken b1(), notTaken b2()
+  b1():
     PropSet v4, v1 key="inner"
     PropSet v4, v0 key="next"
     PropSet v4, v0 key="last"
-    v8 = NewClosure function=f1
-    v9 = Call v8, -, v2 calleeName="get"
-    v10 = Call v8, -, v4 calleeName="get"
+    Jump -> next b2()
+  b2():
+    v11 = NewClosure function=f1
+    v12 = Call v11, -, v2 calleeName="get"
+    v13 = Call v11, -, v4 calleeName="get"
     Return v0
 }
 function f1 name="get" module=m0 length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] {

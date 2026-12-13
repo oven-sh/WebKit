@@ -1231,9 +1231,7 @@ void Object::setPrototypeKeepingShape(VM& vm, JSValue prototype)
         return;
     if (prototype.isObject())
         asObject(prototype)->didBecomePrototype(vm);
-    // With threads the old chain does not show that the heirs are converted: see JSObject::setPrototypeDirect().
-    bool chainAlreadyMayInterceptIndexedAccesses = mayBePrototype() && anyObjectInChainMayInterceptIndexedAccesses()
-        && (!threadsEnabled() || !vm.group()->hasThreads() || JSGlobalObject::isTakenToInterceptIndexedAccesses(this));
+    bool chainAlreadyMayInterceptIndexedAccesses = mayBePrototype() && anyObjectInChainMayInterceptIndexedAccesses() && (!threadsEnabled() || heirsAreConvertedIfChainIntercepts(vm));
     setVariantOfStructure(vm, state().objects->structures.withPrototype(vm, compiledStructure(), prototype));
     didChangeOwnProperties(vm, *this, VM::StructureChainIntegrityEvent::Prototype, nullptr);
     if (mayBePrototype() && !chainAlreadyMayInterceptIndexedAccesses && anyObjectInChainMayInterceptIndexedAccesses())
