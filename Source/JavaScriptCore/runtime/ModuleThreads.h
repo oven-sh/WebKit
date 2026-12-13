@@ -119,7 +119,7 @@ public:
     // Whether the module or the rest of its cycle is being evaluated, other than in a claim that this thread and all others were started in.
     static bool isUnfinished(VM&, const void* key);
     static bool isUnfinishedOnOtherThread(VM&, const void* key);
-    // The same, but also for a claim that this thread was started in.
+    // Unlike isUnfinishedOnOtherThread(), this counts the claims that this thread was started in.
     static bool isOwnedByOtherThread(VM&, const void* key);
     static bool isSeenByOtherThread(VM&, const void* key);
 
