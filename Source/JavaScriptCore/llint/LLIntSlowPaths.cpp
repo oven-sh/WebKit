@@ -1084,6 +1084,14 @@ static bool cacheServesOtherStructures(const GetByIdModeMetadata& metadata)
 }
 #endif
 
+#if ENABLE(AOT)
+// setupGetByIdPrototypeCache() tries once, and a watchpoint may empty the cache that it fills. Neither is tried again.
+static bool cacheHoldsNothingInherited(const GetByIdModeMetadata& metadata, JSValue base, const PropertySlot& slot)
+{
+    return metadata.mode == GetByIdMode::Default && !metadata.defaultMode.structureID && !metadata.hitCountForLLIntCaching && slot.isCacheableValue() && slot.slotBase() != base;
+}
+#endif
+
 template<bool hasCompiledCode>
 static ALWAYS_INLINE JSValue performLLIntGetByIDImpl(BytecodeIndex bytecodeIndex, CodeBlock* codeBlock, JSGlobalObject* globalObject, JSValue baseValue, const Identifier& ident, GetByIdModeMetadata& metadata, [[maybe_unused]] bool handlerReadsTable = false, [[maybe_unused]] bool isAbsentFromTable = false)
 {
@@ -1110,7 +1118,7 @@ static ALWAYS_INLINE JSValue performLLIntGetByIDImpl(BytecodeIndex bytecodeIndex
 #if ENABLE(AOT)
     const bool keepsOffset = !structureBefore || baseValue.asCell()->structure()->propertyAccessesAreCacheable();
     if (structureBefore) {
-        bool isStoredInTable = handlerReadsTable && cacheServesOtherStructures(metadata) && !(structureBefore->isDictionary() && structureBefore->hasBeenFlattenedBefore());
+        bool isStoredInTable = handlerReadsTable && (cacheServesOtherStructures(metadata) || cacheHoldsNothingInherited(metadata, baseValue, slot)) && !(structureBefore->isDictionary() && structureBefore->hasBeenFlattenedBefore());
         AOT::Interpreter::didGetById(globalObject, baseValue.asCell(), structureBefore, ident, slot, isStoredInTable);
         if (isStoredInTable)
             return result;
