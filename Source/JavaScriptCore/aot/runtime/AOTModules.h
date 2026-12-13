@@ -4262,7 +4262,7 @@ private:
 
 public:
     // Returns whether it waited. May throw termination.
-    bool waitForOtherThreads(ModuleID);
+    bool waitForOtherThreads(ModuleID, bool mayHoldLoaderStep = true);
     WTF::Vector<ModuleID> stepsOfDirectLoad(ModuleID root);
     std::optional<AbstractModuleRecord::ModuleRequest> takeStepOfDirectLoad(ModuleID);
     AbstractModuleRecord* boundUncompiledRecord(ModuleID external) const;

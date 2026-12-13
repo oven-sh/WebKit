@@ -326,18 +326,18 @@ const void* Modules::keyOfCycle(ModuleID module) const
     return member ? &data(ModuleID(cycles.membersOf(member->cycle).front())) : nullptr;
 }
 
-bool Modules::waitForOtherThreads(ModuleID module)
+bool Modules::waitForOtherThreads(ModuleID module, bool mayHoldLoaderStep)
 {
     VM& vm = *m_instance.vm;
     auto scope = DECLARE_THROW_SCOPE(vm);
     bool hasEverWaited = false;
     for (bool didWait = vm.group()->hasThreads(); std::exchange(didWait, false); hasEverWaited |= didWait) {
         if (const void* cycle = status(module) <= ModuleStatus::Linked ? keyOfCycle(module) : nullptr) {
-            didWait = ModuleClaim::waitFor(vm, cycle);
+            didWait = ModuleClaim::waitFor(vm, cycle, mayHoldLoaderStep);
             RETURN_IF_EXCEPTION(scope, true);
         }
         for (ModuleID each : { fileOf(module), module }) {
-            didWait |= ModuleClaim::waitFor(vm, nameOfClaim(each).impl());
+            didWait |= ModuleClaim::waitFor(vm, nameOfClaim(each).impl(), mayHoldLoaderStep);
             RETURN_IF_EXCEPTION(scope, true);
             if (each == module)
                 break;

@@ -85,7 +85,7 @@ struct Claims {
     void wake(Record*);
     Vector<Record*, 4> unfinishedOf(VM&, const void* key);
     bool canWaitFor(VM&, Record*);
-    bool waitFor(VM&, const void* key, Locker<Lock>&, bool& isCyclic);
+    bool waitFor(VM&, const void* key, Locker<Lock>&, bool& isCyclic, bool mayHoldLoaderStep = true);
     Record* add(VM&, const void* key, UniquedStringImpl* name);
     Record* keep(VM&, Record*);
 
@@ -237,7 +237,7 @@ bool Claims::canWaitFor(VM& vm, Record* claim)
     return claim->owner != ownerFor(vm) && !wasStartedIn(vm, claim) && !waitsFor(claim->owner, vm) && !claim->threadsThatGaveUp.contains(JSThread::currentID(vm));
 }
 
-bool Claims::waitFor(VM& vm, const void* key, Locker<Lock>& locker, bool& isCyclic)
+bool Claims::waitFor(VM& vm, const void* key, Locker<Lock>& locker, bool& isCyclic, bool mayHoldLoaderStep)
 {
     for (bool didWait = false; ; didWait = true) {
         auto unfinished = unfinishedOf(vm, key);
@@ -262,7 +262,8 @@ bool Claims::waitFor(VM& vm, const void* key, Locker<Lock>& locker, bool& isCycl
 
         Ref waiter = ThreadWaiter::createSync(vm);
         waits.append({ ownerFor(vm), *awaited, waiter.ptr() });
-        awaitedBySleepers.set(ownerFor(vm), Ref { **awaited });
+        if (mayHoldLoaderStep)
+            awaitedBySleepers.set(ownerFor(vm), Ref { **awaited });
         ++ThreadCarrier::numberOfWaitsForModules;
         auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
         bool isDeadlock;
@@ -948,12 +949,12 @@ void ModuleClaim::finishSlow(VM& vm)
     waitFor(vm, record->key);
 }
 
-bool ModuleClaim::waitFor(VM& vm, const void* key)
+bool ModuleClaim::waitFor(VM& vm, const void* key, bool mayHoldLoaderStep)
 {
     auto& claims = ModuleThreadsInternal::Claims::singleton();
     Locker locker { claims.lock };
     bool isCyclic;
-    return claims.waitFor(vm, key, locker, isCyclic);
+    return claims.waitFor(vm, key, locker, isCyclic, mayHoldLoaderStep);
 }
 
 bool ModuleClaim::isInCycleWithOtherThread(VM& vm) const

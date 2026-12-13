@@ -109,9 +109,10 @@ public:
     // Waits for the claims of other threads, but not for one that this thread was started in, nor for one whose thread is
     // waiting for this thread, by claims and joins, nor once all threads are blocked. Returns whether it waited, in which case
     // the locks have been let go and termination may have been thrown.
-    JS_EXPORT_PRIVATE static bool waitFor(VM&, const void* key);
+    JS_EXPORT_PRIVATE static bool waitFor(VM&, const void* key, bool mayHoldLoaderStep = true);
     static bool wouldWaitFor(VM&, const void* key);
     // Whether a thread waits for the module or for one that it is loading, or waits for another one while it evaluates this one.
+    // Only counts a wait with mayHoldLoaderStep.
     static bool involvesWaitingThread(VM&, const void* key);
     // Whether the module or the rest of its cycle is being evaluated, other than in a claim that this thread was started in.
     static bool isUnfinished(VM&, const void* key);

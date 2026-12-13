@@ -5816,7 +5816,12 @@ JSValue Modules::answerRequire(ModuleID target, ModuleID referrer, RequiredBy re
     VM& vm = *m_instance.vm;
     auto scope = DECLARE_THROW_SCOPE(vm);
     if (threadsEnabled()) [[unlikely]] {
-        waitForOtherThreads(target);
+        bool mayHoldLoaderStep = vm.synchronousModuleQueue() || ofThread().activeSynchronousLoad || ofThread().innermostEagerLoad || ofThread().innermostEvaluation;
+        if (!mayHoldLoaderStep && status(target) == ModuleStatus::Evaluating && wouldWaitForOtherThreads(target)) {
+            for (auto& entry : loader()->moduleMap().values())
+                mayHoldLoaderStep |= entry && entry->pendingLoad(vm) == ModuleRegistryEntry::PendingLoad::OfThisThread;
+        }
+        waitForOtherThreads(target, mayHoldLoaderStep);
         RETURN_IF_EXCEPTION(scope, { });
     }
     bool loadsEvictedDataFile = false;
