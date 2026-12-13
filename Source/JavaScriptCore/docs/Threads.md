@@ -726,6 +726,10 @@ A thread says what may be done while it is stopped, and it is held only by whoev
 "Any change" is `runWithOtherThreadsStopped()`, for the few changes that cannot be made under one cell's lock (detaching an
 `ArrayBuffer`, `haveABadTime()`) and for walks of the heaps.
 
+A poll of compiled code declares no write. **So a stop may change only what the sharing analysis sees the operation change.** Once a thread has been started,
+a prototype that begins to intercept indexes therefore has only its own heirs converted, by a walk of the heaps each time that it has any with elements.
+To the analysis, each use of a property of such an heir reads the elements of its prototypes.
+
 A trap in compiled code changes the protection of the thread's poll page, which interrupts every core of the process. So for a
 pause, a thread that has just been allocating gets up to 200 microseconds to stop by itself, when it needs its next block.
 
