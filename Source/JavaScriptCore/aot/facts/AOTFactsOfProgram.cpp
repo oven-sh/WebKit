@@ -4790,6 +4790,7 @@ private:
     void evaluate(ModuleID, const Witness&);
 
     void letGo(BuiltinID canonical, const Witness&);
+    void letGoNativeModules(const Witness&);
     void lookThrough(BuiltinID canonicalHolder);
     void spreadBelow(BuiltinID canonicalHolder);
     void findMembersOffUnknownValues(BuiltinID canonicalHolder);
@@ -5346,8 +5347,10 @@ void BuilderOfProgramFacts::take(std::span<const Finding> findings)
                 break;
             }
             add(m_program.unseenCode, static_cast<UnseenCodeCause>(finding.detail), { }, finding.witness);
-            if (static_cast<UnseenCodeCause>(finding.detail) == UnseenCodeCause::LoadsModuleByName)
+            if (static_cast<UnseenCodeCause>(finding.detail) == UnseenCodeCause::LoadsModuleByName) {
                 m_loadsOfProgramByName.append(finding.witness);
+                letGoNativeModules(finding.witness);
+            }
             break;
         case Finding::Kind::CallUnderComputedKey:
             m_callsUnderComputedKeys.append(finding);
@@ -5954,6 +5957,16 @@ void BuilderOfProgramFacts::letGo(BuiltinID canonical, const Witness& witness)
     keepPlaceOf(canonical, m_witnesses[index], witness);
     m_holdersToSpreadBelow.append(canonical);
     lookThrough(canonical);
+}
+
+// The loader gives a module without JavaScript source under any name, also where the program never spells it.
+void BuilderOfProgramFacts::letGoNativeModules(const Witness& witness)
+{
+    for (uint32_t index = 0; m_builtins.contains(RuntimeModuleID(index)); ++index) {
+        const RuntimeModuleData& module = m_builtins.at(RuntimeModuleID(index));
+        if (module.namespaceObject && !module.flags.contains(RuntimeModuleFlag::HasSource))
+            letGo(m_builtins.canonicalID(module.namespaceObject), witness);
+    }
 }
 
 void BuilderOfProgramFacts::lookThrough(BuiltinID canonicalHolder)
