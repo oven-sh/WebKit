@@ -21014,6 +21014,29 @@ static bool elementIsMovedOrComparedForGuesses(const BodyIndex& index, const Bod
     return isElementOfOtherValueForGuesses(index, equality.operand(equality.operand(0) == used ? 1 : 0));
 }
 
+enum class UseOfElement : uint8_t { Other, IsComparedWithUnknown, IsJoinedToText };
+
+static UseOfElement useOfElementForGuesses(Walker& walker, const BodyValue& access, const TypesOfInputs& typesOfLook)
+{
+    if (access.opcode() != Opcode::ElemGet)
+        return UseOfElement::Other;
+    const BodyIndex& index = walker.currentBodyIndex();
+    ValueID element = access.id();
+    ValueID user = index.onlyUsingValue(element);
+    while (user && opcodesThatStateTypes.contains(index.opcodeOf(user))) {
+        element = user;
+        user = index.onlyUsingValue(user);
+    }
+    bool isEquality = user && allEqualities.contains(index.opcodeOf(user));
+    if (!isEquality && (!user || index.opcodeOf(user) != Opcode::Add))
+        return UseOfElement::Other;
+    BodyValue operation = index.value(user);
+    TypeID other = typesOfLook(operation.operand(operation.operand(0) == element ? 1 : 0));
+    if (isEquality)
+        return walker.types().isUninformative(other) ? UseOfElement::IsComparedWithUnknown : UseOfElement::Other;
+    return walker.types().at(other).hasOnlyPrimitives(Primitive::AnyString) ? UseOfElement::IsJoinedToText : UseOfElement::Other;
+}
+
 static Vector<TypeID, mostMembersToldApartInFrontOfLoop> kindsOfIndexedValueForGuesses(Walker& walker, const BodyValue& access, TypeID proven, bool isReadInEveryIteration, TextOfLoopForGuesses& text, const TypesOfInputs& typesOfLook)
 {
     const BodyIndex& index = walker.currentBodyIndex();
@@ -21040,15 +21063,20 @@ static Vector<TypeID, mostMembersToldApartInFrontOfLoop> kindsOfIndexedValueForG
         bool isKnownToHoldNumbers = known && isDeclaredToHoldNumbersAlone(walker.program(), types, list);
         bool holdsNumbers = isKnownToHoldNumbers || operatorThatElementGoesThroughForGuesses(walker, access) || text.comparesElementsWithNumbers(walker, holder)
             || (!isRead && types.at(typesOfLook(access.valueOperand())).isNumber());
-        if (holdsNumbers || (!mayBeText && elementIsMovedOrComparedForGuesses(index, access))) {
+        UseOfElement use = useOfElementForGuesses(walker, access, typesOfLook);
+        if (use != UseOfElement::IsJoinedToText && (holdsNumbers || (!mayBeText && elementIsMovedOrComparedForGuesses(index, access)))) {
             listOfNumbers = isKnownToHoldNumbers ? list : types.builtinClass(BuiltinClasses::Array, singleElementSpan(number));
             list = anyArray;
             mayBeList = !holdsNumbers || (isRead && !text.hasCallInIteration());
             mayBeText = isRead && (!holdsNumbers || elementIsOrderedAmongElementsForGuesses(index, access)) && stringMayBeToldByNames(walker, holder);
             mayBeBytes = true;
-            mayBeOtherView = isKnownToHoldNumbers || (holdsNumbers && !isRead);
-        } else if (isRead)
-            mayBeText |= (text.comparesElementsWithCharacters(walker, holder) || elementIsKeyForGuesses(index, access)) && stringMayBeToldByNames(walker, holder);
+            mayBeOtherView = isKnownToHoldNumbers || holdsNumbers != isRead;
+        } else if (isRead) {
+            mayBeText |= (text.comparesElementsWithCharacters(walker, holder) || elementIsKeyForGuesses(index, access) || use == UseOfElement::IsJoinedToText) && stringMayBeToldByNames(walker, holder);
+            mayBeBytes = use == UseOfElement::IsJoinedToText;
+            if (!mayBeText && use == UseOfElement::IsComparedWithUnknown && stringMayBeToldByNames(walker, holder))
+                return { TypeID(TypeTable::string) };
+        }
     }
 
     Vector<TypeID, mostMembersToldApartInFrontOfLoop> kinds;
