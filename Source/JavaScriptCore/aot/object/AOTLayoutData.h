@@ -494,6 +494,7 @@ public:
     }
 
     size_t size() const { return m_rows.size(); }
+    uint32_t shapeOf(size_t number) const { return m_rows[number].shape; }
     AllocationData operator[](size_t number) const
     {
         const AllocationRow& row = m_rows[number];
