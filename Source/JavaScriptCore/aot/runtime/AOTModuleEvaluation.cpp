@@ -3622,6 +3622,15 @@ void Modules::settleImportsOfModulesThatHaveRun(ModuleID rootOfEvaluation)
     });
 }
 
+// The records on the stack of a walk that throws only fail after that walk has called the function above.
+void Modules::rejectImportsOfFailedRecord(ModuleRecord& record)
+{
+    VM& vm = *m_instance.vm;
+    JSPromise* capability = record.topLevelCapability();
+    if (capability && vm.group()->hasThreads() && !vm.hasPendingTerminationException() && m_modulesAskedForWhileTheyRan.removeFirst(record.module()))
+        capability->reject(vm, record.evaluationError());
+}
+
 void Modules::evaluateWithOwnStack(ModuleID root)
 {
     VM& vm = *m_instance.vm;

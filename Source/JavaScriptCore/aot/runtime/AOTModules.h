@@ -1363,6 +1363,7 @@ public:
     void forEachFailedModule(const WTF::Function<void(ModuleID)>&) const;
     Vector<ModuleID, 4> modulesWithFailedRecords() const;
     void didFailRecord(ModuleID module) { m_modulesWithFailedRecords.set(module.index()); }
+    void rejectImportsOfFailedRecord(ModuleRecord&);
     void didFailRecordsInJob() { m_someRecordMayHaveFailedInJob = true; }
     void setErrorOfModuleThatRanBesideMock(ModuleID, JSValue);
     const Vector<ModuleID>& modulesWithDynamicStarExport();

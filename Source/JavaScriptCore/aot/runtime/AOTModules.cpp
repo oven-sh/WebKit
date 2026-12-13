@@ -11208,8 +11208,11 @@ unsigned ModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObject, Modul
 void ModuleRecord::didChangeStatus()
 {
     modules().didChangeStatusInRecord(m_module);
-    if (evaluationError()) [[unlikely]]
+    if (evaluationError()) [[unlikely]] {
         modules().didFailRecord(m_module);
+        if (threadsEnabled())
+            modules().rejectImportsOfFailedRecord(*this);
+    }
 }
 
 void ModuleRecord::setEvaluationError(VM& vm, JSValue error)
