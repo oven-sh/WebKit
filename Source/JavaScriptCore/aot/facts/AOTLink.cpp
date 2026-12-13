@@ -3463,6 +3463,7 @@ void WriterOfLink::writeResultsOfReadsByKey()
         FunctionID function;
         ValueID site;
         FlowNodeID value;
+        FlowNodeID otherwise;
     };
     PropertyKeyID valueOfStep = m_program.keyOf(BuiltinNames::value);
     PropertyKeyID nextOfStep = m_program.keyOf(BuiltinNames::next);
@@ -3514,24 +3515,48 @@ void WriterOfLink::writeResultsOfReadsByKey()
             const SummaryCall& call = summary.calls[subject.first];
             return call.isMadeByProtocol && call.site == access.site && call.callee == SummaryCall::Callee::Name && call.key == nextOfStep;
         };
+        auto isReadOffRecordOfBuiltin = [&](const SummaryAccess& access) {
+            if (!access.key || access.receiver != noSummaryNode)
+                return false;
+            const LinkType& subject = m_flow.typeAt(m_flow.nodeOf(function, access.subject));
+            bool holdsInstancesAlone = subject.objects == LinkType::Objects::None && subject.functions == LinkType::Functions::None && !subject.builtin && !subject.hasUnknownObjects && !subject.holdsLostBuiltins;
+            if (!holdsInstancesAlone || subject.classes != LinkType::Classes::Site || subject.builtinClass != BuiltinClasses::Object || !m_flow.layoutOfRecordsOfFamilyOf(subject.site))
+                return false;
+            return std::ranges::none_of(summary.calls, [&](const SummaryCall& call) { return call.site == access.site; });
+        };
         for (const SummaryAccess& access : summary.accesses) {
+            if (access.settlesStepOfIteration && access.site && access.value != noSummaryNode && access.whatHoldsNothing() != noSummaryNode && !textsMayBeOpened) {
+                readsOfChunk.append(Read { function, access.site, m_flow.nodeOf(function, access.value), m_flow.nodeOf(function, access.whatHoldsNothing()) });
+                continue;
+            }
             if (access.kind != SummaryAccess::Kind::Read || !access.site || access.isToContents() || access.value == noSummaryNode)
                 continue;
-            if (access.key && !isStepValueRead(access))
+            if (access.key && !isStepValueRead(access) && !isReadOffRecordOfBuiltin(access))
                 continue;
             if (textsMayBeOpened && (access.key || !spellsNoText(function, access)))
                 continue;
             if (!access.key && mayBeFilledUnderUnknownNames(m_flow.typeAt(m_flow.nodeOf(function, access.subject))))
                 continue;
-            readsOfChunk.append(Read { function, access.site, m_flow.nodeOf(function, access.value) });
+            readsOfChunk.append(Read { function, access.site, m_flow.nodeOf(function, access.value), FlowNodeID() });
         }
     });
+    auto typeOfRead = [&](const Read& read) {
+        const LinkType value = m_flow.typeAt(read.value).withoutBoundPast32Bits();
+        if (!read.otherwise)
+            return typeIDOf(value);
+        const LinkType otherwise = m_flow.typeAt(read.otherwise).withoutBoundPast32Bits();
+        if (value.isNever() || otherwise.isNever())
+            return typeIDOf(value.isNever() ? otherwise : value);
+        TypeID first = typeIDOf(value);
+        TypeID second = typeIDOf(otherwise);
+        return first && second ? unlessAnything(joinOf(typesAtHand(), *m_flow.familiesBehindFlow, first, second)) : TypeID();
+    };
     Vector<TypeID> proven;
     proven.fill(TypeID(), found.size());
     writeTypedPositionsOnAllThreads(m_flow, m_flow.program.types, static_cast<unsigned>(found.size()), [](TypesOfThreadInLink types) {
         s_typesOfThread = types;
     }, [&](unsigned place) {
-        TypeID seen = typeIDOf(m_flow.typeAt(found[place].value).withoutBoundPast32Bits());
+        TypeID seen = typeOfRead(found[place]);
         proven[place] = seen ? typesAtHand().withPrimitives(seen, Primitive::Undefined) : TypeID();
         return isOfProgramInLink(proven[place]);
     });

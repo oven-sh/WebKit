@@ -5493,7 +5493,10 @@ void ScanOfBody::readIteration(const BodyValue& value, const OperandInfo& info, 
                 handReturnToDelegate(value, step, firstCall, sent ? std::optional(settle(site, *sent, block)) : std::nullopt);
                 break;
             }
+            size_t firstOfSettlement = m_summary.accesses.size();
             addList(settle(site, listOfNode(step), block));
+            if (resume.resumeMode() == ResumeMode::Next && m_summary.accesses.size() > firstOfSettlement)
+                m_summary.accesses[firstOfSettlement].settlesStepOfIteration = true;
             addNode(constant(TypeTable::undefined));
             return;
         }

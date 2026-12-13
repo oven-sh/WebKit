@@ -801,6 +801,15 @@ static bool readsBuiltinAccessor(Walker& walker, TypeID receiver, PropertyKeyID 
     });
 }
 
+static ValueID asyncStepThatGivesForGuesses(const BodyIndex& index, const BodyValue& result)
+{
+    auto read = result.as<Opcode::ResultAt>();
+    ValueID step = read.resultsOperand();
+    if (read.index() != static_cast<uint32_t>(IteratorResumeResult::Value) || index.isParameter(step) || index.opcodeOf(step) != Opcode::IteratorResume)
+        return { };
+    return index.value(step).as<Opcode::IteratorResume>().iteratorKind() == IteratorKind::Async ? step : ValueID();
+}
+
 static ValueID iterableThatStepReadsForGuesses(const BodyIndex& index, const BodyValue& result)
 {
     auto read = result.as<Opcode::ResultAt>();
@@ -5643,8 +5652,10 @@ static DetailedExpectation findExpectationAnewForGuesses(Walker& walker, ValueID
         }
         if (opcode == Opcode::ElemGet)
             expectation.type = typeOfElementWithoutLayoutsThatStayWithCompiledCodeForGuesses(walker, input, input, expectation.type);
-        if (opcode == Opcode::ElemGet && types.isUninformative(expectation.type))
-            expectation = { walker.facts().held().resultOfReadByKey(walker.currentFunction(), input), true, true };
+        if ((opcode == Opcode::ElemGet || opcode == Opcode::PropGet) && types.isUninformative(expectation.type)) {
+            if (TypeID held = walker.facts().held().resultOfReadByKey(walker.currentFunction(), input); held || opcode == Opcode::ElemGet)
+                expectation = { held, true, true };
+        }
     } else if (opcode == Opcode::ResultAt) {
         if (ValueID iterable = iterableThatStepReadsForGuesses(index, definition)) {
             DetailedExpectation ofIterable = findWhatIsProvenOrExpectedForGuesses(walker, iterable, input);
@@ -5659,7 +5670,8 @@ static DetailedExpectation findExpectationAnewForGuesses(Walker& walker, ValueID
             }
             if (types.isUninformative(expectation.type))
                 expectation = { walker.facts().held().resultOfReadByKey(walker.currentFunction(), definition.operand(0)), true, true };
-        }
+        } else if (ValueID step = asyncStepThatGivesForGuesses(index, definition))
+            expectation = { walker.facts().held().resultOfReadByKey(walker.currentFunction(), step), true, true };
     }
 
     if (!keepsPrimitivesBesideObjects && walker.isInLoop()) {
