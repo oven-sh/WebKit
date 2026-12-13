@@ -1944,11 +1944,14 @@ void generateReadAtSiteRunningNoCode(StubAssembler& jit)
 
     hasAnswers.link(&jit);
     Jump hasAnswersOfItsOwn = jit.branch32(CCallHelpers::NotEqual, scratchOfMiss, TrustedImm32(indexOfSiteAnswersThatHoldNothing));
+    Label countsBeforeFront = jit.label();
     countMissAtSite(jit, result, distance, key, operand, use, whatStubDoes);
     askFrontOfTables();
     isNoHit.append(jit.jump());
 
     hasAnswersOfItsOwn.link(&jit);
+    const AnswersOfStub answersThatMissed = AnswersOfStub::atLoadedIndex(jit, scratchOfMiss);
+    jit.branchTest32(CCallHelpers::Zero, answersThatMissed.word(offsetOfSecondAnswer)).linkTo(countsBeforeFront, &jit);
     askFrontOfTables();
     jit.move(receiver, result);
     countMissAtSite(jit, result, distance, key, operand, use, whatStubDoes);
