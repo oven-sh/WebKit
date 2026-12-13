@@ -327,8 +327,10 @@ static NEVER_INLINE RefPtr<StringImpl> tryMakeCharactersOfWideSubstring(AOT::Ins
 #endif
 
 // The characters of a substring that becomes flat. It is shorter than its base.
-static NEVER_INLINE Ref<StringImpl> makeCharactersOfSubstring(const JSRopeString& string, StringImpl& base, unsigned offset, unsigned length)
+template<bool withThreads>
+static NEVER_INLINE Ref<StringImpl> makeCharactersOfSubstringImpl(const JSRopeString& string, StringImpl& base, unsigned offset, unsigned length)
 {
+    assumeThreadsEnabledIs<withThreads>();
 #if ENABLE(AOT)
     // The end of a collection names stack frames by strings that are dead, and has already swept the cache of short parts.
     if (!base.is8Bit() && !string.vm().heap.worldIsStopped()) {
@@ -346,7 +348,7 @@ static NEVER_INLINE Ref<StringImpl> makeCharactersOfSubstring(const JSRopeString
     return StringImpl::createSubstringSharingImpl(base, offset, length);
 }
 
-GCOwnedDataScope<AtomStringImpl*> JSRopeString::resolveRopeToAtomString(JSGlobalObject* globalObject) const
+ALWAYS_INLINE GCOwnedDataScope<AtomStringImpl*> JSRopeString::resolveRopeToAtomStringImpl(JSGlobalObject* globalObject) const
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -399,6 +401,11 @@ GCOwnedDataScope<AtomStringImpl*> JSRopeString::resolveRopeToAtomString(JSGlobal
     // If we resolved a string that didn't previously exist, notify the heap that we've grown.
     vm.heap.reportExtraMemoryAllocated(this, sizeToReport);
     return convertToAtomString(valueInternal());
+}
+
+GCOwnedDataScope<AtomStringImpl*> JSRopeString::resolveRopeToAtomString(JSGlobalObject* globalObject) const
+{
+    return JSC_CALL_MEMBER_WITH_COPY_FOR_THREADS(resolveRopeToAtomStringImpl, globalObject);
 }
 
 GCOwnedDataScope<AtomStringImpl*> JSRopeString::resolveRopeToExistingAtomString(JSGlobalObject* globalObject) const
@@ -473,7 +480,10 @@ const String& JSRopeString::resolveRopeWithFunction(JSGlobalObject* nullOrGlobal
 
     if (isSubstring()) {
         ASSERT(!substringBase()->isRope());
-        convertToNonRope(function(makeCharactersOfSubstring(*this, *substringBase()->valueInternal().impl(), substringOffset(), length())));
+        StringImpl& base = *substringBase()->valueInternal().impl();
+        convertToNonRope(function(threadsEnabled()
+            ? makeCharactersOfSubstringImpl<true>(*this, base, substringOffset(), length())
+            : makeCharactersOfSubstringImpl<false>(*this, base, substringOffset(), length())));
         return valueInternal();
     }
 

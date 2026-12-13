@@ -99,6 +99,8 @@ const CodeGenerator::OperationDispatchers& CodeGenerator::operationDispatchersWi
             unsigned first = generator.m_proc.numberOfOperations();
             if (value->hasSharedMark())
                 generator.dispatchShared(value);
+            else if (BurstEmitter::remembersResult(generator.code(), value.id()))
+                BurstEmitter(generator).generateRemembered(value);
             else
                 operationDispatchers()[static_cast<size_t>(value.opcode())](generator, value);
             SharedElementEmitter(generator).checkSlotIsLoadedOnce(value, first);

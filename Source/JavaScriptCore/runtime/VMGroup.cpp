@@ -1163,6 +1163,11 @@ bool VMGroup::reportAllocation(VM& vm)
     VMGroupMember& member = *vm.groupMember();
     size_t allowed = bytesAllowedPerCycle();
     size_t bytes = vm.heap.totalBytesAllocatedThisCycle() - member.m_bytesReported;
+#if USE(BUN_JSC_ADDITIONS)
+    // A heap snapshot would list the cells of a collection that is requested here, and its own would then free some of them.
+    if (vm.heap.m_isCollectionPrevented)
+        allowed = 0;
+#endif
     if (allowed && bytes >= std::min<size_t>(64 * KB, allowed / 8) && member.m_isRunning && !m_isBeingDestroyed) {
         member.m_bytesReported += bytes;
         if (member.memory)

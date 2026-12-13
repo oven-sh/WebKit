@@ -456,6 +456,19 @@ bool ThreadScheduler::tryRunElsewhere(VM& vm, const ScopedLambda<void()>& functi
     return true;
 }
 
+void ThreadScheduler::waitWithLocksSetAside(VM& vm, const ScopedLambda<void()>& wait)
+{
+    unsigned token = ThreadLocks::suspend();
+    // A pin keeps the Threads that share this stack from running.
+    if (!token)
+        return wait();
+    {
+        ThreadCarrier::PinScope pin { vm };
+        wait();
+    }
+    ThreadLocks::resume(token);
+}
+
 void ThreadScheduler::sleep(VM& vm, Seconds duration)
 {
     ThreadParker::current(vm).park(vm, MonotonicTime::now() + duration);

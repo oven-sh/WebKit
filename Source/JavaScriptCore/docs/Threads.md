@@ -730,6 +730,10 @@ A thread says what may be done while it is stopped, and it is held only by whoev
 "Any change" is `runWithOtherThreadsStopped()`, for the few changes that cannot be made under one cell's lock (detaching an
 `ArrayBuffer`, `haveABadTime()`) and for walks of the heaps.
 
+A poll of compiled code declares no write. **So a stop may change only what the sharing analysis sees the operation change.** Once a thread has been started,
+a prototype that begins to intercept indexes therefore has only its own heirs converted, by a walk of the heaps each time that it has any with elements.
+To the analysis, each use of a property of such an heir reads the elements of its prototypes.
+
 A trap in compiled code changes the protection of the thread's poll page, which interrupts every core of the process. So for a
 pause, a thread that has just been allocating gets up to 200 microseconds to stop by itself, when it needs its next block.
 
@@ -951,13 +955,14 @@ Every 2048 turns it *pauses* (16384 if it is vectorized), and goes on in the loo
 - **Aliases.** `keepReadsInOrder()` keeps a read of an element, a field or a captured variable from giving an older value than an earlier read of its place.
   The order is at stake for a load in front and any other load
   that may be of its place, and for a read in a turn that takes an older load than a read before it did. Names, layouts, types, kinds of storage and positions a constant apart tell places apart.
-  Otherwise the loop is walked again, and loads that place wherever the program reads it, so what it computes from it is no longer invariant.
+  Otherwise the loop is walked again, and loads that place wherever the program reads it. A quotient, root, power or the like of such a load is computed again only if the bits of an operand differ (`findWhatIsRemembered()`).
   What is dear to load again shares one value instead: the later load takes the value of the earlier if holder and position are the same. That holds for rows, if the loop replaces none,
   for lengths, and for two like loads in front, up to 1024 pairs in a burst.
   Only if all that makes no burst are two lists tested to differ when they are held, so that the generic copy runs if they are one.
 
   The back end reuses no load of a turn, except that of a test for the read behind it. Vectors of one list are loaded from the top down, which is the program's order for each element.
-  Where two reads of one element would not keep their order, as in `c[j] += a[i] * a[j]`, the burst runs without vectors. The sums of several columns are used
+  An element that all lanes take, and what is computed from it alone, is made once for a stretch. If a turn tests before it stores, it also ends the stretch if that element has changed,
+  and one lane may then read it too, as in `c[j] += a[i] * a[j]`. Wherever else two reads of one element would not keep their order, the burst runs without vectors. The sums of several columns are used
   only where no place that they load once is loaded a second time, or where both loads are found to agree (`OwnRow`). Another thread may append to a list
   unless an older length of it could show behind a later one (`mayShowOlderLengthOf()`).
   All this rests on two loads of one address staying in order, which needs no fence on any processor. The elements of views are left out, as in a `SharedArrayBuffer`.

@@ -123,6 +123,7 @@ bool loopAccessesSharedState(const Walker&, BlockID inputHead);
 ValueID testThatLeadsToCurrentBlock(Walker&);
 // The state has forgotten that at the operation, but nothing has run since the test.
 bool wasJustFoundPristine(Walker&, Reference list);
+LocationMasks guardsAboveObjectsOf(Walker&, LayoutSetID, PropertyKeyID);
 
 } } } // namespace JSC::AOT::Typed
 

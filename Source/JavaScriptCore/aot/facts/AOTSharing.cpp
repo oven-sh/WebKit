@@ -201,6 +201,7 @@ private:
     void publishResultsLeftWithLibrary();
 
     std::span<const Object> prototypesOf(Object);
+    BitVector findHeirsWithElements();
     bool isPublished(Object, Events age = allEvents);
     bool passesOnContents(Object);
     bool mayEscapeOnlyAsResult(Object);
@@ -1088,14 +1089,35 @@ Classifier::Effect Classifier::effectOf(const AccessData& access, Object object)
     return { true, place && place->isThereFromBirth && !at(object).mayLoseFields };
 }
 
+BitVector Classifier::findHeirsWithElements()
+{
+    BitVector heirs;
+    for (uint32_t index = 0; index < m_objects.size(); ++index) {
+        const ObjectData& data = m_flow.objects[index];
+        if (!data.isMadeByProgram() || data.isView || m_flow.contentsOf(Object(index), Slot::Prototype).empty())
+            continue;
+        auto isStoredTo = [&](Key key) {
+            Place* place = m_flow.findPlace(Object(index), key);
+            return place && place->isStoredTo;
+        };
+        bool hasEscaped = data.reach == Reach::Escaped || data.localReach == Reach::Escaped;
+        if (hasEscaped || data.is(BuiltinClasses::Array) || isStoredTo(Key::element()) || isStoredTo(Key::anyText()) || isStoredTo(Key::anyOrdinaryText()))
+            heirs.set(index);
+    }
+    return heirs;
+}
+
 template<typename Direct, typename Inherited>
 void Classifier::forEachRacingAccess(const Direct& direct, const Inherited& inherited)
 {
     Vector<const AccessData*> lastAsker;
     lastAsker.fill(nullptr, m_objects.size());
+    Vector<const AccessData*> lastUserOfHeir = lastAsker;
+    BitVector heirsWithElements = findHeirsWithElements();
     for (const AccessData& access : m_flow.accesses) {
         if (access.kind == AccessKind::Hold || access.key == Slot::PerThreadValue || !m_besideThreads.contains(access.step))
             continue;
+        bool mayUseButterfly = !access.key || access.key.isProperty() || access.key.kind() == Key::Kind::Private;
         auto canChange = [&](Object object) {
             if (m_flow.at(object).kind != ObjectKind::Builtin)
                 return true;
@@ -1107,6 +1129,15 @@ void Classifier::forEachRacingAccess(const Direct& direct, const Inherited& inhe
             for (Object prototype : access.asksPrototypes ? prototypesOf(object) : std::span<const Object>()) {
                 if (std::exchange(lastAsker[prototype.index()], &access) != &access && isPublished(prototype) && canChange(prototype))
                     inherited(access, prototype);
+            }
+            // A prototype that begins to intercept indexes has the butterflies of these heirs replaced, with their named properties.
+            if (!heirsWithElements.get(object.index()) || !mayUseButterfly)
+                continue;
+            for (Object prototype : prototypesOf(object)) {
+                if (std::exchange(lastUserOfHeir[prototype.index()], &access) == &access || !isPublished(prototype))
+                    continue;
+                if (m_flow.at(prototype).kind != ObjectKind::Builtin || !m_flow.isConstantMember(prototype, Key::element()))
+                    inherited(AccessData { access.step, access.base, Key::element(), AccessKind::Read, true, { }, { } }, prototype);
             }
         }
     }
@@ -1127,8 +1158,8 @@ void Classifier::findChangesOfStorage()
         m_mayChangeStorage |= std::ranges::any_of(m_flow.contentsOf(object, Slot::Buffer), [&](Object buffer) { return buffer == unknownObject || (at(buffer).publishedBy && m_flow.at(buffer).reach != Reach::Followed); });
     }
     forEachRacingAccess([&](const AccessData& access, Object object) {
-        // An assignment cannot hide the built-in `length`.
-        if (m_flow.at(object).isView && !access.isAssignment && access.kind != AccessKind::Read && effectOf(access, object).writes)
+        // Only a definition can hide the built-in `length`.
+        if (m_flow.at(object).isView && (access.kind == AccessKind::Reshape || access.isToOtherReceiver))
             m_mayChangeStorage |= !access.key || access.key == Slot::Prototype || m_flow.mayOverlap(access.key, m_flow.keyOf(BuiltinNames::length));
     }, [](const AccessData&, Object) { });
     for (uint32_t index = 0; m_mayChangeStorage && index < m_objects.size(); ++index)
