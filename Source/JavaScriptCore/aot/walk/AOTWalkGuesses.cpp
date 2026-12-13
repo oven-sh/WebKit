@@ -9189,7 +9189,7 @@ static void openGuessWithTest(Walker& walker, Reference value, const TestOfGuess
     bool restartCallsAgain = isAllocatedByBuiltinCall(code, value);
     if (restartCallsAgain && walker.canRestartIteration())
         walker.count(StatisticID::SpeculationsCallingOnce);
-    bool failureRestartsIteration = chosen.admitsAllThatIsExpected && !chosen.failingSideAsksFor && !chosen.failingSideAsksForNothing && !restartCallsAgain && walker.canRestartIteration();
+    bool failureRestartsIteration = chosen.admitsAllThatIsExpected && !chosen.failingSideAsksFor && !chosen.failingSideAsksForNothing && !chosen.failingSideGuessesAnew && !restartCallsAgain && walker.canRestartIteration();
     bool asksInFrontBehindStores = (!failureRestartsIteration || !walker.isIterationEffectFree()) && chosen.admitsAllThatIsExpected && !chosen.failingSideAsksFor && !chosen.failingSideAsksForNothing && walker.isInSpecializedIteration();
     bool asksKindOfValueAndNothingElse = !chosen.layouts && walker.testOfTypeLooksAtNoShape(chosen.tested) && !chosen.knownByStructure && !chosen.isPassedAlready && stretch.firstAccessesToSlots.isEmpty() && !stretch.looksWhetherValueIsAsMade && stretch.storesThatLookAtCell.isEmpty() && stretch.testsOfStoredValues.isEmpty() && !stretch.orderWordAskedFor && stretch.membersAskedByTheirBytes.isEmpty() && !stretch.someMemberRestsOnByteOfClass;
     Walker::IterationPurity hoistingPurity = !asksInFrontBehindStores ? Walker::IterationPurity::EffectFree : asksKindOfValueAndNothingElse ? Walker::IterationPurity::KnownEffectsOnlyWithInlinees : Walker::IterationPurity::KnownEffectsOnly;
@@ -14255,7 +14255,7 @@ static GuessOpened openGuessAtOperationForGuesses(Walker& walker, const BodyValu
         chosen->admitsAllThatIsExpected = !otherObjectsAnswerNameToo && !readsShadowedMethod && testAdmitsAllThatIsExpectedForGuesses(walker, operation, operand, operandIndex, expectation.type, chosen->tested);
         chosen->failingSideKeepsSites = isInLoop ? expectation.restsOnNamesUsedAlone : isReachedByLoops(walker) && (expectation.restsOnNamesUsedAlone || isParameterThatFrontEndGuessedByNamesAloneForGuesses(walker, operand) || isParameterInferredFromUse(walker, operand));
         chosen->failingSideIsAsLikely |= otherObjectsAnswerNameToo || readsShadowedMethod || (isParameterOfJoinForGuesses(index, index.stripCasts(operand)) && testedLayoutsAnswerNoNameUsedForGuesses(walker, operand, chosen->tested) && nothingIsKnownOfSomeWayIntoJoinForGuesses(walker, operand));
-        chosen->failingSideGuessesAnew = isInLoop && operand == object && chosen->layouts && !walker.canRestartIteration() && !walker.mayLeaveCopyForCall() && !walker.isInSpecializedIteration() && areExpectedOfParsers(walker, chosen->layouts);
+        chosen->failingSideGuessesAnew = isInLoop && operand == object && chosen->layouts && !walker.mayLeaveCopyForCall() && (walker.canRestartIteration() || !walker.isInSpecializedIteration()) && areExpectedOfParsers(walker, chosen->layouts);
         chosen->failingSideIsAsLikely |= chosen->failingSideGuessesAnew;
         if (membersLeftToFailingSide)
             chosen->failingSideAsksFor = membersLeftToFailingSide;
