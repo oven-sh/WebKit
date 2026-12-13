@@ -1332,18 +1332,19 @@ uint64_t ownKeyListID(JSObject* object)
     return static_cast<uint64_t>(object->structureID().bits()) << 32 | orderWordWithoutIntegrity(object);
 }
 
-bool tryReadOwnValues(JSObject* object, uint64_t keyListID, std::span<EncodedJSValue> values)
+uint64_t tryReadOwnValues(JSObject* object, std::span<EncodedJSValue> values, size_t& count)
 {
     auto fields = fieldsInKeyOrder(object);
-    if (!fields || ownKeyListID(object) != keyListID || fields->size() != values.size())
-        return false;
-    for (size_t index = 0; index < values.size(); ++index) {
+    if (!fields || fields->size() > values.size())
+        return 0;
+    count = fields->size();
+    for (size_t index = 0; index < count; ++index) {
         JSValue value = readListedField(object, (*fields)[index]);
-        if (!value || value.isGetterSetter() || value.isCustomGetterSetter())
-            return false;
+        if (!value || (value.isCell() && (value.asCell()->type() == GetterSetterType || value.asCell()->type() == CustomGetterSetterType)))
+            return 0;
         values[index] = JSValue::encode(value);
     }
-    return true;
+    return static_cast<uint64_t>(object->structureID().bits()) << 32 | orderWordWithoutIntegrity(object);
 }
 
 bool hasIndexedProperties(JSObject* object)
