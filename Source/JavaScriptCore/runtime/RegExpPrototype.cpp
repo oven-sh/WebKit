@@ -844,7 +844,9 @@ static NEVER_INLINE JSArray* tryAddToRegExpSplitCache(JSGlobalObject* globalObje
         JSString* string = nullptr;
         const bool isPotentiallyIdentifier = length && isASCIIIdentifierStart(input.codeUnitAt(start));
         if (makeAtomStringsArray && isPotentiallyIdentifier) {
-            if (length == input.length()) {
+            // Bun: a subject in an image can be a key of the cache without being an atom (StringSplitCache::canBeKey()): that one is
+            // atomized like any other piece, as stringSplitFast() does.
+            if (length == input.length() && subject->impl()->isAtom()) {
                 ASSERT(!start);
                 if (!inputString->isDefinitelyAtom()) [[unlikely]]
                     inputString->markAsAtom();
