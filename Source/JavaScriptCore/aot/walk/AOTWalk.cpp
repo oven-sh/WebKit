@@ -624,6 +624,46 @@ static NEVER_INLINE TypeID finishedSecondCounterType(TypeArena& types, const Cod
     return isProven ? narrowed.type : shown;
 }
 
+static std::optional<Vector<ValueID, 2>> findStartsOfSecondCounter(const TypeArena& types, const Code& code, const Operation& narrowed)
+{
+    ValueID test = narrowed.testOperand();
+    if (!test || code.at(test).numberOfOperands() != 2)
+        return std::nullopt;
+    std::optional<SecondCounter> second = secondCounterNarrowed(types, code, narrowed, narrowed.valueOperand(), test);
+    if (!second)
+        return std::nullopt;
+    auto isInteger = [&](ValueID value) {
+        return code.at(valueBehindNamesInWalk(code, value)).opcode == Opcode::Integer;
+    };
+    ValueID bound = code.at(test).operand(1 - (narrowed.operandIndex() & 1));
+    const Operation& limit = code.at(bound);
+    bool mayBeGreatestInt32 = limit.representation == Representation::Int32 && limit.type && types.at(limit.type).isInteger() && types.at(limit.type).integers.maximum >= std::numeric_limits<int32_t>::max();
+    if (!isInteger(bound) && (!second->counterRises || !mayBeGreatestInt32))
+        return std::nullopt;
+    BlockID head = code.blockOf(second->stepped);
+    if (code.blockOf(second->counter) != head)
+        return std::nullopt;
+    size_t placeOfStepped = code.at(head).placeOfParameter(second->stepped);
+    size_t placeOfCounter = code.at(head).placeOfParameter(second->counter);
+    Vector<ValueID, 2> starts;
+    for (EdgeID edge = code.at(head).firstEdgeIn(); edge; edge = code.at(edge).nextInto()) {
+        std::span<const ValueID> arguments = code.at(edge).arguments();
+        if (std::max(placeOfStepped, placeOfCounter) >= arguments.size() || !arguments[placeOfStepped] || !arguments[placeOfCounter])
+            return std::nullopt;
+        std::optional<Range> steps = findStepsFrom(code, types, arguments[placeOfStepped], second->stepped, StepsAreExact::AsAssumed);
+        std::optional<Range> counted = findStepsFrom(code, types, arguments[placeOfCounter], second->counter, StepsAreExact::AsAssumed);
+        if (steps && counted) {
+            if (!steps->isSubsetOf(second->steps) || (second->counterRises ? counted->minimum <= 0 : counted->maximum >= 0))
+                return std::nullopt;
+            continue;
+        }
+        if (!isInteger(arguments[placeOfCounter]))
+            return std::nullopt;
+        starts.append(arguments[placeOfStepped]);
+    }
+    return starts;
+}
+
 template<typename Record>
 static TypeID typeOfNarrowedRecordInWalk(const TypingContext& context, const Code& code, const Record& narrowed, ValueID value, ValueID test, BlockID block)
 {
@@ -2450,6 +2490,12 @@ void Walker::forEachValueThatTypeShownLeansOn(ValueID id, NOESCAPE const Invocab
     }
     if (ValueID behind = record.operand(0))
         functor(behind);
+    if (m_dropsChecksOfProofs && record.opcode == Opcode::Narrowed && record.narrowsWithCounter()) {
+        if (auto starts = findStartsOfSecondCounter(m_types, m_code, record)) {
+            for (ValueID start : *starts)
+                functor(start);
+        }
+    }
     if (ValueID test = record.opcode == Opcode::Narrowed ? record.testOperand() : ValueID()) {
         for (ValueID operand : m_code.at(test).operands()) {
             if (operand)
@@ -2550,6 +2596,15 @@ ALWAYS_INLINE_INTO_OTHER_FILES TypeID Walker::computeTypeShown(ValueID id)
         return passed ? m_types.withPrimitives(passed, emptyWord) : ofValue;
     }
     ValueID testID = record.opcode == Opcode::Narrowed ? record.testOperand() : ValueID();
+    if (m_dropsChecksOfProofs && testID && record.narrowsWithCounter() && m_types.isSubset(ofValue, m_code.at(behind).type)) {
+        std::optional<Vector<ValueID, 2>> starts = findStartsOfSecondCounter(m_types, m_code, record);
+        bool startsAreShown = starts && std::ranges::all_of(*starts, [&](ValueID start) {
+            TypeID type = shown(start);
+            return type && m_types.isSubset(type, m_code.at(start).type);
+        });
+        if (startsAreShown && finishedSecondCounterType(m_types, m_code, record) == record.type)
+            return m_types.intersectionOf(ofValue, record.type);
+    }
     if (!testID || record.narrowsHolderOfOperand() || record.narrowsOtherResultOfOperand() || record.narrowsTermOfOperand())
         return ofValue;
     const Operation& test = m_code.at(testID);
