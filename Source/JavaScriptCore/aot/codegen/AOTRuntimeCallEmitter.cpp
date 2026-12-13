@@ -408,6 +408,8 @@ struct StubCallShape {
     bool leavesCallerWithoutFrame { false };
     bool receiverIsInAnyRegister { false };
     bool resultIsInAnyRegister { false };
+    bool leavesTestOfResultInFlags { false };
+    bool calleeMayTestResult { false };
     bool hasEffects { false };
     bool effectsArePure { false };
     uint8_t traitsOfLastCall { 0 };
@@ -503,6 +505,14 @@ static void fillStubCallShape(StubCallShape& shape, const StubCatalog& catalog, 
         RegisterSet lostBesides = catalog.summaryOf(*shape.keyThatKeepsFewerRegisters).clobbered;
         lostBesides.exclude(summary.clobbered);
         shape.registersThatItLosesBesides = Machine::maskOf(lostBesides);
+    }
+    shape.leavesTestOfResultInFlags = returns && isX86_64() && (bodyOf(key) == stringsAreEqual() || key.family() == StubFamily::ToBoolean || key == AOT::equal(true) || leavesTestOfResultInFlags(key));
+    shape.calleeMayTestResult = false;
+    if (returns && !namesSiteOrOperand && !immediate && !shape.receiverIsInAnyRegister && !shape.resultIsInAnyRegister) {
+        if (std::optional<StubKey> tests = readThatTestsResult(key)) {
+            Machine::RegisterMask clobbered = Machine::maskOf(catalog.summaryOf(*tests).clobbered);
+            shape.calleeMayTestResult = !(clobbered & ~(shape.lateClobbered | Machine::maskOf(signature.firstResult)));
+        }
     }
     shape.hasEffects = false;
     shape.patchEffectsOfLastCall = nullptr;
@@ -1086,13 +1096,9 @@ StubCallResult RuntimeCallEmitter::emitCall(const OperationContext* context, con
     if (mayBeShared)
         m_out.recordPurePatch(patchpoint);
 
-    if (returns && isCallOfStub)
-        patchpoint->setLeavesTestOfResultInFlags(isX86_64() && (bodyOf(key) == stringsAreEqual() || key.family() == StubFamily::ToBoolean || key == AOT::equal(true) || leavesTestOfResultInFlags(key)));
-    if (returns && isCallOfStub && !request.firstRead && !options.immediate && !options.throwSite && !options.emitterOfStubCall && !receiverIsInAnyRegister && !resultIsInAnyRegister) {
-        if (std::optional<StubKey> tests = readThatTestsResult(key)) {
-            Machine::RegisterMask clobbered = Machine::maskOf(inputs().stubCatalog.summaryOf(*tests).clobbered);
-            patchpoint->setCalleeMayTestResult(!(clobbered & ~(shape->lateClobbered | Machine::maskOf(signature->firstResult))));
-        }
+    if (returns && isCallOfStub) {
+        patchpoint->setLeavesTestOfResultInFlags(shape->leavesTestOfResultInFlags);
+        patchpoint->setCalleeMayTestResult(shape->calleeMayTestResult && !options.immediate && !options.emitterOfStubCall);
     }
     if (branchesOnFlags) {
         patchpoint->setBranchesOnTruthOfOperand(key == valueIsTruthy());
