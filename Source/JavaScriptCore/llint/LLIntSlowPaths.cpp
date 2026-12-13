@@ -1211,15 +1211,21 @@ static NEVER_INLINE JSValue performLLIntGetByIDWithCompiledCode(BytecodeIndex by
 }
 #endif
 
-static JSValue performLLIntGetByID(BytecodeIndex bytecodeIndex, CodeBlock* codeBlock, JSGlobalObject* globalObject, JSValue baseValue, const Identifier& ident, GetByIdModeMetadata& metadata)
+static JSValue performLLIntGetByIDWithoutThreads(BytecodeIndex bytecodeIndex, CodeBlock* codeBlock, JSGlobalObject* globalObject, JSValue baseValue, const Identifier& ident, GetByIdModeMetadata& metadata)
 {
-    if (threadsEnabled()) [[unlikely]]
-        return PropertyCacheOfThread::of(codeBlock->vmThatRunsIt()).get(globalObject, baseValue, baseValue, ident, &metadata);
+    assumeThreadsEnabledIs<false>();
 #if ENABLE(AOT)
     if (globalObject->vm().hasCompiledCode()) [[unlikely]]
         return performLLIntGetByIDWithCompiledCode(bytecodeIndex, codeBlock, globalObject, baseValue, ident, metadata);
 #endif
     return performLLIntGetByIDImpl<false>(bytecodeIndex, codeBlock, globalObject, baseValue, ident, metadata);
+}
+
+static ALWAYS_INLINE JSValue performLLIntGetByID(BytecodeIndex bytecodeIndex, CodeBlock* codeBlock, JSGlobalObject* globalObject, JSValue baseValue, const Identifier& ident, GetByIdModeMetadata& metadata)
+{
+    if (threadsEnabled()) [[unlikely]]
+        return PropertyCacheOfThread::of(codeBlock->vmThatRunsIt()).get(globalObject, baseValue, baseValue, ident, &metadata);
+    return performLLIntGetByIDWithoutThreads(bytecodeIndex, codeBlock, globalObject, baseValue, ident, metadata);
 }
 
 #if ENABLE(AOT)
@@ -1256,8 +1262,10 @@ LLINT_SLOW_PATH_DECL(slow_path_get_by_id)
     auto& metadata = bytecode.metadata(codeBlock);
     const Identifier& ident = codeBlock->identifier(bytecode.m_property);
     JSValue baseValue = getOperand(callFrame, bytecode.m_base);
+    if (threadsEnabled()) [[unlikely]]
+        LLINT_RETURN_PROFILED(PropertyCacheOfThread::of(vm).get(globalObject, baseValue, baseValue, ident, &metadata.m_modeMetadata));
 #if ENABLE(AOT)
-    if (vm.hasCompiledCode() && !threadsEnabled()) [[unlikely]] {
+    if (vm.hasCompiledCode()) [[unlikely]] {
         bool isCompiledObject = baseValue.isCell() && baseValue.asCell()->type() == CompiledObjectType;
         Structure* structure = isCompiledObject ? WTF::opaque(baseValue.asCell()->structure()) : nullptr;
         JSValue result = performLLIntGetByIDWithCompiledCode(codeBlock->bytecodeIndex(pc), codeBlock, globalObject, baseValue, ident, metadata.m_modeMetadata, true);
@@ -1272,7 +1280,7 @@ LLINT_SLOW_PATH_DECL(slow_path_get_by_id)
     }
 #endif
 
-    JSValue result = performLLIntGetByID(codeBlock->bytecodeIndex(pc), codeBlock, globalObject, baseValue, ident, metadata.m_modeMetadata);
+    JSValue result = performLLIntGetByIDWithoutThreads(codeBlock->bytecodeIndex(pc), codeBlock, globalObject, baseValue, ident, metadata.m_modeMetadata);
     LLINT_RETURN_PROFILED(result);
 }
 
@@ -1677,7 +1685,7 @@ static ALWAYS_INLINE JSValue getByVal(VM& vm, JSGlobalObject* globalObject, Code
         if (isJSString(baseValue)) {
             if (asString(baseValue)->canGetIndex(i)) {
                 scope.release();
-                return asString(baseValue)->getIndex(globalObject, i);
+                return asString(baseValue)->getIndex(vm, globalObject, i);
             }
             arrayProfile->setOutOfBounds();
         } else if (baseValue.isObject()) {

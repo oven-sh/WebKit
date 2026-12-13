@@ -30,6 +30,7 @@
 #include "JSModuleLoader.h"
 #include "JSModuleRecord.h"
 #include "JSPromise.h"
+#include "JSThread.h"
 #include "Microtask.h"
 
 namespace JSC {
@@ -192,6 +193,8 @@ void ModuleRegistryEntry::setLoadPromise(VM& vm, JSPromise* promise)
     m_loadPromise.set(vm, this, promise);
 #if USE(BUN_JSC_ADDITIONS)
     m_wasLoadStartedSynchronously = !!vm.synchronousModuleQueue();
+    if (threadsEnabled()) [[unlikely]]
+        m_threadOfLoad = static_cast<uint32_t>(JSThread::currentID(vm));
 #endif
 }
 
@@ -269,6 +272,13 @@ void ModuleRegistryEntry::provideModule(VM& vm, AbstractModuleRecord* record)
 bool ModuleRegistryEntry::isLoaded() const
 {
     return m_isLoaded || (m_loadPromise && m_loadPromise->status() == JSPromise::Status::Fulfilled);
+}
+
+auto ModuleRegistryEntry::pendingLoad(VM& vm) const -> PendingLoad
+{
+    if (!m_loadPromise || m_loadPromise->status() != JSPromise::Status::Pending)
+        return PendingLoad::None;
+    return m_threadOfLoad == static_cast<uint32_t>(JSThread::currentID(vm)) ? PendingLoad::OfThisThread : PendingLoad::OfOtherThread;
 }
 
 void ModuleRegistryEntry::setRecordOfOtherThread(VM& vm, AbstractModuleRecord* record)

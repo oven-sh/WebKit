@@ -2002,7 +2002,7 @@ public:
     RefPtr<ScriptFetchParameters> fetchParametersOf(ModuleID external) const;
     ModuleRegistryEntry* registryEntry(const Identifier& key, const ScriptFetchParameters*);
     bool comesToCodeThatDoesNotLoad(ModuleID root);
-    bool setIsWalkingRequests(bool isWalkingRequests) { return std::exchange(m_isWalkingRequests, isWalkingRequests); }
+    bool setIsWalkingRequests(bool isWalkingRequests) { return std::exchange(ofThread().isWalkingRequests, isWalkingRequests); }
     unsigned numberOfGraphsBeingLoaded();
     bool comesToLoadInFlight(ModuleID required);
     bool hasNotBegunAsFile(ModuleID) const;
@@ -2316,6 +2316,10 @@ private:
         bool wasLoadedDuringEvaluation { false };
         // In place of that where the file keeps its error.
         bool wasRequestedDuringEvaluation { false };
+        // The loader drops the error of a file that a load has come back to. Not if that can have been another thread's load.
+        bool keepsErrorForOtherThread { false };
+        bool completesExportsForImport { false };
+        bool didCompleteExportsForImport { false };
         bool wasLoadedSynchronouslyDuringEvaluation { false };
         bool wasFetchedDuringEvaluation { false };
         bool isAnsweredWithNamespace { false };
@@ -2697,7 +2701,8 @@ private:
     JSPromise* askLoaderForImport(ModuleID, std::optional<int64_t> referrerAsyncOrder, JSPromise* resultPromise = nullptr);
     std::optional<int64_t> asyncEvaluationOrder(ModuleID) const;
     ModuleRecord* registerWithLoader(ModuleID, RecordHolder = RecordHolder::Anyone);
-    const Identifier& resolvedKey(ModuleID);
+    enum class AnswerOfOtherThread : bool { IsKept, IsReplaced };
+    const Identifier& resolvedKey(ModuleID, AnswerOfOtherThread = AnswerOfOtherThread::IsKept);
     void willAnswerNameLeftToHostWith(const Identifier& key);
 
     State& m_state;
@@ -2849,6 +2854,7 @@ private:
         BitVector requestedByOuterLoads { };
         bool hasCollectedOuterRequests { false };
         const VM::SynchronousModuleQueue* loadQueue { nullptr };
+        uint32_t synchronousLoadOfStep { 0 };
         struct FileNotStored {
             ModuleID file;
             uint32_t storeStep;
@@ -3063,7 +3069,6 @@ private:
         uintptr_t m_isForLoader { false };
     };
     static_assert(std::has_unique_object_representations_v<HostRequest>);
-    bool m_isWalkingRequests { false };
     struct LoadInFlight : BasicRawSentinelNode<LoadInFlight> {
         WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(LoadInFlight);
 
@@ -4193,6 +4198,7 @@ public:
         bool isResumingImportAwaitingSource { false };
         bool isStartingRuntimeModule { false };
         bool isStatementHostRequest { false };
+        bool isWalkingRequests { false };
         bool letsGoOfMocksAtLinkFromSource { false };
         LinksBeforeLoad* linksBeforeLoadInFlight { nullptr };
         std::optional<ModuleID> loadCallingFactory;
@@ -4247,7 +4253,9 @@ private:
     Identifier nameOfClaim(ModuleID) const;
     const void* keyOfCycle(ModuleID) const;
     bool wouldWaitForOtherThreads(ModuleID) const;
+    bool isInLoadOfOtherThread(ModuleID file);
     bool canLoadWithoutLoader(ModuleID);
+    bool canLoadUncompiledCodeDirectly(ModuleID);
     void evaluateFilesInPlaceOfLoader(ModuleID root);
     JS_EXPORT_PRIVATE void forgetThatThreadsHaveRequired(ModuleID);
     void didRequireOnThisThread(ModuleID);
@@ -4255,8 +4263,13 @@ private:
 
 public:
     // Returns whether it waited. May throw termination.
-    bool waitForOtherThreads(ModuleID);
+    bool waitForOtherThreads(ModuleID, bool mayHoldLoaderStep = true);
+    WTF::Vector<ModuleID> stepsOfDirectLoad(ModuleID root);
+    std::optional<AbstractModuleRecord::ModuleRequest> takeStepOfDirectLoad(ModuleID);
+    AbstractModuleRecord* boundUncompiledRecord(ModuleID external) const;
+    void bindUncompiledRecord(ModuleID external, AbstractModuleRecord*);
     void startCommonJSForCompiledCode(ModuleID);
+    void waitForImportsOnOtherThreads(ModuleID);
 };
 
 class HostRequestScope {

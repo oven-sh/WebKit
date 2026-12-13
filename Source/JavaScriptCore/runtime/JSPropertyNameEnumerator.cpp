@@ -247,7 +247,7 @@ JSString* JSPropertyNameEnumerator::computeNext(JSGlobalObject* globalObject, JS
             if (index < endStructurePropertyIndex()) {
 #if ENABLE(AOT)
                 // A deletion from a compiled object empties the slot before it changes the order word.
-                SharedCellLocker threadLocker { describesOrdinaryObject() ? nullptr : AOT::cellToLock(base) };
+                SharedCellLocker threadLocker { threadsEnabled() && !describesOrdinaryObject() ? AOT::cellToLock(base) : nullptr };
 #endif
                 if (isCurrentFor(base))
                     break;

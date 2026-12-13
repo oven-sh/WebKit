@@ -367,6 +367,11 @@ String JSObject::calculatedClassName(JSObject* object)
 
 bool JSObject::getOwnPropertySlotByIndex(JSObject* thisObject, JSGlobalObject* globalObject, unsigned i, PropertySlot& slot)
 {
+    return JSC_CALL_WITH_COPY_FOR_THREADS(getOwnPropertySlotByIndexImpl, thisObject, globalObject, i, std::ref(slot));
+}
+
+ALWAYS_INLINE bool JSObject::getOwnPropertySlotByIndexImpl(JSObject* thisObject, JSGlobalObject* globalObject, unsigned i, PropertySlot& slot)
+{
     VM& vm = globalObject->vm();
 
     // NB. The fact that we're directly consulting our indexed storage implies that it is not

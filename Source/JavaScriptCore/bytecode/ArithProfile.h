@@ -29,6 +29,7 @@
 #include "JSCJSValue.h"
 #include "ResultType.h"
 #include "TagRegistersMode.h"
+#include "ThreadsEnabled.h"
 
 namespace JSC {
 
@@ -179,8 +180,11 @@ protected:
     // Threads share the profile, so it is written only when it changes.
     void setBits(BitfieldType bits)
     {
-        if (m_bits != bits)
-            m_bits = bits;
+        if (threadsEnabled()) [[unlikely]] {
+            if (m_bits == bits)
+                return;
+        }
+        m_bits = bits;
     }
 
     BitfieldType m_bits { 0 }; // We take care to update m_bits only in a single operation. We don't ever store an inconsistent bit representation to it.
@@ -257,6 +261,15 @@ public:
             newProfile.argSawNonNumber();
 
         setBits(newProfile.bits());
+    }
+
+    // For the paths that only an operand that is no int32 gets to.
+    void observeArgOfSlowPath(JSValue arg)
+    {
+        if (threadsEnabled()) [[unlikely]]
+            observeArg(arg);
+        else
+            argSawNonNumber();
     }
 
     bool isObservedTypeEmpty()
