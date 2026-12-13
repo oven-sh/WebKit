@@ -6882,13 +6882,15 @@ void lookAtCellInFrontOfStores(Walker& walker, std::span<const ValueID> stores, 
         std::optional<MemberConditionRecord> condition = findAssignedAccessorCondition(walker, *receivers, key, isSetter);
         if (!condition || walker.isUnreachable())
             return;
+        bool readsGetterSetter = !!findChosenAssignedAccessor(walker, condition->layout, key).setter;
         Draft member(Opcode::GetAssignedMember, origin);
         walker.chooseConservativeFields(member);
         member.setConditions(singleElementSpan(*condition));
+        member.setReadsGetterSetter(readsGetterSetter);
         Reference found = walker.build(WTF::move(member));
         if (!found || !found.isValue())
             return;
-        if (findChosenAssignedAccessor(walker, condition->layout, key).setter) {
+        if (readsGetterSetter) {
             Draft half(Opcode::GetGetterOfAccessorOrUndefined, origin);
             walker.chooseConservativeFields(half);
             half.setValueOperand(found);

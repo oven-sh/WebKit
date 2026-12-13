@@ -25,7 +25,7 @@ engine operation IsUnmodifiedAsyncGenerator (generator: Object/inspects) -> natu
 engine operation MakesPlainGenerators (function: Object/inspects) -> natural(boolean) ; reads(NamedProperties, PrototypeLinks, RuntimeState) ; form = Open
 engine operation IsPlainGeneratorPrototype (prototype: Object/inspects) -> natural(boolean) ; reads(NamedProperties, PrototypeLinks) ; form = Open
 engine operation GetWordOfBoundFunction (function: Object/inspects, index: UInt32) -> unknown ; reads(RuntimeState) ; form = Open
-engine operation GetAssignedMember (conditions: List<MemberConditionRecord>) -> unknown ; reads(MemberGuards[conditions]) ; form = Open
+engine operation GetAssignedMember (conditions: List<MemberConditionRecord>) [readsGetterSetter] -> unknown ; reads(MemberGuards[conditions]) ; form = Open
 operation IsHolderWithoutAddedNames (builtin: Builtin) -> natural(boolean) ; reads(NamedProperties) ; AsRead..Placed ; flow = TableProves ; form = Open
 operation HasArrayStorage (array: Array/inspects, arrayStorage: ArrayStorage, engine data?: Data) [isWritable | engine admitsInt32Storage] -> natural(boolean) ; reads(ArrayStorage) ; proves = ArrayStorage ; form = Open
 operation IsElementPresent (array: Array/inspects, position: Number/inspects, storage?: ArrayStoragePointer/inspects, holdsDoubles?: Boolean/inspects, length...: Integer/inspects, arrayStorage: ArrayStorage) [keyIsIntegral | engine admitsInt32Storage isInBounds listHasNoHoles] -> natural(boolean) ; reads(ArrayStorage, Elements[Array]) ; proves = InBounds ; relies = ArrayStorage ; form = Open

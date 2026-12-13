@@ -2314,7 +2314,8 @@ void Walker::checkProofOfRecord(ValueID record, const Draft& draft, TypeID prove
     uint32_t numberChecked = numberOfProofsChecked(source);
     if (withoutProof.type() != proven)
         checkProof(Reference::value(record), withoutProof, source, draft.origin());
-    if (numberChecked == numberOfProofsChecked(source) && readsThatHandOverWhatLies.contains(draft.opcode))
+    bool readsGetterSetter = draft.opcode == Opcode::GetAssignedMember && draft.readsGetterSetter();
+    if (numberChecked == numberOfProofsChecked(source) && readsThatHandOverWhatLies.contains(draft.opcode) && !readsGetterSetter)
         checkThatReadGivesValue(Reference::value(record), source, draft.origin());
 }
 
