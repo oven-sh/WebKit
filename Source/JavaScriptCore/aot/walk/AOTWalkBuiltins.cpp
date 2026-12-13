@@ -3504,7 +3504,7 @@ Reference CallInWalkBuiltins::buildLookupByTag(Reference key)
     const Type& typeOfKey = m_types.at(m_walker.typeOf(key));
     bool keyIsString = typeOfKey.isAnyStringOrNullish();
     bool keysAreCells = keyIsString || (typeOfKey.hasObjects() && !(typeOfKey.primitives & ~Primitive::UndefinedOrNull));
-    if (!keysAreCells && !typeOfKey.isNumber())
+    if (!keysAreCells && !typeOfKey.isNumberOrNullish())
         return { };
     Effects ofTableRead = Effects::none();
     ofTableRead.reads = LocationMasks(AbstractHeapSet { AbstractHeap::CollectionStorage });

@@ -935,8 +935,8 @@ static void emitClassifyOtherKeys(StubAssembler& jit, const HashTableRegisters& 
 {
     const GPRReg key = registers.key;
     notCell.link(&jit);
-    isComparedByBits.append(jit.branchIfNotNumber(key));
     isComparedByBits.append(jit.branchIfInt32(key));
+    isComparedByBits.append(jit.branchIfNotNumber(key));
     const FPRReg number = jit.allocateScratch(FPRInfo::argumentFPR0);
     const FPRReg rounded = jit.allocateScratch(FPRInfo::argumentFPR1);
     unboxDouble(jit, key, registers.entry, number);
