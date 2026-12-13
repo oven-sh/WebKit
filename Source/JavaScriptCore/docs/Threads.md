@@ -741,7 +741,8 @@ the size without the limit. A full collection that is due waits for less than a 
 
 Every eden collection raises the limit that makes `Heap` ask for a full collection, so with a limited eden that comes when the old generation is about four times
 what was alive. Above 64 MB, twice as much is enough (`fullCollectionOfLargeHeapIsDue()`) if, going by the last cycle, as much is dead as was alive. A heap
-that has only been built up says nothing about that, so there it is enough too if a full collection is expected to take less than an eighth of the time since the last one.
+that has only been built up says nothing about that, so there it is enough too if events are served (see below) and a full collection is expected to take less than an eighth of the time
+since the last one. A program that only computes may end before that pays.
 
 The thread whose allocation starts a collection stops itself and conducts the first pause, which usually is the only one. The
 collector thread conducts nearly everything else: concurrent marking and the pauses after it (but see "Marking while threads run"), collections that were asked for, and a
@@ -827,6 +828,10 @@ A group counts as one (`servesEvents()`) for five seconds after its event loops 
 - **Rounds that stop getting shorter** double that share if they still find new cells. If they do not, the last pause gets twice the length of the last round.
 - **A store to a marked array of 1024 elements or more** in compiled code puts the cell into the thread's `StoredCellLog`, as it does between collections, so the array is not visited again.
   The cell survives this collection even if it is overwritten. Shorter arrays, and any array in the interpreter, are visited again in each round and in the last pause.
+
+**A busy server marks without any of this** (`isBusyServer()`). With little idle time left, marking in it takes more time in total than leaving it to the markers, and requests queue up.
+So above 70% of all cores, which includes the time that marking takes, there are no assists until that falls below 60%. The last second or more counts, and only a collection that begins changes it.
+`servesEvents()` is false meanwhile, the group has the scheduler that `useStochasticMutatorScheduler` asks for, and concurrent marking does not count for the size of eden. `logGC` shows `busy server`.
 
 ## Small heaps
 

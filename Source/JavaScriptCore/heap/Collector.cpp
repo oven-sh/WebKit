@@ -668,8 +668,13 @@ NEVER_INLINE bool Collector::runBeginPhase(GCConductor conn)
 
     if (m_group) {
         // The scheduler for few cores makes time for marking by stopping all threads every other millisecond. Assists take its place.
-        if (!Options::useStochasticMutatorScheduler() && m_helpingThreads->canAssist())
-            m_scheduler = makeUnique<StochasticSpaceTimeMutatorScheduler>(*this);
+        if (!Options::useStochasticMutatorScheduler() && Options::useConcurrentGC()) {
+            if (m_helpingThreads->canAssist())
+                m_scheduler = makeUnique<StochasticSpaceTimeMutatorScheduler>(*this);
+            else if (m_group->isBusyServer())
+                m_scheduler = makeUnique<SpaceTimeMutatorScheduler>(*this);
+        }
+        dataLogIf(Options::logGC() && m_group->isBusyServer(), "busy server ");
         m_helpingThreads->assists().didBeginCollection(scope);
     }
     m_constraintSet->didStartMarking();
@@ -1040,7 +1045,7 @@ NEVER_INLINE bool Collector::runReloopPhase(GCConductor conn)
     assertIsConductorWithWorldStopped(conn);
     dataLogIf(Options::logGC(), "[GC<", *this, ">: ", gcConductorShortName(conn), " ");
 
-    if (m_group && Options::logGC()) [[unlikely]]
+    if (m_group && Options::logGC() && m_helpingThreads->canAssist()) [[unlikely]]
         m_helpingThreads->assists().log();
 
     m_scheduler->didStop();

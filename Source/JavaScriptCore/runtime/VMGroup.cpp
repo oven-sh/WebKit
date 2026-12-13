@@ -540,7 +540,32 @@ void VMGroup::decideWhetherEventsAreServed()
         if (time < longestTimeBetweenEvents * std::exchange(m_numberOfEvents, 0))
             m_endOfServingEvents = m_startOfPause + 5_s;
     }
-    m_servesEvents = m_hasThreads && m_startOfPause < m_endOfServingEvents;
+    bool servesEvents = m_hasThreads && m_startOfPause < m_endOfServingEvents;
+    if (!m_lengthOfEarlierPauses) {
+        if (servesEvents)
+            noteUseOfCores();
+        m_isBusyServer = servesEvents && m_coresAreUsed;
+    }
+    m_servesEvents = servesEvents && !m_isBusyServer;
+}
+
+// Marking in idle time makes the answers of a server faster until it has little of that, and takes more time than a few helpers would.
+void VMGroup::noteUseOfCores()
+{
+    constexpr Seconds timeBetweenLooks = 1_s;
+    constexpr double partThatLeavesIdleTime = 0.6;
+    constexpr double partThatIsBusy = 0.7;
+    // A longer time says little about the load of now.
+    constexpr Seconds longestTime = 10_s;
+    Seconds time = m_lastCPUTime ? m_startOfPause - m_lastCPUTime->cpuTime : Seconds::infinity();
+    if (time < timeBetweenLooks)
+        return;
+    auto now = CPUTime::get();
+    if (now && time < longestTime) {
+        double part = now->percentageCPUUsageSince(*m_lastCPUTime) / 100 / WTF::numberOfProcessorCores();
+        m_coresAreUsed = part > (m_coresAreUsed ? partThatLeavesIdleTime : partThatIsBusy);
+    }
+    m_lastCPUTime = now;
 }
 
 bool VMGroup::canAssistHere(VM& vm)
@@ -1233,7 +1258,10 @@ bool VMGroup::fullCollectionOfLargeHeapIsDue() const
         return false;
     if ((size - alive) * m_partOfPromotedThatDies >= alive)
         return true;
-    // Little dies while a heap is built up, which says nothing about later. To find out may take an eighth of the time.
+    // Little dies while a heap is built up, which says nothing about later. A server that has loaded its data goes on to replace it, so to
+    // find out may take an eighth of its time. A program that only computes is more likely to end first.
+    if (!m_servesEvents && !m_isBusyServer)
+        return false;
     Seconds expectedLength = m_lengthOfFullCollection * (static_cast<double>(size) / alive);
     return 8 * expectedLength < m_endOfLastCollection - m_endOfLastFullCollection;
 }
@@ -1245,16 +1273,17 @@ void VMGroup::updateBytesAllowedPerCycle()
     m_bytesAllowedWithoutLimitOfEden.store(allowed);
     m_bytesAllowedWithoutThreads.store(rootHeap.bytesAllowedPerCycleOfGroup(0));
     bool limitsEden = m_hasThreads && Options::useGenerationalGC() && !VM::isInMiniMode();
+    bool isDue = limitsEden && !m_edenIsSmall && fullCollectionOfLargeHeapIsDue();
     if (allowed > m_limitOfEden && limitsEden) {
         // Heap asks for a full collection once it has little room left, which can be after every eden. That waits for the room to be used up.
         if (rootHeap.m_sizeAfterLastCollect - rootHeap.m_sizeAfterLastFullCollect + m_limitOfEden < allowed)
             rootHeap.m_shouldDoFullCollection = false;
-        if (!m_edenIsSmall)
-            rootHeap.m_shouldDoFullCollection |= fullCollectionOfLargeHeapIsDue();
+        rootHeap.m_shouldDoFullCollection |= isDue;
         // The threads can allocate about an eden while a full collection marks.
         size_t whileMarking = std::min(0.75 * m_limitOfEden, m_edenIsSmall || m_servesEvents ? m_limitOfEden : m_bytesAllocatedPerByteMarked * rootHeap.m_sizeAfterLastCollect);
         allowed = m_limitOfEden - (rootHeap.m_shouldDoFullCollection ? whileMarking : 0);
-    }
+    } else
+        rootHeap.m_shouldDoFullCollection |= isDue;
     if (limitsEden && m_edenIsSmall) {
         rootHeap.m_shouldDoFullCollection |= fullCollectionOfSmallHeapIsDue();
         if (rootHeap.m_shouldDoFullCollection)
@@ -1560,7 +1589,7 @@ void VMGroup::didFinishCollection(Members& withNewGarbage)
     // What the threads would have allocated in that time.
     double costOfPausesInBytes = bytesAllocatedThisCycle() * (paused / running);
     // Between barriers and assists, they run at about half their speed while marking is concurrent.
-    Seconds marking = m_lengthOfEarlierPauses ? std::max(now - m_rootVM.heap.collector().m_beforeGC - paused, 0_s) : 0_s;
+    Seconds marking = m_lengthOfEarlierPauses && !m_isBusyServer ? std::max(now - m_rootVM.heap.collector().m_beforeGC - paused, 0_s) : 0_s;
     double costOfMarkingInBytes = bytesAllocatedThisCycle() * (marking / 2 / running);
     updateBytesForThreads(m_edenIsSmall ? avoidableCostOfPauses(paused, running) : costOfPausesInBytes + costOfMarkingInBytes);
     updateLimitOfEden(costOfPausesInBytes, costOfMarkingInBytes);

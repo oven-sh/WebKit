@@ -130,7 +130,7 @@ void HelpingThreads::markAlone()
 
 bool HelpingThreads::canAssist() const
 {
-    return m_collector.m_group->hasThreads() && Options::useConcurrentGC() && Options::numberOfGCMarkers() > 1
+    return m_collector.m_group->hasThreads() && !m_collector.m_group->isBusyServer() && Options::useConcurrentGC() && Options::numberOfGCMarkers() > 1
         && !m_collector.m_slotVisitorsOfHelpingThreads.isEmpty() && !m_collector.m_collectorSlotVisitor->isAnalyzingHeap();
 }
 

@@ -8,6 +8,7 @@
 #include <JavaScriptCore/CollectionScope.h>
 #include <JavaScriptCore/JSCJSValue.h>
 #include <JavaScriptCore/ThreadLocks.h>
+#include <wtf/CPUTime.h>
 #include <wtf/Condition.h>
 #include <wtf/HashMap.h>
 #include <wtf/HashSet.h>
@@ -244,6 +245,8 @@ public:
     bool heapIsSmall() const;
     bool mostOfEdenSurvives() const;
     bool servesEvents() const { return m_servesEvents; }
+    // Only changes when a collection begins.
+    bool isBusyServer() const { return m_isBusyServer; }
     double survivalRate() const { return m_survivalRates[0]; }
     // By when marking should be complete, as bytesAllocatedThisCycle().
     size_t goalOfMarking(size_t bytesToMark, bool threadsHaveTimeToSpare) const;
@@ -326,6 +329,7 @@ private:
     void conductPause(VM&);
     bool canAssistHere(VM&);
     void decideWhetherEventsAreServed();
+    void noteUseOfCores();
     bool rootMustConduct() const { return m_rootMustConduct.load(std::memory_order_relaxed); }
     void conductInStoppedRoot();
     void requestCollection(VM&);
@@ -417,6 +421,9 @@ private:
     size_t m_bytesAllocatedBeforeMarking { 0 };
     double m_bytesAllocatedPerByteMarked { 1 };
     bool m_servesEvents { false };
+    bool m_isBusyServer { false };
+    bool m_coresAreUsed { false };
+    std::optional<CPUTime> m_lastCPUTime;
     size_t m_numberOfEvents { 0 };
     MonotonicTime m_startOfCountOfEvents { m_endOfLastCollection };
     MonotonicTime m_endOfServingEvents;
