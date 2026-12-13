@@ -20733,7 +20733,7 @@ static bool elementIsMovedOrComparedForGuesses(const BodyIndex& index, const Bod
     return isElementOfOtherValueForGuesses(index, equality.operand(equality.operand(0) == used ? 1 : 0));
 }
 
-static Vector<TypeID, mostMembersToldApartInFrontOfLoop> kindsOfIndexedValueForGuesses(Walker& walker, const BodyValue& access, TypeID proven, TextOfLoopForGuesses& text, const TypesOfInputs& typesOfLook)
+static Vector<TypeID, mostMembersToldApartInFrontOfLoop> kindsOfIndexedValueForGuesses(Walker& walker, const BodyValue& access, TypeID proven, bool isReadInEveryIteration, TextOfLoopForGuesses& text, const TypesOfInputs& typesOfLook)
 {
     const BodyIndex& index = walker.currentBodyIndex();
     TypeArena& types = walker.types();
@@ -20781,7 +20781,8 @@ static Vector<TypeID, mostMembersToldApartInFrontOfLoop> kindsOfIndexedValueForG
     add(mayBeText, TypeID(TypeTable::string));
     add(mayBeBytes, bytes);
     add(mayBeOtherView, otherViews);
-    if (known && kinds.size() < 2)
+    bool isListReadInSomeIterations = kinds.size() == 1 && isUnknown && !isReadInEveryIteration && types.isSubset(kinds[0], anyArray) && !text.hasCallInIteration();
+    if (known && kinds.size() < 2 && !isListReadInSomeIterations)
         kinds.shrink(0);
     return kinds;
 }
@@ -20924,6 +20925,8 @@ Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker& walker, 
     };
     struct ReadsOfVariable {
         ValueID speculatedInFront;
+        ValueID readInSomeIterations;
+        bool isReadInEveryIteration { false };
         bool isSpeculatedInIteration { false };
     };
     bool readsOfVariablesAreFound = false;
@@ -20949,6 +20952,9 @@ Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker& walker, 
                 bool mayBeTestedInIteration = text.hasCallInIteration() && !isConditional;
                 if (mayBeTestedInIteration && !isAfterEffect)
                     reads.isSpeculatedInIteration = true;
+                reads.isReadInEveryIteration |= !isConditional;
+                if (!reads.readInSomeIterations && isConditional && !text.hasCallInIteration())
+                    reads.readInSomeIterations = access.id();
                 if (!reads.speculatedInFront && (isOperand || (!mayBeTestedInIteration && elementIsMovedOrComparedForGuesses(index, access))))
                     reads.speculatedInFront = access.id();
             }
@@ -20957,9 +20963,23 @@ Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker& walker, 
     auto isReadToSpeculateOn = [&](const BodyValue& access, VariableID variable) {
         findReadsOfVariables();
         auto reads = readsOfVariables.find(variable);
-        return reads != readsOfVariables.end() && !reads->value.isSpeculatedInIteration && reads->value.speculatedInFront == access.id();
+        if (reads == readsOfVariables.end() || reads->value.isSpeculatedInIteration)
+            return false;
+        if (reads->value.speculatedInFront)
+            return reads->value.speculatedInFront == access.id();
+        return !reads->value.isReadInEveryIteration && reads->value.readInSomeIterations == access.id();
     };
     Vector<HoistedSpeculation, 4> variableSpeculations;
+    HashSet<ValueID> holdersReadInEveryIteration;
+    BackEdgeDominators backEdgeDominators(index, loop);
+    for (BlockID member : index.membersOf(loop)) {
+        if (index.loopOf(member) != loop || !backEdgeDominators.contains(member))
+            continue;
+        for (BodyValue access : index.block(member).values()) {
+            if (access.opcode() == Opcode::ElemGet && keySpeaksForIndexForGuesses(index, access))
+                holdersReadInEveryIteration.add(valueBehindCastsOfLoopForGuesses(index, access.objectOperand(), firstValueOfLoop));
+        }
+    }
     for (BlockID member : index.membersOf(loop)) {
         for (BodyValue access : index.block(member).values()) {
             if (!accessesByIndex.contains(access.opcode()) || (!keySpeaksForIndexForGuesses(index, access) && !readsCharacterUnderField(access)))
@@ -20973,8 +20993,9 @@ Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker& walker, 
             bool isLeftWithoutGuess = readOfVariable && access.opcode() == Opcode::ElemGet && !readsCharacters && (hasNonArrayPropertyUse(usesOfValues(walker, index), access.objectOperand()) || !isReadToSpeculateOn(access, index.value(readOfVariable).variable()));
             if (readOfVariable && !readsCharacters && (isLeftWithoutGuess || !variableSpeculations.isEmpty()))
                 continue;
+            bool isReadInEveryIteration = index.loopOf(member) != loop || holdersReadInEveryIteration.contains(valueBehindCastsOfLoopForGuesses(index, access.objectOperand(), firstValueOfLoop));
             Vector<HoistedSpeculation, 4> members;
-            for (TypeID kind : kindsOfIndexedValueForGuesses(walker, access, value ? walker.typeOf(value) : TypeID(TypeTable::anything), text, typesOfLook)) {
+            for (TypeID kind : kindsOfIndexedValueForGuesses(walker, access, value ? walker.typeOf(value) : TypeID(TypeTable::anything), isReadInEveryIteration, text, typesOfLook)) {
                 std::optional<TestOfGuess> chosen = value ? chooseTestOfGuess(walker, value, kind) : chooseTestOfTypeForGuesses(walker, kind);
                 if (chosen)
                     members.append(HoistedSpeculation { value, chosen->tested, chosen->layouts, { }, true });
