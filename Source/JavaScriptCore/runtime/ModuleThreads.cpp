@@ -81,7 +81,8 @@ struct Claims {
     }
 
     Record* innermostOwnedBy(VM&);
-    bool waitsFor(const void* first, VM& last);
+    enum class Through : bool { Joins, JoinsAndClaims };
+    bool waitsFor(const void* first, VM& last, Through = Through::JoinsAndClaims);
     void wake(Record*);
     Vector<Record*, 4> unfinishedOf(VM&, const void* key);
     bool canWaitFor(VM&, Record*);
@@ -190,13 +191,13 @@ Record* Claims::innermostOwnedBy(VM& vm)
     return nullptr;
 }
 
-bool Claims::waitsFor(const void* first, VM& last)
+bool Claims::waitsFor(const void* first, VM& last, Through through)
 {
     HashSet<const void*> seen;
     VM& root = last.rootVM();
     for (const void* each = first; each && seen.add(each).isNewEntry;) {
         if (auto wait = std::ranges::find(waits, each, &Wait::owner); wait != waits.end())
-            each = wait->claim->owner;
+            each = through == Through::Joins ? nullptr : wait->claim->owner;
         else
             each = each == &root ? ThreadCarrier::of(root).modules.joinedByRoot.get() : static_cast<const JSThread*>(each)->joined();
         if (each == ownerFor(last))
@@ -311,7 +312,8 @@ Record* Claims::add(VM& vm, const void* key, UniquedStringImpl* name)
     record->group = vm.group();
     record->key = key;
     record->name = name;
-    record->precedesFirstThread = !vm.group()->hasThreads();
+    // Only compiled code asks, and only about names.
+    record->beganWithoutThreads = !vm.group()->hasThreads() || (name && vm.hasCompiledCode() && !vm.isThreadVM() && !ThreadCarrier::of(vm).groupHasLiveThreads());
     record->owner = ownerFor(vm);
     record->outer = innermostOwnedBy(vm);
     if (!record->outer)
@@ -905,7 +907,8 @@ bool ModuleClaim::isUnfinishedOnOtherThread(VM& vm, const void* key)
     Claims& claims = Claims::singleton();
     Locker locker { claims.lock };
     return claims.unfinishedOf(vm, key).containsIf([&](Record* claim) {
-        return claim->owner != ownerFor(vm) && !wasStartedIn(vm, claim);
+        // An owner that joins this thread does not go on before this one has ended, unless it is terminated. Any other wait may be over sooner.
+        return claim->owner != ownerFor(vm) && !wasStartedIn(vm, claim) && !claims.waitsFor(claim->owner, vm, Claims::Through::Joins);
     });
 }
 
@@ -914,7 +917,7 @@ bool ModuleClaim::isUnfinished(VM& vm, const void* key)
     auto& claims = ModuleThreadsInternal::Claims::singleton();
     Locker locker { claims.lock };
     return claims.unfinishedOf(vm, key).containsIf([&](Record* claim) {
-        return !claim->precedesFirstThread || !ModuleThreadsInternal::wasStartedIn(vm, claim);
+        return !claim->beganWithoutThreads || !ModuleThreadsInternal::wasStartedIn(vm, claim);
     });
 }
 
