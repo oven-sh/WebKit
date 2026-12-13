@@ -39,6 +39,7 @@ public:
         // What it was at its first use. Until then both are empty.
         WriteBarrier<Unknown> original;
         WriteBarrier<Unknown> own;
+        bool wasRead { false };
     };
     std::array<Setting, count> settings;
     WriteBarrier<ErrorSettings> shared;
@@ -163,6 +164,7 @@ JSValue ErrorSettings::load(JSGlobalObject* realm, Which which)
         setting.original.set(vm, &turn, turn.shared->m_values[which].get());
         setting.own.set(vm, &turn, setting.original.get());
     }
+    setting.wasRead = true;
     return setting.own.get();
 }
 
@@ -179,7 +181,7 @@ void ErrorSettings::store(JSGlobalObject* realm, Which which, JSValue value)
     setting.own.set(vm, &turn, value);
 }
 
-bool ErrorSettings::tryRedefine(JSObject* errorConstructor, PropertyName name, const PropertyDescriptor& current, const PropertyDescriptor& descriptor)
+bool ErrorSettings::tryRedefine(JSObject* errorConstructor, PropertyName name, PropertyDescriptor& current, const PropertyDescriptor& descriptor)
 {
     JSGlobalObject* realm = errorConstructor->realm();
     VM& vm = realm->vm();
@@ -191,17 +193,24 @@ bool ErrorSettings::tryRedefine(JSObject* errorConstructor, PropertyName name, c
     // The caller rejects this.
     if (!current.configurable() && (attributes ^ before) & (PropertyAttribute::DontDelete | PropertyAttribute::DontEnum))
         return false;
-    if (attributes & PropertyAttribute::ReadOnly) {
-        if (name != vm.propertyNames->stackTraceLimit) {
-            ErrorSettings* shared = realm->m_errorSettings.get();
+    auto* custom = uncheckedDowncast<CustomGetterSetter>(errorConstructor->getDirect(offset));
+    attributes |= PropertyAttribute::CustomValue;
+    Which which = name == vm.propertyNames->stackTraceLimit ? StackTraceLimit : PrepareStackTrace;
+    // As without threads, a hook that is defined with other attributes is not installed. A delete would not remove it.
+    bool definesAnotherHook = which == PrepareStackTrace && !current.enumerable() && attributes != before && descriptor.value() && descriptor.value() != current.value();
+    if (attributes & PropertyAttribute::ReadOnly || definesAnotherHook) {
+        ErrorSettings* shared = realm->m_errorSettings.get();
+        if (OfTurn* turn = shared->ofTurn(vm); turn && !turn->hasChanged(which)) {
+            turn->settings[which].original.clear();
+            current.setValue(JSValue::decode(custom->getter()(realm, JSValue::encode(errorConstructor), name)));
+        }
+        if (which == PrepareStackTrace) {
             JSValue hook = peek(realm, PrepareStackTrace);
             publicationFence();
             shared->m_finalPrepareStackTrace.set(vm, shared, hook);
         }
         return false;
     }
-    auto* custom = uncheckedDowncast<CustomGetterSetter>(errorConstructor->getDirect(offset));
-    attributes |= PropertyAttribute::CustomValue;
     if (attributes != before)
         errorConstructor->replaceValueAndAttributesAtomically(vm, name, offset, custom, attributes);
     if (JSValue value = descriptor.value())
@@ -209,13 +218,37 @@ bool ErrorSettings::tryRedefine(JSObject* errorConstructor, PropertyName name, c
     return true;
 }
 
+void ErrorSettings::publish(VM& vm, Which which, JSValue value)
+{
+    publicationFence();
+    m_values[which].set(vm, this, value);
+}
+
+void ErrorSettings::willWait(VM& vm)
+{
+    bool keepsCopy = false;
+    for (OfTurn* turn = OfTurn::first(vm); turn; turn = turn->next.get()) {
+        for (Which which : { StackTraceLimit, PrepareStackTrace }) {
+            auto& setting = turn->settings[which];
+            if (setting.wasRead) {
+                keepsCopy = true;
+                continue;
+            }
+            if (turn->hasChanged(which))
+                turn->shared->publish(vm, which, setting.own.get());
+            setting.original.clear();
+            setting.own.clear();
+        }
+    }
+    if (!keepsCopy)
+        endTurn(vm);
+}
+
 void ErrorSettings::OfTurn::publishStores(VM& vm)
 {
     for (Which which : { StackTraceLimit, PrepareStackTrace }) {
-        if (!hasChanged(which))
-            continue;
-        publicationFence();
-        shared->m_values[which].set(vm, shared.get(), settings[which].own.get());
+        if (hasChanged(which))
+            shared->publish(vm, which, settings[which].own.get());
     }
 }
 

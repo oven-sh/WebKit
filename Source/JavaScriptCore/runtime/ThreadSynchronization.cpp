@@ -685,7 +685,7 @@ void JSThreadCondition::destroy(JSCell* cell)
 void JSThreadCondition::beginWait(JSGlobalObject* globalObject, VM& vm, JSThreadLock* lock, ThreadWait& wait, ThreadWait::Continuation continuation)
 {
     if (JSThread::errorSettingsOfTurn(vm)) [[unlikely]]
-        callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, ErrorSettings::endTurn>(vm);
+        callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, ErrorSettings::willWait>(vm);
     auto scope = DECLARE_THROW_SCOPE(vm);
     auto holder = lock->m_holder.load();
     if (!lock->isHeldByCurrentThread(vm)) [[unlikely]] {
