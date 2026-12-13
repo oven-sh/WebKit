@@ -476,13 +476,9 @@ PropertyAnswer classifyNamespaceRead(const ReadQuery& query)
             return uncacheableOnce(SlotAccess::Read);
         return { .kind = PropertyAnswerKind::Constant, .isOwn = true, .constant = held };
     }
-    // FindSharedById answers with a constant, but reads no variable.
-    if (moduleExport.isStoredOnce()) {
-        if (!held.isUndefined())
-            return { .kind = PropertyAnswerKind::Constant, .isOwn = true, .constant = held };
-        if (state.modules->status(moduleNamespace->module()) < ModuleStatus::Evaluated)
-            return uncacheableOnce(SlotAccess::Read);
-    }
+    // FindSharedById answers with a constant, but reads no variable. A `var` holds undefined until its store.
+    if (moduleExport.isStoredOnce() && !held.isUndefined())
+        return { .kind = PropertyAnswerKind::Constant, .isOwn = true, .constant = held };
     return { .kind = PropertyAnswerKind::Variable, .isOwn = true, .variable = moduleExport.variable };
 }
 

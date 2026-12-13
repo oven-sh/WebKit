@@ -746,7 +746,8 @@ ALWAYS_INLINE bool JSObject::putInlineSlowImpl(JSGlobalObject* globalObject, Pro
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    if (structure()->hasFrozenElementsInPlace()) [[unlikely]]
+    // To the sharing analysis a store to an heir only reads this array, so other threads may be reading its elements without the lock.
+    if (structure()->hasFrozenElementsInPlace() && !(threadsEnabled() && isThisValueAltered(slot, this))) [[unlikely]]
         moveFrozenElementsToSparseMap(vm);
 
     // Every put this object is the receiver of is refused: data properties, setters and custom setters alike. It comes here because
@@ -2264,7 +2265,9 @@ void JSObject::setPrototypeDirect(VM& vm, JSValue prototype)
         return;
     }
 
-    bool chainAlreadyMayInterceptIndexedAccesses = mayBePrototype() && anyObjectInChainMayInterceptIndexedAccesses();
+    // A compiled prototype intercepts before its thread has stopped the others to convert its heirs. That walk will no longer find those of this object.
+    bool chainAlreadyMayInterceptIndexedAccesses = mayBePrototype() && anyObjectInChainMayInterceptIndexedAccesses()
+        && (!threadsEnabled() || !vm.group()->hasThreads() || JSGlobalObject::isTakenToInterceptIndexedAccesses(this));
 
     if (structure()->hasMonoProto()) {
         DeferredStructureTransitionWatchpointFire deferred(vm, structure());
