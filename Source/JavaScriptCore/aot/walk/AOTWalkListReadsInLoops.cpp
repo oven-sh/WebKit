@@ -3004,14 +3004,31 @@ static bool isAddedToSumOfNumbers(Walker& walker, const BodyIndex& index, const 
     return startsAsNumber(walker, index, index.stripCasts(sum.operand(sum.operand(0) == name ? 1 : 0)));
 }
 
+struct ListThatHoldsRow {
+    Reference name;
+    bool isStepped { false };
+};
+
+static ListThatHoldsRow findListThatHoldsRow(Walker& walker, const BodyIndex& index, ValueID row, uint32_t firstValueOfLoop)
+{
+    if (!row || row.index() < firstValueOfLoop || index.isParameter(row))
+        return { };
+    if (index.opcodeOf(row) == Opcode::ElemGet) {
+        ValueID holder = valueThatEntersLoopInListReadsInLoops(index, index.value(row).objectOperand(), firstValueOfLoop);
+        return { holder ? nameThatEntersLoopInListReadsInLoops(walker, index, holder, firstValueOfLoop) : Reference(), false };
+    }
+    ValueID step = index.opcodeOf(row) == Opcode::ResultAt ? index.value(row).operand(0) : ValueID();
+    const Walker::IndexedIteration* stepped = step && !index.isParameter(step) ? findIndexedArrayIteration(walker, index, index.value(step)) : nullptr;
+    return { stepped ? stepped->list : Reference(), !!stepped };
+}
+
 static ALWAYS_INLINE bool readsRowOfNumbersThatTurnFindsInListedList(Walker& walker, const BodyIndex& index, const BodyValue& operation, uint32_t firstValueOfLoop, std::span<const HoistedArrayGuard> lists, std::span<const HoistedSpeculation> guesses = { }, Opcode access = Opcode::ElemGet)
 {
     ValueID row = operation.opcode() == access ? index.stripCasts(operation.objectOperand()) : ValueID();
-    if (!row || row.index() < firstValueOfLoop || index.isParameter(row) || index.opcodeOf(row) != Opcode::ElemGet)
+    auto [name, isStepped] = findListThatHoldsRow(walker, index, row, firstValueOfLoop);
+    if (!name || (isStepped && access != Opcode::ElemGet))
         return false;
-    ValueID holder = valueThatEntersLoopInListReadsInLoops(index, index.value(row).objectOperand(), firstValueOfLoop);
-    Reference name = holder ? nameThatEntersLoopInListReadsInLoops(walker, index, holder, firstValueOfLoop) : Reference();
-    bool isListed = name && std::ranges::any_of(lists, [&](const HoistedArrayGuard& list) { return list.name == name; });
+    bool isListed = isStepped || std::ranges::any_of(lists, [&](const HoistedArrayGuard& list) { return list.name == name; });
     if (!isListed && isProvenArray(walker, name) && isFreshAllocation(walker, name)) {
         TypeID expected = expectedOfRowThatIsNotBuiltInListReadsInLoops(walker, row);
         return expected && isNumericStorage(predictedArrayStorage(walker, walker.types().withoutNullish(expected)));

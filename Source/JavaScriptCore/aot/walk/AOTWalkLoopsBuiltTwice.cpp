@@ -5465,12 +5465,15 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
             Vector<HoistedSpeculation, 4> speculationsDuringIteration;
             if (onlyListsAreAccessed)
                 speculationsDuringIteration = findHoistedSpeculations(*this, inputHead, preview);
-            if (speculationsDuringIteration.isEmpty())
-                return false;
-            SetForScope asked(m_restartablePreviewHeader, areIterationsRestartable(inputHead, preview) ? inputHead : m_restartablePreviewHeader);
-            ListsReadInLoop arraysDuringIteration = findListsReadInLoop(*this, inputHead, preview, entering, speculationsDuringIteration);
-            if (arraysDuringIteration.lists.isEmpty() || !rowLeavesLists(*this, inputHead, arraysDuringIteration.lists.span(), speculationsDuringIteration.span(), entering))
-                return false;
+            if (speculationsDuringIteration.isEmpty()) {
+                if (!onlyListsAreAccessed || !turnsReadRowsOfNumbersThatTheyFind(*this, inputHead, { }, { }))
+                    return false;
+            } else {
+                SetForScope asked(m_restartablePreviewHeader, areIterationsRestartable(inputHead, preview) ? inputHead : m_restartablePreviewHeader);
+                ListsReadInLoop arraysDuringIteration = findListsReadInLoop(*this, inputHead, preview, entering, speculationsDuringIteration);
+                if (arraysDuringIteration.lists.isEmpty() || !rowLeavesLists(*this, inputHead, arraysDuringIteration.lists.span(), speculationsDuringIteration.span(), entering))
+                    return false;
+            }
         }
     }
     Vector<HoistedSpeculation, 4> guesses = findHoistedSpeculations(*this, inputHead, preview);
