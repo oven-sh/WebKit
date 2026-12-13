@@ -923,7 +923,9 @@ unsigned CodeBlock::firstLazilyMaterializedFunctionDecl() const
     return 0;
 }
 
-// Every function of this block but a module's shared ones is linked here, when the block is made or when new_func* first runs for it.
+// Every function expression of this block but a module's shared ones is linked here, when the block is made or when
+// new_func_exp first runs for it, and so is a declaration that new_func first runs for. (The declarations that are
+// linked with the block are linked there: no declaration is the body of a generator.)
 static FunctionExecutable* linkFunctionExecutable(CodeBlock& codeBlock, UnlinkedFunctionExecutable* unlinkedExecutable)
 {
     ScriptExecutable* ownerExecutable = codeBlock.ownerExecutable();
