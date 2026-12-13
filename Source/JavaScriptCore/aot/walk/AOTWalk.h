@@ -1096,6 +1096,13 @@ public:
     NEVER_INLINE bool isInLoopOfBodyAtWork() const
     {
         const Frame& frame = m_frames.last();
+        if (frame.blockOfLoopDepth != frame.block || frame.fullyUnrolledHeader) [[unlikely]]
+            return isInLoopOfBodyAtWorkSlow();
+        return frame.loopDepth > (frame.isInPreheader ? 1u : 0u) && frame.index && frame.block;
+    }
+    NEVER_INLINE bool isInLoopOfBodyAtWorkSlow() const
+    {
+        const Frame& frame = m_frames.last();
         return frame.index && frame.block && loopDepthInCodeOf(frame.block) > (frame.isInPreheader ? 1u : 0u);
     }
     bool isInHotFunction() const;
