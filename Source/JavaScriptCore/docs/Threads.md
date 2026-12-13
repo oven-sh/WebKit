@@ -962,6 +962,8 @@ Every 2048 turns it *pauses* (16384 if it is vectorized), and goes on in the loo
   only where no place that they load once is loaded a second time, or where both loads are found to agree (`OwnRow`). Another thread may append to a list
   unless an older length of it could show behind a later one (`mayShowOlderLengthOf()`).
   All this rests on two loads of one address staying in order, which needs no fence on any processor. The elements of views are left out, as in a `SharedArrayBuffer`.
+- **Built-ins.** The first use of a built-in object makes it, which takes locks, and can run code of the library or wait for another thread. So those that a burst
+  passes or compares with are made in front of it.
 - **Lookups.** A property of an object with no known layout is read by a stub that may lock. So that is done before the first list is held, and a pause *lends* the
   lists while it looks again: it marks the slots, a writer empties a marked slot instead of waiting, and the loop takes each back by a compare-and-swap or ends.
   So nobody waits for a thread that waits in a lookup, and that wait is no safepoint. A lent list has `sharedBit`, since the lookup may lock and unlock that very list.
