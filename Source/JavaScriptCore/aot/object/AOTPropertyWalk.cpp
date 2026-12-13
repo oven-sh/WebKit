@@ -35,6 +35,7 @@
 #include "GetterSetter.h"
 #include "JSCInlines.h"
 #include "ObjectConstructor.h"
+#include "ObjectPrototype.h"
 #include "TopExceptionScope.h"
 #include <algorithm>
 #include <optional>
@@ -1345,6 +1346,37 @@ uint64_t tryReadOwnValues(JSObject* object, std::span<EncodedJSValue> values, si
         values[index] = JSValue::encode(value);
     }
     return static_cast<uint64_t>(object->structureID().bits()) << 32 | orderWordWithoutIntegrity(object);
+}
+
+bool isKnownNotToBeIterable(JSObject* object)
+{
+    const Object& typed = *uncheckedDowncast<Object>(object);
+    if (typed.hasExtraProperties() || typed.layout().hasFieldsWithSymbolKeys || typed.state().propertyCaches->hasPreparationsBeforeLookups())
+        return false;
+    JSGlobalObject* realm = typed.structure()->realm();
+    JSObject* prototype = realm->objectPrototype();
+    TypeInfo::InlineTypeFlags flags = prototype->inlineTypeFlags();
+    if (typed.getPrototypeDirect() != JSValue(prototype) || TypeInfo::overridesGetOwnPropertySlot(flags) || TypeInfo::hasStaticPropertyTable(flags))
+        return false;
+    VM& vm = realm->vm();
+    return !isValidOffset(prototype->structure()->get(vm, vm.propertyNames->iteratorSymbol));
+}
+
+std::optional<size_t> tryListStringFields(JSObject* object, std::span<StringField> strings)
+{
+    auto fields = fieldsInKeyOrder(object);
+    if (!fields || fields->size() > strings.size() || uncheckedDowncast<Object>(object)->layout().hasFieldsWithSymbolKeys)
+        return std::nullopt;
+    size_t count = 0;
+    for (auto& field : *fields) {
+        JSValue value = readListedField(object, field);
+        if (!value)
+            continue;
+        if (!value.isString())
+            return std::nullopt;
+        strings[count++] = { field.name, asString(value) };
+    }
+    return count;
 }
 
 bool hasIndexedProperties(JSObject* object)

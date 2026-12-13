@@ -12,6 +12,7 @@
 #include <JavaScriptCore/JSCell.h>
 #include <JavaScriptCore/PropertyName.h>
 #include <array>
+#include <optional>
 #include <span>
 #include <wtf/IterationStatus.h>
 #include <wtf/ScopedLambda.h>
@@ -21,6 +22,7 @@ namespace JSC {
 class JSCellButterfly;
 class JSGlobalObject;
 class JSObject;
+class JSString;
 class PropertySlot;
 class Structure;
 class Symbol;
@@ -43,6 +45,11 @@ struct OwnProperty {
     UniquedStringImpl* name;
     JSValue value;
     unsigned attributes;
+};
+
+struct StringField {
+    UniquedStringImpl* name;
+    JSString* value;
 };
 
 enum class Filter : uint8_t { EnumerableStrings, Strings, StringsAndSymbols };
@@ -92,6 +99,8 @@ using DescriptorMembers = std::array<JSValue, 6>;
 JS_EXPORT_PRIVATE bool tryReadDescriptorMembers(JSObject* compiledObject, DescriptorMembers&);
 JS_EXPORT_PRIVATE void putDirect(VM&, JSObject*, PropertyName, JSValue, unsigned attributes);
 JS_EXPORT_PRIVATE uint64_t ownKeyListID(JSObject* compiledObject);
+JS_EXPORT_PRIVATE bool isKnownNotToBeIterable(JSObject* compiledObject);
+JS_EXPORT_PRIVATE std::optional<size_t> tryListStringFields(JSObject* compiledObject, std::span<StringField>);
 JS_EXPORT_PRIVATE uint64_t tryReadOwnValues(JSObject* compiledObject, std::span<EncodedJSValue> values, size_t& count);
 struct ObjectsOnChain {
     MarkedArgumentBuffer objects;
