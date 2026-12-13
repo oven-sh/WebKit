@@ -8075,10 +8075,12 @@ bool Modules::isClaimedByOtherThread(ModuleID module) const
     return hasOwnLoads() && ModuleClaim::isOwnedByOtherThread(*m_instance.vm, nameOfClaim(module).impl());
 }
 
-void Modules::keepErrorOfDirectLoad(ModuleID root, JSValue error)
+// The link of that one importer throws it. An importer that was set to Failed would count as linked, and a cycle could call its functions.
+void Modules::keepErrorOfDirectLoad(ModuleID external, AbstractModuleRecord* record, JSValue error)
 {
-    if (status(root) <= ModuleStatus::Linked)
-        setFailed(root, error);
+    LoadedModule& loaded = ensureLoaded(external);
+    loaded.recordOfFailedDirectLoad.set(*this, record);
+    loaded.errorOfDirectLoad.set(*this, error);
 }
 
 std::optional<AbstractModuleRecord::ModuleRequest> Modules::takeStepOfDirectLoad(ModuleID module)
@@ -8163,6 +8165,14 @@ AbstractModuleRecord* Modules::linkUncompiledRecord(ModuleID external)
     }
     AbstractModuleRecord* record = uncompiledRecord(external);
     RETURN_IF_EXCEPTION(scope, nullptr);
+    if (LoadedModule* loaded = threadsEnabled() && record ? loadedIfExists(external) : nullptr; loaded && loaded->recordOfFailedDirectLoad.get()) [[unlikely]] {
+        if (loaded->recordOfFailedDirectLoad.get() == record) {
+            throwException(m_instance.globalObject, scope, loaded->errorOfDirectLoad.get());
+            return nullptr;
+        }
+        loaded->recordOfFailedDirectLoad.set(*this, JSValue());
+        loaded->errorOfDirectLoad.set(*this, JSValue());
+    }
     // Another thread has made it, and has not loaded what it imports.
     if (auto* module = threadsEnabled() ? dynamicDowncast<JSModuleRecord>(record) : nullptr; module && module->status() == CyclicModuleRecord::Status::New && m_instance.vm->group()->hasThreads()) [[unlikely]] {
         ensureLoaded(external).uncompiledRecord.set(*this, nullptr);
@@ -11914,9 +11924,9 @@ bool ModuleRecord::isEvaluatingOnOtherThread()
     return status() == Status::Evaluating && modules().isClaimedByOtherThread(m_module);
 }
 
-void ModuleRecord::keepErrorOfDirectLoad(JSValue error)
+void ModuleRecord::keepErrorOfDirectLoad(ModuleID external, AbstractModuleRecord* record, JSValue error)
 {
-    modules().keepErrorOfDirectLoad(m_module, error);
+    modules().keepErrorOfDirectLoad(external, record, error);
 }
 
 AbstractModuleRecord* ModuleRecord::boundUncompiledRecord(ModuleID external) const
