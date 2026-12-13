@@ -116,8 +116,8 @@ public:
     // The answers are those of the second attempt, which count on ThreadScheduler::willPrintFatalError().
     bool tellsLibraryApart() const;
 
-    // The answers hold only if the executable refuses to start a thread with any other function. Empty if it need not.
-    std::span<const FunctionID> onlyEntriesOfThreads() const;
+    // The answers hold only if the executable refuses to start a thread with any other function. Null if it need not.
+    const Vector<FunctionID>* onlyEntriesOfThreads() const;
 
     // Empty unless the build asks for ReportSet::Sharing.
     std::span<const Wire::SharingRemarkRecord> remarks() const;

@@ -10,6 +10,7 @@
 #include "AOTInstance.h"
 #include "AOTInstanceViews.h"
 #include "AOTModules.h"
+#include "AOTRemovableFeature.h"
 #include "AOTState.h"
 #include "AOTStubEntrypoints.h"
 #include "CodeBlockSetInlines.h"
@@ -632,8 +633,17 @@ void ThreadCarrier::scanOtherStacks(const ScopedLambda<void(void*, void*)>& func
 
 // The state of a Thread that is kept in the VM.
 
+NEVER_INLINE void ThreadCarrier::clearModuleMarksOfThread()
+{
+    for (uint8_t* mark : modules.marksOfThread)
+        *mark = 0;
+    modules.marksOfThread.shrink(0);
+}
+
 ALWAYS_INLINE void ThreadCarrier::setCurrentThread(JSThread* thread)
 {
+    if (!modules.marksOfThread.isEmpty() && thread != m_member->thread) [[unlikely]]
+        clearModuleMarksOfThread();
     m_member->thread = thread;
     m_member->threadID = thread ? thread->id() : 0;
     m_vm->synchronizationState().setThreadID(m_member->threadID);
@@ -785,9 +795,15 @@ NEVER_INLINE void ThreadCarrier::setRegExpStaticsAside(ThreadFiber* fiber)
         if (realm)
             take(realm.get());
     }
-    // Compiled code goes to those of its realm without telling the state.
     state.regExpGlobalDataIn(m_member->thread->realm());
     m_earlierRealms.clear();
+#if ENABLE(AOT)
+    // Compiled code goes to those of its realm without telling the state, on a Thread of any realm.
+    for (AOT::Instance* instance : m_vm->aotState().instances) {
+        if (instance->globalObject != state.realmOfLastRegExpGlobalData)
+            didLeaveRealm(instance->globalObject);
+    }
+#endif
 }
 
 NEVER_INLINE void ThreadCarrier::takeBackRegExpStatics(ThreadFiber& fiber)
@@ -2123,7 +2139,7 @@ ALWAYS_INLINE void ThreadCarrier::finish(JSThread* thread)
     state.asyncContextData->putInternalField(vm, 0, jsUndefined());
     state.asyncContextData->putInternalField(vm, 1, jsUndefined());
     if (JSThread::errorSettingsOfTurn(vm)) [[unlikely]]
-        ErrorSettings::endTurn(vm);
+        callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, ErrorSettings::endTurn>(vm);
     vm.finalizeSynchronousJSExecution();
     vm.clearLastException();
     if (!m_member->keptWeakRefTargets.isEmpty()) [[unlikely]]

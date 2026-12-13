@@ -824,7 +824,12 @@ PreludeExit emitPrivateHasPrelude(StubAssembler& jit)
     jit.addPtr(row, place);
     loadStructure(jit, object, layouts);
     callsOperation.append(jit.branch64(CCallHelpers::NotEqual, layouts, slotOfButterfly(place, 0)));
-    jit.branch32(CCallHelpers::Equal, field, slotOfButterfly(place, 1)).linkTo(answersNo, &jit);
+    if (jit.options().usesThreads) {
+        // Another thread may have filled only the first word. The second is still empty then, and its lower half is the number of the first field.
+        boxInt32(jit, field, row);
+        jit.branch64(CCallHelpers::Equal, row, slotOfButterfly(place, 1)).linkTo(answersNo, &jit);
+    } else
+        jit.branch32(CCallHelpers::Equal, field, slotOfButterfly(place, 1)).linkTo(answersNo, &jit);
 
     callsOperation.link(&jit);
     return PreludeExit::CallsOperation;

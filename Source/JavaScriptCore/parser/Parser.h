@@ -40,6 +40,7 @@
 #include <wtf/Forward.h>
 #include <wtf/IterationStatus.h>
 #include <wtf/Noncopyable.h>
+#include <wtf/PrintStream.h>
 #include <wtf/RefPtr.h>
 #include <wtf/SegmentedVector.h>
 #include <wtf/TZoneMalloc.h>
@@ -1686,7 +1687,9 @@ private:
     
     NEVER_INLINE void logError(bool);
     template <typename... Args>
-    NEVER_INLINE void logError(bool, Args&&...);
+    ALWAYS_INLINE void logError(bool shouldPrintToken, const Args&... args) { logErrorOutOfLine<WTF::PrintParameter<Args>...>(shouldPrintToken, args...); }
+    template <typename... Args>
+    NEVER_INLINE void logErrorOutOfLine(bool, Args...);
     
     NEVER_INLINE void updateErrorWithNameAndMessage(ASCIILiteral beforeMessage, const String& name, ASCIILiteral afterMessage)
     {

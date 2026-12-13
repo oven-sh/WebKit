@@ -49,7 +49,7 @@ struct SharingTables {
     Vector<OfLayout> layouts;
     Vector<Sharing> variables;
     Vector<Sharing> kinds;
-    Vector<FunctionID> onlyEntriesOfThreads;
+    std::optional<Vector<FunctionID>> onlyEntriesOfThreads;
     bool mayChangeStorageOfSharedViews { true };
     Vector<Wire::SharingRemarkRecord> remarks;
     bool namesRestrict { false };
@@ -1930,9 +1930,9 @@ bool SharingFacts::sharesEverything() const
     return m_tables && m_tables->functions.isEmpty();
 }
 
-std::span<const FunctionID> SharingFacts::onlyEntriesOfThreads() const
+const Vector<FunctionID>* SharingFacts::onlyEntriesOfThreads() const
 {
-    return m_tables ? m_tables->onlyEntriesOfThreads.span() : std::span<const FunctionID>();
+    return m_tables && m_tables->onlyEntriesOfThreads ? &*m_tables->onlyEntriesOfThreads : nullptr;
 }
 
 std::span<const Wire::SharingRemarkRecord> SharingFacts::remarks() const

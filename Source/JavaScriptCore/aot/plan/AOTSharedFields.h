@@ -59,7 +59,7 @@ inline bool isSharedInSomeReceiver(const Program& program, const auto& facts, co
 {
     return facts.sharing().hasThreads() && std::ranges::any_of(receivers, [&](LayoutID layout) {
         std::optional<FieldIndex> field = plan.slots().findField(program, layout, key);
-        return field && facts.sharing().ofField({ layout, *field }) == Sharing::Shared;
+        return field && plan.isInUse(layout) && facts.sharing().ofField({ layout, *field }) == Sharing::Shared;
     });
 }
 

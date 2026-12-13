@@ -280,7 +280,8 @@ bool buildPromiseAllOfElements(Walker& walker, const BodyValue& call)
     if (kept && kept->isTakingListOfPromiseAllApart)
         return false;
     const BodyIndex& index = walker.currentBodyIndex();
-    return buildAtCallOfBuiltinInPromiseAll(walker, index, call) || buildFromListedCallInPromiseAll(walker, index, call);
+    // With threads a call without a promise counts as handled (SavedFrame::ensurePromise()), and Promise.all() may fail before it comes to one.
+    return buildAtCallOfBuiltinInPromiseAll(walker, index, call) || (!walker.facts().sharing().hasThreads() && buildFromListedCallInPromiseAll(walker, index, call));
 }
 
 } } } // namespace JSC::AOT::Typed
