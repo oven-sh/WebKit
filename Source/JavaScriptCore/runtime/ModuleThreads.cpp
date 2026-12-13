@@ -411,6 +411,8 @@ static CyclicModuleRecord* rootOfCycle(AbstractModuleRecord* record)
 }
 
 // The first one for which the function returns true, of the module and all that has to finish before the module can.
+enum class WhichModules : bool { All, ThisThreadMayExecute };
+template<WhichModules which = WhichModules::All>
 static CyclicModuleRecord* findUnfinished(VM& vm, CyclicModuleRecord* start, NOESCAPE const Invocable<bool(CyclicModuleRecord*)> auto& function)
 {
     HashSet<CyclicModuleRecord*> seen;
@@ -418,6 +420,8 @@ static CyclicModuleRecord* findUnfinished(VM& vm, CyclicModuleRecord* start, NOE
     while (!work.isEmpty()) {
         CyclicModuleRecord* module = work.takeLast();
         if (module->status() < Status::Linked || module->status() == Status::Evaluated || !seen.add(module).isNewEntry)
+            continue;
+        if (which == WhichModules::ThisThreadMayExecute && (wasStartedInAsyncEvaluation(vm, module) || (vm.isThreadVM() && module->withThreads().isEntryPoint)))
             continue;
         if (function(module))
             return module;
@@ -577,7 +581,7 @@ static void whenSettledForFollower(JSGlobalObject* globalObject, JSPromise* prom
     promise->performPromiseThenWithContext(vm, globalObject, handler, handler, JSPromise::create(vm, globalObject->promiseStructure()), box);
 }
 
-// Whether the function returns true for a module or for any that waits for it.
+// Whether the function returns true for a module or for any that waits for it, up to the entry point.
 class ImporterSearch {
 public:
     explicit ImporterSearch(Function<bool(CyclicModuleRecord*)>&& function)
@@ -591,7 +595,7 @@ public:
         while (!path.isEmpty() && !m_function(path.last().first) && !m_successes.contains(path.last().first)) {
             auto& importers = path.last().first->asyncParentModules();
             size_t index = path.last().second++;
-            if (index == importers.size())
+            if (index == importers.size() || path.last().first->withThreads().isEntryPoint)
                 m_failures.add(path.takeLast().first);
             else if (auto* importer = uncheckedDowncast<CyclicModuleRecord>(importers[index].get()); !m_failures.contains(importer))
                 path.append({ importer, 0 });
@@ -872,6 +876,8 @@ public:
     JSModuleLoader* loader() const { return m_loader; }
     AbstractModuleRecord* root() const { return m_root; }
     JSPromise* pending() const { return m_pending; }
+    // In place of pending().
+    bool waitsForEntryPoint() const { return m_waitsForEntryPoint; }
 
 private:
     using Request = AbstractModuleRecord::ModuleRequest;
@@ -893,6 +899,7 @@ private:
     HashMap<AOT::ModuleRecord*, Vector<Step>> m_stepsOfCompiledModules;
 #endif
 
+    bool m_waitsForEntryPoint { false };
     JSPromise* m_pending { nullptr };
     Identifier m_pendingKey;
     // Points into a record that the root imports.
@@ -955,6 +962,9 @@ AbstractModuleRecord* DirectLoad::obtainRecord(JSGlobalObject* globalObject, con
     auto type = request.type();
     JSPromise* promise = std::exchange(m_pendingRequest, nullptr) == &request ? m_pending : nullptr;
     m_pending = nullptr;
+    m_waitsForEntryPoint = type == ScriptFetchParameters::Type::JavaScript && ModuleEntryPoint::withholds(vm, m_loader, key);
+    if (m_waitsForEntryPoint)
+        return nullptr;
 
     AbstractModuleRecord* record = findRecord(globalObject, m_loader, key, type);
     RETURN_IF_EXCEPTION(scope, nullptr);
@@ -1054,19 +1064,21 @@ AbstractModuleRecord* DirectLoad::run(JSGlobalObject* globalObject, [[maybe_unus
     EnsureStillAliveScope keepRootAlive(root);
 
     HashSet<CyclicModuleRecord*> visited;
+    HashSet<AbstractModuleRecord*> searchedForEntryPoint;
     Vector<std::pair<CyclicModuleRecord*, unsigned>, 16> stack;
     Vector<AbstractModuleRecord*, 16> reachedInCompiledProgram;
     auto enter = [&](AbstractModuleRecord* record) {
         if (vm.hasCompiledCode())
             reachedInCompiledProgram.append(record);
         auto* module = dynamicDowncast<CyclicModuleRecord>(record);
+        m_waitsForEntryPoint = ModuleEntryPoint::withholds(vm, record, searchedForEntryPoint);
         // The main thread also looks for a cycle in what is loaded already.
         if (module && module->status() <= (vm.isThreadVM() ? Status::New : Status::Linked) && visited.add(module).isNewEntry)
             stack.append({ module, 0 });
     };
 
     enter(root);
-    while (!stack.isEmpty()) {
+    while (!stack.isEmpty() && !m_waitsForEntryPoint) {
         CyclicModuleRecord* module = stack.last().first;
         unsigned index = stack.last().second++;
 #if ENABLE(AOT)
@@ -1133,6 +1145,8 @@ AbstractModuleRecord* DirectLoad::run(JSGlobalObject* globalObject, [[maybe_unus
             return nullptr;
         enter(findImported());
     }
+    if (m_waitsForEntryPoint)
+        return nullptr;
 
     for (CyclicModuleRecord* module : visited) {
         if (module->status() == Status::New)
@@ -1162,8 +1176,10 @@ static void continueDirectImportAfter(JSGlobalObject* globalObject, JSPromise* t
     RELEASE_ASSERT(kept);
     JSCell* root = load->root() ? static_cast<JSCell*>(load->root()) : loader;
     JSCell* pending = load->pending() ? static_cast<JSCell*>(load->pending()) : loader;
-    whenSettled(globalObject, trigger, [load = WTF::move(load), payload](JSGlobalObject* globalObject) {
+    whenSettled(globalObject, trigger, [load = WTF::move(load), payload, trigger](JSGlobalObject* globalObject) {
         VM& vm = globalObject->vm();
+        if (load->waitsForEntryPoint() && trigger->status() == JSPromise::Status::Rejected)
+            return payload->promise()->reject(vm, trigger->result());
         auto scope = DECLARE_THROW_SCOPE(vm);
         ModuleLocker locker;
         MarkedArgumentBuffer unboundRecords;
@@ -1175,6 +1191,8 @@ static void continueDirectImportAfter(JSGlobalObject* globalObject, JSPromise* t
         scope.release();
         if (record)
             load->loader()->continueDynamicImport(globalObject, payload, record, nullptr);
+        else if (load->waitsForEntryPoint())
+            continueDirectImportAfter(globalObject, ModuleEntryPoint::whenBegun(globalObject, load->loader()), load.copyRef(), payload, unboundRecords);
         else
             continueDirectImportAfter(globalObject, settleOnCurrentThread(globalObject, load->pending()), load.copyRef(), payload, unboundRecords);
     }, payload, loader, root, pending, kept);
@@ -1200,12 +1218,16 @@ void ModuleClaim::acquire(VM& vm, const void* key, UniquedStringImpl* name)
 void ModuleClaim::takeSlow(VM& vm, CyclicModuleRecord* module)
 {
     ASSERT(!m_record);
+    if (vm.isThreadVM())
+        module->withThreads().isNeededByThread = true;
+    if (module->status() == CyclicModuleRecord::Status::Evaluating && ModuleEntryPoint::is(module)) {
+        module->withThreads().isEntryPoint |= !vm.isThreadVM();
+        ModuleEntryPoint::willEvaluate(module->moduleLoader(), module->moduleKey());
+    }
     auto& claims = ModuleThreadsInternal::Claims::singleton();
     Locker locker { claims.lock };
     m_record = claims.add(vm, module, nullptr);
     m_record->module = module;
-    if (vm.isThreadVM())
-        module->withThreads().isNeededByThread = true;
     ModuleThreadsInternal::noteAsyncOrder(*m_record, module);
 }
 
@@ -1523,8 +1545,8 @@ void executeHandedOverImports(JSGlobalObject* globalObject, CyclicModuleRecord* 
         return;
     ModuleQueue queue;
     MarkedArgumentBuffer keepAlive;
-    findUnfinished(vm, start, [&](CyclicModuleRecord* module) {
-        if (!wasStartedInAsyncEvaluation(vm, module) && queue.add(module))
+    findUnfinished<WhichModules::ThisThreadMayExecute>(vm, start, [&](CyclicModuleRecord* module) {
+        if (queue.add(module))
             keepAlive.appendWithCrashOnOverflow(module);
         return false;
     });
@@ -1587,8 +1609,8 @@ void waitForEvaluationByOtherThreads(JSGlobalObject* globalObject, AbstractModul
             return;
 
         // The thread that would come to it can be in join(), in the body of an earlier module.
-        CyclicModuleRecord* ready = findUnfinished(vm, start, [&](CyclicModuleRecord* module) {
-            if (!module->isReadyToExecute() || wasStartedInAsyncEvaluation(vm, module))
+        CyclicModuleRecord* ready = findUnfinished<WhichModules::ThisThreadMayExecute>(vm, start, [&](CyclicModuleRecord* module) {
+            if (!module->isReadyToExecute())
                 return false;
             return !canWaitForHandovers(vm) || !(module->withThreads().wasHandedOver || Handover::inFrontOf(vm, module));
         });
@@ -1660,7 +1682,7 @@ void didEvaluateWithThreads(JSGlobalObject* globalObject, CyclicModuleRecord* ev
 {
     using namespace ModuleThreadsInternal;
     VM& vm = globalObject->vm();
-    if (CyclicModuleRecord* root = rootOfCycle(evaluated); vm.isThreadVM() && root->status() == Status::EvaluatingAsync) {
+    if (CyclicModuleRecord* root = rootOfCycle(evaluated); vm.isThreadVM() && root->status() == Status::EvaluatingAsync && !root->withThreads().isEntryPoint) {
         root->withThreads().isNeededByThread = true;
         if (!Handover::allOf(globalObject).isEmpty()) {
             whenSettled(globalObject, fulfilledPromise(globalObject), [root](JSGlobalObject* globalObject) {
@@ -1745,6 +1767,151 @@ void AwaitedImports::giveUpLatest(VM& vm)
     });
 }
 
+static JSCellButterfly* boxContextOfImportJob(VM& vm, JSValue context)
+{
+    JSCellButterfly* box = JSCellButterfly::create(vm, CopyOnWriteArrayWithContiguous, 2);
+    box->setIndex(vm, 0, context);
+    return box;
+}
+
+void ModuleEntryPoint::willLoad(JSGlobalObject* globalObject, const Identifier& specifier)
+{
+    ModuleLocker locker;
+    auto& entryPoint = globalObject->moduleLoader()->m_entryPoint;
+    // A reload has the same one.
+    if (!entryPoint) {
+        entryPoint = makeUnique<ModuleEntryPoint>();
+        entryPoint->m_specifier = specifier.impl();
+        entryPoint->m_key = specifier.impl();
+    }
+    entryPoint->m_state = State::Loading;
+}
+
+void ModuleEntryPoint::didStartLoad(JSGlobalObject* globalObject, JSPromise* load)
+{
+    // A load can succeed without it, if the program has replaced the way in which it is started.
+    auto didSettle = [load](JSGlobalObject* globalObject) {
+        ModuleLocker locker;
+        globalObject->moduleLoader()->m_entryPoint->stopLoading(load && load->status() == JSPromise::Status::Fulfilled ? State::Begun : State::Failed);
+    };
+    if (load && load->status() == JSPromise::Status::Pending)
+        ModuleThreadsInternal::whenSettled(globalObject, load, WTF::move(didSettle));
+    else
+        didSettle(globalObject);
+}
+
+void ModuleEntryPoint::didResolve(VM& vm, JSModuleLoader* loader, const Identifier& specifier, const Identifier& key)
+{
+    ModuleEntryPoint* entryPoint = loader->m_entryPoint.get();
+    if (entryPoint && entryPoint->m_specifier == specifier.impl() && entryPoint->m_state == State::Loading && !vm.isThreadVM())
+        entryPoint->m_key = key.impl();
+}
+
+// On any thread, because the program can start it there on purpose, with Module.runMain().
+void ModuleEntryPoint::willEvaluate(JSModuleLoader* loader, const Identifier& key)
+{
+    ModuleEntryPoint* entryPoint = loader->m_entryPoint.get();
+    if (!entryPoint || entryPoint->m_state == State::Begun)
+        return;
+    ModuleLocker locker;
+    if (entryPoint->m_key == key.impl())
+        entryPoint->stopLoading(State::Begun);
+}
+
+bool ModuleEntryPoint::is(AbstractModuleRecord* record)
+{
+    JSModuleLoader* loader = record->moduleLoader();
+    if (!loader || !loader->m_entryPoint || loader->m_entryPoint->m_key != record->moduleKey().impl())
+        return false;
+#if ENABLE(AOT)
+    if (record->inherits<AOT::ModuleRecord>())
+        return true;
+#endif
+    // The file can be imported as text too.
+    ModuleRegistryEntry* entry = loader->getRegisteredMayBeNull(record->moduleKey(), ScriptFetchParameters::Type::JavaScript);
+    return entry && entry->recordOfAnyThread() == record;
+}
+
+void ModuleEntryPoint::stopLoading(State state)
+{
+    if (m_state != State::Begun)
+        m_state = state;
+    for (auto& waiter : std::exchange(m_waiters, { }))
+        waiter();
+}
+
+bool ModuleEntryPoint::isWithheld(VM& vm, JSModuleLoader* loader)
+{
+    return vm.isThreadVM() && loader && loader->m_entryPoint && loader->m_entryPoint->m_state.load(std::memory_order_acquire) != State::Begun;
+}
+
+bool ModuleEntryPoint::withholds(VM& vm, JSModuleLoader* loader, const Identifier& key)
+{
+    ModuleLocker locker;
+    return isWithheld(vm, loader) && loader->m_entryPoint->m_key == key.impl();
+}
+
+bool ModuleEntryPoint::withholds(VM& vm, AbstractModuleRecord* record)
+{
+    HashSet<AbstractModuleRecord*> seen;
+    return withholds(vm, record, seen);
+}
+
+bool ModuleEntryPoint::withholds(VM& vm, AbstractModuleRecord* start, HashSet<AbstractModuleRecord*>& seen)
+{
+    if (!isWithheld(vm, start->moduleLoader()))
+        return false;
+    Vector<AbstractModuleRecord*, 16> work { start };
+    while (!work.isEmpty()) {
+        auto* module = dynamicDowncast<CyclicModuleRecord>(work.takeLast());
+        if (!module || module->status() > CyclicModuleRecord::Status::Linked || !seen.add(module).isNewEntry)
+            continue;
+        if (is(module))
+            return true;
+#if ENABLE(AOT)
+        if (auto* compiled = dynamicDowncast<AOT::ModuleRecord>(module); compiled && compiled->importsWithheldEntryPoint(seen))
+            return true;
+#endif
+        for (auto& loaded : module->loadedModules().values())
+            work.append(loaded.m_module.get());
+    }
+    return false;
+}
+
+bool ModuleEntryPoint::tryMoveEvaluationToMainThread(JSGlobalObject* globalObject, JSPromise* result, AbstractModuleRecord* record, JSValue context)
+{
+    VM& vm = globalObject->vm();
+    if (!withholds(vm, record))
+        return false;
+    context = boxContextOfImportJob(vm, context);
+    return tryMoveImportJobToMainThread(globalObject, InternalMicrotask::ModuleLoadLinkEvaluateSettled, std::to_underlying(JSPromise::Status::Fulfilled), result, record, context);
+}
+
+// Not through a promise of the main thread, whose reactions would wait for the body, and so for a join() in it.
+JSPromise* ModuleEntryPoint::whenBegun(JSGlobalObject* globalObject, JSModuleLoader* loader)
+{
+    VM& vm = globalObject->vm();
+    ModuleEntryPoint& entryPoint = *loader->m_entryPoint;
+    JSPromise* result = JSPromise::create(vm, globalObject->promiseStructure());
+    result->markAsHandled();
+    if (entryPoint.m_state == State::Failed)
+        result->reject(vm, createError(globalObject, "Cannot import the entry point: it failed to load on the main thread"_s));
+    else if (entryPoint.m_state == State::Begun)
+        result->fulfill(vm, jsUndefined());
+    else {
+        auto ticket = vm.deferredWorkTimer->addPendingWork(DeferredWorkTimer::WorkType::ImminentlyScheduled, vm, result, { });
+        // If the load has failed, the caller comes here again.
+        entryPoint.m_waiters.append([&vm, ticket, result, imports = AwaitedImports::add(vm, { result, nullptr, ticket })] {
+            if (!imports->remove(result))
+                return;
+            vm.deferredWorkTimer->scheduleWorkSoonIfActive(ticket, [&vm, result](DeferredWorkTimer::Ticket&) {
+                result->fulfill(vm, jsUndefined());
+            });
+        });
+    }
+    return result;
+}
+
 JSPromise* settleOnCurrentThread(JSGlobalObject* globalObject, JSPromise* promise, CyclicModuleRecord* evaluated)
 {
     VM& vm = globalObject->vm();
@@ -1798,9 +1965,7 @@ JSValue contextOfImportJob(VM& vm, JSPromise* awaited, JSValue context)
 {
     if (awaited->status() != JSPromise::Status::Pending || vm.isThreadVM() || !vm.deferredWorkTimer->onAddPendingWork)
         return context;
-    JSCellButterfly* box = JSCellButterfly::create(vm, CopyOnWriteArrayWithContiguous, 2);
-    box->setIndex(vm, 0, context);
-    return box;
+    return boxContextOfImportJob(vm, context);
 }
 
 bool tryMoveImportJobToMainThread(JSGlobalObject* globalObject, InternalMicrotask task, uint8_t payload, JSValue importPromise, JSValue resolution, JSValue& context)
@@ -1874,7 +2039,8 @@ AbstractModuleRecord* requireModuleDirectly(JSGlobalObject* globalObject, JSModu
     MarkedArgumentBuffer unboundRecords;
     AbstractModuleRecord* record = adoptRef(*new DirectLoad(loader, key, String(), nullptr, nullptr, root))->run(globalObject, unboundRecords);
     RETURN_IF_EXCEPTION(scope, nullptr);
-    if (!record)
+    // Other threads may have loaded more of its imports since this one looked.
+    if (!record || ModuleEntryPoint::withholds(vm, record))
         return nullptr;
     record->link(globalObject, nullptr);
     RETURN_IF_EXCEPTION(scope, nullptr);

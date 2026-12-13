@@ -216,6 +216,7 @@ public:
     static bool throwIfExportWasOmitted(JSGlobalObject*, AbstractModuleRecord* importer, AbstractModuleRecord* exporter, const Identifier& name);
 
     void gatherAsynchronousTransitiveDependencies(OrderedHashSet<AbstractModuleRecord*>& result, VisitedModuleRecords& seen);
+    bool importsWithheldEntryPoint(VisitedModuleRecords& seen);
     bool readyForSyncExecution(VisitedModuleRecords& seen);
 
 private:

@@ -1857,6 +1857,9 @@ public:
     bool isStillBlockedOnFactories(ModuleID required) const;
     void innerModuleEvaluation(ModuleID root, EvaluationContext&);
     void gatherAsynchronousTransitiveDependencies(ModuleID, OrderedHashSet<AbstractModuleRecord*>& result, VisitedModuleRecords& seen);
+    // See ModuleEntryPoint. The entry point itself counts.
+    bool importsWithheldEntryPoint(ModuleID);
+    bool importsWithheldEntryPoint(ModuleID, VisitedModuleRecords&);
     bool readyForSyncExecution(ModuleID, VisitedModuleRecords& seen);
     bool isOnCycleOfImports(ModuleID module) const { return data(module).hasExportTable() && !data(module).isSimple(); }
     bool mayWaitForItsCycle(ModuleID module) const { return storedStatus(module) == StoredModuleStatus::Evaluated && isOnCycleOfImports(module) && instance().modules.evaluatingMark != static_cast<uint32_t>(StoredModuleStatus::Evaluating); }

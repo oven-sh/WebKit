@@ -439,6 +439,10 @@ Each is handed over at the point where the Thread would have executed it, and th
 same await behind them. That keeps the usual order in the common cases, but the only promise is that a module runs after its imports.
 The main thread runs none of them early, inside other code, but for a `require()` or a deferred namespace that needs it.
 
+The entry point stays on the main thread even if a Thread asks for it (`ModuleEntryPoint`). Until the main thread claims it, a load
+that leads to it stops there: `import()` goes on once it has been claimed, and `require()` is refused. While it waits for its imports,
+a Thread executes neither it nor them for its sake.
+
 ## Buffers
 
 Elements of typed arrays are read and written without a lock, as those of a `SharedArrayBuffer` are. So the bytes of any

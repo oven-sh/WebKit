@@ -9,6 +9,7 @@
 #include <JavaScriptCore/JSCJSValue.h>
 #include <JavaScriptCore/ScriptFetchParameters.h>
 #include <JavaScriptCore/ThreadLocks.h>
+#include <wtf/HashSet.h>
 #include <wtf/ScopedLambda.h>
 #include <wtf/ThreadSafeRefCounted.h>
 #include <wtf/text/UniquedStringImpl.h>
@@ -181,6 +182,41 @@ private:
     Lock m_lock;
     Vector<Import> m_imports WTF_GUARDED_BY_LOCK(m_lock);
     RefPtr<ThreadWaiter> m_waiter WTF_GUARDED_BY_LOCK(m_lock);
+};
+
+// The module that the host starts a realm with. Its body starts on the main thread, so until that has begun to evaluate it, no other
+// thread loads anything that imports it. ModuleLocker guards this.
+class ModuleEntryPoint {
+    WTF_DEPRECATED_MAKE_FAST_ALLOCATED(ModuleEntryPoint);
+public:
+    // For the host: before any preload, and with the promise of the whole load. Null stands for one that has failed.
+    JS_EXPORT_PRIVATE static void willLoad(JSGlobalObject*, const Identifier& specifier);
+    JS_EXPORT_PRIVATE static void didStartLoad(JSGlobalObject*, JSPromise*);
+    // The host may name it by something that resolves to another key.
+    static void didResolve(VM&, JSModuleLoader*, const Identifier& specifier, const Identifier& key);
+    // In the claim of any module.
+    JS_EXPORT_PRIVATE static void willEvaluate(JSModuleLoader*, const Identifier& key);
+    static bool is(AbstractModuleRecord*);
+
+    // False on the main thread, and once the entry point has begun. These two need no lock.
+    JS_EXPORT_PRIVATE static bool isWithheld(VM&, JSModuleLoader*);
+    JS_EXPORT_PRIVATE static bool withholds(VM&, JSModuleLoader*, const Identifier& key);
+    // Also for its importers, as far as they are loaded.
+    static bool withholds(VM&, AbstractModuleRecord*);
+    static bool withholds(VM&, AbstractModuleRecord*, HashSet<AbstractModuleRecord*>& seen);
+    // For the last step of the main thread's load, which a thread that shares the loader can come to.
+    static bool tryMoveEvaluationToMainThread(JSGlobalObject*, JSPromise* result, AbstractModuleRecord*, JSValue context);
+    // Settled on this thread. It is rejected for a deadlock, and if the load fails first.
+    static JSPromise* whenBegun(JSGlobalObject*, JSModuleLoader*);
+
+private:
+    enum class State : uint8_t { Loading, Begun, Failed };
+    void stopLoading(State);
+
+    RefPtr<UniquedStringImpl> m_specifier;
+    RefPtr<UniquedStringImpl> m_key;
+    std::atomic<State> m_state { State::Loading };
+    Vector<Function<void()>> m_waiters;
 };
 
 // Follows the reactions of a promise to the top-level awaits that wait for it, until the function returns true for one.

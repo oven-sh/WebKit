@@ -311,10 +311,39 @@ Identifier Modules::nameOfClaim(ModuleID module) const
 std::unique_ptr<ModuleClaim> Modules::claimEvaluation(ModuleID module)
 {
     auto claim = makeUniqueWithoutFastMallocCheck<ModuleClaim>(*m_instance.vm, nameOfClaim(module));
+    if (data(module).isEntryPoint() || data(moduleWithExportsOf(module)).isEntryPoint())
+        ModuleEntryPoint::willEvaluate(loader(), moduleKey(module));
     // A module that requires one of these becomes a member of its cycle, which only the slow path of require() finds out.
     if (status(module) <= ModuleStatus::Linked)
         forgetRequiresOfUnfinishedModules();
     return claim;
+}
+
+bool Modules::importsWithheldEntryPoint(ModuleID start)
+{
+    VisitedModuleRecords seenRecords;
+    return ModuleEntryPoint::isWithheld(*m_instance.vm, loader()) && importsWithheldEntryPoint(start, seenRecords);
+}
+
+bool Modules::importsWithheldEntryPoint(ModuleID start, VisitedModuleRecords& seenRecords)
+{
+    VM& vm = *m_instance.vm;
+    BitVector seen;
+    Vector<ModuleID, 8> work { start };
+    while (!work.isEmpty()) {
+        ModuleID module = work.takeLast();
+        if (seen.set(module.index()))
+            continue;
+        if (AbstractModuleRecord* uncompiled = boundUncompiledRecord(module); uncompiled && ModuleEntryPoint::withholds(vm, uncompiled, seenRecords))
+            return true;
+        if (status(module) > ModuleStatus::Linked)
+            continue;
+        if ((data(fileOf(module)).isEntryPoint() || data(moduleWithExportsOf(module)).isEntryPoint()) && ModuleEntryPoint::withholds(vm, loader(), moduleKey(module)))
+            return true;
+        for (const ModuleRequestData& request : m_table.imports(module))
+            work.append(request.targetModule());
+    }
+    return false;
 }
 
 // The members of a cycle of imports share their error and the end of their top-level awaits only if one walk evaluates them all.
@@ -6417,6 +6446,14 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
     auto promiseForCaller = [&] {
         return promiseOfCaller ? promiseOfCaller : JSPromise::create(*m_instance.vm, realm->promiseStructure());
     };
+    if (threadsEnabled() && importsWithheldEntryPoint(module)) [[unlikely]] {
+        JSPromise* promise = promiseForCaller();
+        auto* startAgain = JSNativeStdFunction::create(*m_instance.vm, realm, 0, emptyString(), [=](JSGlobalObject* realm, CallFrame*) {
+            return JSValue::encode(modulesOf(realm)->startImport(module, referrerAsyncOrder, caller, text));
+        });
+        ModuleEntryPoint::whenBegun(realm, loader())->performPromiseThen(*m_instance.vm, realm, startAgain, jsUndefined(), promise);
+        return promise;
+    }
     if (threadsEnabled()) [[unlikely]] {
         VM& vm = *m_instance.vm;
         if (vm.isThreadVM() && text == ImportSourceState::MayArriveLater && !promiseOfCaller && !data(module).isLoadedByLoader() && canLoadUncompiledCodeDirectly(module)) {
@@ -12614,6 +12651,11 @@ bool ModuleRecord::isSameBinding(const Resolution& first, const Resolution& seco
 void ModuleRecord::gatherAsynchronousTransitiveDependencies(OrderedHashSet<AbstractModuleRecord*>& result, VisitedModuleRecords& seen)
 {
     modules().gatherAsynchronousTransitiveDependencies(m_module, result, seen);
+}
+
+bool ModuleRecord::importsWithheldEntryPoint(VisitedModuleRecords& seen)
+{
+    return modules().importsWithheldEntryPoint(m_module, seen);
 }
 
 bool ModuleRecord::readyForSyncExecution(VisitedModuleRecords& seen)

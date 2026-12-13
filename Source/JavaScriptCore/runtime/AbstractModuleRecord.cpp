@@ -1827,7 +1827,9 @@ bool AbstractModuleRecord::readyForSyncExecution(HashSet<AbstractModuleRecord*>&
             continue;
         }
 #endif
-        if (cyclic->status() == CyclicModuleRecord::Status::EvaluatingAsync && threadsEnabled()) [[unlikely]] {
+        if (threadsEnabled()) [[unlikely]] {
+            if (ModuleEntryPoint::isWithheld(vm, cyclic->moduleLoader()) && ModuleEntryPoint::is(cyclic))
+                return false;
             executeHandedOverImports(cyclic->realm(), cyclic);
             RETURN_IF_EXCEPTION(scope, false);
         }

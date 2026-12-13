@@ -341,6 +341,9 @@ private:
         RefPtr<UniquedStringImpl> specifier;
     };
     ResolutionMap<ResolutionFailure> m_resolutionFailures;
+
+    friend class ModuleEntryPoint;
+    std::unique_ptr<ModuleEntryPoint> m_entryPoint;
 };
 
 // Validates the host-defined payload threaded through HostLoadImportedModule / FinishLoadingImportedModule.

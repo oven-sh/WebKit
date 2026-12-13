@@ -1707,6 +1707,8 @@ static void runModuleLoadLinkEvaluateSettled(JSGlobalObject* globalObject, VM& v
     if (status == JSPromise::Status::Fulfilled) {
         auto* record = downcast<AbstractModuleRecord>(argument1);
         if (context->evaluate()) {
+            if (threadsEnabled() && ModuleEntryPoint::tryMoveEvaluationToMainThread(globalObject, resultPromise, record, context)) [[unlikely]]
+                return;
 #if ENABLE(AOT)
             auto* shared = threadsEnabled() && vm.group()->hasThreads() ? AOT::compiledModule(vm, record) : nullptr;
             if (shared) [[unlikely]]
@@ -1838,6 +1840,12 @@ static void dynamicImportLoadSettled(JSGlobalObject* globalObject, VM& vm, JSVal
         // Step-4 rejectedClosure
         // 4.a. Perform ! Call(promiseCapability.[[Reject]], undefined, « reason »).
         capabilityPromise->reject(vm, argument1);
+        return;
+    }
+
+    if (threadsEnabled() && ModuleEntryPoint::withholds(vm, module)) [[unlikely]] {
+        auto task = deferred ? InternalMicrotask::DynamicImportDeferLoadSettled : InternalMicrotask::DynamicImportLoadSettled;
+        ModuleEntryPoint::whenBegun(globalObject, module->moduleLoader())->performPromiseThenWithInternalMicrotask(vm, task, module, dynamicPayload);
         return;
     }
 

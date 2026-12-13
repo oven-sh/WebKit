@@ -100,6 +100,8 @@ public:
         unsigned importersAtHandover { 0 };
         // A thread other than the main one is known to have asked for its evaluation.
         bool isNeededByThread { false };
+        // Threads wait for it, but execute neither it nor its imports for its sake.
+        bool isEntryPoint { false };
         // That function or a Handover will come to it.
         bool isQueued { false };
         bool wasHandedOver { false };

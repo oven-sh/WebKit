@@ -196,6 +196,8 @@ void Modules::waitForImportsOnOtherThreads(ModuleID start)
 
 bool Modules::readyForSyncExecution(ModuleID start, VisitedModuleRecords& seen)
 {
+    if (threadsEnabled() && importsWithheldEntryPoint(start)) [[unlikely]]
+        return false;
     ModulesThatWaitForCycles waiting;
     return walkImports(*this, start, [&](AbstractModuleRecord* record) {
         return record->readyForSyncExecution(seen) ? ImportWalkStep::Skip : ImportWalkStep::Stop;
@@ -4961,6 +4963,8 @@ void Modules::evaluateSynchronously(ModuleID module, SynchronousEvaluationReason
     if (threadsEnabled()) [[unlikely]] {
         waitForOtherThreads(module);
         RETURN_IF_EXCEPTION(scope, void());
+        if (reason == SynchronousEvaluationReason::Require && importsWithheldEntryPoint(module))
+            return throwAsyncModuleError();
         if (ModuleRecord* record = recordIfExists(module)) {
             executeHandedOverImports(realm, record);
             RETURN_IF_EXCEPTION(scope, void());
@@ -5516,6 +5520,10 @@ JSValue Modules::require(ModuleID target, ModuleID referrer, RequiredBy required
     if (threadsEnabled() && m_mockOperations) [[unlikely]] {
         ModuleClaim::waitFor(*m_instance.vm, &m_modulesWithRunningFactory);
         RETURN_IF_EXCEPTION(scope, { });
+    }
+    if (threadsEnabled() && importsWithheldEntryPoint(target)) [[unlikely]] {
+        throwException(m_instance.globalObject, scope, host().createAsyncModuleRequiredError(m_instance.globalObject, pathOfRefusedRequire(target)));
+        return { };
     }
     SetForScope requireWithDeletedEntry(ofThread().requireWithDeletedEntry, ModuleID());
     JSValue required = requireAndKeepEntry(target, referrer, requiredBy, staleRequirerObject, readsExports, createdRequirerObject);
