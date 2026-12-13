@@ -579,10 +579,16 @@ private:
     }
 
     // An op with a single fixed-width path from the start of an attempt runs once per attempt, at a position where no other attempt runs it.
+    // Behind a run an op runs once per attempt and end of the run. Where a capture bound says where the run ended, no two of these have the same bounds.
     struct SinglePathOp {
         bool hasSinglePath { false };
-        // Capture bounds set along the path, which differ in every attempt. Same bits as computeLiveCaptureBounds().
+        bool isBehindRun { false };
+        // Capture bounds set along the path in front of the first run, which differ in every attempt. Same bits as computeLiveCaptureBounds().
         uint64_t boundsSetOnPath { 0 };
+        // Of each run on the path, the bounds that say where it ended.
+        uint64_t boundsOfRuns { 0 };
+
+        bool searchesDifferInBounds(uint64_t liveBounds) const { return (liveBounds & boundsSetOnPath) && (liveBounds & boundsOfRuns) == boundsOfRuns; }
     };
     Vector<SinglePathOp> findSinglePathOps()
     {
@@ -610,17 +616,29 @@ private:
                 ++predecessorCounts[successor];
             });
         }
-        Vector<std::pair<unsigned, uint64_t>, 8> worklist { { 0, 0 } };
+        Vector<std::pair<unsigned, SinglePathOp>, 8> worklist { { 0, SinglePathOp { true, false, 0, 0 } } };
         while (!worklist.isEmpty()) {
-            auto [i, bounds] = worklist.takeLast();
+            auto [i, path] = worklist.takeLast();
+            // The path has come by a run, at a fixed distance, whose end no bound has said yet.
+            bool endOfRunIsUnknown = false;
+            auto addBounds = [&](uint64_t bounds) {
+                if (!path.isBehindRun)
+                    path.boundsSetOnPath |= bounds;
+                else if (endOfRunIsUnknown && bounds) {
+                    path.boundsOfRuns |= bounds;
+                    endOfRunIsUnknown = false;
+                }
+            };
             for (bool continues = true; continues; ++i) {
                 const FlatOp& op = ops[i];
                 // The last Choice of tryEmitRunBeforeReference() is the frame of the run.
                 if (i + 1 < ops.size() && (op.kind == Kind::Jump || op.kind == Kind::Choice) && isRunBeforeReference(ops[i + 1 + (op.kind == Kind::Jump)])) {
+                    if (endOfRunIsUnknown)
+                        break;
                     unsigned frameOfRun = i;
                     while (ops[frameOfRun].kind != Kind::Choice || isRunBeforeReference(ops[frameOfRun + 1]))
                         ++frameOfRun;
-                    result[frameOfRun] = { true, bounds };
+                    result[frameOfRun] = path;
                     break;
                 }
                 if (predecessorCounts[i] > 1)
@@ -645,28 +663,45 @@ private:
                 case Kind::CaptureEnd:
                 case Kind::LoggedCaptureStart:
                 case Kind::LoggedCaptureEnd:
-                    bounds |= boundsInSlots(op.argument, op.argument);
+                    addBounds(boundsInSlots(op.argument, op.argument));
                     break;
                 case Kind::CaptureEmpty:
                 case Kind::LoggedCaptureEmpty:
-                    bounds |= boundsInSlots(op.argument, op.argument + 1);
+                    addBounds(boundsInSlots(op.argument, op.argument + 1));
+                    break;
+                case Kind::PossessiveRun:
+                case Kind::CapturedRun:
+                case Kind::LoggedCapturedRun:
+                    // It has one end, but searches that differ in where they begin it may end it at the same place.
+                    if (endOfRunIsUnknown) {
+                        continues = false;
+                        break;
+                    }
+                    if (op.kind != Kind::PossessiveRun)
+                        addBounds(boundsInSlots(op.argument, op.argument));
+                    path.isBehindRun = true;
                     break;
                 case Kind::Choice:
                 case Kind::ChoiceByFirst:
                 case Kind::ChoiceByTable:
-                    if (isStepBackward(ops[i + 1])) {
+                    if (isStepBackward(ops[i + 1]) || endOfRunIsUnknown) {
                         continues = false;
                         break;
                     }
-                    result[i] = { true, bounds };
-                    worklist.append({ op.target, bounds });
+                    result[i] = path;
+                    worklist.append({ op.target, path });
                     break;
                 case Kind::GreedyRun:
                 case Kind::LazyRun:
                 case Kind::GreedyRunBeforeKnownCharacters:
                 case Kind::LazyRunBeforeKnownCharacters:
-                    result[i] = { true, bounds };
-                    continues = false;
+                    if (endOfRunIsUnknown) {
+                        continues = false;
+                        break;
+                    }
+                    result[i] = path;
+                    path.isBehindRun = true;
+                    endOfRunIsUnknown = true;
                     break;
                 default:
                     continues = false;
@@ -717,7 +752,7 @@ private:
             case Kind::Choice:
             case Kind::ChoiceByFirst:
             case Kind::ChoiceByTable:
-                if (singlePathOps[i].hasSinglePath)
+                if (singlePathOps[i].hasSinglePath && !singlePathOps[i].isBehindRun)
                     return false;
                 [[fallthrough]];
             case Kind::GreedyLoopChoice:
@@ -725,7 +760,7 @@ private:
             case Kind::LazyRun:
             case Kind::GreedyRunBeforeKnownCharacters:
             case Kind::LazyRunBeforeKnownCharacters:
-                if (liveBoundsOfAllGroups[i] & singlePathOps[i].boundsSetOnPath)
+                if (singlePathOps[i].searchesDifferInBounds(liveBoundsOfAllGroups[i]))
                     return false;
                 // The step behind such a Choice changes the position in its frame.
                 return !hasTooManyRows[i] && !isStepBackward(ops[i + 1]);
@@ -2104,7 +2139,7 @@ private:
                 emit(Kind::InputEnd);
             return true;
         case PatternTerm::Type::AssertionWordBoundary:
-            emitWithSet(term.invert() ? Kind::NotWordBoundary : Kind::WordBoundary, internSet(m_pattern.eitherUnicode() && term.ignoreCase() ? m_pattern.wordUnicodeIgnoreCaseCharCharacterClass() : m_pattern.wordcharCharacterClass(), false, 0, 0));
+            emitWithSet(term.invert() ? Kind::NotWordBoundary : Kind::WordBoundary, setOfWordCharacters(term));
             return true;
         default:
             return false;
@@ -2187,6 +2222,11 @@ private:
         emitWithRegister(term.containsAnyCaptures() ? Kind::LookaheadEndKeepingCaptures : Kind::LookaheadEnd, positionRegister, frameDepthRegister);
         isLookaheadSince(begin);
         return true;
+    }
+
+    unsigned setOfWordCharacters(const PatternTerm& assertion)
+    {
+        return internSet(m_pattern.eitherUnicode() && assertion.ignoreCase() ? m_pattern.wordUnicodeIgnoreCaseCharCharacterClass() : m_pattern.wordcharCharacterClass(), false, 0, 0);
     }
 
     struct Run {
@@ -2355,8 +2395,36 @@ private:
         }
     }
 
-    // As findSinglePathOps(): nothing in front of the run makes a choice.
-    bool hasEmittedOnlyFixedSteps()
+    // \w+\b: every end but the last one stands between two word characters.
+    bool endsOnlyAtWordBoundary(const Run& run, const PatternAlternative& alternative, unsigned begin, const TermsAfterGroup* termsAfterGroup)
+    {
+        if (m_countsTurns || m_decodesSurrogatePairs || !run.min)
+            return false;
+        const PatternAlternative* alternativeBehind = &alternative;
+        while (begin == alternativeBehind->m_terms.size()) {
+            if (!termsAfterGroup)
+                return false;
+            alternativeBehind = &termsAfterGroup->alternative;
+            begin = termsAfterGroup->begin;
+            termsAfterGroup = termsAfterGroup->outer;
+        }
+        const PatternTerm& term = alternativeBehind->m_terms[begin];
+        if (term.type != PatternTerm::Type::AssertionWordBoundary || term.invert())
+            return false;
+        const CharacterSetBits word = m_program->characterSets[setOfWordCharacters(term)];
+        const CharacterSetBits members = m_program->characterSets[run.set];
+        if (members.wideRangeCount || members.invertsWideRanges)
+            return false;
+        for (unsigned i = 0; i < members.bits.size(); ++i) {
+            if (members.bits[i] & ~word.bits[i])
+                return false;
+        }
+        return true;
+    }
+
+    // As findSinglePathOps(): nothing in front of the run makes a choice. A run that gives nothing back may stand there where the group that the reference reads began in front of it,
+    // so that no two searches have the same bounds.
+    bool hasEmittedOnlyFixedSteps(unsigned group)
     {
         m_mayHaveEmittedOnlyFixedSteps = m_mayHaveEmittedOnlyFixedSteps && std::ranges::all_of(m_program->ops, [](const FlatOp& op) {
             switch (op.kind) {
@@ -2376,22 +2444,32 @@ private:
             case Kind::LoggedCaptureStart:
             case Kind::LoggedCaptureEnd:
             case Kind::LoggedCaptureEmpty:
+            case Kind::PossessiveRun:
+            case Kind::LoggedCapturedRun:
                 return true;
             default:
                 return false;
             }
         });
-        return m_mayHaveEmittedOnlyFixedSteps;
+        if (!m_mayHaveEmittedOnlyFixedSteps)
+            return false;
+        for (const FlatOp& op : m_program->ops) {
+            if ((op.kind == Kind::LoggedCaptureStart || op.kind == Kind::LoggedCapturedRun) && op.argument == group << 1)
+                return true;
+            if (op.kind == Kind::PossessiveRun || op.kind == Kind::LoggedCapturedRun)
+                return false;
+        }
+        return true;
     }
 
     // In ([\"']).*?\1 and \[(.+?)\]\(\1 nearly every end of the run fails at the back reference, after a frame, a capture and the steps between. Enclosure::endOfRunBeforeReference() goes
     // from one end that can pass to the next. The Choice behind it comes back for the one after that.
     bool tryEmitRunBeforeReference(const Run& run, const PatternAlternative& alternative, unsigned termsBegin, const EmitContext& context, uint64_t neededAfter)
     {
-        if (m_countsTurns || m_decodesSurrogatePairs || run.kind == Kind::PossessiveRun || run.max != quantifyInfinite || !hasEmittedOnlyFixedSteps())
+        if (m_countsTurns || m_decodesSurrogatePairs || run.kind == Kind::PossessiveRun || run.max != quantifyInfinite)
             return false;
         std::optional<ReferenceAfterRun> reference = findReferenceAfterRun(alternative, termsBegin, context.termsAfterGroup);
-        if (!reference)
+        if (!reference || !hasEmittedOnlyFixedSteps(reference->group))
             return false;
         m_program->hasRunBeforeReference = true;
         if (!m_findsEndsOfRuns)
@@ -2639,6 +2717,8 @@ private:
                     return decline(FlatProgramDecline::Lookbehind);
                 if (auto run = runAt(alternative, i)) {
                     accountThrough(i + run->terms - 1);
+                    if (endsOnlyAtWordBoundary(*run, alternative, i + run->terms, context.termsAfterGroup))
+                        run->kind = Kind::PossessiveRun;
                     if (!tryEmitRunBeforeReference(*run, alternative, i + run->terms, context, neededAfter))
                         emitRun(*run, neededAfter);
                     i += run->terms - 1;
