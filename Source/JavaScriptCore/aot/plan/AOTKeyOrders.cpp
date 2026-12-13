@@ -296,6 +296,7 @@ public:
     void addOrdersOfConstructorFunctions(const LinkTables&, const ThinSummaries&, const BodyIndexTable&);
     void addOrdersBehindWhatConstructorFunctionsAlwaysCreate(const LinkTables&, const ThinSummaries&);
     void addOrdersOfAllocations(const LinkTables&, const ThinSummaries&);
+    void addOrdersOfObjectsCreatedBelowPrototypes(const LinkTables&, const BodyIndexTable&);
     void addOrdersOfComputedLiterals(const LinkTables&);
     void addOrdersOfCopies(const LinkTables&, const ThinSummaries&, const BodyIndexTable&, BuildContext&);
     void addOrdersOfLibraryBases();
@@ -1006,6 +1007,63 @@ void CollectorOfKeyOrders::addOrdersOfAllocations(const LinkTables& link, const 
     }
 }
 
+void CollectorOfKeyOrders::addOrdersOfObjectsCreatedBelowPrototypes(const LinkTables& link, const BodyIndexTable& bodies)
+{
+    Vector<Vector<uint32_t>> listsOfChunks = collectChunksInParallel<uint32_t>(m_loops, static_cast<unsigned>(m_program.functions.size()), [&](unsigned number, Vector<uint32_t>& lists) {
+        FunctionID id(number);
+        if (!link.function(id).isReached || m_program.at(id).constructedClass)
+            return;
+        const BodyIndex* index = bodies.find(id);
+        if (!index || !index->holdsAnyOf(OpcodeSet { Opcode::GetConstructPrototype }) || !index->holdsAnyOf(OpcodeSet { Opcode::PropSet }))
+            return;
+        for (uint32_t block = 0; block < index->numberOfBlocks(); ++block) {
+            if (!index->isReachable(BlockID(block)))
+                continue;
+            for (BodyValue made : index->block(BlockID(block)).values()) {
+                LayoutID layout = made.opcode() == Opcode::NewObject ? made.as<Opcode::NewObject>().layout() : LayoutID();
+                if (!layout || !m_program.at(layout).has(LayoutFlags::IsConstructorFunction) || !hasOrders(layout))
+                    continue;
+                ValueID object;
+                for (BodyTarget target : index->terminator(BlockID(block)).targets()) {
+                    std::span<const ValueID> arguments = target.arguments();
+                    for (uint32_t position = 0; position < arguments.size() && position < index->block(target.block()).numberOfParameters(); ++position) {
+                        if (arguments[position] && index->stripCasts(arguments[position]) == made.id())
+                            object = index->block(target.block()).parameter(position);
+                    }
+                }
+                if (!object)
+                    continue;
+                const PlannedLayout& planned = m_slots.layout(layout);
+                size_t start = lists.size();
+                lists.append(layout.index());
+                lists.append(0);
+                for (BodyValue store : index->block(index->blockOf(object)).values()) {
+                    if (store.opcode() != Opcode::PropSet || index->stripCasts(store.as<Opcode::PropSet>().objectOperand()) != object)
+                        continue;
+                    PropertyKeyID key = store.as<Opcode::PropSet>().key();
+                    std::optional<FieldIndex> field = key ? m_slots.findField(m_program, layout, key) : std::nullopt;
+                    if (!field || !isListedInOrders(planned, *field))
+                        break;
+                    if (!std::ranges::contains(lists.span().subspan(start + 2), *field))
+                        lists.append(*field);
+                }
+                lists[start + 1] = static_cast<uint32_t>(lists.size() - start - 2);
+                if (!lists[start + 1])
+                    lists.shrink(start);
+            }
+        }
+    });
+    for (const Vector<uint32_t>& lists : listsOfChunks) {
+        forEachListOfFieldsForKeyOrders(lists.span(), [&](LayoutID id, std::span<const FieldIndex> fields) {
+            if (!hasOrders(id) || m_numbersOfCandidates[id.index()] >= maxKeyOrdersPerLayout)
+                return;
+            size_t firstField = m_fields.size();
+            m_fields.append(fields);
+            finishCandidate(id, firstField);
+        });
+    }
+}
+
 void CollectorOfKeyOrders::addOrdersOfComputedLiterals(const LinkTables& link)
 {
     for (size_t index : link.computedLiterals) {
@@ -1660,6 +1718,7 @@ KeyOrders computeKeyOrders(const Program& program, const LinkTables& link, const
     collector.addOrdersOfLibraryBases();
     if (mechanisms.contains(Mechanism::TypedSlots)) {
         collector.addOrdersOfAllocations(link, summaries);
+        collector.addOrdersOfObjectsCreatedBelowPrototypes(link, bodies);
         collector.addOrdersOfComputedLiterals(link);
         collector.addOrdersOfCopies(link, summaries, bodies, build);
     }

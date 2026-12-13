@@ -817,6 +817,7 @@ struct LinkTables : LinkedFirstStores {
     Vector<LinkedInitialNames> initialNames;
     BitVector computedLiterals;
     BitVector singletonRecords;
+    BitVector layoutsThatGetLateFields;
     void sortInitialNames();
     Vector<uint32_t> firstRunOfMakersOfLayout;
     Vector<uint32_t> firstKeyOfRunOfMakers;
