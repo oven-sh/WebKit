@@ -15561,6 +15561,10 @@ static bool isPresenceTested(Walker& walker, ValueID read)
 {
     const BodyIndex& index = walker.currentBodyIndex();
     std::optional<BodyUser> firstUser = index.firstUser(read);
+    while (firstUser && firstUser->kind == BodyUseKind::Operand && index.opcodeOf(firstUser->value) == Opcode::Convert && index.stripCasts(firstUser->value) == index.stripCasts(read)) {
+        read = firstUser->value;
+        firstUser = index.firstUser(read);
+    }
     if (!firstUser || firstUser->kind != BodyUseKind::Operand)
         return false;
     BodyValue user = index.value(firstUser->value);
