@@ -6126,6 +6126,11 @@ static Reference buildCarriedViewElement(const AccessOfTypedElements& access, Ty
     Origin origin = walker.originOf(access.value);
     origin.isTailCall = false;
     Reference key = element->key ? walker.keyBehindNames(element->key) : access.key;
+    if (!element->key && !walker.isUnchangingInInnermostLoop(key)) {
+        Draft place(Opcode::Integer, origin);
+        place.setInteger(element->index);
+        key = walker.constant(WTF::move(place));
+    }
     auto draftRead = [&](const std::optional<PassedTest>& inside) {
         Draft read = draftOfTypedElements(walker, access.value, Opcode::GetTypedArrayElement);
         read.setViewOperand(access.base);
