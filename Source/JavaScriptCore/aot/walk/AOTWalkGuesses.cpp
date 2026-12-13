@@ -104,6 +104,7 @@ struct TestOfGuess {
     bool failingSideIsAsLikely { false };
     bool failingSideKeepsSites { false };
     bool failingSideOpensGuesses { false };
+    bool failingSideGuessesAnew { false };
     bool typedRunOpensGuesses { false };
     LayoutID knownByStructure;
     bool asksElements { false };
@@ -4160,6 +4161,15 @@ static TypeID kindThatFieldsOfLayoutsHoldForGuesses(Walker& walker, const BodyVa
 ALWAYS_INLINE_INTO_OTHER_FILES bool isShapedLikeLayoutsThatItCanNeverBe(Walker& walker, ValueID value)
 {
     return !!layoutsThatValueIsShapedLikeForGuesses(walker, value);
+}
+
+static bool areExpectedOfParsers(Walker& walker, LayoutSetID layouts)
+{
+    return std::ranges::all_of(walker.types().listOf(layouts), [&](LayoutID layout) {
+        return std::ranges::any_of(walker.program().expectedResults, [&](const ExpectedResult& expected) {
+            return expected.flags.contains(ExpectedResultFlags::IsMadeByParser) && std::ranges::contains(expected.layouts, layout);
+        });
+    });
 }
 
 static bool isUnionDistinguishedInLoop(Walker&, TypeID);
@@ -9897,6 +9907,16 @@ static void openGuessWithTest(Walker& walker, Reference value, const TestOfGuess
                 openGuessWithTest(walker, callee, test, inputBlock, callAfterEndedGuard->place, StretchOfGuess { end, 0, { } });
             } else if (!walker.hasFailed())
                 walker.walkStretch(inputBlock, callAfterEndedGuard->place, end);
+        } else if (chosen.failingSideGuessesAnew) {
+            Vector<Walker::RememberedExpectation, 4> expectationsOfNames;
+            for (ValueID name : names)
+                expectationsOfNames.append(std::exchange(walker.rememberedExpectationOf(name), Walker::RememberedExpectation { { }, false, false, Walker::RememberedExpectation::IsKnown }));
+            {
+                Walker::OpenArm openArm(walker);
+                walker.walkStretch(inputBlock, begin, end);
+            }
+            for (size_t place = 0; place < names.size(); ++place)
+                walker.rememberedExpectationOf(names[place]) = expectationsOfNames[place];
         } else
             walker.walkStretch(inputBlock, begin, end);
         if (takesInCallReturnedAtOnce)
@@ -14235,6 +14255,8 @@ static GuessOpened openGuessAtOperationForGuesses(Walker& walker, const BodyValu
         chosen->admitsAllThatIsExpected = !otherObjectsAnswerNameToo && !readsShadowedMethod && testAdmitsAllThatIsExpectedForGuesses(walker, operation, operand, operandIndex, expectation.type, chosen->tested);
         chosen->failingSideKeepsSites = isInLoop ? expectation.restsOnNamesUsedAlone : isReachedByLoops(walker) && (expectation.restsOnNamesUsedAlone || isParameterThatFrontEndGuessedByNamesAloneForGuesses(walker, operand) || isParameterInferredFromUse(walker, operand));
         chosen->failingSideIsAsLikely |= otherObjectsAnswerNameToo || readsShadowedMethod || (isParameterOfJoinForGuesses(index, index.stripCasts(operand)) && testedLayoutsAnswerNoNameUsedForGuesses(walker, operand, chosen->tested) && nothingIsKnownOfSomeWayIntoJoinForGuesses(walker, operand));
+        chosen->failingSideGuessesAnew = isInLoop && operand == object && chosen->layouts && !walker.canRestartIteration() && !walker.mayLeaveCopyForCall() && !walker.isInSpecializedIteration() && areExpectedOfParsers(walker, chosen->layouts);
+        chosen->failingSideIsAsLikely |= chosen->failingSideGuessesAnew;
         if (membersLeftToFailingSide)
             chosen->failingSideAsksFor = membersLeftToFailingSide;
         if (const LinkedCallThatFindsBuiltin* found = callsOfValuesForGuesses.contains(operation.opcode()) ? walker.facts().held().findCallThatFindsBuiltin(walker.currentFunction(), operation.id()) : nullptr) {
