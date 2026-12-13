@@ -47,7 +47,7 @@ public:
         const void* key;
         RefPtr<UniquedStringImpl> name;
         // Then every thread is started in it, for as long as it lasts.
-        bool beganWithoutThreads { false };
+        bool precedesFirstThread { false };
         // These two are null once the claim has ended.
         const void* owner;
         CyclicModuleRecord* module { nullptr };

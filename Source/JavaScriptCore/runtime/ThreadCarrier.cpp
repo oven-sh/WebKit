@@ -633,11 +633,6 @@ void ThreadCarrier::scanOtherStacks(const ScopedLambda<void(void*, void*)>& func
 
 // The state of a Thread that is kept in the VM.
 
-bool ThreadCarrier::groupHasLiveThreads() const
-{
-    return m_pool.numberOfLiveThreads();
-}
-
 NEVER_INLINE void ThreadCarrier::clearModuleMarksOfThread()
 {
     for (uint8_t* mark : modules.marksOfThread)

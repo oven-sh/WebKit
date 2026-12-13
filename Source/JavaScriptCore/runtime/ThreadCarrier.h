@@ -324,7 +324,6 @@ public:
         Vector<uint8_t*> marksOfThread;
     } modules;
     void clearModuleMarksOfThread();
-    bool groupHasLiveThreads() const;
 
 private:
     friend void enterThreadWait();
