@@ -101,7 +101,6 @@ ClassTable::ClassTable(State& state)
     state.caches->addClearedEachCollection("the last evaluation of a class"_s, asWritableBytes(singleElementSpan(m_lastEvaluation)));
     state.caches->addClearedEachCollection("structures with brands of heirs"_s, asWritableBytes(std::span { m_structuresWithBrandsOfHeirs }));
     state.caches->addClearedEachCollection("templates of heirs"_s, asWritableBytes(std::span { m_heirTemplates }));
-    m_brandsOfHeirs.fill(nullptr, m_tables.numberOfClasses());
 }
 
 ClassTable::~ClassTable() = default;
@@ -117,11 +116,11 @@ Symbol* ClassTable::brandOfHeirsFor(VM& vm, JSCell* parent, JSCell* newTarget)
     if (!constructor || m_state.builtinCells->findObject(constructor) != parent)
         return nullptr;
     uint32_t rank = m_tables.rankOfClass(classLayout->index);
-    if (Symbol* brand = m_brandsOfHeirs[rank])
+    if (Symbol* brand = m_brandsOfHeirs.get(rank))
         return brand;
     Symbol* brand = Symbol::create(vm, PrivateSymbolImpl::create(*StringImpl::empty()).get());
     m_state.immortalCells->add(brand);
-    m_brandsOfHeirs[rank] = brand;
+    m_brandsOfHeirs.add(rank, brand);
     return brand;
 }
 
@@ -427,7 +426,7 @@ bool ClassTable::structureTellsInstancesOf(const LayoutData& classLayout, JSCell
         return false;
     if (structure->isWatchingReplacement() || structure->mayBePrototype() || structure->mayHaveImmutableProperties() || isCopyOnWrite(structure->indexingMode()))
         return false;
-    Symbol* brand = m_brandsOfHeirs[m_tables.rankOfClass(classLayout.index)];
+    Symbol* brand = m_brandsOfHeirs.get(m_tables.rankOfClass(classLayout.index));
     if (!brand || !structure->isBrandedStructure() || !uncheckedDowncast<BrandedStructure>(structure)->checkBrand(brand))
         return false;
     const BuiltinTable& table = BuiltinTable::singleton();

@@ -710,15 +710,13 @@ uint32_t Modules::evaluationMarkOf(ModuleID module) const
 
 auto Modules::noteModulesThatMayBeginUnder(uint32_t mark, ModuleID root) -> Vector<ModuleThatMayBegin, 8>
 {
-    if (m_marksOfEvaluationsUnderOthers.isEmpty())
-        m_marksOfEvaluationsUnderOthers.fill(0, m_table.size());
     Vector<ModuleThatMayBegin, 8> found;
     auto note = [&](ModuleID module) {
-        uint32_t& noted = m_marksOfEvaluationsUnderOthers[module.index()];
+        uint32_t noted = m_marksOfEvaluationsUnderOthers.get(module);
         if (noted == mark || !hasNotBegun(module))
             return;
         found.append({ module, noted });
-        noted = mark;
+        m_marksOfEvaluationsUnderOthers.set(module, mark);
     };
     note(root);
     for (size_t next = 0; next < found.size(); ++next) {
@@ -760,7 +758,7 @@ JSValue Modules::callBodyUnderOwnMark(ModuleID module, bool bodyStoresStatus, bo
     markScope.stopMarking();
     for (auto [left, markBefore] : mayBeginHere) {
         if (hasNotBegun(left))
-            m_marksOfEvaluationsUnderOthers[left.index()] = markBefore;
+            m_marksOfEvaluationsUnderOthers.set(left, markBefore);
     }
     Exception* exception = scope.exception();
     isInRecord = isInRecord && m_records.contains(module);

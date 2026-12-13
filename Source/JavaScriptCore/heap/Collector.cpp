@@ -752,6 +752,10 @@ NEVER_INLINE bool Collector::runFixpointPhase(GCConductor conn)
         // https://bugs.webkit.org/show_bug.cgi?id=180310
         if (converged && visitor.isEmpty()) {
             assertMarkStacksEmpty();
+            if (Options::runsCompiledImage()) {
+                Locker locker { m_markingMutex };
+                m_deferredRootRegions.clear();
+            }
             return changePhase(conn, CollectorPhase::End);
         }
 

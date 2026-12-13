@@ -660,8 +660,10 @@ RequiredTexts find(const YarrPattern& pattern, Covers covers)
     }
 
     RequiredTexts result;
-    if (rarest)
+    if (rarest) {
+        result.reserveInitialCapacity(maxRequiredTexts);
         result.append(makeRequiredText(*rarest));
+    }
     if (nearest && rarest->run->distance.greatest == unbounded && !endsWalkSoon(*rarest))
         result.append(makeRequiredText(*nearest));
     for (auto& required : result)

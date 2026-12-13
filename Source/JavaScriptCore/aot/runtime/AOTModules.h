@@ -2952,7 +2952,7 @@ private:
     BitVector m_modulesWithDeferredMark;
     BitVector m_modulesWithExtensibleNamespace;
     BitVector m_modulesWithEarlierNamespaceInValue;
-    Vector<uint32_t> m_marksOfEvaluationsUnderOthers;
+    NumbersOfModules m_marksOfEvaluationsUnderOthers;
     mutable BitVector m_modulesThatImportNoRunningFile;
     mutable Vector<ModuleID, 4> m_filesNotImportedByKnownModules;
     Box<MockedModules> m_mocks;
@@ -4425,7 +4425,7 @@ ALWAYS_INLINE bool Modules::wasLoadedWithGraph(ModuleID module) const
 
 ALWAYS_INLINE uint32_t Modules::markOfEvaluationThatBegan(ModuleID module) const
 {
-    uint32_t noted = m_marksOfEvaluationsUnderOthers.isEmpty() ? 0 : m_marksOfEvaluationsUnderOthers[module.index()];
+    uint32_t noted = m_marksOfEvaluationsUnderOthers.get(module);
     return noted ? noted : static_cast<uint32_t>(StoredModuleStatus::Evaluating) + 1;
 }
 
