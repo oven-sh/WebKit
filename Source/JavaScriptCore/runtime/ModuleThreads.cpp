@@ -585,7 +585,7 @@ private:
 
     JSPromise* m_pending { nullptr };
     Identifier m_pendingKey;
-    // Points into a record that the root imports.
+    // Points into a record that the root imports, into a step or to m_request. Only compared.
     const Request* m_pendingRequest { nullptr };
 };
 
