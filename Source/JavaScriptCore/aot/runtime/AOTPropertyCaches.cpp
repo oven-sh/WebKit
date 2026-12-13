@@ -50,6 +50,7 @@
 #include "RegExpObject.h"
 #include "SlotVisitorInlines.h"
 #include "StructureAlignedMemoryAllocator.h"
+#include "ThreadPlatform.h"
 #include "VMGroup.h"
 #include <array>
 #include <bit>
@@ -980,8 +981,10 @@ void HashedSlotTable::grow()
     m_numberOfEntries *= 2;
     m_writtenRegions.didMoveTable(asByteSpan(allEntries()));
 #if OS(LINUX)
-    if (fillsEveryPage)
+    if (fillsEveryPage) {
+        ThreadPlatform::KeepLastErrorScope keepLastError; // Linux has this since 5.14.
         madvise(lowerHalf.data() + lowerHalf.size(), lowerHalf.size_bytes(), MADV_POPULATE_WRITE);
+    }
 #endif
     uint32_t bitOfUpperHalf = static_cast<uint32_t>(lowerHalf.size_bytes());
     for (Entry& entry : lowerHalf) {
