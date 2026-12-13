@@ -36,6 +36,7 @@
 #include "Error.h"
 #include "ExceptionHelpers.h"
 #include "JSCInlines.h"
+#include "JSCellButterfly.h"
 #include "JSInternalFieldObjectImplInlines.h"
 #include "JSMapInlines.h"
 #include "JSModuleEnvironment.h"
@@ -2138,6 +2139,10 @@ bool anyModuleAwaits(JSPromise* awaited, const ScopedLambda<bool(AbstractModuleR
             break;
         }
         case InternalMicrotask::None:
+            // The follower that settleOnCurrentThread() has made.
+            if (JSCell* box = threadsEnabled() ? unwrapContext(context) : nullptr; box && box->inherits<JSCellButterfly>()) [[unlikely]]
+                follow(uncheckedDowncast<JSCellButterfly>(box)->get(0));
+            [[fallthrough]];
         case InternalMicrotask::PromiseResolveThenableJobFast:
         case InternalMicrotask::PromiseResolveThenableJobWithInternalMicrotaskFast:
         case InternalMicrotask::PromiseResolveThenableJob:

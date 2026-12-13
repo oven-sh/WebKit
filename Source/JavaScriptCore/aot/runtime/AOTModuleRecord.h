@@ -54,6 +54,8 @@ public:
     ModuleID module() const { return m_module; }
     // Those that exist, of the modules that are evaluated before this one.
     WTF::Vector<AbstractModuleRecord*, 8> recordsOfImports() const;
+    // Returns whether it waited. May throw termination.
+    bool waitForOtherThreads();
     bool isMocked() const;
     JSGlobalObject* instanceRealm() const;
     bool isOf(const Instance& instance) const { return &m_instance == &instance; }

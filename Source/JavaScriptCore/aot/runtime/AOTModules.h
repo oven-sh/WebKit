@@ -1363,6 +1363,7 @@ public:
     void forEachFailedModule(const WTF::Function<void(ModuleID)>&) const;
     Vector<ModuleID, 4> modulesWithFailedRecords() const;
     void didFailRecord(ModuleID module) { m_modulesWithFailedRecords.set(module.index()); }
+    void rejectImportsOfFailedRecord(ModuleRecord&);
     void didFailRecordsInJob() { m_someRecordMayHaveFailedInJob = true; }
     void setErrorOfModuleThatRanBesideMock(ModuleID, JSValue);
     const Vector<ModuleID>& modulesWithDynamicStarExport();
@@ -2290,6 +2291,7 @@ private:
 #undef AOT_DECLARE_REFERENCE
         uint32_t failureLinkMoment { 0 };
         uint32_t failureReleaseMoment { 0 };
+        uint64_t requiringThread { 0 };
         bool isBeingRequired { false };
         bool isExportsVariableTakenOffModuleObject { false };
         bool isOrderOfStoreAndDeedUnknown { false };
@@ -2312,6 +2314,8 @@ private:
         Identifier resolvedKey;
         Identifier keyOfLatestLoad;
         bool wasLoadedDuringEvaluation { false };
+        // In place of that where the file keeps its error.
+        bool wasRequestedDuringEvaluation { false };
         bool wasLoadedSynchronouslyDuringEvaluation { false };
         bool wasFetchedDuringEvaluation { false };
         bool isAnsweredWithNamespace { false };
@@ -2440,6 +2444,7 @@ private:
     bool tryCaptureFields(ModuleID, JSValue exports);
     JSValue capturedField(const LoadedModule&, UniquedStringImpl* name) const;
     void makeTableOfCapturedFields(LoadedModule&);
+    JSValue getWithoutLocks(JSObject* source, const Identifier&);
     bool fillsVariablesOfExports(ModuleID);
     void fillCapturedExports(ModuleID);
     void fillDeferredExports(ModuleID importer);
@@ -4144,6 +4149,7 @@ public:
     struct OfThread {
         WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(OfThread);
 
+        Vector<ModuleID> requiredWhileUnfinished;
         uint32_t activeSynchronousLoad { 0 };
         StoredResolutions* answersKept { nullptr };
         const ArgList* argumentsOfOriginal { nullptr };
@@ -4236,14 +4242,20 @@ private:
     mutable OfThread m_ofRootThread;
     mutable Vector<std::unique_ptr<OfThread>> m_ofOtherThreads;
 
-    // The rest is for threadsEnabled() only. The first two may throw termination.
+    // The rest is for threadsEnabled() only. The first may throw termination.
     std::unique_ptr<ModuleClaim> claimEvaluation(ModuleID);
-    void waitForOtherThreads(ModuleID);
+    Identifier nameOfClaim(ModuleID) const;
+    const void* keyOfCycle(ModuleID) const;
+    bool wouldWaitForOtherThreads(ModuleID) const;
     bool canLoadWithoutLoader(ModuleID);
+    void evaluateFilesInPlaceOfLoader(ModuleID root);
     JS_EXPORT_PRIVATE void forgetThatThreadsHaveRequired(ModuleID);
     void didRequireOnThisThread(ModuleID);
+    void forgetRequiresOfUnfinishedModules();
 
 public:
+    // Returns whether it waited. May throw termination.
+    bool waitForOtherThreads(ModuleID);
     void startCommonJSForCompiledCode(ModuleID);
 };
 
