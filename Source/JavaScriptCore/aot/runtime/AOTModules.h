@@ -2854,6 +2854,7 @@ private:
         BitVector requestedByOuterLoads { };
         bool hasCollectedOuterRequests { false };
         const VM::SynchronousModuleQueue* loadQueue { nullptr };
+        uint32_t synchronousLoadOfStep { 0 };
         struct FileNotStored {
             ModuleID file;
             uint32_t storeStep;
