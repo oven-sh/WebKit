@@ -32,6 +32,7 @@ public:
     }
 
     static OfTurn* first(VM& vm) { return static_cast<OfTurn*>(JSThread::errorSettingsOfTurn(vm)); }
+    bool hasChanged(Which which) const { return settings[which].own.get() != settings[which].original.get(); }
     void publishStores(VM&);
 
     struct Setting {
@@ -76,6 +77,7 @@ void ErrorSettings::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     auto* shared = uncheckedDowncast<ErrorSettings>(cell);
     Base::visitChildren(shared, visitor);
     visitor.appendValues(shared->m_values.data(), count);
+    visitor.append(shared->m_finalPrepareStackTrace);
     visitor.append(shared->m_structureOfTurn);
 }
 
@@ -125,21 +127,29 @@ auto ErrorSettings::ensureOfTurn(VM& vm) -> OfTurn&
         return *turn;
     // One turn can go through any number of realms, which the list would keep alive. That of the oldest entry is probably the program's own.
     constexpr unsigned mostRealms = 8;
-    OfTurn* previous = OfTurn::first(vm);
-    for (unsigned i = 0; previous && i < mostRealms - 3; ++i)
-        previous = previous->next.get();
-    if (previous && previous->next && previous->next->next) {
+    OfTurn* turn = OfTurn::create(vm, this);
+    JSThread::setErrorSettingsOfTurn(vm, turn);
+    unsigned realms = 2;
+    OfTurn* beforeAny = nullptr;
+    OfTurn* beforeUnchanged = nullptr;
+    for (OfTurn* previous = turn; previous->next && previous->next->next; previous = previous->next.get(), ++realms) {
+        beforeAny = previous;
+        if (!previous->next->hasChanged(StackTraceLimit) && !previous->next->hasChanged(PrepareStackTrace))
+            beforeUnchanged = previous;
+    }
+    if (realms > mostRealms) {
+        OfTurn* previous = beforeUnchanged ? beforeUnchanged : beforeAny;
         previous->next->publishStores(vm);
         previous->next.set(vm, previous, previous->next->next.get());
     }
-    OfTurn* turn = OfTurn::create(vm, this);
-    JSThread::setErrorSettingsOfTurn(vm, turn);
     return *turn;
 }
 
 JSValue ErrorSettings::peek(const JSGlobalObject* realm, Which which)
 {
     ErrorSettings* shared = realm->m_errorSettings.get();
+    if (JSValue value = shared->m_finalPrepareStackTrace.get(); value && which == PrepareStackTrace) [[unlikely]]
+        return value;
     OfTurn* turn = shared->ofTurn(realm->vm());
     return turn && turn->settings[which].own ? turn->settings[which].own.get() : shared->m_values[which].get();
 }
@@ -169,14 +179,43 @@ void ErrorSettings::store(JSGlobalObject* realm, Which which, JSValue value)
     setting.own.set(vm, &turn, value);
 }
 
+bool ErrorSettings::tryRedefine(JSObject* errorConstructor, PropertyName name, const PropertyDescriptor& current, const PropertyDescriptor& descriptor)
+{
+    JSGlobalObject* realm = errorConstructor->realm();
+    VM& vm = realm->vm();
+    unsigned before = 0;
+    PropertyOffset offset = errorConstructor->getDirectOffset(vm, name, before);
+    if (!isValidOffset(offset) || !(before & PropertyAttribute::CustomValue) || descriptor.isAccessorDescriptor() || !current.writable() || errorConstructor->structure()->isImmutableProperty(name.uid()))
+        return false;
+    unsigned attributes = descriptor.attributesOverridingCurrent(current);
+    // The caller rejects this.
+    if (!current.configurable() && (attributes ^ before) & (PropertyAttribute::DontDelete | PropertyAttribute::DontEnum))
+        return false;
+    if (attributes & PropertyAttribute::ReadOnly) {
+        if (name != vm.propertyNames->stackTraceLimit) {
+            ErrorSettings* shared = realm->m_errorSettings.get();
+            JSValue hook = peek(realm, PrepareStackTrace);
+            publicationFence();
+            shared->m_finalPrepareStackTrace.set(vm, shared, hook);
+        }
+        return false;
+    }
+    auto* custom = uncheckedDowncast<CustomGetterSetter>(errorConstructor->getDirect(offset));
+    attributes |= PropertyAttribute::CustomValue;
+    if (attributes != before)
+        errorConstructor->replaceValueAndAttributesAtomically(vm, name, offset, custom, attributes);
+    if (JSValue value = descriptor.value())
+        custom->setter()(realm, JSValue::encode(errorConstructor), JSValue::encode(value), name);
+    return true;
+}
+
 void ErrorSettings::OfTurn::publishStores(VM& vm)
 {
     for (Which which : { StackTraceLimit, PrepareStackTrace }) {
-        JSValue own = settings[which].own.get();
-        if (own == settings[which].original.get())
+        if (!hasChanged(which))
             continue;
         publicationFence();
-        shared->m_values[which].set(vm, shared.get(), own);
+        shared->m_values[which].set(vm, shared.get(), settings[which].own.get());
     }
 }
 
