@@ -568,7 +568,7 @@ JSPromise* JSModuleLoader::requestImportModuleForKey(JSGlobalObject* globalObjec
     resultPromise->markAsHandled();
     if (threadsEnabled() && vm.isThreadVM()) [[unlikely]]
         promise = settleOnCurrentThread(globalObject, promise);
-    promise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::ImportModuleNamespace, resultPromise, jsUndefined());
+    promise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::ImportModuleNamespace, resultPromise, threadsEnabled() ? contextOfImportJob(vm, promise, jsUndefined()) : jsUndefined());
 
     return resultPromise;
 }

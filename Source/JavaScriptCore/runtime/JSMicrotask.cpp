@@ -1969,12 +1969,14 @@ static void runDynamicImportEvaluateSettled(JSGlobalObject* globalObject, VM& vm
         capabilityPromise->reject(vm, argument1);
 }
 
-static void runImportModuleNamespace(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue, JSValue, MicrotaskCallCache*)
+static void runImportModuleNamespace(JSGlobalObject* globalObject, VM& vm, InternalMicrotask task, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache*)
 {
+    if (threadsEnabled() && tryMoveImportJobToMainThread(globalObject, task, payload, argument0, argument1, argument2)) [[unlikely]]
+        return;
     // requestImportModule: namespace getter
     // argument0 = resultPromise
     // argument1 = module namespace (from dynamic import pipeline) or error
-    // argument2 = unused
+    // argument2 = undefined, or what contextOfImportJob() made of it
     auto* resultPromise = uncheckedDowncast<JSPromise>(argument0);
     auto status = static_cast<JSPromise::Status>(payload);
     if (status == JSPromise::Status::Fulfilled) {
@@ -2517,8 +2519,10 @@ static void runCompiledModuleImport(JSGlobalObject* globalObject, VM&, InternalM
     AOT::runCompiledModuleImport(globalObject, argument0, argument1, argument2);
 }
 
-static void runCompiledModuleImportSettled(JSGlobalObject* globalObject, VM&, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache*)
+static void runCompiledModuleImportSettled(JSGlobalObject* globalObject, VM&, InternalMicrotask task, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache*)
 {
+    if (threadsEnabled() && tryMoveImportJobToMainThread(globalObject, task, payload, argument0, argument1, argument2)) [[unlikely]]
+        return;
     AOT::runCompiledModuleImportSettled(globalObject, argument0, argument1, argument2, static_cast<JSPromise::Status>(payload));
 }
 

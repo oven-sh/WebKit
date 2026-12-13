@@ -26,6 +26,7 @@ class JSThread;
 class ScriptFetcher;
 class ThreadWaiter;
 class VMGroup;
+enum class InternalMicrotask : uint8_t;
 
 class ModuleLocker : public EngineLocker {
 public:
@@ -55,6 +56,8 @@ public:
         RefPtr<Record> outer;
         // The claims of the modules that this one saw half evaluated. To other threads it is not finished before they are.
         Vector<Record*> unfinished;
+        // The claims that have ended and have this one in that list.
+        Vector<Record*> endedInCycle;
         // The IDs of the threads whose wait for it was a deadlock.
         Vector<uint64_t> threadsThatGaveUp;
         std::atomic<bool> wasSeenByOtherThread { false };
@@ -101,11 +104,15 @@ public:
     bool isCyclic() const { return m_isCyclic; }
     // Another thread has done that with this evaluation.
     bool wasSeenByOtherThread() const { return m_record->wasSeenByOtherThread.load(); }
+    bool isInCycleWithOtherThread(VM&) const;
 
     // Waits for the claims of other threads, but not for one that this thread was started in, nor for one whose thread is
     // waiting for this thread, by claims and joins, nor once all threads are blocked. Returns whether it waited, in which case
     // the locks have been let go and termination may have been thrown.
     JS_EXPORT_PRIVATE static bool waitFor(VM&, const void* key);
+    static bool wouldWaitFor(VM&, const void* key);
+    // Whether the module or the rest of its cycle is being evaluated, other than in a claim that this thread was started in.
+    static bool isUnfinished(VM&, const void* key);
 
     // For JSThread.
     static Record* claimForNewThread(VM&);
@@ -190,6 +197,10 @@ void executeImportersWithThreads(JSGlobalObject*, CyclicModuleRecord*);
 
 // A promise that follows the given one, but is settled by this thread, which stays alive for it.
 JS_EXPORT_PRIVATE JSPromise* settleOnCurrentThread(JSGlobalObject*, JSPromise*, CyclicModuleRecord* evaluated = nullptr);
+// The same for an import() of the main thread, without a job more than it takes without threads. The job that settles it gets its
+// context from the first function, and begins with the second, which puts the original back.
+JS_EXPORT_PRIVATE JSValue contextOfImportJob(VM&, JSPromise* awaited, JSValue context);
+bool tryMoveImportJobToMainThread(JSGlobalObject*, InternalMicrotask, uint8_t payload, JSValue importPromise, JSValue resolution, JSValue& context);
 
 // The loader's chains of promises advance with the event loop of the root VM, which may be blocked in join(). Other threads
 // load without them, and share only the records.

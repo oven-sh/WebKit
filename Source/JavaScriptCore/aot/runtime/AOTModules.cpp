@@ -291,23 +291,58 @@ void Modules::setStateOfThreadAside(const ScopedLambda<void()>& function)
     swap();
 }
 
-std::unique_ptr<ModuleClaim> Modules::claimEvaluation(ModuleID module)
+// A claim on a name lasts, for other threads, until the whole cycle of the module has run. The host takes the same one around a loader of the program.
+Identifier Modules::nameOfClaim(ModuleID module) const
 {
-    // A claim on a name lasts, for other threads, until the whole cycle of the module has run. The host takes the same one around a loader of the program.
-    VM& vm = *m_instance.vm;
-    return makeUniqueWithoutFastMallocCheck<ModuleClaim>(vm, Identifier::from(vm, module.index()));
+    return Identifier::from(*m_instance.vm, module.index());
 }
 
-void Modules::waitForOtherThreads(ModuleID module)
+std::unique_ptr<ModuleClaim> Modules::claimEvaluation(ModuleID module)
+{
+    auto claim = makeUniqueWithoutFastMallocCheck<ModuleClaim>(*m_instance.vm, nameOfClaim(module));
+    // A module that requires one of these becomes a member of its cycle, which only the slow path of require() finds out.
+    if (status(module) <= ModuleStatus::Linked) {
+        for (ModuleID required : std::exchange(m_requiredWhileUnfinished, { }))
+            forgetThatThreadsHaveRequired(required);
+    }
+    return claim;
+}
+
+// The members of a cycle of imports share their error and the end of their top-level awaits only if one walk evaluates them all.
+// No claim is needed before the first thread, because that one is started in all the claims there are.
+const void* Modules::keyOfCycle(ModuleID module) const
+{
+    if (data(module).isSimple() || !data(module).hasExportTable() || !m_instance.vm->group()->hasThreads())
+        return nullptr;
+    const CyclesOfImports& cycles = cyclesOfImports();
+    const CyclesOfImports::Member* member = cycles.find(module);
+    return member ? &data(ModuleID(cycles.membersOf(member->cycle).front())) : nullptr;
+}
+
+bool Modules::waitForOtherThreads(ModuleID module)
 {
     VM& vm = *m_instance.vm;
     auto scope = DECLARE_THROW_SCOPE(vm);
-    for (bool didWait = vm.group()->hasThreads(); std::exchange(didWait, false);) {
+    bool hasEverWaited = false;
+    for (bool didWait = vm.group()->hasThreads(); std::exchange(didWait, false); hasEverWaited |= didWait) {
+        if (const void* cycle = status(module) <= ModuleStatus::Linked ? keyOfCycle(module) : nullptr) {
+            didWait = ModuleClaim::waitFor(vm, cycle);
+            RETURN_IF_EXCEPTION(scope, true);
+        }
         for (ModuleID each : { fileOf(module), module }) {
-            didWait |= ModuleClaim::waitFor(vm, Identifier::from(vm, each.index()).impl());
-            RETURN_IF_EXCEPTION(scope, void());
+            didWait |= ModuleClaim::waitFor(vm, nameOfClaim(each).impl());
+            RETURN_IF_EXCEPTION(scope, true);
+            if (each == module)
+                break;
         }
     }
+    return hasEverWaited;
+}
+
+bool Modules::wouldWaitForOtherThreads(ModuleID module) const
+{
+    VM& vm = *m_instance.vm;
+    return ModuleClaim::wouldWaitFor(vm, nameOfClaim(fileOf(module)).impl()) || ModuleClaim::wouldWaitFor(vm, nameOfClaim(module).impl());
 }
 
 void Modules::forgetThatThreadsHaveRequired(ModuleID module)
@@ -323,6 +358,29 @@ void Modules::forgetThatThreadsHaveRequired(ModuleID module)
 bool Modules::canLoadWithoutLoader(ModuleID module)
 {
     return !data(module).isLoadedByLoader() && !data(module).reachesUncompiledCode() && !statementThatEndsLoad(module);
+}
+
+// The code of a module that is left to the loader counts on it to run the files of the graph, level by level, before the link.
+void Modules::evaluateFilesInPlaceOfLoader(ModuleID root)
+{
+    auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
+    BitVector seen(m_table.size());
+    seen.quickSet(root.index());
+    Vector<ModuleID, 16> inOrder { root };
+    for (size_t next = 0; next < inOrder.size(); ++next) {
+        ModuleID module = inOrder[next];
+        if (isCommonJSModuleOrFacade(module)) {
+            waitForOtherThreads(module);
+            RETURN_IF_EXCEPTION(scope, void());
+            evaluateLoadedCommonJSFile(module);
+            RETURN_IF_EXCEPTION(scope, void());
+        } else if (data(module).isESModuleOfProgram() && status(module) <= ModuleStatus::Linked) {
+            for (const ModuleRequestData& request : m_table.requests(module)) {
+                if (!request.isRequire && !seen.quickSet(request.target()))
+                    inOrder.append(request.targetModule());
+            }
+        }
+    }
 }
 
 void Modules::noteFirstRequestFromHost(ModuleID module)
@@ -4437,6 +4495,13 @@ bool Modules::isDeferredExportOfBuiltinModule(ModuleID module, const Identifier&
     return loaded && loaded->deferredExportsSource && isDeferredExport(*loaded, name);
 }
 
+// Making a lazy member locks the source, which other threads can reach (lock rule 7).
+JSValue Modules::getWithoutLocks(JSObject* source, const Identifier& name)
+{
+    SuspendLocksScope suspendLocks;
+    return source->get(m_instance.globalObject, name);
+}
+
 JSValue Modules::capturedValue(ModuleID module, const Identifier& name, MockMode mode)
 {
     JSGlobalObject* realm = m_instance.globalObject;
@@ -4455,7 +4520,7 @@ JSValue Modules::capturedValue(ModuleID module, const Identifier& name, MockMode
     RETURN_IF_EXCEPTION(scope, { });
     if (value != JSValue(captured))
         return value;
-    value = loaded.deferredExportsSource->get(realm, name);
+    value = getWithoutLocks(loaded.deferredExportsSource.get(), name);
     RETURN_IF_EXCEPTION(scope, { });
     JSValue filledMeanwhile = storedValue(realm, captured, name);
     if (filledMeanwhile != JSValue(captured))
@@ -4486,7 +4551,7 @@ JSValue Modules::readDeferredExport(ModuleID module, const Identifier& name)
     JSObject* source = loaded ? loaded->deferredExportsSource.get() : nullptr;
     if (!source)
         return { };
-    RELEASE_AND_RETURN(scope, source->get(m_instance.globalObject, name));
+    RELEASE_AND_RETURN(scope, getWithoutLocks(source, name));
 }
 
 bool Modules::hasCapturedExport(ModuleID module, const Identifier& name)
@@ -4510,7 +4575,11 @@ void Modules::fillDeferredExportUnlessOmitted(ModuleID module, const Identifier&
         return;
     JSObject* source = loadedIfExists(module)->deferredExportsSource.get();
     PropertySlot slot(source, PropertySlot::InternalMethodType::GetOwnProperty);
-    bool isOwnMember = source->methodTable()->getOwnPropertySlot(source, realm, name, slot);
+    bool isOwnMember;
+    {
+        SuspendLocksScope suspendLocks;
+        isOwnMember = source->methodTable()->getOwnPropertySlot(source, realm, name, slot);
+    }
     RETURN_IF_EXCEPTION(scope, void());
     if (isOwnMember && (slot.isAccessor() || slot.isValue())) {
         JSValue member = slot.isAccessor() ? JSValue(slot.getterSetter()->getter()) : slot.getValue(realm, name);
@@ -7113,7 +7182,7 @@ void Modules::continueImport(JSPromise* importPromise, ModuleID module, std::opt
     }
     switch (evaluation->status()) {
     case JSPromise::Status::Pending:
-        evaluation->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::CompiledModuleImportSettled, importPromise, moduleForJob(module));
+        evaluation->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::CompiledModuleImportSettled, importPromise, threadsEnabled() ? contextOfImportJob(vm, evaluation, moduleForJob(module)) : moduleForJob(module));
         return;
     case JSPromise::Status::Fulfilled:
         RELEASE_AND_RETURN(scope, resolveWithNamespace(importPromise, module));
@@ -11538,6 +11607,14 @@ AbstractModuleRecord* ModuleRecord::nextRequestedRecord(JSGlobalObject*, const I
         return modules().recordForRequestedModule(m_compiledRequests[index].second);
     }
     return nullptr;
+}
+
+bool ModuleRecord::waitForOtherThreads()
+{
+    if (!modules().waitForOtherThreads(m_module))
+        return false;
+    adoptStatusIfNeeded();
+    return true;
 }
 
 WTF::Vector<AbstractModuleRecord*, 8> ModuleRecord::recordsOfImports() const
