@@ -688,8 +688,14 @@ static JSValue waitOnProperty(JSGlobalObject* globalObject, AtomicProperty& prop
         return resultFor(vm.smallStrings.notEqualString());
     }
     if (!timeout.isInfinity()) {
-        state->timer = RunLoop::currentSingleton().scheduleTimer(timeout, [group = Ref { *vm.group() }, key, waiter, state] {
+        state->timer = RunLoop::currentSingleton().scheduleTimer(timeout, [weakGroup = ThreadSafeWeakPtr { *vm.group() }, key, waiter, state] {
             // The run loop can outlive the VM, whose waiters are then gone.
+            RefPtr group = weakGroup.get();
+            if (!group) {
+                // The continuation will not do it. The timer has this function, and with it the state.
+                state->timer = nullptr;
+                return;
+            }
             if (!group->scheduler().removePropertyWaiter(key, waiter))
                 return;
             state->didFire = true;
