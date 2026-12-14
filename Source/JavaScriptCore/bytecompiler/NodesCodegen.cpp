@@ -933,8 +933,8 @@ RegisterID* PropertyListNode::emitBytecode(BytecodeGenerator& generator, Registe
     // Were there any get/set properties?
     if (p) {
         // Build a list of getter/setter pairs to try to put them at the same time. If we encounter
-        // a constant property by the same name as accessor or a computed property or a spread,
-        // just emit everything as that may override previous values.
+        // a constant property by the same name as accessor, a second accessor of the same kind and name,
+        // a computed property or a spread, just emit everything as that may override previous values.
         bool canOverrideProperties = false;
 
         GetterSetterMap instanceMap;
@@ -962,14 +962,11 @@ RegisterID* PropertyListNode::emitBytecode(BytecodeGenerator& generator, Registe
             GetterSetterMap::AddResult result = map.add(node->name(), pair);
             auto& resultPair = result.iterator->value;
             if (!result.isNewEntry) {
-                if (resultPair.first->m_type == node->m_type) {
-                    resultPair.first->setIsOverriddenByDuplicate();
-                    resultPair.first = node;
-                } else {
-                    if (resultPair.second)
-                        resultPair.second->setIsOverriddenByDuplicate();
-                    resultPair.second = node;
+                if (resultPair.second || resultPair.first->m_type == node->m_type) {
+                    canOverrideProperties = true;
+                    break;
                 }
+                resultPair.second = node;
             }
         }
 
@@ -1046,7 +1043,7 @@ RegisterID* PropertyListNode::emitBytecode(BytecodeGenerator& generator, Registe
             GetterSetterPair& pair = it->value;
 
             // Was this already generated as a part of its partner?
-            if (pair.second == node || node->isOverriddenByDuplicate())
+            if (pair.second == node)
                 continue;
 
             // Generate the paired node now.
@@ -1103,8 +1100,11 @@ void PropertyListNode::emitPutConstantProperty(BytecodeGenerator& generator, Reg
         propertyName = generator.newTemporary();
         if (shouldSetFunctionName)
             generator.emitToPropertyKey(propertyName.get(), generator.emitNode(node.m_expression));
-        else
+        else {
             generator.emitNode(propertyName.get(), node.m_expression);
+            if (!node.m_expression->isConstant() && !node.m_assign->isPure(generator) && !node.m_assign->isBaseFuncExprNode())
+                generator.emitToPropertyKeyOrNumber(propertyName.get(), propertyName.get());
+        }
     }
 
     RefPtr<RegisterID> value = generator.emitNode(node.m_assign);
