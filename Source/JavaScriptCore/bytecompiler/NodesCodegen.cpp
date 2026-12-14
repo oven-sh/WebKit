@@ -4793,21 +4793,33 @@ RegisterID* ForInNode::tryGetBoundLocal(BytecodeGenerator& generator)
     return nullptr;
 }
 
+static void emitTDZCheckOfTarget(BytecodeGenerator& generator, ExpressionNode* target, const Variable& variable, RegisterID* local, RegisterID* scope)
+{
+    if (!generator.needsTDZCheck(variable))
+        return;
+    JSTextPosition start = target->position();
+    JSTextPosition end = start + variable.ident()->length();
+    generator.emitExpressionInfo(end, start, end);
+    generator.emitTDZCheckIfNecessary(variable, local, scope);
+}
+
 void ForInNode::emitLoopHeader(BytecodeGenerator& generator, RegisterID* propertyName)
 {
     auto lambdaEmitResolveVariable = [&](UniquedStringImpl* uid) {
         Variable var = generator.variable(uid);
         if (RegisterID* local = var.local()) {
+            emitTDZCheckOfTarget(generator, m_lexpr, var, local, nullptr);
             if (var.isReadOnly())
                 generator.emitReadOnlyExceptionIfNeeded(var);
             generator.move(local, propertyName);
         } else {
             if (generator.ecmaMode().isStrict())
                 generator.emitExpressionInfo(divot(), divotStart(), divotEnd());
+            RefPtr<RegisterID> scope = generator.emitResolveScope(nullptr, var);
+            emitTDZCheckOfTarget(generator, m_lexpr, var, nullptr, scope.get());
+            generator.emitExpressionInfo(divot(), divotStart(), divotEnd());
             if (var.isReadOnly())
                 generator.emitReadOnlyExceptionIfNeeded(var);
-            RefPtr<RegisterID> scope = generator.emitResolveScope(nullptr, var);
-            generator.emitExpressionInfo(divot(), divotStart(), divotEnd());
             generator.emitPutToScope(scope.get(), var, propertyName, generator.ecmaMode().isStrict() ? ThrowIfNotFound : DoNotThrowIfNotFound, InitializationMode::NotInitialization);
         }
         generator.emitProfileType(propertyName, var, m_lexpr->position(), m_lexpr->position() + uid->length());
@@ -4959,15 +4971,20 @@ void ForOfNode::emitBytecode(BytecodeGenerator& generator, RegisterID* dst)
                 UniquedStringImpl* uid = static_cast<ResolveNode*>(m_lexpr)->ident();
                 Variable var = generator.variable(uid);
                 if (RegisterID* local = var.local()) {
+                    if (!isUsingDeclaration)
+                        emitTDZCheckOfTarget(generator, m_lexpr, var, local, nullptr);
                     if (var.isReadOnly() && !isUsingDeclaration)
                         generator.emitReadOnlyExceptionIfNeeded(var);
                     generator.move(local, value);
                 } else {
                     if (generator.ecmaMode().isStrict())
                         generator.emitExpressionInfo(divot(), divotStart(), divotEnd());
-                    if (var.isReadOnly() && !isUsingDeclaration)
-                        generator.emitReadOnlyExceptionIfNeeded(var);
                     RefPtr<RegisterID> scope = generator.emitResolveScope(nullptr, var);
+                    if (!isUsingDeclaration) {
+                        emitTDZCheckOfTarget(generator, m_lexpr, var, nullptr, scope.get());
+                        if (var.isReadOnly())
+                            generator.emitReadOnlyExceptionIfNeeded(var);
+                    }
                     generator.emitExpressionInfo(divot(), divotStart(), divotEnd());
                     generator.emitPutToScope(scope.get(), var, value, generator.ecmaMode().isStrict() ? ThrowIfNotFound : DoNotThrowIfNotFound, isUsingDeclaration ? InitializationMode::ConstInitialization : InitializationMode::NotInitialization);
                 }
