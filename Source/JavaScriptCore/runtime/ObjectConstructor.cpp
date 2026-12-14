@@ -493,7 +493,7 @@ NEVER_INLINE unsigned recountElementsWithThreads(JSObject* object, unsigned coun
     return count;
 }
 
-// False if another thread has added one meanwhile. A caller that asks for no indices has to check `values` for overflow.
+// False if another thread has reshaped the object meanwhile. A caller that asks for no indices has to check `values` for overflow.
 static NEVER_INLINE bool tryCollectElementsWithThreads(JSObject* target, Vector<unsigned, 8>* indices, MarkedArgumentBuffer& values)
 {
     if (!target->canHaveExistingOwnIndexedProperties())
@@ -508,7 +508,18 @@ static NEVER_INLINE bool tryCollectElementsWithThreads(JSObject* target, Vector<
         RELEASE_ASSERT(!indices);
         return true;
     }
-    return !mayHaveMissedElements(target, values.size());
+    if (!mayHaveMissedElements(target, values.size())) [[likely]]
+        return true;
+
+    // Only the pass is made again, so that the caller does not allocate its entries under this lock.
+    Structure* structure = target->structure();
+    CellLocker locker { target };
+    if (target->structure() != structure || !structure->canPerformFastPropertyEnumerationCommon() || target->canHaveExistingOwnIndexedGetterSetterProperties())
+        return false;
+    if (indices)
+        indices->shrink(0);
+    values.clear();
+    return tryCollectElementsWithThreads(target, indices, values);
 }
 
 // `list` is not an argument: clang does not inline numberToString() into a function that mentions itself in a call.
