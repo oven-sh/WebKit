@@ -5536,10 +5536,64 @@ void CodeGenerator::findSumsOfIntegers(CountedLoop& loop, const Edge& back) cons
         int64_t mostAdded = largestTerm * (isTakenOverBehindStretches ? turnsBetweenPolls + static_cast<int64_t>(turnsLaidOut) : mostTurns);
         bool isVectorizable = !isReadInIterations && !termIsOptional && earlierTerms->isEmpty() && !isSubtracted && !termIsInvariant && !termIsConstant && !isPassedToJoin && mostAdded <= mostAddedInVectors && (termIsElementOfList || representationOf(term) == Representation::Int32);
         loop.sumsOfIntegers.append({ index, sum, termAsNumber, term, nullptr, termIsElementOfList, nullptr, nullptr, termIsInvariant, nullptr, isVectorizable, static_cast<double>(largestSum - mostAdded), nullptr, isSubtracted, *earlierTerms, isReadInIterations });
+        loop.sumsOfIntegers.last().largestTerm = largestTerm;
         loop.sumsAreTakenOverBehindStretches |= isTakenOverBehindStretches;
     }
     if (loop.sumsAreTakenOverBehindStretches)
         loop.sumsOfIntegers.removeAllMatching([](const SumOfIntegers& sum) { return sum.isReadInIterations; });
+
+    constexpr int64_t largestBaseOfAddedSum = int64_t { 1 } << 31;
+    constexpr int64_t turnsOfStretch = turnsBetweenPolls + static_cast<int64_t>(turnsLaidOut);
+    auto isReadOnceInTurns = [&](ValueID read) {
+        unsigned reads = 0;
+        auto count = [&](ValueID child) {
+            reads += child == read;
+        };
+        for (BlockID block : turn) {
+            for (ValueID value : code().valuesOf(block))
+                code().at(value).forEachChild(count);
+            code().at(block).terminator.forEachChild(count);
+            code().forEachEdgeOf(block, [&](EdgeID, const Edge& edge) {
+                if (edge.to != head && !std::ranges::contains(turn, edge.to))
+                    return;
+                for (ValueID argument : edge.arguments())
+                    count(argument);
+            });
+        }
+        return reads == 1;
+    };
+    for (size_t index = 0; index < parameters.size(); ++index) {
+        ValueID parameter = parameters[index];
+        ValueID sum = back.arguments()[index];
+        if (!m_values[parameter.index()] || representationOf(parameter) != Representation::Double || std::ranges::contains(loop.sumsOfIntegers, index, &SumOfIntegers::indexOfParameter))
+            continue;
+        if (code().isConstant(sum) || code().useCountOf(sum) != 1)
+            continue;
+        const Operation& addition = code().at(sum);
+        if (addition.opcode != Opcode::Add || addition.form() != OperatorForm::Numbers || addition.representation != Representation::Double)
+            continue;
+        ValueID term = addition.operand(0) == parameter ? addition.operand(1) : addition.operand(1) == parameter ? addition.operand(0) : ValueID();
+        size_t place = loop.sumsOfIntegers.findIf([&](const SumOfIntegers& other) { return other.sum == term && other.isReadInIterations && !other.termIsSum; });
+        if (place == notFound || !isReadOnceInTurns(parameter))
+            continue;
+        SumOfIntegers& addedSum = loop.sumsOfIntegers[place];
+        auto mostAddedIn = [&](int64_t turns) {
+            return static_cast<double>(turns) * (static_cast<double>(largestBaseOfAddedSum) + static_cast<double>(turns) * addedSum.largestTerm);
+        };
+        bool isTakenOverBehindStretches = loop.sumsAreTakenOverBehindStretches || mostAddedIn(mostTurns) > mostAddedInAll;
+        if (isTakenOverBehindStretches && (!loop.poll || mostTurns <= turnsBetweenPolls || mostAddedIn(turnsOfStretch) > mostAddedInAll))
+            continue;
+        addedSum.largestBase = std::min<double>(addedSum.largestBase, largestBaseOfAddedSum);
+        SumOfIntegers sumOfSums;
+        sumOfSums.indexOfParameter = index;
+        sumOfSums.sum = sum;
+        sumOfSums.term = term;
+        sumOfSums.termIsSum = true;
+        sumOfSums.isVectorizable = false;
+        sumOfSums.largestBase = largestSum - mostAddedIn(isTakenOverBehindStretches ? turnsOfStretch : mostTurns);
+        loop.sumsAreTakenOverBehindStretches = isTakenOverBehindStretches;
+        loop.sumsOfIntegers.append(WTF::move(sumOfSums));
+    }
 }
 
 void CodeGenerator::findExactCounters(CountedLoop& loop, const Edge& back) const
@@ -5657,7 +5711,11 @@ bool CodeGenerator::addToSumOfIntegers(ValueID id)
             return !sum.termIsElementOfList && !sum.termIsInvariant;
         if (id != sum.sum)
             continue;
-        if (sum.termIsInvariant)
+        if (sum.termIsSum) {
+            auto addedSum = std::ranges::find(m_sumsOfIntegers, sum.term, &SumOfIntegers::sum);
+            RELEASE_ASSERT(addedSum != m_sumsOfIntegers.end() && addedSum->wordOfBase);
+            addWord(sum, m_out.add(addedSum->wordOfBase, addedSum->added), false);
+        } else if (sum.termIsInvariant)
             addWord(sum, sum.invariantTerm, sum.isSubtracted);
         else if (sum.termIsElementOfList) {
             auto noted = std::ranges::find(m_wordsOfElementsInTurnLaidOut, sum.term, [](const auto& word) { return word.first; });
@@ -6868,6 +6926,10 @@ void CodeGenerator::layOutTurns(const CountedLoop& loop)
     }
 
     m_out.appendTo(turns);
+    for (SumOfIntegers& sum : m_sumsOfIntegers) {
+        if (sum.isReadInIterations && loop.sumsAreTakenOverBehindStretches)
+            sum.wordOfBase = emitter<ConversionEmitter>().truncateUnchecked(Number(sum.base)).value();
+    }
     m_headOfTurnsLaidOut = head;
     m_iterationMayThrowInPlace = loop.loopCarriedValueStores.isEmpty();
     m_stepsOfExactCounters = loop.stepsOfExactCounters;

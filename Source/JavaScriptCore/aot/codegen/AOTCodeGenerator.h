@@ -968,6 +968,8 @@ private:
         Vector<EarlierTerm, 1> earlierTerms;
         bool isReadInIterations { false };
         LValue wordOfBase { nullptr };
+        int64_t largestTerm { 0 };
+        bool termIsSum { false };
         bool subtractsSomeTerm() const { return isSubtracted || std::ranges::any_of(earlierTerms, &EarlierTerm::isSubtracted); }
     };
     struct BoundAskedInFront {
