@@ -67,7 +67,7 @@ enum class CSSPropertyID : uint16_t;
 enum class AlignmentBaseline : uint8_t;
 enum class ApplePayButtonStyle : uint8_t;
 enum class ApplePayButtonType : uint8_t;
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 enum class AppleColorFilterOverride : uint8_t;
 #endif
 enum class AppleVisualEffect : uint8_t;
@@ -545,8 +545,14 @@ public:
     // No setter. Set via `ComputedStyleProperties::setBlendMode()`.
     inline bool isInSubtreeWithBlendMode() const;
 
+    // Hidden together with all descendants, regardless of their 'visibility'.
     inline bool isForceHidden() const;
-    inline void setIsForceHidden();
+    // 'position-visibility' makes 'visibility' compute to 'force-hidden'.
+    inline bool isForceHiddenByPositionVisibility() const;
+    inline void setIsForceHiddenByPositionVisibility();
+    // Hidden by the user. This must not be observable by the page.
+    inline bool isHiddenByVisibilityAdjustment() const;
+    inline void setIsHiddenByVisibilityAdjustment();
 
     inline bool autoRevealsWhenFound() const;
     inline void setAutoRevealsWhenFound();
@@ -568,7 +574,7 @@ public:
     inline void setIsAffectedBySmartImageResizer(bool);
 #endif
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     inline AppleColorFilterOverride appleColorFilterOverride() const;
     inline void setAppleColorFilterOverride(AppleColorFilterOverride);
 #endif

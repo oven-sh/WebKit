@@ -423,7 +423,7 @@
 #include "PaymentCoordinator.h"
 #endif
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 #include <WebKitAdditions/AXCustomColorModeController.h>
 #endif
 
@@ -1773,7 +1773,7 @@ String Internals::computedAppleColorFilter(Element& element)
     return Style::Extractor::appleColorFilterSerializationForTesting(element);
 }
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 void Internals::setAXCustomColorModeElementQuirksForTesting(const String& forceFilterSelector, const String& preserveAuthoredColorsSelector)
 {
     RefPtr document = contextDocument();
@@ -2257,7 +2257,7 @@ bool Internals::isSupportingAV1HardwareDecoder() const
 void Internals::isVP9HardwareDecoderUsed(RTCPeerConnection& connection, DOMPromiseDeferred<IDLBoolean>&& promise)
 {
     connection.gatherDecoderImplementationName([promise = WTF::move(promise)](auto&& name) mutable {
-        promise.resolve(!name.contains("fallback from:"_s) && !name.contains("libvpx"_s));
+        promise.resolve(!name.contains("(software)"_s));
     });
 }
 
@@ -2420,7 +2420,7 @@ ExceptionOr<unsigned> Internals::markerCountForNode(Node& node, const String& ma
     return protect(document->markers())->markersFor(node, markerTypes).size();
 }
 
-ExceptionOr<RenderedDocumentMarker*> Internals::markerAt(Node& node, const String& markerType, unsigned index)
+ExceptionOr<CheckedPtr<RenderedDocumentMarker>> Internals::markerAt(Node& node, const String& markerType, unsigned index)
 {
     Ref document = node.document();
     document->updateLayout(LayoutOptions::IgnorePendingStylesheets);
@@ -2433,8 +2433,8 @@ ExceptionOr<RenderedDocumentMarker*> Internals::markerAt(Node& node, const Strin
 
     auto markers = protect(document->markers())->markersFor(node, markerTypes);
     if (markers.size() <= index)
-        return nullptr;
-    return markers[index].get();
+        return CheckedPtr<RenderedDocumentMarker> { };
+    return CheckedPtr { markers[index].get() };
 }
 
 ExceptionOr<RefPtr<Range>> Internals::markerRangeForNode(Node& node, const String& markerType, unsigned index)
@@ -3437,6 +3437,15 @@ bool Internals::hasCorrectionIndicatorMarker(int from, int length)
 bool Internals::hasWritingToolsTextSuggestionMarker(int from, int length)
 {
     return hasMarkerFor(DocumentMarkerType::WritingToolsTextSuggestion, from, length);
+}
+
+bool Internals::writingToolsAvailable() const
+{
+    RefPtr document = contextDocument();
+    if (!document || !document->page())
+        return false;
+
+    return document->page()->chrome().client().writingToolsAvailable();
 }
 #endif
 
@@ -5663,7 +5672,7 @@ String Internals::captionDisplayMode() const
 }
 
 #if ENABLE(VIDEO)
-RefPtr<TextTrackCueGeneric> Internals::createGenericCue(double startTime, double endTime, String text)
+RefPtr<TextTrackCueGeneric> Internals::createGenericCue(double startTime, double endTime, const String& text)
 {
     RefPtr document = contextDocument();
     if (!document || !document->page())
@@ -7871,7 +7880,7 @@ void Internals::storeRegistrationsOnDisk(DOMPromiseDeferred<void>&& promise)
     });
 }
 
-void Internals::sendH2Ping(String url, DOMPromiseDeferred<IDLDouble>&& promise)
+void Internals::sendH2Ping(const String& url, DOMPromiseDeferred<IDLDouble>&& promise)
 {
     RefPtr document = contextDocument();
     if (!document) {
@@ -9545,7 +9554,7 @@ ExceptionOr<void> Internals::setQuirkTableForTesting(JSDOMGlobalObject& globalOb
         StringBuilder message;
         for (auto& error : borrow(result.errors))
             message.append(error.description(), '\n');
-        return Exception { ExceptionCode::SyntaxError, message.toString() };
+        return Exception { ExceptionCode::SyntaxError, WTF::move(message).toString() };
     }
 
     QuirkTableOverride::install(WTF::move(result.table));
@@ -9820,7 +9829,7 @@ String Internals::volumetricScenePresentationMode(Element& element)
 }
 #endif
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 bool Internals::isAXCustomColorModeActive(const Document& document)
 {
     return document.isAXCustomColorModeActive();

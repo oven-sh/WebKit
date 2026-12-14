@@ -42,7 +42,6 @@ class GraphicsLayerAnimation;
 class ImageAnimationTimeline;
 class ReferencedSVGResources;
 class RenderBlock;
-class RenderHTMLCanvas;
 class RenderTreeBuilder;
 class SVGElement;
 class UsedStyle;
@@ -59,14 +58,9 @@ class Image;
 struct Content;
 }
 
-namespace Paint {
-void paint(RenderElement&, PaintInfo&, const LayoutPoint&);
-}
-
 class RenderElement : public RenderObject, private Layout::ElementBox {
     WTF_MAKE_TZONE_ALLOCATED(RenderElement);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderElement);
-    friend void Paint::paint(RenderElement&, PaintInfo&, const LayoutPoint&);
 public:
     virtual ~RenderElement();
 
@@ -149,13 +143,10 @@ public:
     ALWAYS_INLINE static const RenderElement& fromLayoutBox(const Layout::ElementBox& box) { SUPPRESS_MEMORY_UNSAFE_CAST return static_cast<const RenderElement&>(box); }
 
     // Note that even if these 2 "canContain" functions return true for a particular renderer, it does not necessarily mean the renderer is the containing block (see containingBlockForAbsolute(Fixed)Position).
-    inline bool isCanvasDrawable() const; // Defined in RenderElementStyleInlines.h.
-    inline bool isInsideDrawableCanvas() const; // Defined in RenderElementStyleInlines.h.
     inline bool canContainFixedPositionObjects(const Style::ComputedStyle* styleToUse = nullptr) const; // Defined in RenderElementStyleInlines.h.
     inline bool canContainAbsolutelyPositionedObjects(const Style::ComputedStyle* styleToUse = nullptr) const; // Defined in RenderElementStyleInlines.h.
     bool canEstablishContainingBlockWithTransform() const;
     RenderBlock* nearestNonAnonymousContainingBlockIncludingSelf() const;
-    RenderHTMLCanvas* drawableCanvas() const;
 
     inline bool shouldApplyLayoutContainment() const; // Defined in RenderElementStyleInlines.h
     inline bool shouldApplySizeContainment() const; // Defined in RenderElementStyleInlines.h
@@ -468,9 +459,6 @@ protected:
     inline bool shouldApplySizeOrStyleContainment(bool) const;
 
 private:
-    // Renderers that paint themselves override this. Paint::paint() is the only caller.
-    virtual void paint(PaintInfo&, const LayoutPoint&) { ASSERT_NOT_REACHED(); }
-
     RenderElement(Type, ContainerNode&, UniqueRef<Style::ComputedStyle>&&, OptionSet<TypeFlag>, TypeSpecificFlags);
     void node() const = delete;
     void nonPseudoNode() const = delete;

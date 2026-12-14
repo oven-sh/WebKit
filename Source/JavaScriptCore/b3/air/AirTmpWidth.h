@@ -30,7 +30,7 @@
 #include "AirArg.h"
 #include "B3Bank.h"
 
-namespace JSC { namespace B3 { namespace Air {
+namespace JSC::B3::Air {
 
 class Code;
 struct Inst;
@@ -123,6 +123,6 @@ private:
     Vector<Widths> m_widthFP;
 };
 
-} } } // namespace JSC::B3::Air
+} // namespace JSC::B3::Air
 
 #endif // ENABLE(B3_JIT)

@@ -186,6 +186,11 @@
 #include "PlatformScreen.h"
 #endif
 
+#if ENABLE(OFFSCREEN_CANVAS) && USE(COORDINATED_GRAPHICS) && !USE(TEXTURE_MAPPER)
+#include "CoordinatedPlatformLayerBuffer.h"
+#include "PlaceholderRenderingContextSource.h"
+#endif
+
 namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(WebGLRenderingContextBase);
@@ -4091,7 +4096,7 @@ ExceptionOr<void> WebGLRenderingContextBase::texElementSnapshot2D(GCGLenum targe
         bool hasAnySourceMember = hasSourceMembers[0] || hasSourceMembers[1] || hasSourceMembers[2] || hasSourceMembers[3];
         bool hasAllSourceMembers = hasSourceMembers[0] && hasSourceMembers[1] && hasSourceMembers[2] && hasSourceMembers[3];
 
-        // Sepcs: If only some of the config members are supplied, generates an INVALID_VALUE error.
+        // Specs: If only some of the config members are supplied, generates an INVALID_VALUE error.
         if (hasAnySourceMember && !hasAllSourceMembers) {
             synthesizeGLError(GraphicsContextGL::INVALID_VALUE, "texElementSubImage2D"_s, "sx, sy, swidth and sheight must be all specified or all omitted"_s);
             return { };
@@ -4103,7 +4108,7 @@ ExceptionOr<void> WebGLRenderingContextBase::texElementSnapshot2D(GCGLenum targe
             return { };
         }
 
-        // Sepcs: If config.sx, config.sy, config.swidth, and config.sheight are all supplied, they
+        // Specs: If config.sx, config.sy, config.swidth, and config.sheight are all supplied, they
         // define the source rectangle of the element image snapshot to render, in CSS pixels.
         if (hasAllSourceMembers) {
             srcRect = {
@@ -4171,7 +4176,7 @@ ExceptionOr<void> WebGLRenderingContextBase::texElementSnapshot2D(GCGLenum targe
         return { };
     }
 
-    // Sepcs: UNPACK_ pixel store parameters should be ignored by this function.
+    // Specs: UNPACK_ pixel store parameters should be ignored by this function.
     texImageImpl(TexImageFunctionID::TexSubImage2D, target, level, 0, xoffset, yoffset, 0, GraphicsContextGL::RGBA, GraphicsContextGL::UNSIGNED_BYTE, *image, AlphaPremultiplication::Premultiplied, false, false, sentinelEmptyRect(), 1, 0);
     return { };
 }
@@ -5153,6 +5158,22 @@ RefPtr<GraphicsLayerContentsDisplayDelegate> WebGLRenderingContextBase::layerCon
         return nullptr;
     return protect(graphicsContextGL())->layerContentsDisplayDelegate();
 }
+
+#if ENABLE(OFFSCREEN_CANVAS) && USE(COORDINATED_GRAPHICS) && !USE(TEXTURE_MAPPER)
+bool WebGLRenderingContextBase::commitToPlaceholder(PlaceholderRenderingContextSource& source, const std::optional<IntRect>&)
+{
+    // Hand the display buffer from prepareForDisplay() to the placeholder layer as-is (zero-copy).
+    RefPtr delegate = layerContentsDisplayDelegate();
+    if (!delegate || !source.acceptsDisplayBuffer())
+        return false;
+    // Only a dma-buf stays valid when the context goes away while the compositor still shows the buffer.
+    auto buffer = delegate->takeDisplayBuffer();
+    if (!buffer || buffer->type() != CoordinatedPlatformLayerBuffer::Type::DMABuf)
+        return false;
+    Ref canvas = canvasBase();
+    return source.setPlaceholderDisplayBuffer(WTF::move(buffer), clampedCanvasSize(), canvas->originClean(), isOpaque(), std::nullopt);
+}
+#endif
 
 WeakPtr<WebGLRenderingContextBase> WebGLRenderingContextBase::createRefForContextObject()
 {

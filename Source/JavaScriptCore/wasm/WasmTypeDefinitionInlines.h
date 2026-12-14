@@ -34,7 +34,7 @@
 #include "WasmFormat.h"
 #include "WasmTypeDefinition.h"
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 static constexpr unsigned structPayloadOffsetPastShapeWord = sizeof(uint64_t);
 
@@ -136,6 +136,6 @@ Ref<const RTT> TypeInformation::typeDefinitionForFunctionFromProviders(FunctionA
     return rtt.releaseNonNull();
 }
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 #endif // ENABLE(WEBASSEMBLY)

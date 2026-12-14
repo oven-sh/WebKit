@@ -287,7 +287,7 @@ public:
     WebCore::RectEdges<bool> mainFramePinnedState { true, true, true, true };
     WebCore::LayoutPoint maxStableLayoutViewportOrigin;
     WebCore::FloatSize maximumUnobscuredSize;
-    RunLoop::Timer updatePlayingMediaDidChangeTimer;
+    RunLoop::Timer remotePageWasRemovedTimer;
     WebCore::MediaProducerMediaStateFlags mediaState;
     WebCore::MediaProducerMediaStateFlags mainFrameMediaState;
     WebCore::LayoutPoint minStableLayoutViewportOrigin;
@@ -417,6 +417,9 @@ public:
     };
     uint64_t lastDragEventNumber { 0 };
     uint64_t lastResolvedDragEventNumber { 0 };
+    uint64_t lastAppliedDragEventNumber { 0 };
+    bool isWaitingForDragUpdateReply { false };
+    Vector<CompletionHandler<void()>> callbackHandlersAfterProcessingPendingDragUpdates;
     std::optional<DragTarget> lastDragTarget;
     Vector<DragTarget> outdatedDragTargets;
 #endif

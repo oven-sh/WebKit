@@ -41,6 +41,13 @@ globalThis.IterableWeakSet = class IterableWeakSet {
     return size;
   }
 
+  isEmpty() {
+    for (let wrapper of this._wrappers) {
+      if (wrapper.deref()) return false;
+    }
+    return true;
+  }
+
   has(item) {
     let result = this._wrapperForItem.has(item);
     console.assert(Array.from(this._wrappers).some(wrapper => wrapper.deref() === item) === result, this, item);
@@ -81,11 +88,16 @@ globalThis.IterableWeakSet = class IterableWeakSet {
 
   clear() {
     for (let wrapper of this._wrappers) {
-      this._wrapperForItem.delete(wrapper);
+      let item = wrapper.deref();
+      if (item) this._wrapperForItem.delete(item);
       this._finalizationRegistry.unregister(wrapper);
     }
 
     this._wrappers.clear();
+  }
+
+  get firstValue() {
+    return this.values().next().value;
   }
 
   keys() {
