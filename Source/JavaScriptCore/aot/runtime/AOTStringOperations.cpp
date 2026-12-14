@@ -1240,11 +1240,13 @@ static ALWAYS_INLINE std::optional<size_t> tryFindInFlatString(JSCell* string, J
     }
     if (argument->is8Bit()) {
         if (base->is8Bit())
-            return findString(base->span8().data(), length, argument->span8().data(), otherLength, start);
+            return length > 256 ? operationAOTStringFind8(base->span8().data(), length, argument->span8().data(), otherLength, start) : findString(base->span8().data(), length, argument->span8().data(), otherLength, start);
         return findNarrowStringInWideOne(base->span16().data(), length, argument->span8().data(), otherLength, start);
     }
     if (!base->is8Bit())
         return findString(base->span16().data(), length, argument->span16().data(), otherLength, start);
+    if (otherLength && argument->span16()[0] > maxLatin1Character)
+        return notFound;
     return std::nullopt;
 }
 
