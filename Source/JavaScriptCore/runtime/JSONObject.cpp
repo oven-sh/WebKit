@@ -3242,8 +3242,29 @@ struct FieldsWrittenBySlot {
     JSCell* cellNotWritten { nullptr };
 };
 
+static ALWAYS_INLINE Latin1Character* tryAppendPlainString(Latin1Character* next, const Latin1Character* endOfStrings, const JSString& string)
+{
+    const StringImpl* impl = string.tryGetValueImpl();
+    if (!impl || !impl->is8Bit()) [[unlikely]]
+        return nullptr;
+    const std::span<const Latin1Character> characters = impl->span8();
+    if (next + characters.size() > endOfStrings) [[unlikely]]
+        return nullptr;
+    *next++ = '"';
+    if (stringCopySameType<Latin1Character, true>(characters, next)) [[unlikely]]
+        return nullptr;
+    next += characters.size();
+    *next++ = '"';
+    return next;
+}
+
+static ALWAYS_INLINE const Latin1Character* endOfStringsInFrontOf(const Latin1Character* limit, size_t reservation)
+{
+    return limit - (2 + reservation);
+}
+
 // Writes the members of a compiled object that is not in a stack frame, and stops at the first one that needs more than its slot, its key and the reserved space.
-static ALWAYS_INLINE FieldsWrittenBySlot writeFieldsBySlotInline(Latin1Character* next, const Latin1Character* limit, const JSObject& object, const AOT::FieldAsProperty* field, const AOT::FieldAsProperty* end, size_t reservation)
+static ALWAYS_INLINE FieldsWrittenBySlot writeFieldsBySlotInline(Latin1Character* next, const Latin1Character* endOfStrings, const JSObject& object, const AOT::FieldAsProperty* field, const AOT::FieldAsProperty* end)
 {
     constexpr size_t blockSize = AOT::FieldAsProperty::jsonKeyBlockSize;
     for (; field != end; ++field) {
@@ -3347,17 +3368,10 @@ static ALWAYS_INLINE FieldsWrittenBySlot writeFieldsBySlotInline(Latin1Character
 
         if (cell->type() != StringType)
             return { next, field, cell };
-        const StringImpl* string = asString(cell)->tryGetValueImpl();
-        if (!string || !string->is8Bit()) [[unlikely]]
-            break;
-        const size_t length = string->length();
-        if (static_cast<size_t>(limit - afterKey) < 1 + length + 1 + reservation) [[unlikely]]
-            break;
-        *afterKey = '"';
-        if (stringCopySameType<Latin1Character, true>(string->span8(), afterKey + 1)) [[unlikely]]
-            break;
-        afterKey[1 + length] = '"';
-        next = afterKey + 1 + length + 1;
+        Latin1Character* afterString = tryAppendPlainString(afterKey, endOfStrings, *asString(cell));
+        if (!afterString) [[unlikely]]
+            return { next, field };
+        next = afterString;
     }
     return { next, field };
 }
@@ -3371,7 +3385,7 @@ static bool areFieldsPlain(std::span<const AOT::FieldAsProperty> fields)
 }
 
 // writeFieldsBySlotInline() for plain fields: it does not check a field's representation or the length of its key.
-static ALWAYS_INLINE FieldsWrittenBySlot writePlainFieldsInline(Latin1Character* next, const Latin1Character* limit, const JSObject& object, const AOT::FieldAsProperty* field, const AOT::FieldAsProperty* end, size_t reservation)
+static ALWAYS_INLINE FieldsWrittenBySlot writePlainFieldsInline(Latin1Character* next, const Latin1Character* endOfStrings, const JSObject& object, const AOT::FieldAsProperty* field, const AOT::FieldAsProperty* end)
 {
     for (; field != end; ++field) {
         memcpy(next, field->jsonKey.data(), AOT::FieldAsProperty::jsonKeyBlockSize);
@@ -3397,17 +3411,10 @@ static ALWAYS_INLINE FieldsWrittenBySlot writePlainFieldsInline(Latin1Character*
         JSCell* cell = held.asCell();
         if (cell->type() != StringType)
             return { next, field };
-        const StringImpl* string = asString(cell)->tryGetValueImpl();
-        if (!string || !string->is8Bit()) [[unlikely]]
+        Latin1Character* afterString = tryAppendPlainString(afterKey, endOfStrings, *asString(cell));
+        if (!afterString) [[unlikely]]
             return { next, field };
-        const size_t length = string->length();
-        if (static_cast<size_t>(limit - afterKey) < 1 + length + 1 + reservation) [[unlikely]]
-            return { next, field };
-        *afterKey = '"';
-        if (stringCopySameType<Latin1Character, true>(string->span8(), afterKey + 1)) [[unlikely]]
-            return { next, field };
-        afterKey[1 + length] = '"';
-        next = afterKey + 1 + length + 1;
+        next = afterString;
     }
     return { next, field };
 }
@@ -3426,32 +3433,40 @@ static NEVER_INLINE ElementsWrittenBySlot writeElementsBySlot(Latin1Character* n
     const AOT::FieldAsProperty* const end = first + fields.size();
     const StructureID structureOfKnown = known.structureID();
     const uint32_t orderOfKnown = AOT::PropertyWalk::orderWordWithoutIntegrity(&known);
-    for (; index < length; ++index) {
-        JSValue element = elements[index].get();
+    if (static_cast<size_t>(limit - next) < 1 + reservation) [[unlikely]]
+        return { next, index, false };
+    const Latin1Character* const endOfStrings = endOfStringsInFrontOf(limit, reservation);
+    const WriteBarrier<Unknown>* const endOfElements = elements + length;
+    const WriteBarrier<Unknown>* current = elements + index;
+    bool stoppedAtField = false;
+    for (; current != endOfElements; ++current) {
+        JSValue element = current->get();
         if (!element || !element.isCell()) [[unlikely]]
             break;
         // It is treated as an object only after its Structure shows that it is one.
         const JSObject& object = *static_cast<const JSObject*>(element.asCell());
         if (object.structureID() != structureOfKnown || AOT::PropertyWalk::orderWordWithoutIntegrity(&object) != orderOfKnown || AOT::PropertyWalk::isInFrame(&object)) [[unlikely]]
             break;
-        if (static_cast<size_t>(limit - next) < 1 + reservation) [[unlikely]]
+        if (next > endOfStrings + 1) [[unlikely]]
             break;
         *next = ',';
         // Every key starts with a comma. The first comma lands where the opening brace belongs.
         Latin1Character* brace = next + 1;
         FieldsWrittenBySlot written;
         if constexpr (fieldsArePlain)
-            written = writePlainFieldsInline(brace, limit, object, first, end, reservation);
+            written = writePlainFieldsInline(brace, endOfStrings, object, first, end);
         else
-            written = writeFieldsBySlotInline(brace, limit, object, first, end, reservation);
-        if (written.firstFieldNotWritten != end) [[unlikely]]
-            return { next, index, true };
+            written = writeFieldsBySlotInline(brace, endOfStrings, object, first, end);
+        if (written.firstFieldNotWritten != end) [[unlikely]] {
+            stoppedAtField = true;
+            break;
+        }
         next = written.next;
         next += next == brace;
         *brace = '{';
         *next++ = '}';
     }
-    return { next, index, false };
+    return { next, static_cast<unsigned>(current - elements), stoppedAtField };
 }
 
 // Space for this many characters after the cursor.
@@ -3597,7 +3612,7 @@ NEVER_INLINE auto FastStringifier<CharType, bufferMode>::writeListedFields(Curso
         [[maybe_unused]] JSCell* held = nullptr;
         if constexpr (writesLatin1 && hasGap == HasGap::No) {
             if (readsSlots && current != end) [[likely]] {
-                FieldsWrittenBySlot written = writeFieldsBySlotInline(cursor.next, cursor.limit, object, current, end, reservation);
+                FieldsWrittenBySlot written = writeFieldsBySlotInline(cursor.next, endOfStringsInFrontOf(cursor.limit, reservation), object, current, end);
                 cursor.next = written.next;
                 current = written.firstFieldNotWritten;
                 held = written.cellNotWritten;
