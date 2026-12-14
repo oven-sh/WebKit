@@ -8,6 +8,7 @@
 
 #if ENABLE(AOT)
 
+#include "AOTBuiltinTable.h"
 #include "AOTEffectsOfOperations.h"
 #include "AOTIRProgram.h"
 #include "AOTLinkTables.h"
@@ -17,6 +18,7 @@
 #include "AOTPlan.h"
 #include "AOTRepresentationRules.h"
 #include "AOTResultRules.h"
+#include "AOTTypedArrayKinds.h"
 #include "AOTWalkKnown.h"
 #include "AOTWalkListReadsInLoops.h"
 #include "AOTWalkStrings.h"
@@ -670,6 +672,15 @@ bool Walker::isChosenByInvariant(uint32_t loopIndex, const HoistPoint& point) co
     return executesOnEveryIteration(loopIndex, around);
 }
 
+static bool holdsTypedArray(const Program& program, TypeReader types, TypeID held)
+{
+    if (!held || holdsOnlyPrimitives(held))
+        return false;
+    Type type = types.at(held);
+    const ClassPart* onlyClass = type.isObject() ? singleBuiltinClassOf(types, type) : nullptr;
+    return onlyClass && hasInlineElementAccess(program.builtins().typedArrayTypeOf(onlyClass->builtinClass));
+}
+
 std::optional<uint32_t> Walker::findLoopToBuildInFrontOf(const Draft& draft, const Effects& effects, TypeID proven) const
 {
     if ((draft.opcode == Opcode::GetValueAtSiteOrAbsent || draft.opcode == Opcode::HasPropertyOrAbsent || draft.opcode == Opcode::GetGlobalPropertyAddress) && (effects.reads.containsAny(AbstractHeapSet { AbstractHeap::RuntimeState }) || effects.writes.containsAny(AbstractHeapSet { AbstractHeap::RuntimeState }))) {
@@ -782,7 +793,8 @@ std::optional<uint32_t> Walker::findLoopToBuildInFrontOf(const Draft& draft, con
         mayStandWhereNotEveryTurnAsks |= isCheapDouble && isChosenByInvariant(index, point);
         mayStandWhereNotEveryTurnAsks |= isOnPathOfCapturedViews() && viewHeaderReads.contains(draft.opcode) && m_code.at(m_block).frequency != BlockFrequency::Rare;
         bool checksMainPath = preparedDivisors.contains(draft.opcode) || (draft.opcode == Opcode::GetSlot && reads.isEmpty());
-        if (!mayStandWhereNotEveryTurnAsks && !(viewHeaderReads.contains(draft.opcode) && isAfterFewBranches(index, point)) && !(checksMainPath ? isOnMainPath(index, point) : executesOnEveryIteration(index, point)))
+        bool readsTypedArray = viewHeaderReads.contains(draft.opcode) || ((draft.opcode == Opcode::GetSlot || conversionsOfForm.contains(draft.opcode)) && holdsTypedArray(program(), m_types, proven));
+        if (!mayStandWhereNotEveryTurnAsks && !(readsTypedArray && isAfterFewBranches(index, point)) && !(checksMainPath ? isOnMainPath(index, point) : executesOnEveryIteration(index, point)))
             return IterationStatus::Done;
         if (readsWhatTurnsMayWrite && isReadForCall(draft) && !executesOnEveryIteration(index, point))
             return IterationStatus::Done;
@@ -3279,9 +3291,10 @@ Reference Walker::appendConversionAmongOpenLoops(Opcode opcode, Representation t
     if (numberOfLoopsAround && proven == ownTypeOf(operand)) {
         HoistPoint point = currentHoistPoint();
         bool isCheapDouble = opcode == Opcode::Unbox && to == Representation::Double && m_code.at(m_block).frequency == BlockFrequency::Unlikely;
+        bool unboxesTypedArray = opcode == Opcode::Unbox && holdsTypedArray(program(), m_types, proven);
         forEachOpenLoopAround(numberOfLoopsAround, 0, [&](uint32_t index) {
             const OpenLoop& loop = m_openLoops[index];
-            if (!loop.preheaderBlock || !isInvariantInLoop(index, operand) || !(executesOnEveryIteration(index, point) || (isCheapDouble && isChosenByInvariant(index, point))))
+            if (!loop.preheaderBlock || !isInvariantInLoop(index, operand) || !(executesOnEveryIteration(index, point) || (isCheapDouble && isChosenByInvariant(index, point)) || (unboxesTypedArray && isAfterFewBranches(index, point))))
                 return IterationStatus::Done;
             point = hoistPointInFrontOf(index);
             block = loop.preheaderBlock;
