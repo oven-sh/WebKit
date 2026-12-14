@@ -1088,7 +1088,8 @@ void BodyLookOfProgramFacts::lookAtLoad(const BodyValue& value)
     if (opcode == Opcode::ImportModule && givesNobodyNamespace(value.id(), module))
         return;
     bool isNamespaceThatLinkFollows = opcode == Opcode::ModuleNamespace && value.as<Opcode::ModuleNamespace>().phase() != ImportPhase::Defer && (m_program.layoutOfWholeNamespace(module) || m_program.layoutOfNamespaceThatListsNoName(module));
-    bool mayGiveNamespace = opcode == Opcode::ImportModule || (opcode == Opcode::ModuleNamespace && !isNamespaceThatLinkFollows) || (opcode == Opcode::RequireModule && m_program.at(module).kind == ModuleKind::SourceText);
+    bool isImportThatLinkFollows = opcode == Opcode::ImportModule && !value.as<Opcode::ImportModule>().optionsOperand() && !m_program.testsReplaceBuiltins() && m_program.layoutOfNamespaceThatListsNoName(module);
+    bool mayGiveNamespace = (opcode == Opcode::ImportModule && !isImportThatLinkFollows) || (opcode == Opcode::ModuleNamespace && !isNamespaceThatLinkFollows) || (opcode == Opcode::RequireModule && m_program.at(module).kind == ModuleKind::SourceText);
     if (mayGiveNamespace && (opcode == Opcode::ImportModule || m_function.role == FunctionRole::Source))
         note(Finding::Kind::NamespaceIsGivenByImportCall, 0, module.index(), witnessAt(value));
     if (opcode == Opcode::RequireModule)

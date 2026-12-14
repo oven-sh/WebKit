@@ -1519,6 +1519,7 @@ private:
     void addAllocation(const BodyValue&, LayoutID);
     void addDeclared(const BodyValue&);
     LayoutID layoutOfNamespaceGivenBy(const BodyValue&) const;
+    LayoutID layoutOfNamespaceBehindImport(const BodyValue&) const;
     bool isImportThatGivesNobodyNamespace(const BodyValue&) const;
     void addContents(const BodyValue&, uint32_t operandIndex, std::optional<ContentsSlot>);
     void addResultAt(const BodyValue&);
@@ -3320,6 +3321,15 @@ ALWAYS_INLINE_INTO_OTHER_FILES void ScanOfBody::addDeclared(const BodyValue& val
     addNode(0);
 }
 
+// The promise of an import() of a library file is for the namespace that an import statement names.
+LayoutID ScanOfBody::layoutOfNamespaceBehindImport(const BodyValue& value) const
+{
+    if (value.opcode() != Opcode::ImportModule || m_program.testsReplaceBuiltins())
+        return { };
+    auto load = value.as<Opcode::ImportModule>();
+    return load.module() && !load.optionsOperand() ? m_program.layoutOfNamespaceThatListsNoName(load.module()) : LayoutID();
+}
+
 // An import() of a library module that an await waits for, where nobody asks what it gives.
 bool ScanOfBody::isImportThatGivesNobodyNamespace(const BodyValue& value) const
 {
@@ -4618,7 +4628,7 @@ ALWAYS_INLINE void ScanOfBody::readOperation(const BodyValue& value, uint32_t bl
         readWhatHostLooksFor(value.id());
 
     if (traits & Row::namesRecords) {
-        bool isFollowedFromHere = (opcode == Opcode::ModuleNamespace && layoutOfNamespaceGivenBy(value)) || (opcode == Opcode::ImportModule && isImportThatGivesNobodyNamespace(value)) || (opcode == Opcode::RequireModule && answersWithResultOfBody(value));
+        bool isFollowedFromHere = (opcode == Opcode::ModuleNamespace && layoutOfNamespaceGivenBy(value)) || (opcode == Opcode::ImportModule && (layoutOfNamespaceBehindImport(value) || isImportThatGivesNobodyNamespace(value))) || (opcode == Opcode::RequireModule && answersWithResultOfBody(value));
         bool handsModuleOut = (traits & Row::givesResult) && !isFollowedFromHere;
         bool statesExpectation = opcode == Opcode::Check || (opcode == Opcode::Convert && value.as<Opcode::Convert>().declared().isExpected());
         ReferencesOfScan references { *this, value.id(), block, opcode == Opcode::NewClosure, handsModuleOut, statesExpectation, familyOf(opcode) == OperationFamily::PrivateAccess };
@@ -4807,7 +4817,9 @@ ALWAYS_INLINE void ScanOfBody::readOperation(const BodyValue& value, uint32_t bl
             addEdge(constant(TypeTable::undefined), contentsNode(made, SlotOfContents::noLongerAsMade()));
         }
     }
-    if (mayCallUnknownCode && whatIsMadeBy(value).builtinClass)
+    if (LayoutID given = layoutOfNamespaceBehindImport(value))
+        addEdge(nodeFor(SummaryNode::Kind::Allocation, given.index()), contentsNode(classInstanceMadeBy(value, BuiltinClasses::Promise), ContentsSlot::Value));
+    else if (mayCallUnknownCode && whatIsMadeBy(value).builtinClass)
         m_resultLeaves = true;
 
     if (isSuperAccess)
