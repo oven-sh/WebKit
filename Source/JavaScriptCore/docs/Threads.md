@@ -305,6 +305,9 @@ and uses them only if the object is then unlocked, has no other owner that can b
 deletions, which set the held bit, so it does not test the owner. An order word can change and change back, so a list with a compiled prototype in it is
 cached only after each object has been listed again under its own lock.
 
+Other holders of the shared lock can add integer keys, by filling holes. So a reader that has passed a hole counts the elements again (`recountElementsWithThreads()`),
+and starts over if there are more. `assign()` cannot take back its stores, so it looks for such holes first, and lists the keys if there are any.
+
 The stubs of compiled code that copy an object hold it likewise, or are in a section. A filled slot can be overwritten meanwhile, so they and the
 plans of `AOTObjectAssign.cpp` load each once. A stub that gives up lets go of its source, so it first puts back the fields of the copy that it has overwritten.
 A copy in line takes no lock. Its source has passed one test of the whole order word, which lists

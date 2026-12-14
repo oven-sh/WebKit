@@ -478,6 +478,58 @@ JSC_DEFINE_HOST_FUNCTION(objectConstructorAssign, (JSGlobalObject* globalObject,
     return JSValue::encode(target);
 }
 
+NEVER_INLINE unsigned recountElementsWithThreads(JSObject* object, unsigned count)
+{
+    // Without that bit the caller is the only holder of the lock.
+    if (!(ThreadLocks::wordOf(object).load() & ThreadLocks::sharedBit))
+        return count;
+    WTF::loadLoadFence();
+    IndexingType type = object->indexingType();
+    Butterfly* butterfly = object->butterfly();
+    if (hasDouble(type))
+        return std::ranges::count_if(unsafeMakeSpan(butterfly->indexingPayload<double>(), butterfly->publicLength()), [](double number) { return number == number; });
+    if (hasInt32(type) || hasContiguous(type))
+        return std::ranges::count_if(unsafeMakeSpan(butterfly->indexingPayload<EncodedJSValue>(), butterfly->publicLength()), [](EncodedJSValue bits) { return !!bits; });
+    return count;
+}
+
+// False if another thread has reshaped the object meanwhile. A caller that asks for no indices has to check `values` for overflow.
+static NEVER_INLINE bool tryCollectElementsWithThreads(JSObject* target, Vector<unsigned, 8>* indices, MarkedArgumentBuffer& values)
+{
+    if (!target->canHaveExistingOwnIndexedProperties())
+        return true;
+    target->forEachOwnIndexedProperty<JSObject::SortMode::Ascending>([&](unsigned index, JSValue value) ALWAYS_INLINE_LAMBDA {
+        if (indices)
+            indices->append(index);
+        values.append(value);
+        return IterationStatus::Continue;
+    });
+    if (values.hasOverflowed()) [[unlikely]] {
+        RELEASE_ASSERT(!indices);
+        return true;
+    }
+    if (!mayHaveMissedElements(target, values.size())) [[likely]]
+        return true;
+
+    // Only the pass is made again, so that the caller does not allocate its entries under this lock.
+    Structure* structure = target->structure();
+    CellLocker locker { target };
+    if (target->structure() != structure || !structure->canPerformFastPropertyEnumerationCommon() || target->canHaveExistingOwnIndexedGetterSetterProperties())
+        return false;
+    if (indices)
+        indices->shrink(0);
+    values.clear();
+    return tryCollectElementsWithThreads(target, indices, values);
+}
+
+// `list` is not an argument: clang does not inline numberToString() into a function that mentions itself in a call.
+template<JSValue (*list)(VM&, JSGlobalObject*, JSValue)>
+static NEVER_INLINE JSValue listAgainWithThreads(VM& vm, JSGlobalObject* globalObject, JSObject* target)
+{
+    CellLocker locker { target };
+    return list(vm, globalObject, target);
+}
+
 JSValue objectEntries(VM& vm, JSGlobalObject* globalObject, JSValue targetValue)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -500,7 +552,10 @@ JSValue objectEntries(VM& vm, JSGlobalObject* globalObject, JSValue targetValue)
             Structure* targetStructure = target->structure();
             if (targetStructure->canPerformFastPropertyEnumerationCommon()) {
                 canUseFastPath = true;
-                if (target->canHaveExistingOwnIndexedProperties()) {
+                if (hasIndexedProperties(target->indexingType()) && threadsEnabled()) [[unlikely]] {
+                    if (!tryCollectElementsWithThreads(target, &indices, values))
+                        RELEASE_AND_RETURN(scope, listAgainWithThreads<objectEntries>(vm, globalObject, target));
+                } else if (target->canHaveExistingOwnIndexedProperties()) {
                     target->forEachOwnIndexedProperty<JSObject::SortMode::Ascending>([&](unsigned index, JSValue value) {
                         indices.append(index);
                         values.appendWithCrashOnOverflow(value);
@@ -665,15 +720,13 @@ JSC_DEFINE_HOST_FUNCTION(objectConstructorEntries, (JSGlobalObject* globalObject
 }
 
 // A SharedCellLocker lets other threads fill holes, so the elements cannot be counted first.
-static NEVER_INLINE JSArray* objectValuesInOnePass(VM& vm, JSGlobalObject* globalObject, JSObject* target)
+static NEVER_INLINE JSValue objectValuesInOnePass(VM& vm, JSGlobalObject* globalObject, JSObject* target)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     MarkedArgumentBuffer values;
-    target->forEachOwnIndexedProperty<JSObject::SortMode::Ascending>([&](unsigned, JSValue value) {
-        values.append(value);
-        return IterationStatus::Continue;
-    });
+    if (!tryCollectElementsWithThreads(target, nullptr, values)) [[unlikely]]
+        RELEASE_AND_RETURN(scope, listAgainWithThreads<objectValues>(vm, globalObject, target));
     target->structure()->forEachProperty(vm, [&](const PropertyTableEntry& entry) -> bool {
         if (!(entry.attributes() & PropertyAttribute::DontEnum) && !entry.key()->isSymbol())
             values.append(target->getDirect(entry.offset()));
@@ -681,7 +734,7 @@ static NEVER_INLINE JSArray* objectValuesInOnePass(VM& vm, JSGlobalObject* globa
     });
     if (values.hasOverflowed()) [[unlikely]] {
         throwOutOfMemoryError(globalObject, scope);
-        return nullptr;
+        return { };
     }
     RELEASE_AND_RETURN(scope, constructArray(globalObject, globalObject->arrayStructureForIndexingTypeDuringAllocation(ArrayWithContiguous), values));
 }

@@ -35,6 +35,7 @@
 #include "GetterSetter.h"
 #include "JSCInlines.h"
 #include "ObjectConstructor.h"
+#include "ObjectConstructorInlines.h"
 #include "ThreadRestriction.h"
 #include "TopExceptionScope.h"
 #include <algorithm>
@@ -1390,6 +1391,9 @@ bool tryAssignCallingGetters(JSGlobalObject* globalObject, JSObject* target, JSO
 static ALWAYS_INLINE bool tryAssignInBulk(VM& vm, JSObject* compiledTarget, JSObject* source, bool& goesOnKeyByKey)
 {
     SharedCellLocker locker { cellToLock(source) };
+    // Never true of a compiled source, whose elements are stored under its exclusive lock.
+    if (threadsEnabled() && JSC::hasIndexedProperties(source->indexingType()) && mayMissElements(source)) [[unlikely]]
+        return false;
     Object* typed = compiledObjectOrNull(compiledTarget);
     if (typed && isAskedByCodeThatInspectorBrought(vm, *typed))
         return false;
