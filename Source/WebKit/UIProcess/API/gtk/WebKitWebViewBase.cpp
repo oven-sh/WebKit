@@ -374,7 +374,7 @@ struct _WebKitWebViewBasePrivate {
 
 #if GTK_CHECK_VERSION(3, 24, 0)
     GtkWidget* emojiChooser;
-    CompletionHandler<void(String)> emojiChooserCompletionHandler;
+    CompletionHandler<void(String&&)> emojiChooserCompletionHandler;
     RunLoop::Timer releaseEmojiChooserTimer;
 #endif
 
@@ -473,7 +473,11 @@ static void webkitWebViewBaseUpdateDisplayID(WebKitWebViewBase* webViewBase, Gdk
     if (!monitor)
         return;
 
-    auto displayID = ScreenManager::singleton().displayID(monitor);
+    RefPtr screen = ScreenManager::singleton().screen(monitor);
+    if (!screen)
+        return;
+
+    auto displayID = screen->id();
     if (displayID == webViewBase->priv->displayID)
         return;
 
@@ -845,10 +849,10 @@ void webkitWebViewBaseRemoveWebInspector(WebKitWebViewBase* webViewBase, GtkWidg
 }
 
 #if GTK_CHECK_VERSION(3, 24, 0)
-static void webkitWebViewBaseCompleteEmojiChooserRequest(WebKitWebViewBase* webView, const String& text)
+static void webkitWebViewBaseCompleteEmojiChooserRequest(WebKitWebViewBase* webView, String&& text)
 {
     if (auto completionHandler = std::exchange(webView->priv->emojiChooserCompletionHandler, nullptr))
-        completionHandler(text);
+        completionHandler(WTF::move(text));
 }
 #endif
 
@@ -880,7 +884,7 @@ static void webkitWebViewBaseDispose(GObject* gobject)
     SystemSettings::singleton().removeObserver(webView);
     webkitWebViewBaseSetToplevelOnScreenWindow(webView, nullptr);
 #if GTK_CHECK_VERSION(3, 24, 0)
-    webkitWebViewBaseCompleteEmojiChooserRequest(webView, emptyString());
+    webkitWebViewBaseCompleteEmojiChooserRequest(webView, String { emptyString() });
 #endif
     if (webView->priv->pointerLockManager) {
         webView->priv->pointerLockManager->unlock();
@@ -2277,7 +2281,8 @@ static void webkitWebViewBaseTouchDragBegin(WebKitWebViewBase* webViewBase, gdou
     auto* sequence = gtk_gesture_single_get_current_sequence(GTK_GESTURE_SINGLE(gesture));
     auto* event = gtk_gesture_get_last_event(gesture, sequence);
 
-    webkitWebViewBaseSynthesizeWheelEvent(webViewBase, event, 0, 0, startX, startY, WheelEventPhase::Began, WheelEventPhase::NoPhase, true);
+    // The scrolling tree drops zero-delta scrolls that begin, but takes this to stop kinetic scrolling, as fingers touching a trackpad do.
+    webkitWebViewBaseSynthesizeWheelEvent(webViewBase, event, 0, 0, startX, startY, WheelEventPhase::MayBegin, WheelEventPhase::NoPhase, true);
 }
 
 static void webkitWebViewBaseTouchDragUpdate(WebKitWebViewBase* webViewBase, double offsetX, double offsetY, GtkGesture* gesture)
@@ -3109,13 +3114,13 @@ static void emojiChooserClosed(WebKitWebViewBase* webkitWebViewBase)
     // The emoji chooser first closes the popover and then emits emoji-picked signal, so complete
     // the request if the emoji isn't picked before the next run loop iteration.
     RunLoop::mainSingleton().dispatch([webViewBase = GRefPtr<WebKitWebViewBase>(webkitWebViewBase)] {
-        webkitWebViewBaseCompleteEmojiChooserRequest(webViewBase.get(), emptyString());
+        webkitWebViewBaseCompleteEmojiChooserRequest(webViewBase.get(), String { emptyString() });
     });
     webkitWebViewBase->priv->releaseEmojiChooserTimer.startOneShot(2_min);
 }
 #endif
 
-void webkitWebViewBaseShowEmojiChooser(WebKitWebViewBase* webkitWebViewBase, const IntRect& caretRect, CompletionHandler<void(String)>&& completionHandler)
+void webkitWebViewBaseShowEmojiChooser(WebKitWebViewBase* webkitWebViewBase, const IntRect& caretRect, CompletionHandler<void(String&&)>&& completionHandler)
 {
 #if GTK_CHECK_VERSION(3, 24, 0)
     WebKitWebViewBasePrivate* priv = webkitWebViewBase->priv;
@@ -3141,7 +3146,7 @@ void webkitWebViewBaseShowEmojiChooser(WebKitWebViewBase* webkitWebViewBase, con
 #else
     UNUSED_PARAM(webkitWebViewBase);
     UNUSED_PARAM(caretRect);
-    completionHandler(emptyString());
+    completionHandler(String { emptyString() });
 #endif
 }
 

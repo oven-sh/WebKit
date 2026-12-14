@@ -37,7 +37,7 @@ namespace JSC {
 
 class CCallHelpers;
 
-namespace B3 { namespace Air {
+namespace B3::Air {
 
 class Code;
 
@@ -108,6 +108,7 @@ private:
     HashMap<BasicBlock*, PatchSpillData> m_blocksAfterTerminalPatchForSpilling;
 };
 
-} } } // namespace JSC::B3::Air
+} // namespace B3::Air
+} // namespace JSC
 
 #endif // ENABLE(B3_JIT)

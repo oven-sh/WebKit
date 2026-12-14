@@ -45,8 +45,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC {
-namespace Wasm {
+namespace JSC::Wasm {
 
 // For a slow path that does not allocate, and so has not set topCallFrame, but in which another thread can collect.
 inline void mayStopForCollection(VM& vm)
@@ -876,7 +875,7 @@ inline void* throwWasmToJSException(CallFrame* callFrame, Wasm::ExceptionType ty
     return vm.targetMachinePCForThrow;
 }
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

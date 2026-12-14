@@ -211,12 +211,6 @@ private:
     virtual SVGPaintServerCache* svgPaintServerCache() const { return nullptr; }
 
     UniquelyOwnedPtr<RenderLayer> m_layer;
-
-    // Used to store state between styleWillChange and styleDidChange
-    static bool s_wasFloating;
-    static bool s_hadLayer;
-    static bool s_wasTransformed;
-    static bool s_layerWasSelfPainting;
 };
 
 // Pixel-snapping (== 'device pixel alignment') helpers.

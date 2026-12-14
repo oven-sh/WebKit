@@ -84,6 +84,11 @@
 #import <WebCore/LocalizedStrings.h>
 #import <WebKit/_WKTextInputContext.h>
 
+@interface WKContentView (SiteIsolationTapRedispatch)
+- (void)_singleTapIdentified:(UITapGestureRecognizer *)gestureRecognizer;
+- (void)_singleTapRecognized:(UITapGestureRecognizer *)gestureRecognizer;
+@end
+
 @interface UIView (SiteIsolationAccessibilitySelectionRects)
 - (void)_accessibilityRetrieveRectsEnclosingSelectionOffset:(NSInteger)offset withGranularity:(UITextGranularity)granularity;
 - (void)_accessibilityDidGetSelectionRects:(NSArray *)selectionRects withGranularity:(UITextGranularity)granularity atOffset:(NSInteger)offset;
@@ -1322,6 +1327,45 @@ TEST(SiteIsolation, ToggleSmartInsertDeleteInCrossOriginIframe)
     EXPECT_WK_STREQ(selectionAfterDoubleClick(childFrameWord, childFrame.get()), mainFrameSelectionAfterToggle);
 
     [webView performSelector:@selector(toggleSmartInsertDelete:) withObject:nil];
+}
+
+TEST(SiteIsolation, KeyboardActivatedClickScreenPositionInCrossOriginIframe)
+{
+    HTTPServer server({
+        { "/mainframe"_s, { "<body>"
+            "<iframe id='iframe' style='position: absolute; left: 400px; top: 100px; width: 300px; height: 200px; border: none;' src='https://webkit.org/iframe'></iframe>"
+            "<iframe style='position: absolute; left: 50px; top: 100px; width: 300px; height: 200px; border: none;' src='https://example.com/iframe'></iframe>"
+            "</body>"_s } },
+        { "/iframe"_s, { "<body style='margin: 0'><button style='position: absolute; left: 10px; top: 10px; width: 50px; height: 20px'>button</button>"
+            "<script>var clickScreenOffset; document.querySelector('button').addEventListener('click', event => clickScreenOffset = [event.screenX - event.clientX, event.screenY - event.clientY]);</script></body>"_s } }
+    }, HTTPServer::Protocol::HttpsProxy);
+
+    auto activateButtonWithSpaceBar = [](TestWKWebView *webView, WKFrameInfo *frame) {
+        [webView objectByEvaluatingJavaScriptWithUserGesture:@"document.querySelector('button').focus()" inFrame:frame];
+        [webView typeCharacter:' '];
+        RetainPtr<NSArray<NSNumber *>> offset;
+        EXPECT_TRUE(Util::waitFor([&] {
+            id result = [webView objectByEvaluatingJavaScript:@"clickScreenOffset ?? null" inFrame:frame];
+            offset = [result isKindOfClass:NSArray.class] ? result : nil;
+            return !!offset;
+        }));
+        return offset;
+    };
+
+    auto [webView, navigationDelegate, crossOriginFrame] = webViewWithFocusedCrossOriginIframe(server);
+    RetainPtr crossOriginOffset = activateButtonWithSpaceBar(webView.get(), crossOriginFrame.get());
+    ASSERT_NOT_NULL(crossOriginOffset.get());
+
+    RetainPtr<WKFrameInfo> sameOriginFrame = [webView mainFrame].childFrames[1].info;
+    [webView objectByEvaluatingJavaScript:@"document.querySelector('button').focus()" inFrame:sameOriginFrame.get()];
+    EXPECT_TRUE(Util::waitFor([&] {
+        return ![[webView firstChildFrame] _isFocused];
+    }));
+    RetainPtr sameOriginOffset = activateButtonWithSpaceBar(webView.get(), sameOriginFrame.get());
+    ASSERT_NOT_NULL(sameOriginOffset.get());
+
+    EXPECT_EQ([crossOriginOffset objectAtIndex:0].intValue - [sameOriginOffset objectAtIndex:0].intValue, 350);
+    EXPECT_EQ([crossOriginOffset objectAtIndex:1].intValue, [sameOriginOffset objectAtIndex:1].intValue);
 }
 
 TEST(SiteIsolation, AlwaysShowsVerticalScrollerInCrossOriginIframe)
@@ -3826,6 +3870,55 @@ TEST(SiteIsolation, ProofreadingDetailsPopoverInFrameNestedInScrolledCrossOrigin
     checkProofreadingDetailsPopoverInFrameNestedInCrossOriginIframe(100, 30);
 }
 
+TEST(SiteIsolation, WritingToolsAvailabilitySentToProcessCreatedAfterAvailabilityChange)
+{
+    HTTPServer server({
+        { "/mainframe"_s, { "<body><iframe src='https://webkit.org/textarea'></iframe></body>"_s } },
+        { "/textarea"_s, { "<body><textarea>Hello</textarea></body>"_s } }
+    }, HTTPServer::Protocol::HttpsProxy);
+
+    RetainPtr configuration = configurationWithInternals(server);
+    setFeatureEnabled(configuration.get(), @"SiteIsolationSharedProcessEnabled", false);
+    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(configuration, CGRectMake(0, 0, 800, 600));
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/mainframe"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+    [webView waitForNextPresentationUpdate];
+#if PLATFORM(IOS_FAMILY)
+    [webView focusInWindow];
+#endif
+
+    auto writingToolsAvailable = [&](WKFrameInfo *frame) {
+        return [[webView objectByEvaluatingJavaScript:@"internals.writingToolsAvailable()" inFrame:frame] boolValue];
+    };
+
+    RetainPtr focusedFrame = [webView firstChildFrame];
+    [webView objectByEvaluatingJavaScriptWithUserGesture:@"document.querySelector('textarea').focus()" inFrame:focusedFrame.get()];
+    ASSERT_TRUE(Util::waitFor([&] {
+        focusedFrame = [webView firstChildFrame];
+        return [focusedFrame _isFocused];
+    }));
+    ASSERT_TRUE(Util::waitFor([&] {
+        return writingToolsAvailable(focusedFrame.get());
+    }));
+
+    [webView objectByEvaluatingJavaScript:@"(() => {"
+        "const iframe = document.createElement('iframe');"
+        "iframe.src = 'https://apple.com/textarea';"
+        "document.body.appendChild(iframe);"
+        "})()"];
+
+    RetainPtr<WKFrameInfo> lateFrame;
+    ASSERT_TRUE(Util::waitFor([&] {
+        if ([webView mainFrame].childFrames.count < 2)
+            return false;
+        lateFrame = [webView secondChildFrame];
+        return [[lateFrame securityOrigin].host isEqualToString:@"apple.com"]
+            && [[webView stringByEvaluatingJavaScript:@"document.readyState" inFrame:lateFrame.get()] isEqualToString:@"complete"];
+    }));
+
+    EXPECT_TRUE(writingToolsAvailable(lateFrame.get()));
+}
+
 #endif // ENABLE(WRITING_TOOLS)
 
 TEST(SiteIsolation, HitTestResultAPI)
@@ -5011,11 +5104,11 @@ TEST(SiteIsolation, PositionInformationRedispatchToFrameInAnotherPageIsRejected)
     EXPECT_TRUE([takeInvalidMessageStringForTesting(webView.get()) containsString:@"Message check failed"]);
 }
 
-using SendSelectionGestureRequest = void (^)(TestWKWebView *);
+using SendRedispatchRequest = void (^)(TestWKWebView *);
 
-// Each selection gesture request below is answered with the frame it was sent to. Following that reply would send the
+// Each request below is answered with the frame it was sent to. Following that reply would send the
 // same request back to the same process, forever.
-static void expectRedispatchToTheSourceFrameIsRejected(NSString *messageName, NSString *replyArguments, SendSelectionGestureRequest sendRequest)
+static void expectRedispatchToTheSourceFrameIsRejected(NSString *messageName, NSString *replyArguments, SendRedispatchRequest sendRequest)
 {
     HTTPServer server({
         { "/mainframe"_s, { mainFrameTextWithCrossOriginIframe } },
@@ -5040,6 +5133,7 @@ static void expectRedispatchToTheSourceFrameIsRejected(NSString *messageName, NS
 // IntPoint, GestureType, GestureRecognizerState and OptionSet<SelectionFlags>, then std::optional<RemoteUserInputEventData>.
 static NSString * const gestureSelectionRedispatchReply = @"[{ type: 'int32_t', value: 0 }, { type: 'int32_t', value: 0 }, { type: 'uint8_t', value: 0 }, { type: 'uint8_t', value: 0 }, { type: 'uint8_t', value: 0 }, { type: 'bool', value: 1 }, ...remote]";
 static NSString * const optionalRedispatchReply = @"[{ type: 'bool', value: 1 }, ...remote]";
+static NSString * const optionalFrameIDRedispatchReply = @"[{ type: 'bool', value: 1 }, remote[0]]";
 
 TEST(SiteIsolation, SelectWithGestureRedispatchToTheSourceFrameIsRejected)
 {
@@ -5080,6 +5174,72 @@ TEST(SiteIsolation, SelectWithTwoTouchesRedispatchToTheSourceFrameIsRejected)
 {
     expectRedispatchToTheSourceFrameIsRejected(@"WebPage_SelectWithTwoTouches", gestureSelectionRedispatchReply, ^(TestWKWebView *webView) {
         [[webView textInputContentView] changeSelectionWithTouchesFrom:CGPointMake(10, 10) to:CGPointMake(20, 10) withGesture:UIWKGestureLoupe withState:UIGestureRecognizerStateEnded];
+    });
+}
+
+// The tap tests that WebKitTestRunner can drive are layout tests in http/tests/site-isolation/ios. It can't make a highlight
+// long press click an element, and a window it opens takes the taps meant for its opener, so these stay here.
+
+TEST(SiteIsolation, SyntheticClickRedispatchToTheSourceFrameIsRejected)
+{
+    expectRedispatchToTheSourceFrameIsRejected(@"WebPage_AttemptSyntheticClick", optionalRedispatchReply, ^(TestWKWebView *webView) {
+        [webView _simulateElementAction:_WKElementActionTypeOpen atLocation:CGPointMake(10, 10)];
+    });
+}
+
+// Each request below is answered with another web view's main frame. Following that reply would send the request on with
+// the other page's frame, and a tap commit would also mark that frame as user activated.
+static void expectRedispatchToFrameInAnotherPageIsRejected(NSString *messageName, NSString *replyArguments, SendRedispatchRequest sendRequest)
+{
+    HTTPServer server({
+        { "/mainframe"_s, { mainFrameTextWithCrossOriginIframe } },
+        { "/iframe"_s, { "<body>subframe text</body>"_s } },
+        { "/other"_s, { "<body>another page</body>"_s } }
+    }, HTTPServer::Protocol::HttpsProxy);
+
+    RetainPtr configuration = ipcTestingConfiguration(server);
+    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(configuration, CGRectMake(0, 0, 800, 600));
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/mainframe"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+
+    auto [otherWebView, otherNavigationDelegate] = siteIsolatedViewAndDelegate(configuration, CGRectMake(0, 0, 800, 600));
+    [otherWebView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://apple.com/other"]]];
+    [otherNavigationDelegate waitForDidFinishNavigation];
+    EXPECT_NE([webView _webProcessIdentifier], [otherWebView _webProcessIdentifier]);
+
+    countRequestsAndForgeRedispatch(otherWebView.get(), messageName);
+    countRequestsAndForgeRedispatch(webView.get(), messageName, ipcFrameIdentifier(otherWebView.get()).get(), replyArguments);
+    sendRequest(webView.get());
+
+    EXPECT_TRUE(Util::waitFor([&] {
+        return redispatchRequestCount(webView.get(), messageName) >= 1;
+    }));
+    Util::runFor(0.5_s);
+    EXPECT_EQ(1, redispatchRequestCount(webView.get(), messageName));
+    EXPECT_EQ(0, redispatchRequestCount(otherWebView.get(), messageName));
+    EXPECT_TRUE([takeInvalidMessageStringForTesting(webView.get()) containsString:@"Message check failed"]);
+}
+
+static void sendPotentialTap(TestWKWebView *webView)
+{
+    [[webView wkContentView] _singleTapIdentified:[webView _singleTapGestureRecognizer]];
+}
+
+TEST(SiteIsolation, PotentialTapRedispatchToFrameInAnotherPageIsRejected)
+{
+    expectRedispatchToFrameInAnotherPageIsRejected(@"WebPage_PotentialTapAtPosition", optionalRedispatchReply, ^(TestWKWebView *webView) {
+        sendPotentialTap(webView);
+    });
+}
+
+TEST(SiteIsolation, CommitPotentialTapRedispatchToFrameInAnotherPageIsRejected)
+{
+    expectRedispatchToFrameInAnotherPageIsRejected(@"WebPage_CommitPotentialTap", optionalFrameIDRedispatchReply, ^(TestWKWebView *webView) {
+        RetainPtr gestureRecognizer = [webView _singleTapGestureRecognizer];
+        // A tap commit needs the layer tree transaction from the start of the interaction, which a touch would have recorded.
+        [webView _simulateDoubleClickAtLocation:CGPointMake(10, 10)];
+        sendPotentialTap(webView);
+        [[webView wkContentView] _singleTapRecognized:gestureRecognizer.get()];
     });
 }
 
@@ -5344,5 +5504,53 @@ TEST(SiteIsolation, PageScaleReachesCrossOriginIframesAfterZooming)
 }
 
 #endif // PLATFORM(IOS_FAMILY)
+
+#if ENABLE(GPU_PROCESS_MODEL)
+
+TEST(SiteIsolation, ModelElementLoadsInCrossOriginIframe)
+{
+    RetainPtr cube = [NSData dataWithContentsOfURL:[NSBundle.test_resourcesBundle URLForResource:@"cube" withExtension:@"usdz"]];
+    ASSERT_TRUE(cube);
+    HTTPResponse modelResponse { cube.get() };
+    modelResponse.setHeaderField("Content-Type"_s, "model/vnd.usdz+zip"_s);
+
+    HTTPServer server({
+        { "/mainframe"_s, { { { "Content-Type"_s, "text/html"_s } }, "<iframe width=400 height=400 src='https://webkit.org/iframe'></iframe>"_s } },
+        { "/iframe"_s, { { { "Content-Type"_s, "text/html"_s } }, "<script>window.internals?.disableModelLoadDelaysForTesting();</script>"
+            "<model style='width: 300px; height: 300px'><source src='/cube.usdz'></model>"
+            "<script>"
+            "document.querySelector('model').ready.then(() => { window.modelState = 'ready'; }, (error) => { window.modelState = 'failed: ' + error; });"
+            "</script>"_s } },
+        { "/cube.usdz"_s, modelResponse },
+    }, HTTPServer::Protocol::HttpsProxy);
+
+    RetainPtr configuration = configurationWithInternals(server);
+    setFeatureEnabled(configuration.get(), @"ModelElementEnabled", true);
+    setFeatureEnabled(configuration.get(), @"WebGPUEnabled", true);
+
+    auto [webView, navigationDelegate] = siteIsolatedViewAndDelegate(configuration, CGRectMake(0, 0, 800, 600));
+    [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.com/mainframe"]]];
+    [navigationDelegate waitForDidFinishNavigation];
+
+    RetainPtr childFrame = [webView firstChildFrame];
+    ASSERT_TRUE(childFrame);
+    EXPECT_NE([webView mainFrame].info._processIdentifier, [childFrame _processIdentifier]);
+
+    EXPECT_TRUE(Util::waitFor([&] {
+        return [[webView stringByEvaluatingJavaScript:@"window.modelState ?? ''" inFrame:childFrame.get()] length] > 0;
+    }));
+    EXPECT_WK_STREQ("ready", [webView stringByEvaluatingJavaScript:@"window.modelState ?? ''" inFrame:childFrame.get()]);
+
+    double initialScale = [[webView objectByEvaluatingJavaScript:@"document.querySelector('model').entityTransform.m11" inFrame:childFrame.get()] doubleValue];
+    EXPECT_GT(initialScale, 0);
+
+    [webView objectByEvaluatingJavaScript:@"const model = document.querySelector('model'); model.style.width = '150px'; model.style.height = '150px'; true" inFrame:childFrame.get()];
+    EXPECT_TRUE(Util::waitFor([&] {
+        double scale = [[webView objectByEvaluatingJavaScript:@"document.querySelector('model').entityTransform.m11" inFrame:childFrame.get()] doubleValue];
+        return std::abs(scale - initialScale * 0.5) < 0.001;
+    }));
+}
+
+#endif // ENABLE(GPU_PROCESS_MODEL)
 
 } // namespace TestWebKitAPI

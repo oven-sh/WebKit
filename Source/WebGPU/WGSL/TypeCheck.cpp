@@ -662,7 +662,7 @@ Result<void> TypeChecker::visit(AST::Variable& variable)
             if (initializerType == m_types.voidType()) [[unlikely]]
                 TYPE_ERROR(variable.span(), "cannot initialize variable with expression of type 'void'"_s);
 
-            if (variable.flavor() == AST::VariableFlavor::Const)
+            if (variable.flavor() == AST::VariableFlavor::Const || (variable.flavor() == AST::VariableFlavor::Let && (initializerType->isTexture() || initializerType->isSampler())))
                 result = initializerType;
             else {
                 result = concretize(initializerType, m_types);
@@ -680,7 +680,7 @@ Result<void> TypeChecker::visit(AST::Variable& variable)
     case AST::VariableFlavor::Let:
         if (isModuleScope()) [[unlikely]]
             TYPE_ERROR(variable.span(), "module-scope 'let' is invalid, use 'const'"_s);
-        if (!result->isConstructible() && !std::holds_alternative<Types::Pointer>(*result)) [[unlikely]]
+        if (!result->isConstructible() && !std::holds_alternative<Types::Pointer>(*result) && !result->isTexture() && !result->isSampler()) [[unlikely]]
             TYPE_ERROR(variable.span(), '\'', *result, "' cannot be used as the type of a 'let'"_s);
         RELEASE_ASSERT(variable.maybeInitializer());
         break;
@@ -1043,6 +1043,53 @@ Result<void> TypeChecker::visit(AST::Statement& statement)
     }
 }
 
+static bool hasDuplicateSwizzleComponents(const AST::Expression& expression)
+{
+    auto resolveChain = [&](auto& self, const AST::Expression& expr, Vector<unsigned, 4>& components) -> bool {
+        if (auto* identity = dynamicDowncast<AST::IdentityExpression>(expr))
+            return self(self, identity->expression(), components);
+        auto* fieldAccess = dynamicDowncast<AST::FieldAccessExpression>(expr);
+        if (!fieldAccess)
+            return false;
+        auto* baseType = fieldAccess->base().inferredType();
+        if (!baseType)
+            return false;
+        if (auto* ref = std::get_if<Types::Reference>(baseType))
+            baseType = ref->element;
+        else if (auto* ptr = std::get_if<Types::Pointer>(baseType))
+            baseType = ptr->element;
+        if (!std::holds_alternative<Types::Vector>(*baseType))
+            return false;
+
+        Vector<unsigned, 4> current;
+        for (unsigned i = 0; i < fieldAccess->fieldName().id().length(); ++i) {
+            auto index = AST::vectorSwizzleComponentIndex(fieldAccess->fieldName().id()[i]);
+            if (!index)
+                return false;
+            current.append(*index);
+        }
+
+        Vector<unsigned, 4> parent;
+        if (self(self, fieldAccess->base(), parent)) {
+            for (auto idx : current)
+                components.append(borrow(parent)[idx]);
+        } else
+            components = WTF::move(current);
+        return true;
+    };
+
+    Vector<unsigned, 4> components;
+    if (!resolveChain(resolveChain, expression, components) || components.size() <= 1)
+        return false;
+
+    unsigned seenMask = 0;
+    for (auto c : components) {
+        if (seenMask & (1u << c))
+            return true;
+        seenMask |= (1u << c);
+    }
+    return false;
+}
 
 Result<void> TypeChecker::visit(AST::AssignmentStatement& statement)
 {
@@ -1055,6 +1102,9 @@ Result<void> TypeChecker::visit(AST::AssignmentStatement& statement)
 
     if (reference->accessMode == AccessMode::Read) [[unlikely]]
         TYPE_ERROR(statement.span(), "cannot store into a read-only type '"_s, *lhs, '\'');
+
+    if (hasDuplicateSwizzleComponents(statement.lhs())) [[unlikely]]
+        TYPE_ERROR(statement.span(), "cannot assign to swizzle with duplicate components"_s);
 
     if (!unify(reference->element, rhs)) [[unlikely]]
         TYPE_ERROR(statement.span(), "cannot assign value of type '"_s, *rhs, "' to '"_s, *reference->element, '\'');
@@ -1079,6 +1129,9 @@ Result<void> TypeChecker::visit(AST::CompoundAssignmentStatement& statement)
     auto* referenceType = std::get_if<Types::Reference>(left);
     if (!referenceType) [[unlikely]]
         TYPE_ERROR(statement.span(), "cannot assign to a value of type '"_s, *left, '\'');
+
+    if (hasDuplicateSwizzleComponents(statement.leftExpression())) [[unlikely]]
+        TYPE_ERROR(statement.span(), "cannot assign to swizzle with duplicate components"_s);
 
     CHECK(binaryExpression(statement.span(), nullptr, statement.operation(), statement.leftExpression(), statement.rightExpression()));
 
@@ -1372,7 +1425,7 @@ Result<void> TypeChecker::visit(AST::FieldAccessExpression& access)
             if (isVector)
                 *isVector = true;
             if (result && canBeReference)
-                *canBeReference = !std::holds_alternative<Types::Vector>(*result);
+                *canBeReference = true;
             return { result };
         }
 
@@ -1846,12 +1899,12 @@ Result<void> TypeChecker::visit(AST::CallExpression& call)
         if (!elementType->isConstructible()) [[unlikely]]
             TYPE_ERROR(array->span(), '\'', *elementType, "' cannot be used as an element type of an array"_s);
 
-        std::optional<ConstantValue> constantValue;
+        OptionalConstantValue constantValue;
         if (!arrayType)
             constantValue = array->maybeElementCount()->constantValue();
         else {
             auto* maybeConstant = std::get_if<unsigned>(&arrayType->size);
-            constantValue = maybeConstant ? std::optional(ConstantValue(*maybeConstant)) : std::nullopt;
+            constantValue = maybeConstant ? OptionalConstantValue(ConstantValue(*maybeConstant)) : std::nullopt;
         }
 
         if (!constantValue) [[unlikely]]
@@ -2777,9 +2830,7 @@ Result<void> TypeChecker::introduceFunction(const AST::Identifier& name, const T
 
 std::optional<FailedCheck> typeCheck(ShaderModule& shaderModule)
 {
-    auto result = TypeChecker(shaderModule).check();
-    shaderModule.releaseOverloadCandidates();
-    return result;
+    return TypeChecker(shaderModule).check();
 }
 
 Result<TexelFormat> TypeChecker::texelFormat(AST::Expression& expression)

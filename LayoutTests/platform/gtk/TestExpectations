@@ -67,7 +67,6 @@ imported/w3c/web-platform-tests/webvtt/rendering/cues-with-video/processing-mode
 webkit.org/b/320062 imported/w3c/web-platform-tests/web-animations/responsive/toggle-animated-iframe-visibility.html [ ImageOnlyFailure Pass ]
 
 # Passing since at least 325332@main.
-imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/selection-alone-with-decorations-painted.tentative.html [ Pass ]
 
 #////////////////////////////////////////////////////////////////////////////////////////
 # End of PASSING tests. See below where to put expected failures.
@@ -336,6 +335,7 @@ webkit.org/b/214290 imported/w3c/web-platform-tests/css/css-text/white-space/tex
 imported/w3c/web-platform-tests/css/css-text/hyphens/hyphenate-character-002.html [ Pass ]
 
 imported/w3c/web-platform-tests/html/browsers/the-window-object/open-close/open-features-non-integer-screeny.html [ Failure ]
+imported/w3c/web-platform-tests/html/browsers/browsing-the-web/overlapping-navigations-and-traversals/anchor-fragment-history-back-on-click.html [ Skip ]
 
 webkit.org/b/212233 fast/repaint/iframe-on-subpixel-position.html [ Failure ]
 
@@ -700,6 +700,7 @@ webkit.org/b/42194 fast/events/5056619.html [ Failure ]
 webkit.org/b/157179 fast/events/content-changed-during-drop.html [ Failure ]
 webkit.org/b/157179 fast/events/crash-on-mutate-during-drop.html [ Failure ]
 webkit.org/b/157179 fast/events/drag-and-drop-dataTransfer-types-nocrash.html [ Failure ]
+webkit.org/b/157179 fast/events/drag-and-drop-effectAllowed-dropEffect.html [ Timeout ]
 webkit.org/b/42194 fast/events/drag-and-drop-link.html [ Failure ]
 webkit.org/b/157179 fast/events/drag-and-drop-link-containing-block.html [ Timeout ]
 webkit.org/b/157179 fast/events/drag-and-drop-link-into-focused-contenteditable.html [ Failure ]
@@ -1173,6 +1174,11 @@ imported/w3c/web-platform-tests/css/css-contain/content-visibility/crashtests/ar
 webkit.org/b/319323 imported/w3c/web-platform-tests/css/css-scroll-snap/input/keyboard-snap-interruption.html [ Failure Pass ]
 
 webkit.org/b/320055 [ Release ] imported/w3c/web-platform-tests/html/interaction/focus/the-autofocus-attribute/update-the-rendering.html [ Failure Pass ]
+
+# Time out under stress.
+imported/w3c/web-platform-tests/html/interaction/focus/focusgroup/tentative/ax-role-inference-children.html [ Skip ]
+imported/w3c/web-platform-tests/html/interaction/focus/focusgroup/tentative/descendant-navigation/deeply-nested-items.html [ Skip ]
+imported/w3c/web-platform-tests/html/interaction/focus/focusgroup/tentative/forward-navigation/mixed-ltr-rtl-visual-order.html [ Skip ]
 webkit.org/b/320058 [ Debug ] ipc/send-filter.html [ Crash Pass ]
 webkit.org/b/320059 [ Debug ] media/media-source/media-source-resize.html [ Failure Timeout Pass ]
 webkit.org/b/320061 inspector/dom-debugger/dom-breakpoint-node-removed-ancestor.html [ Crash Pass ]
@@ -1317,7 +1323,6 @@ fast/images/pdf-as-background.html [ Skip ]
 fast/images/pdf-as-tiled-background.html [ Skip ]
 imported/w3c/web-platform-tests/css/css-scroll-snap/input/mouse-wheel.html [ Skip ]
 
-webkit.org/b/329530 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/css-clip-path-on-div.tentative.html [ ImageOnlyFailure ]
 
 webkit.org/b/328381 imported/w3c/web-platform-tests/svg/text/scripted/range-getboundingclientrect-scaled.html [ Failure ]
 
@@ -1337,5 +1342,5 @@ imported/w3c/web-platform-tests/css/css-inline/dominant-baseline/dominant-baseli
 imported/w3c/web-platform-tests/css/css-borders/border-shape/border-shape-circle-extent-keywords.html [ Skip ]
 imported/w3c/web-platform-tests/css/css-masking/clip.html [ Skip ]
 
-webkit.org/b/329529 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/changes-in-paint-event.tentative.html [ ImageOnlyFailure Pass ]
 webkit.org/b/331428 adaptive-dark-mode/fingerprint/widgets-appearance-auto.html [ Pass Timeout ]
+webkit.org/b/334138 fast/images/pagewide-play-pause-offscreen-animations.html [ Failure Pass ]

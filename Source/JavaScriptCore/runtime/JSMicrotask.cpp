@@ -725,7 +725,6 @@ static void asyncGeneratorBodyCall(JSGlobalObject* globalObject, VM& vm, JSAsync
 
     JSValue generatorFunction = generator->next();
     JSValue generatorThis = generator->thisValue();
-    JSValue generatorFrame = generator->frame();
 #if ENABLE(AOT)
     AOT::AsyncGeneratorBodyEntry compiledEntry;
     bool hasCompiledCode = vm.hasCompiledCode();
@@ -739,7 +738,7 @@ static void asyncGeneratorBodyCall(JSGlobalObject* globalObject, VM& vm, JSAsync
     {
         auto catchScope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
         value = callMicrotask(globalObject, vm, generatorFunction, generatorThis, generator, "handler is not a function"_s, microtaskCallCache,
-            generator, jsNumber(state >> JSAsyncGenerator::reasonShift), resumeValue, jsNumber(resumeMode), generatorFrame);
+            generator, jsNumber(state >> JSAsyncGenerator::reasonShift), resumeValue, jsNumber(resumeMode));
         if (catchScope.exception()) [[unlikely]] {
             error = catchScope.exception()->value();
             isTerminated = !catchScope.clearExceptionExceptTermination();
@@ -1081,7 +1080,7 @@ static void runPromiseFinallyReactionJob(JSGlobalObject* jobGlobalObject, VM& vm
     JSValue error;
     {
         auto catchScope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
-        result = callMicrotask(globalObject, vm, onFinally, jsUndefined(), dynamicCastToCell(onFinally), "onFinally is not a function"_s, microtaskCallCache);
+        result = callMicrotask(globalObject, vm, onFinally, jsUndefined(), resultPromise, "onFinally is not a function"_s, microtaskCallCache);
         if (catchScope.exception()) {
             error = catchScope.exception()->value();
             if (!catchScope.clearExceptionExceptTermination()) [[unlikely]] {
@@ -2144,13 +2143,12 @@ static void asyncFunctionGeneratorBodyCall(JSGlobalObject* generatorGlobalObject
     generator->setState(static_cast<int32_t>(JSGenerator::State::Executing));
     JSValue next = generator->next();
     JSValue thisValue = generator->thisValue();
-    JSValue frame = generator->frame();
     JSValue value;
     JSValue error;
     {
         auto catchScope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
         value = callMicrotask(generatorGlobalObject, vm, next, thisValue, generator, "handler is not a function"_s, microtaskCallCache,
-            generator, jsNumber(state), resolution, jsNumber(static_cast<int32_t>(resumeMode)), frame);
+            generator, jsNumber(state), resolution, jsNumber(static_cast<int32_t>(resumeMode)));
         if (catchScope.exception()) {
             error = catchScope.exception()->value();
             if (!catchScope.clearExceptionExceptTermination()) [[unlikely]] {
@@ -2411,6 +2409,10 @@ static void runPromiseReactionJob(JSGlobalObject* globalObject, VM& vm, Internal
     AsyncContextSwapScope asyncContextScope(vm, globalObject, asyncContext);
 #endif
 
+    JSCell* exceptionContext = dynamicDowncast<JSPromise>(promiseOrCapability);
+    if (!exceptionContext)
+        exceptionContext = dynamicCastToCell(handler);
+
     JSValue result;
     JSValue error;
     {
@@ -2420,11 +2422,11 @@ static void runPromiseReactionJob(JSGlobalObject* globalObject, VM& vm, Internal
         // When userContext is defined (not empty, undefined, or null), pass 2 arguments and use userContext as the cell context
         // When userContext is empty/undefined/null, pass 1 argument only
         if (userContext.isEmpty() || userContext.isUndefinedOrNull())
-            result = callMicrotask(globalObject, vm, handler, jsUndefined(), dynamicCastToCell(handler), "handler is not a function"_s, microtaskCallCache, argument2);
+            result = callMicrotask(globalObject, vm, handler, jsUndefined(), exceptionContext, "handler is not a function"_s, microtaskCallCache, argument2);
         else
             result = callMicrotask(globalObject, vm, handler, jsUndefined(), dynamicCastToCell(userContext), "handler is not a function"_s, microtaskCallCache, argument2, userContext);
 #else
-        result = callMicrotask(globalObject, vm, handler, jsUndefined(), dynamicCastToCell(handler), "handler is not a function"_s, microtaskCallCache, argument2);
+        result = callMicrotask(globalObject, vm, handler, jsUndefined(), exceptionContext, "handler is not a function"_s, microtaskCallCache, argument2);
 #endif
         if (catchScope.exception()) {
             if (promiseOrCapability.isUndefinedOrNull()) {

@@ -127,7 +127,7 @@ private:
     void appendToASCIIBuffer(std::span<const Latin1Character>);
     void appendToASCIIBuffer(std::span<const char16_t>);
     template<typename CharacterType> void appendToASCIIBufferLowercased(std::span<const CharacterType>);
-    template<typename CharacterType> void encodeNonUTF8Query(const Vector<char16_t>& source, const URLTextEncoding&, CodePointIterator<CharacterType>);
+    template<typename CharacterType> void encodeNonUTF8Query(std::span<const char16_t> source, const URLTextEncoding&, CodePointIterator<CharacterType>);
     void copyASCIIStringUntil(const String&, size_t length);
     bool copyBaseWindowsDriveLetter(const URL&);
     StringView parsedDataView(size_t start, size_t length) LIFETIME_BOUND;

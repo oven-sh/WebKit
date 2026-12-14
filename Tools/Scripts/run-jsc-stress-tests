@@ -1243,7 +1243,6 @@ BASE_MODES = [
         "FTLNoCJIT",
         "misc-ftl-no-cjit",
         [
-            "--useHandlerICInFTL=true",
             "--allowNonSPTagging=false",
             "--libpasForcePGMWithRate=#{10 + rand(10)}",
         ] +
@@ -1257,7 +1256,6 @@ BASE_MODES = [
             "--validateGraph=true",
             "--validateBCE=true",
             "--useSamplingProfiler=true",
-            "--useHandlerICInFTL=true",
             "--forceUnlinkedDFG=true",
             "--allowNonSPTagging=false",
         ] +
@@ -1317,7 +1315,6 @@ BASE_MODES = [
         [
             "--useRandomizingExecutableIslandAllocation=true",
             "--forcePolyProto=true",
-            "--useHandlerICInFTL=true",
             "--allowNonSPTagging=false",
         ] +
         FTL_OPTIONS +

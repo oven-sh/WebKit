@@ -59,6 +59,7 @@
 #include <wtf/Hasher.h>
 #include <wtf/Int128.h>
 #include <wtf/MathExtras.h>
+#include <wtf/text/MakeString.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
@@ -6444,6 +6445,12 @@ String JSBigInt::toStringGeneric(VM& vm, JSGlobalObject* nullOrGlobalObjectForOO
 
     unsigned length = x->length();
     bool sign = x->sign();
+
+    if (length == 1 && radix == 10) {
+        if (sign)
+            return makeString('-', x->digit(0));
+        return makeString(x->digit(0));
+    }
 
     uint8_t maxBitsPerChar = maxBitsPerCharTable[radix];
     uint64_t maximumCharactersRequired = calculateMaximumCharactersRequired(length, radix, x->digit(length - 1), sign);
