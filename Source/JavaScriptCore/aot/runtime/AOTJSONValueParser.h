@@ -56,7 +56,9 @@ private:
     static constexpr size_t inlineElementCapacity = 32;
 
     struct Members {
-        EncodedJSValue values[JSFinalObject::maxInlineCapacity];
+        static constexpr unsigned capacity = JSFinalObject::maxInlineCapacity;
+
+        EncodedJSValue values[capacity];
         uint8_t kinds[JSFinalObject::maxInlineCapacity];
         uint64_t objects { 0 };
     };
@@ -95,6 +97,7 @@ private:
     JSObject* createObject(Members&, unsigned count, uint8_t kindsOfAll, Structure*, LearnedName&);
     JSObject* createObjectSlow(Members&, unsigned count, uint8_t kindsOfAll, Structure*, LearnedName&);
     JSObject* createOrdinaryObject(Members&, unsigned count, Structure*);
+    JSObject* createOrdinaryObjectSlow(Members&, unsigned count, Structure*);
     ParsedJSONValue parseRemainingMembers(JSObject*, Cursor quote);
     JSArray* createArray(const JSValue* values, unsigned length);
     JSArray* createArraySlow(const JSValue* values, unsigned length, Structure*);

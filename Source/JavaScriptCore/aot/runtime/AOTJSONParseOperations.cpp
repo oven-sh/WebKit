@@ -1101,10 +1101,22 @@ static ALWAYS_INLINE JSObject* createObjectOfStructure(VM& vm, Structure* struct
     return JSFinalObject::createWithButterflyCopyingInlineStorage(vm, structure, butterfly, inlineValues);
 }
 
-JSObject* JSONValueParser::createOrdinaryObject(Members& members, unsigned count, Structure* structure)
+NEVER_INLINE JSObject* JSONValueParser::createOrdinaryObjectSlow(Members& members, unsigned count, Structure* structure)
+{
+    return createObjectOfStructure(m_vm, structure, members.values, count);
+}
+
+NEVER_INLINE JSObject* JSONValueParser::createOrdinaryObject(Members& members, unsigned count, Structure* structure)
 {
     ++m_numberOfOrdinaryObjectsMade;
-    return createObjectOfStructure(m_vm, structure, members.values, count);
+    if (count > JSFinalObject::defaultInlineCapacity) [[unlikely]]
+        return createOrdinaryObjectSlow(members, count, structure);
+    static_assert(2 * JSFinalObject::defaultInlineCapacity <= Members::capacity);
+    std::fill_n(members.values + count, JSFinalObject::defaultInlineCapacity, JSValue::encode(JSValue()));
+    if (structure->inlineCapacity() != JSFinalObject::defaultInlineCapacity) [[unlikely]]
+        return createOrdinaryObjectSlow(members, count, structure);
+    ASSERT(!structure->outOfLineCapacity());
+    return JSFinalObject::createWithButterflyCopyingInlineStorage(m_vm, structure, nullptr, reinterpret_cast<const WriteBarrierBase<Unknown>*>(members.values));
 }
 
 ALWAYS_INLINE JSObject* JSONValueParser::createRecord(Members& members, unsigned count, uint8_t kindsOfAll, LearnedName& name)
