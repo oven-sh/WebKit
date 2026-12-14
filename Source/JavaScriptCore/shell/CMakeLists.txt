@@ -108,6 +108,12 @@ endif ()
 
 WEBKIT_EXECUTABLE_DECLARE(jsc)
 
+if (CMAKE_CXX_FLAGS MATCHES "-DENABLE_BRANCH_TARGET_IDENTIFICATION=1")
+    # force-bti: a call that spans more than 128 MB goes through a register, and lld adds the mark that its target may lack.
+    target_link_options(jsc PRIVATE "LINKER:-T,${CMAKE_CURRENT_SOURCE_DIR}/UnmarkedCode.ld" "LINKER:-z,force-bti" "LINKER:-z,bti-report=none")
+    set_property(TARGET jsc APPEND PROPERTY LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/UnmarkedCode.ld)
+endif ()
+
 if (USE_BUN_JSC_ADDITIONS)
     # bun:ffi (JSC FFI) C++ unit / ABI test executable, modeled on the
     # testmasm_* variables below. Build and run it with:

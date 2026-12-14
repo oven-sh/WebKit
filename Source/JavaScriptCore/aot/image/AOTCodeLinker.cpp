@@ -443,9 +443,8 @@ struct CodeLinker {
         return piece.relocations.size() - numberApplied;
     }
 
-    [[nodiscard]] bool writeVeneer(FunctionID function, size_t at, size_t target) const
+    [[nodiscard]] bool writeVeneer(FunctionID function, const RelocatableCode& veneer, size_t at, size_t target) const
     {
-        const RelocatableCode& veneer = inputs.templates.veneer;
         write(at, veneer.bytes.span());
         if (applyRelocation(code, at, veneer.relocations[0], target))
             return true;
@@ -459,7 +458,7 @@ struct CodeLinker {
         uint64_t numberNotWritten = 0;
         for (size_t index = 0; index < targets.size(); ++index) {
             if (std::optional<size_t> place = placeOf(targets[index])) {
-                numberNotWritten += !writeVeneer(function, firstVeneer + index * sizeOfVeneer(), *place);
+                numberNotWritten += !writeVeneer(function, inputs.templates.veneer, firstVeneer + index * sizeOfVeneer(), *place);
                 continue;
             }
             context.diagnostics().add(InternalError { .kind = InternalErrorKind::RelocationNotApplied, .function = function, .detail = makeString("a veneer has no target: "_s, describeMissingEntry(targets[index])) });
@@ -494,8 +493,17 @@ struct CodeLinker {
         uint64_t numberNotApplied = linkPart("stubs"_s, copy, stubs, { });
         if (size_t firstCopy = layout.sharedCodeCopies[0]; copy != firstCopy) {
             for (const StubEntryRange& entry : sharedCode.blob.entriesInFrontOfSingleReturnSites) {
-                RELEASE_ASSERT(entry.offset + sizeOfVeneer() <= entry.end);
-                numberNotApplied += !writeVeneer({ }, copy + entry.offset, firstCopy + entry.offset);
+                size_t veneer = entry.offset;
+#if ENABLE(BRANCH_TARGET_IDENTIFICATION)
+                // Code near this copy takes the address of the entry in this copy.
+                if (takesCallsThroughRegister(stubs.bytes.span(), entry.offset)) {
+                    constexpr auto mark = ARM64Assembler::BranchTarget::OfCalls;
+                    write(copy + veneer, asByteSpan(mark));
+                    veneer += sizeof(mark);
+                }
+#endif
+                RELEASE_ASSERT(veneer + sizeOfVeneer() <= entry.end);
+                numberNotApplied += !writeVeneer({ }, inputs.templates.veneerTo(stubs.bytes.span(), entry.offset), copy + veneer, firstCopy + entry.offset);
             }
         }
         size_t endOfParts = copy + stubs.bytes.size();

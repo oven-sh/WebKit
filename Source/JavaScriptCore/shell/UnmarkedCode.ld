@@ -1,0 +1,20 @@
+/* For ENABLE(BRANCH_TARGET_IDENTIFICATION). The sysroot's objects were compiled without -mbranch-protection. */
+SECTIONS {
+  HIDDEN(startOfMarkedCode = ADDR(.text));
+  .text.unmarked : ALIGN(CONSTANT(MAXPAGESIZE)) {
+    HIDDEN(startOfUnmarkedCode = .);
+    */Scrt1.o (.text .text.*)
+    */crti.o (.text .text.*)
+    */crtn.o (.text .text.*)
+    */crtbeginS.o (.text .text.*)
+    */crtendS.o (.text .text.*)
+    *libc_nonshared.a:* (.text .text.*)
+    *libpthread_nonshared.a:* (.text .text.*)
+    *libgcc.a:* (.text .text.*)
+    *libclang_rt.*.a:* (.text .text.*)
+  }
+  .init : { KEEP(*(SORT_NONE(.init))) }
+  .fini : { KEEP(*(SORT_NONE(.fini))) }
+  /* It would have the loader guard all of the above too. */
+  /DISCARD/ : { *(.note.gnu.property) }
+} INSERT AFTER .text;

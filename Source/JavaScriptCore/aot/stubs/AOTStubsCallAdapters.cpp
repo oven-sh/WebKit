@@ -448,6 +448,7 @@ void generateStartModule(StubAssembler& jit)
     Jump hasBegunBeforeCall = jit.branch32(CCallHelpers::Above, operand, inRecord);
 
     Label entry = jit.label();
+    jit.markTargetOfCalls();
     jit.checkStackBeforeEntering();
     jit.emitFunctionPrologue();
     jit.subPtr(TrustedImm32(ModuleStartFrame::size), sp);
@@ -514,6 +515,7 @@ void generateStartModule(StubAssembler& jit)
     jit.storePtr(nextStep, nextStepInFrame);
     jit.call(target, JSEntryPtrTag);
     Label afterCall = jit.bindReturnLabel(StubFrameKind::ModuleStart);
+    jit.markTargetOfJumps(); // The unwinder takes it for a handler.
     jit.addPtr(TrustedImm32(-static_cast<int32_t>(ModuleStartFrame::size)), fp, sp);
     jit.loadPtr(nextStepInFrame, nextStep);
     jit.branchTestPtr(CCallHelpers::Zero, nextStep, TrustedImm32(static_cast<int32_t>(ModuleStartFrame::hasThrownBit))).linkTo(takesNextStep, &jit);

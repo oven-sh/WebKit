@@ -4338,8 +4338,27 @@ static void startTimeoutThreadIfNeeded(VM& vm)
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
+#if ENABLE(BRANCH_TARGET_IDENTIFICATION)
+// shell/UnmarkedCode.ld
+extern "C" char startOfMarkedCode[];
+extern "C" char startOfUnmarkedCode[];
+
+static void guardMarkedCode()
+{
+    int protection = protectionOfCodeWithMarkedBranchTargets();
+    if (protection == (PROT_READ | PROT_EXEC))
+        return;
+    char* start = WTF::roundDownToMultipleOf(pageSize(), startOfMarkedCode);
+    RELEASE_ASSERT(!mprotect(start, startOfUnmarkedCode - start, protection));
+}
+#endif
+
 int main(int argc, char** argv)
 {
+#if ENABLE(BRANCH_TARGET_IDENTIFICATION)
+    guardMarkedCode();
+#endif
+
 #if OS(DARWIN)
 #if __has_include(<libproc.h>)
     // Let the kernel kill us when OOM

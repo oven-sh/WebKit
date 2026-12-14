@@ -172,6 +172,11 @@ static constexpr unsigned numberOfCoreCategories = 3;
 int32_t hwNumberOfCores(CoreCategory);
 #endif
 
+#if OS(UNIX)
+// For mmap() and mprotect(). The processor refuses a branch through a register to anything else in such pages, if it knows how.
+JS_EXPORT_PRIVATE int protectionOfCodeWithMarkedBranchTargets();
+#endif
+
 constexpr size_t prologueStackPointerDelta()
 {
 #if ENABLE(C_LOOP)

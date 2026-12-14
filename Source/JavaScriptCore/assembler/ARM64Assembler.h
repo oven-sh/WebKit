@@ -3844,6 +3844,23 @@ public:
     JS_EXPORT_PRIVATE void authenticateX17ToLookAt(RegisterID dest);
 #endif
 
+#if ENABLE(BRANCH_TARGET_IDENTIFICATION)
+    // OfCalls takes BLR, and BR through x16 or x17. OfJumps takes BR through any register.
+    enum class BranchTarget : uint32_t { OfCalls = 0xd503245f, OfJumps = 0xd503249f, OfCallsAndJumps = 0xd50324df }; // BTI c, BTI j, BTI jc
+    static constexpr bool isBranchTargetOfCalls(uint32_t instruction)
+    {
+        constexpr uint32_t pacibsp = 0xd503237f;
+        return instruction == static_cast<uint32_t>(BranchTarget::OfCalls) || instruction == static_cast<uint32_t>(BranchTarget::OfCallsAndJumps) || instruction == pacibsp;
+    }
+    static constexpr bool isBranchTargetOfJumps(uint32_t instruction)
+    {
+        return instruction == static_cast<uint32_t>(BranchTarget::OfJumps) || instruction == static_cast<uint32_t>(BranchTarget::OfCallsAndJumps);
+    }
+    // Only what signs the link register by itself is code for an image. The memory of the JITs is not guarded.
+    bool marksBranchTargets() const { return m_signsLinkRegister; }
+    JS_EXPORT_PRIVATE void markBranchTarget(BranchTarget);
+#endif
+
     // Admin methods:
 
     AssemblerLabel labelIgnoringWatchpoints()

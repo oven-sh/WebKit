@@ -95,6 +95,13 @@
 #define LOCAL_LABEL_STRING(name) ".L" #name
 #endif
 
+// The compiler marks what it generates, and says of the whole object that it is marked.
+#if ENABLE(BRANCH_TARGET_IDENTIFICATION)
+#define BRANCH_TARGET_OF_CALLS "hint #34\n" // BTI c
+#else
+#define BRANCH_TARGET_OF_CALLS
+#endif
+
 #if CPU(ARM_THUMB2)
 #define INLINE_ARM_FUNCTION(name) ".thumb" "\n" ".thumb_func " THUMB_FUNC_PARAM(name) "\n"
 #else

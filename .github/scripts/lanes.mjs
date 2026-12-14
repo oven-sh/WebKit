@@ -66,7 +66,10 @@ const HARDENING =
 // Code with and without the flag runs together. But LLVM inlines no function into one that differs in it, so LTO inlines
 // nothing between these libraries and a bun that is compiled without (for Rust it is -Zbranch-protection=pac-ret), and what
 // walks the frame pointers there, as bun's crash handler does, has to take the signatures off too.
-const SIGNED_RETURN_ADDRESSES = " -mbranch-protection=pac-ret -DENABLE_RETURN_ADDRESS_SIGNING=1";
+//
+// And what a branch through a register may arrive at is marked, with hints again: by clang, and by LLInt and compiled programs. The marks
+// count in pages that are mapped with PROT_BTI: the code of a compiled program, and that of a program which asks for it, as jsc does.
+const BRANCH_PROTECTION = " -mbranch-protection=pac-ret+bti -DENABLE_RETURN_ADDRESS_SIGNING=1 -DENABLE_BRANCH_TARGET_IDENTIFICATION=1";
 // On top of HARDENING: BUSE(HARDENED_MALLOC) (bmalloc/BPlatform.h). The libraries then link only with a bun whose allocator, C++ and Rust are
 // compiled for it too. jsc and the test programs link the vendored mimalloc, which keeps nothing apart.
 const HARDENED_MALLOC = " -DBUN_HARDENED_MALLOC=1";
@@ -109,7 +112,7 @@ const variants = {
   "assertions": { buildType: "Release", mimalloc: true, assertions: true },
   "coverage": { buildType: "Release", mimalloc: true, coverage: true },
   "assertions-coverage": { buildType: "Release", mimalloc: true, assertions: true, coverage: true },
-  // "release" and "lto" with ICU and WebKit compiled with HARDENING, on arm64 also with SIGNED_RETURN_ADDRESSES, and
+  // "release" and "lto" with ICU and WebKit compiled with HARDENING, on arm64 also with BRANCH_PROTECTION, and
   // nothing else changed.
   "hardened": { buildType: "Release", mimalloc: true, hardened: true },
   "lto-hardened": { buildType: "Release", mimalloc: true, lto: true, hardened: true },
@@ -173,7 +176,7 @@ const platforms = [
       ENABLE_SANITIZERS: v.sanitizers ?? "",
       ENABLE_ASSERTS: v.assertions ? "ON" : "AUTO",
       ENABLE_FUZZILLI: v.coverage ? "ON" : "OFF",
-      HARDENING_FLAGS: v.hardened ? HARDENING + (arch === "arm64" ? SIGNED_RETURN_ADDRESSES : "") + (v.hardenedMalloc ? HARDENED_MALLOC : "") : "",
+      HARDENING_FLAGS: v.hardened ? HARDENING + (arch === "arm64" ? BRANCH_PROTECTION : "") + (v.hardenedMalloc ? HARDENED_MALLOC : "") : "",
       ENABLE_WEBASSEMBLY: v.webAssembly === false ? "OFF" : "ON",
       // Explicit --target: Ubuntu's clang defaults to x86_64-pc-linux-gnu, while bun's own objects and its Rust code
       // are <arch>-unknown-linux-gnu; with LTO, lld warns about the vendor mismatch once per JavaScriptCore object.
@@ -480,7 +483,7 @@ if (command === "build") {
     defines.includes("ENABLE_RETURN_ADDRESS_SIGNING=1") || (defines.includes("BUN_HARDENED=") && package_cpu === "arm64" && !defines.includes("ENABLE_RETURN_ADDRESS_SIGNING=0"));
   console.log(`build=${matrix(lanes.filter(lane => !lane.test).map(build))}`);
   console.log(`build_tested=${matrix(lanes.filter(lane => lane.test).map(build))}`);
-  console.log(`test=${matrix(lanes.filter(lane => lane.test).map(lane => ({ label: lane.label, runner: lane.test_runner, quick: lane.test_quick, signs_return_addresses: signsReturnAddresses(lane) })))}`);
+  console.log(`test=${matrix(lanes.filter(lane => lane.test).map(lane => ({ label: lane.label, runner: lane.test_runner, quick: lane.test_quick, signs_return_addresses: signsReturnAddresses(lane), marks_branch_targets: lane.defines.includes("ENABLE_BRANCH_TARGET_IDENTIFICATION=1") })))}`);
   console.log(`labels=${JSON.stringify([...labels, SOURCES.label])}`);
   // Only the toolchain images that are not in the registry yet get an `image` job: normally none.
   const missing = images.filter(({ image }) => {

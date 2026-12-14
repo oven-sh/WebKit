@@ -15,6 +15,7 @@ struct CodeTemplates {
     JS_EXPORT_PRIVATE static std::expected<CodeTemplates, LinkFailure> create(const AssemblerPolicy&, BuildContext*);
 
     size_t sizeOfVeneer() const { return veneer.bytes.size(); }
+    const RelocatableCode& veneerTo(std::span<const uint8_t> code, size_t offsetOfTarget) const { return takesCallsThroughRegister(code, offsetOfTarget) ? veneer : veneerToUnmarkedCode; }
     JS_EXPORT_PRIVATE void fillWithBreakpoints(std::span<uint8_t>) const;
 
     Vector<uint8_t> nearCall;
@@ -22,6 +23,7 @@ struct CodeTemplates {
     Vector<uint8_t> returnToCaller;
     Vector<uint8_t> breakpoint;
     RelocatableCode veneer;
+    RelocatableCode veneerToUnmarkedCode;
 };
 
 JS_EXPORT_PRIVATE void fillWithNops(std::span<uint8_t>);

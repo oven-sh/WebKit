@@ -436,9 +436,9 @@ namespace JSC {
             m_endOfRemovableInt = m_index;
         }
 
-        void removeLastIntIfRemovable()
+        void removeLastIntIfRemovable(int32_t value)
         {
-            if (m_index == m_endOfRemovableInt)
+            if (m_index == m_endOfRemovableInt && intInFrontOf(m_index) == value)
                 m_index -= sizeof(int32_t);
             pinWhatIsWritten();
         }

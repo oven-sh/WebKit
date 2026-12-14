@@ -63,11 +63,14 @@
 #include "AirValidate.h"
 #include "B3Common.h"
 #include "B3Procedure.h"
+#include "B3StackmapValue.h"
+#include "B3ValueInlines.h"
 #include "CCallHelpers.h"
 #include "CompilerTimingScope.h"
 #include "DisallowMacroScratchRegisterUsage.h"
 #include <span>
 #include <wtf/IndexMap.h>
+#include <wtf/IndexSet.h>
 
 namespace JSC::B3::Air {
 
@@ -395,10 +398,14 @@ static void generateWithAlreadyAllocatedRegisters(Code& code, CCallHelpers& jit)
     }
     context.blockLabels.resize(code.size());
     IndexMap<BasicBlock*, CCallHelpers::Label> labels(code.size());
+    IndexSet<BasicBlock*> blocksInJumpTables;
     for (BasicBlock* block : code) {
         if (block->last().kind.opcode != Patch)
             continue;
+        auto* stackmap = ENABLE_BRANCH_TARGET_IDENTIFICATION && block->last().origin ? block->last().origin->as<StackmapValue>() : nullptr;
         for (BasicBlock* successor : block->successorBlocks()) {
+            if (stackmap && stackmap->jumpsToSuccessorsThroughRegister())
+                blocksInJumpTables.add(successor);
             if (!context.blockLabels[successor])
                 context.blockLabels[successor] = Box<CCallHelpers::Label>::create();
         }
@@ -464,8 +471,12 @@ static void generateWithAlreadyAllocatedRegisters(Code& code, CCallHelpers& jit)
         if (disassembler)
             disassembler->startBlock(block, jit); 
 
+        if (blocksInJumpTables.contains(block))
+            jit.markTargetOfJumps();
+
         if (std::optional<unsigned> entrypointIndex = code.entrypointIndex(block)) {
             ASSERT(code.isEntrypoint(block));
+            jit.markTargetOfCalls();
 
             if (disassembler)
                 disassembler->startEntrypoint(jit); 

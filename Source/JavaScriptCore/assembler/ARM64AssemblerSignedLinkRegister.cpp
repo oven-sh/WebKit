@@ -47,7 +47,12 @@ void ARM64Assembler::putSigningLinkRegister(int word)
     if (!mayName(instruction)) [[likely]]
         return m_buffer.putInt(word);
     if (jumpsToIt(instruction))
-        m_buffer.removeLastIntIfRemovable();
+        m_buffer.removeLastIntIfRemovable(loadThroughLinkRegister);
+#if ENABLE(BRANCH_TARGET_IDENTIFICATION)
+    // What stands behind a call is not marked.
+    if (instruction == static_cast<uint32_t>(unconditionalBranchRegister(BranchType_JMP, lr)))
+        return m_buffer.putInt(unconditionalBranchRegister(BranchType_RET, lr));
+#endif
     const Use use = useBy(instruction);
     if (use == Use { })
         return m_buffer.putInt(word);
@@ -60,8 +65,12 @@ void ARM64Assembler::putSigningLinkRegister(int word)
         if (!isInAddress)
             return loadLinkRegister(instruction, *access);
     }
-    if (use.isCopiedOut)
+    if (use.isCopiedOut) {
+#if ENABLE(BRANCH_TARGET_IDENTIFICATION)
+        m_buffer.removeLastIntIfRemovable(static_cast<int32_t>(BranchTarget::OfCalls));
+#endif
         hint(PACIBSP);
+    }
     insn(word);
     if (!use.isOverwritten)
         return hint(XPACLRI);
@@ -75,6 +84,19 @@ void ARM64Assembler::loadThroughAuthenticatedLinkRegister()
 {
     m_buffer.putRemovableInt(loadThroughLinkRegister);
 }
+
+#if ENABLE(BRANCH_TARGET_IDENTIFICATION)
+// PACIBSP takes calls as well, and the place of their mark if it follows at once.
+void ARM64Assembler::markBranchTarget(BranchTarget target)
+{
+    if (!marksBranchTargets())
+        return;
+    if (target == BranchTarget::OfCalls)
+        m_buffer.putRemovableInt(static_cast<int32_t>(target));
+    else
+        m_buffer.putInt(static_cast<int32_t>(target));
+}
+#endif
 
 void ARM64Assembler::saveX16AndX17AndMoveAddressBehindWordToX16(uint32_t instruction, const AccessOfWords& access, int offsetOfWord)
 {

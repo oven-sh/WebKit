@@ -3447,6 +3447,7 @@ class YarrGenerator final : public YarrJITInfo {
         {
             if (m_pendingReturns.size()) {
                 MacroAssembler::Label here(generator.m_jit);
+                generator.m_jit.markTargetOfJumps();
                 for (unsigned i = 0; i < m_pendingReturns.size(); ++i)
                     m_backtrackRecords.append(ReturnAddressRecord(m_pendingReturns[i], here));
                 m_pendingReturns.clear();
@@ -3469,8 +3470,15 @@ class YarrGenerator final : public YarrJITInfo {
         void linkTo(MacroAssembler::Label label, MacroAssembler* assembler)
         {
             if (m_pendingReturns.size()) {
+                MacroAssembler::Label target = label;
+#if defined(YARR_FOR_IMAGE) && ENABLE(BRANCH_TARGET_IDENTIFICATION)
+                // It is too late to mark what stands at the label.
+                target = assembler->label();
+                assembler->markTargetOfJumps();
+                m_pendingFallthrough = true;
+#endif
                 for (unsigned i = 0; i < m_pendingReturns.size(); ++i)
-                    m_backtrackRecords.append(ReturnAddressRecord(m_pendingReturns[i], label));
+                    m_backtrackRecords.append(ReturnAddressRecord(m_pendingReturns[i], target));
                 m_pendingReturns.clear();
             }
             if (m_pendingFallthrough)
@@ -3483,6 +3491,7 @@ class YarrGenerator final : public YarrJITInfo {
         {
             if (m_pendingReturns.size()) {
                 MacroAssembler::Label here(assembler);
+                assembler->markTargetOfJumps();
                 for (unsigned i = 0; i < m_pendingReturns.size(); ++i)
                     m_backtrackRecords.append(ReturnAddressRecord(m_pendingReturns[i], here));
                 m_pendingReturns.clear();
@@ -10430,6 +10439,7 @@ class YarrGenerator final : public YarrJITInfo {
         // chain by falling through to the next element.
         MacroAssembler::Label unwind(m_jit);
         m_backtrackingState.addReturnAddressRecord(returnAddress, unwind);
+        m_jit.markTargetOfJumps();
         mismatch.link(&m_jit);
         if (extraClaim)
             m_jit.sub32(MacroAssembler::Imm32(extraClaim), m_regs.index);
@@ -10456,8 +10466,10 @@ class YarrGenerator final : public YarrJITInfo {
 #endif
         for (unsigned index : alternativeIndices) {
             // Bind the previous element's continuations to here.
-            if (!pendingStores.isEmpty())
+            if (!pendingStores.isEmpty()) {
                 m_backtrackingState.addReturnAddressRecord(pendingStores.takeLast(), m_jit.label());
+                m_jit.markTargetOfJumps();
+            }
 #if !defined(YARR_FOR_IMAGE)
             toNextElement.link(&m_jit);
             toNextElement.clear();
@@ -10482,8 +10494,10 @@ class YarrGenerator final : public YarrJITInfo {
         if (pendingStores.isEmpty() && !isInlineLiteralAlternative(*info.disjunction->m_alternatives[alternativeIndices.last()]))
             return head;
 #endif
-        if (!pendingStores.isEmpty())
+        if (!pendingStores.isEmpty()) {
             m_backtrackingState.addReturnAddressRecord(pendingStores.takeLast(), m_jit.label());
+            m_jit.markTargetOfJumps();
+        }
 #if !defined(YARR_FOR_IMAGE)
         toNextElement.link(&m_jit);
 #endif
@@ -14098,6 +14112,7 @@ static std::unique_ptr<CodeGenerationAttempt> generateAttempt(const CodeGenerati
 {
     auto attempt = makeUnique<CodeGenerationAttempt>();
     attempt->addressing = request.createCodeAddressing(attempt->jit);
+    attempt->jit.markTargetOfCalls();
     GeneratorSettings settings { *attempt->addressing, request.policy, frameMode, attempt->stackCheck, request.remembersFailedSearches };
     attempt->generator = makeUnique<YarrGenerator<YarrJITDefaultRegisters>>(attempt->jit, settings, request.codeBlock, attempt->registers, request.pattern, request.patternString, request.charSize, request.executionMode, request.sampleString);
     bool didGenerate = attempt->generator->generateCode();
