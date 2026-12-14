@@ -7392,10 +7392,18 @@ void ScanOfBody::listFirstStoresAndUses()
     auto placeInItsBlock = [&](const PlaceInBlockInScan& place) -> uint32_t {
         return 2 * place.position + (place.position != m_endsOfBlocks[place.block]);
     };
+    Vector<uint32_t> nearestOfThoseBlocks(FillWith { }, m_immediateDominators.size(), noDefinition);
+    for (uint32_t block = 0; block < nearestOfThoseBlocks.size(); ++block) {
+        uint32_t dominator = m_immediateDominators[block];
+        if (everyWayComesThrough.quickGet(block))
+            nearestOfThoseBlocks[block] = block;
+        else if (dominator != noDefinition) {
+            RELEASE_ASSERT(dominator < block);
+            nearestOfThoseBlocks[block] = nearestOfThoseBlocks[dominator];
+        }
+    }
     auto placeAmongThoseBlocks = [&](const PlaceInBlockInScan& place) -> uint32_t {
-        uint32_t above = place.block;
-        while (above != noDefinition && !everyWayComesThrough.quickGet(above))
-            above = m_immediateDominators[above];
+        uint32_t above = nearestOfThoseBlocks[place.block];
         if (above == noDefinition)
             return 0;
         return above == place.block ? placeInItsBlock(place) : 2 * m_endsOfBlocks[above];
