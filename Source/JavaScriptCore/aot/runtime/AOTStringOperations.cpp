@@ -1052,7 +1052,7 @@ static ALWAYS_INLINE std::optional<unsigned> tryWritePart(const JSString* part, 
     return length;
 }
 
-static ALWAYS_INLINE std::optional<unsigned> tryWritePart(const JSString* part, char16_t* to, const char16_t* end, const char16_t*)
+static ALWAYS_INLINE std::optional<unsigned> tryWritePart(const JSString* part, char16_t* to, const char16_t* end, const char16_t* endOfRoom)
 {
     const StringImpl* base = part->tryGetValueImpl();
     unsigned start = 0;
@@ -1064,8 +1064,12 @@ static ALWAYS_INLINE std::optional<unsigned> tryWritePart(const JSString* part, 
         base = rope->substringBase()->tryGetValueImpl();
         start = rope->substringOffset();
     }
-    if (length <= static_cast<size_t>(end - to)) [[likely]]
-        StringView { *base }.substring(start, length).getCharacters(std::span { to, length });
+    if (length > static_cast<size_t>(end - to)) [[unlikely]]
+        return length;
+    if (base->is8Bit())
+        StringImpl::copyCharacters(std::span { to, length }, base->span8().subspan(start, length));
+    else
+        copyIntoRoom(reinterpret_cast<const Latin1Character*>(base->span16().data() + start), length * sizeof(char16_t), reinterpret_cast<Latin1Character*>(to), (endOfRoom - to) * sizeof(char16_t));
     return length;
 }
 

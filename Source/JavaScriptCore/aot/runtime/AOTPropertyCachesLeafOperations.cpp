@@ -487,8 +487,6 @@ template<typename CharacterType>
 static NEVER_INLINE UniquedStringImpl* findNameEqualToLongRope(Instance* instance, const JSRopeString* rope)
 {
     VMPropertyCaches& tables = instance->state->propertyCaches->tables();
-    if (!tables.shouldLookForNameOfLongText<CharacterType>())
-        return nullptr;
     const unsigned length = rope->length();
     std::array<CharacterType, NameOfLongText::maxLength> buffer;
     const CharacterType* characters = nullptr;
@@ -515,7 +513,10 @@ static ALWAYS_INLINE UniquedStringImpl* findNameOfLongKey(Instance* instance, co
     const bool isWide = !rope->is8Bit();
     if (!NameOfLongText::isLength(rope->length(), isWide))
         return nullptr;
-    return isWide ? findNameEqualToLongRope<char16_t>(instance, rope) : findNameEqualToLongRope<Latin1Character>(instance, rope);
+    VMPropertyCaches& tables = instance->state->propertyCaches->tables();
+    if (isWide)
+        return tables.shouldLookForNameOfLongText<char16_t>() ? findNameEqualToLongRope<char16_t>(instance, rope) : nullptr;
+    return tables.shouldLookForNameOfLongText<Latin1Character>() ? findNameEqualToLongRope<Latin1Character>(instance, rope) : nullptr;
 }
 
 static KeyName nameOfKeyForLeaf(Instance* instance, JSCell* key, KeyAtomization atomization)

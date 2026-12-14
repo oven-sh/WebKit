@@ -16,6 +16,7 @@
 #include "AOTClosure.h"
 #include "AOTCompiledStructure.h"
 #include "AOTEmptyPages.h"
+#include "AOTGrowingText.h"
 #include "AOTHeapCacheRegistry.h"
 #include "AOTImage.h"
 #include "AOTInliningAcrossFiles.h"
@@ -1339,6 +1340,18 @@ NameShapes VMPropertyCaches::listOwnNames(Structure* structure) const
     return names;
 }
 
+static ALWAYS_INLINE StringView firstCharactersOf(const JSString& text)
+{
+    const JSString* part = &text;
+    while (part->isRope()) {
+        auto* rope = uncheckedDowncast<JSRopeString>(part);
+        if (rope->isSubstring())
+            return StringView { *rope->substringBase()->tryGetValueImpl() }.substring(rope->substringOffset(), rope->length());
+        part = firstPartOf(rope);
+    }
+    return StringView { *part->tryGetValueImpl() };
+}
+
 bool VMPropertyCaches::mayHaveNameEqualTo(JSGlobalObject* globalObject, JSObject* object, const JSString& key)
 {
     constexpr unsigned maxIndexLength = NameShapesOfStructure::maxIndexLength;
@@ -1365,10 +1378,7 @@ bool VMPropertyCaches::mayHaveNameEqualTo(JSGlobalObject* globalObject, JSObject
     constexpr int mostUnitsThatTellNamesApart = 32;
     if (isLengthOfName && std::popcount(shapes.ownNames.firstUnits | above.firstUnits) > mostUnitsThatTellNamesApart)
         return true;
-    JSRopeString::LeafIterator pieces(&key);
-    StringView piece = pieces.next();
-    while (piece.isEmpty() && !pieces.isAtEnd())
-        piece = pieces.next();
+    StringView piece = firstCharactersOf(key);
     if (piece.isEmpty() || (length <= maxIndexLength && isASCIIDigit(piece[0])))
         return true;
     return isLengthOfName && (shapes.ownNames.firstUnits | above.firstUnits) & NameShapes::bitOfUnit(piece[0]);

@@ -451,7 +451,7 @@ public:
     {
         uint32_t& misses = missesOfLongTextsInARow<CharacterType>();
         constexpr uint32_t numberOfMissesInARowThatTire = 64;
-        constexpr uint32_t oneOf = 8;
+        constexpr uint32_t oneOf = 32;
         return misses < numberOfMissesInARowThatTire || !(++misses % oneOf);
     }
     const JSCell*& lastKeyWithoutAtomLike(const JSCell* key) { return m_tables.keysThatCameWithoutAtom[std::bit_cast<uintptr_t>(key) / MarkedBlock::atomSize % std::tuple_size_v<decltype(Tables::keysThatCameWithoutAtom)>]; }
