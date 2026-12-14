@@ -183,15 +183,23 @@ const sortingWithComparator = (returns: b.TableType, receiverUses: readonly b.Us
     implementation: b.hostCall,
   }) satisfies b.FunctionField;
 
-const sortingOfElements = {
-  ...sortingWithComparator(self, changesElements),
-  implementation: b.compiled("prelude/array-sort", "sortTypedArray"),
-} satisfies b.FunctionField;
+const sortingInNativeCode = (returns: b.TableType, receiverUses: readonly b.UseSpec[]) => {
+  const sorting = sortingWithComparator(returns, receiverUses);
+  return {
+    ...sorting,
+    args: { comparator: b.callable, isNative: b.any },
+    uses: { ...sorting.uses, isNative: b.inspected },
+  } satisfies b.FunctionField;
+};
 
-const sortingOfCopy = {
-  ...sortingWithComparator(b.sameElementType.fresh, [readsElements]),
-  implementation: b.compiled("prelude/array-sort", "toSortedTypedArray"),
-} satisfies b.FunctionField;
+const sortingInCompiledCode = (returns: b.TableType, receiverUses: readonly b.UseSpec[], name: string) =>
+  ({
+    ...sortingWithComparator(returns, receiverUses),
+    args: { comparator: b.callable, isNative: b.notPassed },
+    implementation: b.compiled("prelude/array-sort", name),
+  }) satisfies b.FunctionField;
+
+const bigIntElements = b.union(b.instance("BigInt64Array"), b.instance("BigUint64Array"));
 
 const sortingByValue = (nativeSymbol: string, returns: b.TableType, receiverUses: readonly b.UseSpec[]) =>
   ({
@@ -415,7 +423,12 @@ export default b.declarations(
           writes: [elements],
         },
       ],
-      sort: [sortingOfElements, sortingByValue("typedArrayViewProtoFuncSort", self, changesElements)],
+      sort: [
+        { ...sortingInCompiledCode(self, changesElements, "sortBigInts"), this: bigIntElements },
+        sortingInCompiledCode(self, changesElements, "sortTypedArray"),
+        sortingInNativeCode(self, changesElements),
+        sortingByValue("typedArrayViewProtoFuncSort", self, changesElements),
+      ],
       subarray: [
         {
           ...viewOfRange,
@@ -449,7 +462,12 @@ export default b.declarations(
         uses: { this: [readsElements] },
         implementation: b.hostCall,
       },
-      toSorted: [sortingOfCopy, sortingByValue("typedArrayViewProtoFuncToSorted", b.sameElementType.fresh, [readsElements])],
+      toSorted: [
+        { ...sortingInCompiledCode(b.sameElementType.fresh, [readsElements], "toSortedBigInts"), this: bigIntElements },
+        sortingInCompiledCode(b.sameElementType.fresh, [readsElements], "toSortedTypedArray"),
+        sortingInNativeCode(b.sameElementType.fresh, [readsElements]),
+        sortingByValue("typedArrayViewProtoFuncToSorted", b.sameElementType.fresh, [readsElements]),
+      ],
       with: {
         ...operandCodeEffects,
         args: { index: relativeIndex, value: b.any },
