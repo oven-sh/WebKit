@@ -87,9 +87,11 @@ export function filterOfView(callback /*, thisArg */) {
     for (var i = 0; i < length; ++i) {
         var element = this[i];
         if (callback.$call(thisArg, element, i, this)) {
-            // Behind the end of a view that has become shorter, the element kept is zero.
+            // Behind the end of a view that has become shorter, the element kept is NaN, or zero where the elements are BigInts.
             if (element !== undefined)
                 kept[count] = element;
+            else if (typeof kept[count] === "number")
+                kept[count] = NaN;
             ++count;
         }
     }
