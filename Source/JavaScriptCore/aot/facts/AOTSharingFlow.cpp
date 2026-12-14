@@ -26,6 +26,10 @@ Flow::Flow(const Facts& facts, const Limits& limits)
         m_namesOfOddPrimitives[next++] = program.strings.find(byteCast<uint8_t>(name.span()));
     if (StringID name = program.strings.find(byteCast<uint8_t>("prepareStackTrace"_span)))
         m_keyOfStackTraceHook = keyOf(name);
+    for (uint32_t index = 0; index < program.types.numberOfPropertyKeys(); ++index) {
+        if (Key key = keyOf(PropertyKeyID(index)); key.kind() == Key::Kind::Text && key.number() >= Key::firstName && std::ranges::all_of(program.string(StringID(key.number() - Key::firstName)), isASCII<uint8_t>))
+            m_propertyKeys.add(key.bits(), PropertyKeyID(index));
+    }
     for (ObjectKind kind : { ObjectKind::Number, ObjectKind::String, ObjectKind::OrdinaryString, ObjectKind::Symbol, ObjectKind::Unknown, ObjectKind::UnknownProperty, ObjectKind::Unknown, ObjectKind::UnknownProperty, ObjectKind::UnknownProperty })
         newObject(kind);
     m_number = newConstant({ numberObject });
@@ -723,6 +727,37 @@ BitVector Flow::membersToLock()
     return members;
 }
 
+// Filled if a built-in may get a property under a key that is no member. Otherwise the executable has to refuse that.
+// It can for the prototypes of functions, which a read of a static reaches, and for the three that the Number object has.
+Node Flow::additionsTo(Object object, Key key)
+{
+    BuiltinID holder = at(object).builtin;
+    OptionSet<BuiltinFlag> flags = builtins.at(holder).flags;
+    bool isOnTheWay = flags.contains(BuiltinFlag::IsClosedToOtherNames) || std::ranges::contains(contentsOf(numberObject, Slot::Prototype), object);
+    PropertyKeyID name = isOnTheWay ? m_propertyKeys.get(key.bits()) : PropertyKeyID();
+    if (!name || !flags.contains(BuiltinFlag::HasLockedMembers) || program.admitsReplacedBuiltins)
+        return m_unknown;
+    if (auto known = m_absentNames.find(wordOf(object.index(), key.bits())); known != m_absentNames.end())
+        return known->value.additions;
+    Node additions = seenWritesTo(object, key);
+    m_absentNames.add(wordOf(object.index(), key.bits()), AbsentName { holder, name, additions });
+    return additions;
+}
+
+bool Flow::staysAbsent(Object object, Key key)
+{
+    auto known = m_absentNames.find(wordOf(object.index(), key.bits()));
+    return known != m_absentNames.end() && objectsOf(known->value.additions).empty();
+}
+
+void Flow::lockAbsentNames()
+{
+    for (const AbsentName& absent : m_absentNames.values()) {
+        if (objectsOf(absent.additions).empty())
+            program.noteLockedAbsentName(absent.holder, absent.name);
+    }
+}
+
 bool Flow::isSeenWritten(BuiltinID member) const
 {
     const BuiltinUseRecord* use = findFactRow(facts.builtinUses(), member.index(), &BuiltinUseRecord::builtin);
@@ -790,7 +825,7 @@ void Flow::addWritesToPrototypes(Object object, Key key, Node found)
     if (at(object).kind == ObjectKind::Builtin) {
         addWrites(m_writesToUnknown);
         if (key.kind() != Key::Kind::Private && !(builtinNameOf(key) && builtins.findOwnMember(at(object).builtin, builtinNameOf(key))))
-            add(found, unknownProperty);
+            whenFilled(additionsTo(object, key), [this, found] { add(found, unknownProperty); });
     }
     if (at(object).kind == ObjectKind::Plain)
         return;

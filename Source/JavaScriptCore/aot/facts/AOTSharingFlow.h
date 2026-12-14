@@ -332,6 +332,8 @@ public:
     bool isOfLibrary(FunctionID) const;
     bool isConstantMember(Object, Key);
     BitVector membersToLock(); // Once it is solved.
+    bool staysAbsent(Object, Key); // Once it is solved.
+    void lockAbsentNames();
     bool isOwnLength(Object, Key);
     // For one that is Exposed to local code.
     bool mayBeWrittenAsUnknown(Object);
@@ -482,6 +484,7 @@ private:
     bool isSeenWritten(BuiltinID) const;
     Node seenWritesTo(Object, Key);
     Node staysOpen(BuiltinID);
+    Node additionsTo(Object, Key);
     void mayBeInheritedByUnknown(BuiltinID);
     void didLeakBuiltin(BuiltinID);
     void didSpell(Key);
@@ -698,6 +701,13 @@ private:
     Node m_mayFindThreadUnseen;
     Node m_showsCurrentThread;
     MapOfWords<Node> m_membersThatMayStayOpen; // By index.
+    struct AbsentName {
+        BuiltinID holder;
+        PropertyKeyID name;
+        Node additions;
+    };
+    MapOfWords<AbsentName> m_absentNames;
+    MapOfWords<PropertyKeyID> m_propertyKeys; // The ASCII ones, by the bits of a Key.
     Node m_threadsRunAnywhere;
     Node m_runsLocalCode;
     Node m_hooksLibrary; // Local code may run unknown code.
