@@ -665,8 +665,8 @@ struct CaptureKeyedMemoTable {
     {
     }
 
-    // In \b(\w+)\b(?:\s\w+)*?\s\1\b every attempt has captured another word, so no search is made twice, and the table costs more than the search. While it finds nothing in as many lookups as the subject has
-    // characters, four times over, it is left alone for a while. Searches that are made again and again come back to the same places sooner than that, and the table stays.
+    // In \b(\w+)\b(?:\s\w+)*?\s\1\b every attempt has captured another word, so no search is made twice, and the table costs more than the search. As long as it has never found anything it is left alone for
+    // most of the time. Each time it is asked again it is asked for twice as long, so a search that comes back to the same place after however long finds that out. From then on it is always asked.
     static constexpr unsigned periodsLeftAlone = 16;
 
     ALWAYS_INLINE bool isLeftAlone()
@@ -679,12 +679,12 @@ struct CaptureKeyedMemoTable {
 
     ALWAYS_INLINE void didLookUp(bool hasFound)
     {
-        hasFoundInPeriod |= hasFound;
-        if (--lookupsLeft) [[likely]]
+        hasFoundAny |= hasFound;
+        if (--lookupsLeft || hasFoundAny) [[likely]]
             return;
+        lookupsToLeaveOut = periodsLeftAlone * lookupsPerPeriod;
+        lookupsPerPeriod *= 2;
         lookupsLeft = lookupsPerPeriod;
-        if (!std::exchange(hasFoundInPeriod, false))
-            lookupsToLeaveOut = periodsLeftAlone * lookupsPerPeriod;
     }
 
     size_t slotSize() const { return 2 + boundCount; }
@@ -752,10 +752,10 @@ struct CaptureKeyedMemoTable {
     size_t maxSlotCount; // A power of two, as count is.
     size_t count { 0 };
     size_t used { 0 };
-    const uint64_t lookupsPerPeriod;
+    uint64_t lookupsPerPeriod;
     uint64_t lookupsLeft;
     uint64_t lookupsToLeaveOut { 0 };
-    bool hasFoundInPeriod { false };
+    bool hasFoundAny { false };
 };
 
 static NEVER_INLINE uint32_t* findCaptureKeyedSlot(const FlatProgram& program, CaptureKeyedMemoTable& slots, size_t index, const unsigned* output, unsigned liveCaptureBounds, bool shouldInsert)
