@@ -725,13 +725,20 @@ static bool defineDescriptorAccessorInLinkLayouts(LinkFlow& flow, const Observed
     if (!canHold)
         return false;
     bool areLaid = true;
+    bool setterIsFoundUnseen = false;
     forEachLayoutInType(flow, change.subject, [&](LayoutID layout) {
         std::optional<FieldReference> listed = findField(flow.program, layout, change.key);
-        areLaid &= (listed || !change.setterInSight) && defineAccessorHalvesInLinkLayouts(flow, change, layout);
+        // A store under a computed name finds a setter that the layout does not list, and does not tell its value to the link.
+        setterIsFoundUnseen |= !listed && change.setterInSight;
+        areLaid &= defineAccessorHalvesInLinkLayouts(flow, change, layout);
         if (areLaid)
             flow.arrive(listed ? flow.field(*listed) : flow.appendedField(layout, change.key), flow.fromTypeID(TypeTable::undefined));
     });
-    return areLaid && (change.subject.objects != LinkType::Objects::Layout || !allocationInBodyFillsFieldInLinkLayouts(flow, change));
+    if (!areLaid || (change.subject.objects == LinkType::Objects::Layout && allocationInBodyFillsFieldInLinkLayouts(flow, change)))
+        return false;
+    if (setterIsFoundUnseen)
+        handToUnseenCodeInLinkLayouts(flow, change.setterInSight, flow.typeAt(change.setterInSight));
+    return true;
 }
 
 static PropertyKeyID keyOfTextPassedToDefinitionInLinkLayouts(const LinkFlow& flow, const ObservedChangeInLinkLayouts& change)
