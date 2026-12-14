@@ -201,6 +201,7 @@ enum class ImageFlag : uint32_t {
     HasReloadableModules = 1 << 11,
     RefusesOriginalsBesideMocks = 1 << 12,
     RecordsOrder = 1 << 13,
+    TakesNamesFromTables = 1 << 14,
 };
 
 struct ImageNumberRanges {

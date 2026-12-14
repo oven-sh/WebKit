@@ -74,7 +74,6 @@ bool isRangeOfPieceInOrder(Walker&, const PieceOfString&);
 Reference buildLengthOfPiece(Walker&, const PieceOfString&, Origin);
 std::optional<PieceOfString> pieceReadInLoop(Walker&, Reference text, Origin);
 Reference codePointOfCharacterInSight(Walker&, Reference character);
-Reference buildOnlyCharacter(Walker&, Reference string, Origin);
 void noteCodePointBesideCharacter(Walker&, Reference character, Reference codePoint);
 Reference buildLengthOfCharacterInSight(Walker&, Reference character, Origin);
 Reference buildLengthOnlyJoin(Walker&, ValueID text, Origin, Vector<ValueID, 2>& joinsThatFailWhereReaderFails);

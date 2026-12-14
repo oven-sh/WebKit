@@ -64,6 +64,8 @@
 #if !defined(MADV_POPULATE_WRITE)
 #define MADV_POPULATE_WRITE 23
 #endif
+#elif OS(WINDOWS)
+#include <windows.h>
 #endif
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -804,7 +806,7 @@ HashedSlotTable::HashedSlotTable(VM& vm, CacheRegistry& registry, const CustomAc
     , m_writtenRegions(asByteSpan(allEntries()), regionShift)
 {
 #if OS(WINDOWS)
-    // Windows charges for pages that are committed and never touched. grow() commits them again.
+    // Windows charges for pages that are committed and never touched. tryGrow() commits them again.
     size_t sizeInUse = allEntries().size_bytes();
     ASSERT(!(sizeInUse % pageSize()));
     OSAllocator::decommit(reinterpret_cast<uint8_t*>(m_entries) + sizeInUse, sizeOfReservation(m_maxNumberOfEntries) - sizeInUse);
@@ -931,15 +933,19 @@ HashedSlotTable::SetResult HashedSlotTable::set(UniquedStringImpl* uid, SlotAcce
     bool returnsKeepMissing = m_evictedEntriesThatReturned > m_entriesEvictedLately.size() && m_numberOfFilledEntries >= m_numberOfEntries / 16;
     if (m_numberOfEntries >= m_maxNumberOfEntries || (m_evictionsWhileHalfFull <= m_numberOfEntries / 64 && m_evictionsSinceCollection <= m_numberOfEntries / 4 && !returnsKeepMissing))
         return SetResult::Stored;
-    grow();
-    return SetResult::StoredAndGrew;
+    return tryGrow() ? SetResult::StoredAndGrew : SetResult::Stored;
 }
 
-void HashedSlotTable::grow()
+bool HashedSlotTable::tryGrow()
 {
+    m_evictionsWhileHalfFull = 0;
+    m_evictionsSinceCollection = 0;
+    m_evictedEntriesThatReturned = 0;
     std::span<Entry> lowerHalf = allEntries();
 #if OS(WINDOWS)
-    OSAllocator::commit(lowerHalf.data() + lowerHalf.size(), lowerHalf.size_bytes(), true, false);
+    // Only a cache: without memory for a larger table, the program goes on with this one.
+    if (!VirtualAlloc(lowerHalf.data() + lowerHalf.size(), lowerHalf.size_bytes(), MEM_COMMIT, PAGE_READWRITE))
+        return false;
 #endif
     [[maybe_unused]] bool fillsEveryPage = m_numberOfFilledEntries >= m_numberOfEntries / 2;
     m_numberOfEntries *= 2;
@@ -958,9 +964,7 @@ void HashedSlotTable::grow()
         destination.set(m_writtenRegions, filed);
         entry.clear();
     }
-    m_evictionsWhileHalfFull = 0;
-    m_evictionsSinceCollection = 0;
-    m_evictedEntriesThatReturned = 0;
+    return true;
 }
 
 const Slot* HashedSlotTable::find(StructureID structureID, UniquedStringImpl* uid, SlotAccess access) const
