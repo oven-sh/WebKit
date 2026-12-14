@@ -761,8 +761,7 @@ bool Flow::findBuiltinMembers(Object object, Key key, Node found)
     if (BuiltinName name = builtinNameOf(key)) {
         if (BuiltinID member = builtins.findOwnMember(holder, name)) {
             addBuiltinMember(member, found);
-            // A static that is not locked yet either will be, or has been found as unknown too.
-            return isLockedInPlace(facts, member) || !listsAll || entry.kind == BuiltinKind::Constructor;
+            return isLockedInPlace(facts, member) || !listsAll;
         }
     }
     bool isInherited = entry.flags.contains(BuiltinFlag::ListsAllMembers) && entry.inheritsFrom && builtinNameOf(key) && builtins.findOwnMember(entry.inheritsFrom, builtinNameOf(key));
