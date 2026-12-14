@@ -50,6 +50,7 @@ public:
         , m_countsTurns(form == FlatProgramForm::CountsTurns)
         , m_findsEndsOfRuns(form == FlatProgramForm::FindsEndsOfRuns)
         , m_readsRunsBackward(form == FlatProgramForm::Fast)
+        , m_leavesOutRunsAtEndOfLookbehind(form != FlatProgramForm::CountsTurns && form != FlatProgramForm::StepsBackwardByCharacter)
         , m_dropsEmptyTurnFrames(form == FlatProgramForm::DropsEmptyTurnFrames)
     {
     }
@@ -94,6 +95,7 @@ public:
 
         if (!emitAlternatives(alternatives.span().first(count), { }))
             return makeUnexpected(*m_decline);
+        program->hasShorterLookbehinds = m_hasLeftOutRuns || program->readsRunsBackward;
         emit(Kind::Match);
         program->recordFailureOp = emit(Kind::RecordFailure);
         if (m_countsTurns && !std::ranges::contains(program->ops, Kind::CountTurn, &FlatOp::kind))
@@ -436,6 +438,7 @@ private:
             case Kind::LazyRun:
             case Kind::GreedyRunBeforeKnownCharacters:
             case Kind::LazyRunBeforeKnownCharacters:
+            case Kind::RunReadBackward:
             case Kind::LoggedSavePosition:
             case Kind::LoggedSetRegister:
             case Kind::LoggedIncrement:
@@ -595,6 +598,67 @@ private:
 
         bool searchesDifferInBounds(uint64_t liveBounds) const { return (liveBounds & boundsSetOnPath) && (liveBounds & boundsOfRuns) == boundsOfRuns; }
     };
+
+    struct LoopOfRuns {
+        unsigned choice;
+        unsigned run;
+        unsigned exit;
+    };
+    // (?:\s\w+)*: a turn is steps of a fixed number of units and a run, and the first step takes nothing that the run could take. So a turn that another follows ends where its run can take no more,
+    // and what stands between the loop's begin and a position can be divided into turns in one way alone. See emitLoop() for the ops.
+    std::optional<LoopOfRuns> loopWhoseTurnsEndWhereNextBegins(unsigned head, const Vector<unsigned>& predecessorCounts) const
+    {
+        auto& ops = m_program->ops;
+        auto kindAt = [&](unsigned i) {
+            return i < ops.size() ? ops[i].kind : Kind::RecordFailure;
+        };
+        unsigned i = head;
+        if (kindAt(i) == Kind::CountTurn)
+            ++i;
+        if (kindAt(i) == Kind::NeedsInputElseJump)
+            ++i;
+        if (kindAt(i) != Kind::Choice)
+            return std::nullopt;
+        const unsigned choice = i;
+        const bool isLazy = choice == head && kindAt(i + 1) == Kind::Jump && ops[i].target == i + 2;
+        const unsigned exit = isLazy ? ops[i + 1].target : ops[i].target;
+        i += isLazy ? 2 : 1;
+        while (kindAt(i) == Kind::CountTurn || kindAt(i) == Kind::NeedsInput)
+            ++i;
+        CharacterSetBits first;
+        if (kindAt(i) == Kind::Set || kindAt(i) == Kind::SetCount)
+            first = m_program->characterSets[ops[i].set];
+        else if (kindAt(i) == Kind::Character && ops[i].argument <= 0xff)
+            first.bits[ops[i].argument >> 6] |= 1ull << (ops[i].argument & 63);
+        else
+            return std::nullopt;
+        do
+            ++i;
+        while (kindAt(i) == Kind::Set || kindAt(i) == Kind::SetCount || kindAt(i) == Kind::Character);
+        switch (kindAt(i)) {
+        case Kind::GreedyRun:
+        case Kind::LazyRun:
+        case Kind::GreedyRunBeforeKnownCharacters:
+        case Kind::LazyRunBeforeKnownCharacters:
+        case Kind::PossessiveRun:
+            break;
+        default:
+            return std::nullopt;
+        }
+        const unsigned run = i++;
+        if (!areDisjoint(first, m_program->characterSets[ops[run].set]))
+            return std::nullopt;
+        if (kindAt(i) == Kind::NeedsInput)
+            ++i;
+        if ((kindAt(i) != Kind::LoopBack && kindAt(i) != Kind::Jump) || ops[i].target != head || exit != i + 1)
+            return std::nullopt;
+        for (unsigned inside = head + 1; inside <= i; ++inside) {
+            if (predecessorCounts[inside] != 1)
+                return std::nullopt;
+        }
+        return LoopOfRuns { choice, run, exit };
+    }
+
     Vector<SinglePathOp> findSinglePathOps()
     {
         auto& ops = m_program->ops;
@@ -645,6 +709,17 @@ private:
                         ++frameOfRun;
                     result[frameOfRun] = path;
                     break;
+                }
+                if (predecessorCounts[i] == 2 && !endOfRunIsUnknown) {
+                    if (auto loop = loopWhoseTurnsEndWhereNextBegins(i, predecessorCounts)) {
+                        // Within an attempt it comes to a position in one way at most.
+                        path.isBehindRun = true;
+                        result[loop->choice] = path;
+                        result[loop->run] = path;
+                        endOfRunIsUnknown = true;
+                        i = loop->exit - 1;
+                        continue;
+                    }
                 }
                 if (predecessorCounts[i] > 1)
                     break;
@@ -767,8 +842,8 @@ private:
             case Kind::LazyRunBeforeKnownCharacters:
                 if (singlePathOps[i].searchesDifferInBounds(liveBoundsOfAllGroups[i]))
                     return false;
-                // The step behind such a Choice changes the position in its frame. What is left of a greedy run that is read backward depends on where the run began.
-                return !hasTooManyRows[i] && !isStepBackward(ops[i + 1]) && !isFrameOfGreedyRunReadBackward(ops[i]);
+                // The step behind such a Choice changes the position in its frame.
+                return !hasTooManyRows[i] && !isStepBackward(ops[i + 1]);
             default:
                 return false;
             }
@@ -882,16 +957,6 @@ private:
 
     static bool isStepBackward(const FlatOp& op) { return op.kind == Kind::DotStarEnclosure && op.registerIndex; }
     static bool isRunBeforeReference(const FlatOp& op) { return isStepBackward(op) && static_cast<FlatStepBackward>(op.registerIndex) >= FlatStepBackward::LazyRunBeforeReference; }
-
-    // See tryEmitRunReadBackward().
-    bool isFrameOfGreedyRunReadBackward(const FlatOp& op) const
-    {
-        auto& ops = m_program->ops;
-        if (op.kind != Kind::Choice || op.target + 1 >= ops.size())
-            return false;
-        const FlatOp& step = ops[op.target + 1];
-        return isStepBackward(step) && static_cast<FlatStepBackward>(step.registerIndex) == FlatStepBackward::ShorterGreedyRun;
-    }
 
     // See Enclosure::readBackward().
     FlatOp& emitStepBackward(FlatStepBackward step)
@@ -1942,6 +2007,7 @@ private:
         case Kind::LazyRun:
         case Kind::GreedyRunBeforeKnownCharacters:
         case Kind::LazyRunBeforeKnownCharacters:
+        case Kind::RunReadBackward:
             return true;
         default:
             return false;
@@ -2177,11 +2243,14 @@ private:
     }
 
     // A lookbehind reads its first terms last, and where those are runs that need not take anything they change nothing: (?<=.+) is (?<=.), and (?<!\s*x) is (?<!x).
-    static std::span<const PatternTerm> termsNeededBehind(const PatternAlternative& alternative)
+    std::span<const PatternTerm> termsNeededBehind(const PatternAlternative& alternative)
     {
         auto terms = alternative.m_terms.span();
+        if (!m_leavesOutRunsAtEndOfLookbehind)
+            return terms;
         while (!terms.empty() && (terms[0].type == PatternTerm::Type::PatternCharacter || terms[0].type == PatternTerm::Type::CharacterClass) && terms[0].quantityType != QuantifierType::FixedCount)
             terms = terms.subspan(1);
+        m_hasLeftOutRuns |= terms.size() != alternative.m_terms.size();
         return terms;
     }
 
@@ -2234,7 +2303,7 @@ private:
             if (!m_readsBackward)
                 return emitAlternatives(alternatives, context);
             bool hasFixedWidth = std::ranges::all_of(alternatives, [this](auto& alternative) {
-                return !!fixedWidth(m_countsTurns ? alternative->m_terms.span() : termsNeededBehind(*alternative));
+                return !!fixedWidth(termsNeededBehind(*alternative));
             });
             if (hasFixedWidth && !m_decodesSurrogatePairs)
                 return emitAlternativesOfFixedWidthBehind(alternatives);
@@ -2759,45 +2828,58 @@ private:
         }
     }
 
-    // The steps are Enclosure::endOfRunReadBackward()'s. Where the run can end in more than one place, the Choice behind the first step comes back for the next.
+    // The steps are Enclosure::endOfRunReadBackward()'s. Where the run can end in more than one place, the op behind the first step goes on to the next.
     // A lookbehind is not gone back into, and its alternatives are in no loop inside it, so no run is begun again while an end of it is left to try: one register does.
     bool tryEmitRunReadBackward(std::span<const PatternTerm> terms, unsigned i)
     {
         const PatternTerm& run = terms[i];
         if (!m_readsRunsBackward || m_decodesSurrogatePairs || !i || run.quantityType == QuantifierType::FixedCount || run.quantityMaxCount != quantifyInfinite)
             return false;
-        m_program->readsRunsBackward = true;
-        auto set = static_cast<uint16_t>(setForTerm(run));
         FirstSetBits charactersInFront;
         bool areDisjointFromRun = true;
         bool knowsCharactersInFront = collectCharactersInFront(terms, i, run, charactersInFront, areDisjointFromRun);
-        if ((knowsCharactersInFront && areDisjointFromRun) || takesAllItCanBackward(terms, i)) {
-            emitStepBackward(FlatStepBackward::PossessiveRun).set = set;
+        bool isPossessive = (knowsCharactersInFront && areDisjointFromRun) || takesAllItCanBackward(terms, i);
+        // Where it can end at many places nothing is won: each of them is tried.
+        auto mayEndAtManyPlaces = [&] {
+            if (!knowsCharactersInFront)
+                return true;
+            const auto& members = m_program->characterSets[setForTerm(run)].bits;
+            unsigned ends = 0;
+            unsigned all = 0;
+            for (unsigned word = 0; word < members.size(); ++word) {
+                ends += std::popcount(members[word] & charactersInFront.bits[word]);
+                all += std::popcount(members[word]);
+            }
+            return ends * 4 > all;
+        };
+        if (!isPossessive && mayEndAtManyPlaces())
+            return false;
+        m_program->readsRunsBackward = true;
+        auto set = static_cast<uint16_t>(setForTerm(run));
+        auto firstSet = static_cast<uint16_t>(internFirstSet(knowsCharactersInFront ? charactersInFront : FirstSetBits { { }, true }));
+        if (isPossessive) {
+            FlatOp& step = emitStepBackward(FlatStepBackward::PossessiveRun);
+            step.set = set;
+            step.firstSet = firstSet;
             return true;
         }
-        auto firstSet = static_cast<uint16_t>(internFirstSet(knowsCharactersInFront ? charactersInFront : FirstSetBits { { }, true }));
         bool isGreedy = run.quantityType == QuantifierType::Greedy;
         unsigned beginRegister = isGreedy ? m_nextRegister++ : 0;
-        auto emitStep = [&](FlatStepBackward kind) {
-            FlatOp& step = emitStepBackward(kind);
+        auto fill = [&](FlatOp& step) {
             step.set = set;
             step.firstSet = firstSet;
             step.argument = beginRegister;
         };
         if (isGreedy)
-            emitStep(FlatStepBackward::GreedyRun);
-        unsigned jumpToFirstEnd = emit(Kind::Jump);
-        unsigned searchForNextEnd = here();
-        emitStep(isGreedy ? FlatStepBackward::ShorterGreedyRun : FlatStepBackward::LazyRun);
-        setTarget(jumpToFirstEnd);
-        emit(Kind::Choice, 0, searchForNextEnd);
+            fill(emitStepBackward(FlatStepBackward::GreedyRun));
+        fill(m_program->ops[emitWithRegister(Kind::RunReadBackward, std::to_underlying(isGreedy ? FlatStepBackward::ShorterGreedyRun : FlatStepBackward::LazyRun))]);
         return true;
     }
 
     // The last term first, as ByteCompiler::emitDisjunction().
     bool emitAlternativeReadBackward(const PatternAlternative& alternative, EmitContext context)
     {
-        auto terms = context.isWholeLookbehind && !m_countsTurns ? termsNeededBehind(alternative) : alternative.m_terms.span();
+        auto terms = context.isWholeLookbehind ? termsNeededBehind(alternative) : alternative.m_terms.span();
         // FlatProgramForm::CountsTurns: the bytecode tests for no group but one that is taken exactly once.
         auto testedFor = [&](const PatternTerm& term) {
             bool isLeftOut = m_countsTurns && term.type == PatternTerm::Type::ParenthesesSubpattern && (term.quantityMaxCount != 1 || term.quantityType != QuantifierType::FixedCount);
@@ -2948,8 +3030,10 @@ private:
     const bool m_countsTurns;
     const bool m_findsEndsOfRuns;
     const bool m_readsRunsBackward;
+    const bool m_leavesOutRunsAtEndOfLookbehind;
     const bool m_dropsEmptyTurnFrames;
     bool m_hasDroppedFrames { false };
+    bool m_hasLeftOutRuns { false };
 };
 
 size_t FlatProgram::estimatedSizeInBytes() const
@@ -3006,15 +3090,15 @@ std::expected<std::unique_ptr<FlatProgram>, FlatProgramDecline> compileFlatProgr
     auto program = FlatProgramBuilder(pattern, form).build();
     if (!program || form != FlatProgramForm::Fast)
         return program;
-    if ((*program)->readsRunsBackward) {
+    // These have ways of their own to go on behind too many steps, and take them sooner the more steps a lookbehind is.
+    bool needsEveryStep = (*program)->hasShorterLookbehinds && ((*program)->jitCountsTurns || (*program)->hasRunBeforeReference);
+    if ((*program)->readsRunsBackward || needsEveryStep) {
         auto second = FlatProgramBuilder(pattern, FlatProgramForm::StepsBackwardByCharacter).build();
-        // These have a way of their own to go on behind too many steps.
-        if (!second || (*program)->jitCountsTurns || (*program)->hasRunBeforeReference)
+        if (!second || needsEveryStep)
             program = WTF::move(second);
         else {
-            constexpr uint8_t stepsPerCharacter = 8;
+            (*program)->stepsPerCharacterBeforeStoppingOnFullMachine = (*second)->stepsPerCharacterBeforeStoppingOnFullMachine;
             (*program)->programThatStepsBackwardByCharacter = WTF::move(*second);
-            (*program)->stepsPerCharacterBeforeStoppingOnFullMachine = stepsPerCharacter;
         }
     }
     if (!program || !(*program)->hasRunBeforeReference || (*program)->jitCountsTurns)

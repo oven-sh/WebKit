@@ -657,34 +657,10 @@ struct CaptureKeyedMemoTable {
     static constexpr unsigned maxProbes = 8;
     static constexpr size_t initialSlotCount = 1024;
 
-    CaptureKeyedMemoTable(unsigned boundCount, size_t maxSlotCount, unsigned length)
+    CaptureKeyedMemoTable(unsigned boundCount, size_t maxSlotCount)
         : boundCount(boundCount)
         , maxSlotCount(maxSlotCount)
-        , lookupsPerPeriod(std::max<uint64_t>(4096, 4 * static_cast<uint64_t>(length)))
-        , lookupsLeft(lookupsPerPeriod)
     {
-    }
-
-    // In \b(\w+)\b(?:\s\w+)*?\s\1\b every attempt has captured another word, so no search is made twice, and the table costs more than the search. As long as it has never found anything it is left alone for
-    // most of the time. Each time it is asked again it is asked for twice as long, so a search that comes back to the same place after however long finds that out. From then on it is always asked.
-    static constexpr unsigned periodsLeftAlone = 16;
-
-    ALWAYS_INLINE bool isLeftAlone()
-    {
-        if (!lookupsToLeaveOut) [[likely]]
-            return false;
-        --lookupsToLeaveOut;
-        return true;
-    }
-
-    ALWAYS_INLINE void didLookUp(bool hasFound)
-    {
-        hasFoundAny |= hasFound;
-        if (--lookupsLeft || hasFoundAny) [[likely]]
-            return;
-        lookupsToLeaveOut = periodsLeftAlone * lookupsPerPeriod;
-        lookupsPerPeriod *= 2;
-        lookupsLeft = lookupsPerPeriod;
     }
 
     size_t slotSize() const { return 2 + boundCount; }
@@ -752,10 +728,6 @@ struct CaptureKeyedMemoTable {
     size_t maxSlotCount; // A power of two, as count is.
     size_t count { 0 };
     size_t used { 0 };
-    uint64_t lookupsPerPeriod;
-    uint64_t lookupsLeft;
-    uint64_t lookupsToLeaveOut { 0 };
-    bool hasFoundAny { false };
 };
 
 static NEVER_INLINE uint32_t* findCaptureKeyedSlot(const FlatProgram& program, CaptureKeyedMemoTable& slots, size_t index, const unsigned* output, unsigned liveCaptureBounds, bool shouldInsert)
@@ -963,7 +935,7 @@ struct Enclosure {
     }
 
     // The next place where a run of a lookbehind can end, and what stands in front of the run in the pattern can come to an end too. A step reads one unit: the pattern decodes no surrogate pairs.
-    unsigned endOfRunReadBackward(const FlatProgram& program, const FlatOp& op, const CharType* input, unsigned position, uint32_t* registers)
+    NEVER_INLINE unsigned endOfRunReadBackward(const FlatProgram& program, const FlatOp& op, const CharType* input, unsigned position, uint32_t* registers)
     {
         const CharacterSetBits& members = program.characterSets[op.set];
         const std::array<uint64_t, 4> latin1Members = members.bits;
@@ -984,9 +956,13 @@ struct Enclosure {
         case FlatStepBackward::GreedyRun:
             while (position && isMember(input[position - 1]))
                 --position;
-            charactersReadBackward = begin - position;
-            if (static_cast<FlatStepBackward>(op.registerIndex) == FlatStepBackward::PossessiveRun)
-                return position;
+            stepsReadBackward = begin - position;
+            if (static_cast<FlatStepBackward>(op.registerIndex) == FlatStepBackward::PossessiveRun) {
+                if (canEndAt(position))
+                    return position;
+                stepsReadBackward *= 2;
+                return cannotReadBackward;
+            }
             registers[op.argument] = begin;
             for (; position <= begin; ++position) {
                 if (canEndAt(position))
@@ -996,20 +972,20 @@ struct Enclosure {
         case FlatStepBackward::ShorterGreedyRun:
             for (unsigned greatest = registers[op.argument]; position < greatest;) {
                 if (canEndAt(++position)) {
-                    charactersReadBackward = position - begin;
+                    stepsReadBackward = 2 * (position - begin);
                     return position;
                 }
             }
-            charactersReadBackward = position - begin;
+            stepsReadBackward = 2 * (position - begin);
             return cannotReadBackward;
         case FlatStepBackward::LazyRun:
             while (position && isMember(input[position - 1])) {
                 if (canEndAt(--position)) {
-                    charactersReadBackward = begin - position;
+                    stepsReadBackward = 3 * (begin - position);
                     return position;
                 }
             }
-            charactersReadBackward = begin - position;
+            stepsReadBackward = 3 * (begin - position);
             return cannotReadBackward;
         default:
             RELEASE_ASSERT_NOT_REACHED();
@@ -1079,8 +1055,8 @@ struct Enclosure {
     const unsigned length;
     const unsigned steps;
     unsigned noNewlineBefore { startSearch.startOffset };
-    unsigned charactersReadBackward { 0 };
-    unsigned stepsOfLookbehind { 0 };
+    // As many as it takes to read them a character at a time.
+    unsigned stepsReadBackward { 0 };
     struct Nothing { };
     NO_UNIQUE_ADDRESS std::conditional_t<sizeof(CharType) == 1, Nothing, bool> hasMetSurrogate { }; // See FlatProgram::decodesSurrogatePairs.
     NO_UNIQUE_ADDRESS std::conditional_t<sizeof(CharType) == 1, Nothing, WideNeighbors> neighbors { };
@@ -1187,17 +1163,19 @@ struct Machine {
         }
     }
 
+    // Whoever goes back next takes one step.
+    ALWAYS_INLINE void countStepsReadBackward()
+    {
+        if (unsigned steps = std::exchange(enclosure.stepsReadBackward, 0))
+            remainingSteps -= std::min(remainingSteps - 1, steps);
+    }
+
     ALWAYS_INLINE bool leaveMainLoop()
     {
         if constexpr (isFull) {
             if (op->registerIndex) {
                 enclosure.readBackward(program, *op, input, output, registers(), top[-1]);
-                if (unsigned read = std::exchange(enclosure.charactersReadBackward, 0)) {
-                    // Whoever goes back next takes one step.
-                    unsigned steps = std::min(remainingSteps - 1, read / FlatProgram::charactersReadBackwardPerStep);
-                    remainingSteps -= steps;
-                    enclosure.stepsOfLookbehind += steps;
-                }
+                countStepsReadBackward();
                 return false;
             }
         }
@@ -1223,13 +1201,8 @@ struct Machine {
         size_t index = memoIndex(row, at);
         if constexpr (isFull) {
             if (unsigned liveCaptureBounds = program.aroundMemoRow[row].liveCaptureBounds) {
-                auto& table = memoTableParts->captureKeyedTable;
-                if (table.isLeftAlone())
-                    return 0;
-                uint32_t* slot = findCaptureKeyedSlot(program, table, index, output, liveCaptureBounds, false);
-                uint32_t entry = slot ? slot[1] : 0;
-                table.didLookUp(entry);
-                return entry;
+                uint32_t* slot = findCaptureKeyedSlot(program, memoTableParts->captureKeyedTable, index, output, liveCaptureBounds, false);
+                return slot ? slot[1] : 0;
             }
         }
         return memo[index];
@@ -1241,7 +1214,7 @@ struct Machine {
         if constexpr (isFull) {
             if (unsigned liveCaptureBounds = program.aroundMemoRow[row].liveCaptureBounds) {
                 // Whoever enters 0 has just found nothing.
-                if (value && !memoTableParts->captureKeyedTable.lookupsToLeaveOut)
+                if (value)
                     findCaptureKeyedSlot(program, memoTableParts->captureKeyedTable, index, output, liveCaptureBounds, true)[1] = value;
                 return;
             }
@@ -2300,27 +2273,12 @@ struct Machine {
     ALWAYS_INLINE Step runLookaheadBegin()
     {
         registers()[op->registerIndex] = position;
-        beginLookbehind();
         registers()[op->argument] = static_cast<uint32_t>(top - bottom);
         return Step::Next;
     }
 
-    ALWAYS_INLINE void beginLookbehind()
-    {
-        if constexpr (isFull)
-            enclosure.stepsOfLookbehind = 0;
-    }
-
-    // The table holds no search that has not failed: where the lookbehind matches, as that of x(?<!>[^>]*) does behind a >, a character at a time would only take longer.
-    ALWAYS_INLINE void takeBackStepsOfLookbehind()
-    {
-        if constexpr (isFull)
-            remainingSteps += std::exchange(enclosure.stepsOfLookbehind, 0);
-    }
-
     ALWAYS_INLINE Step runLookaheadEnd()
     {
-        takeBackStepsOfLookbehind();
         position = registers()[op->registerIndex];
         top = bottom + registers()[op->argument];
         return Step::Next;
@@ -2328,7 +2286,6 @@ struct Machine {
 
     ALWAYS_INLINE Step runLookaheadEndKeepingCaptures()
     {
-        takeBackStepsOfLookbehind();
         position = registers()[op->registerIndex];
         FlatFrame* newTop = bottom + registers()[op->argument];
         for (FlatFrame* frame = newTop; frame < top; ++frame) {
@@ -2343,7 +2300,6 @@ struct Machine {
     {
         if (!tryReserveFrames(1))
             return Step::NeedsFrames;
-        beginLookbehind();
         registers()[op->argument] = static_cast<uint32_t>(top - bottom);
         push(position, 0, 0);
         return Step::Next;
@@ -2351,7 +2307,6 @@ struct Machine {
 
     ALWAYS_INLINE Step runNegativeLookaheadEnd()
     {
-        takeBackStepsOfLookbehind();
         FlatFrame* base = bottom + registers()[op->argument];
         while (top > base) {
             --top;
@@ -2399,6 +2354,34 @@ struct Machine {
 
     ALWAYS_INLINE Step runBackReference() { return consumeCapturedText<false>(); }
     ALWAYS_INLINE Step runBackReferenceIgnoringCase() { return consumeCapturedText<true>(); }
+
+    // Of a run of a lookbehind that has been read: the frame holds the last place where it has ended. See Enclosure::endOfRunReadBackward().
+    ALWAYS_INLINE Step runRunReadBackward()
+    {
+        if (!tryReserveFrames(1))
+            return Step::NeedsFrames;
+        push(position, 0, 0);
+        return Step::Next;
+    }
+
+    ALWAYS_INLINE Step resumeRunReadBackward()
+    {
+        if constexpr (!isFull)
+            RELEASE_ASSERT_NOT_REACHED();
+        else {
+            const FlatOp* from = opOf(top[-1]);
+            unsigned end = enclosure.endOfRunReadBackward(program, *from, input, top[-1].position, registers());
+            countStepsReadBackward();
+            if (end == Enclosure<CharType>::cannotReadBackward) {
+                --top;
+                return Step::Failed;
+            }
+            top[-1].position = end;
+            position = end;
+            op = from;
+            return Step::Next;
+        }
+    }
 
     ALWAYS_INLINE Step resumeChoice()
     {
@@ -2587,6 +2570,7 @@ struct Machine {
         case Kind::LazyRun:
         case Kind::GreedyRunBeforeKnownCharacters:
         case Kind::LazyRunBeforeKnownCharacters:
+        case Kind::RunReadBackward:
         case Kind::RecordFailure:
             return;
         FOR_EACH_FLAT_OP_WITHOUT_FRAME(FLAT_OP_CASE_LABEL)
@@ -2613,6 +2597,7 @@ struct Machine {
         case Kind::LazyRun:
         case Kind::GreedyRunBeforeKnownCharacters:
         case Kind::LazyRunBeforeKnownCharacters:
+        case Kind::RunReadBackward:
         case Kind::LoggedSavePosition:
         case Kind::LoggedSetRegister:
         case Kind::LoggedIncrement:
@@ -2745,7 +2730,7 @@ static NEVER_INLINE JSRegExpResult matchRemembering(const FlatProgram& program, 
     bool hasRoom = program.memoRows && entries <= maxEntries;
     // Indexes have to fit in 32 bits.
     constexpr uint64_t maxCaptureStartsPerPosition = 64;
-    CaptureKeyedMemoTable slots(2 * program.referencedGroups.size(), std::bit_floor(std::min(program.captureKeyedMemoRows * places * std::min(places, maxCaptureStartsPerPosition), (maxEntries - std::min(entries, maxEntries)) / program.captureKeyedSlotSize())), length);
+    CaptureKeyedMemoTable slots(2 * program.referencedGroups.size(), std::bit_floor(std::min(program.captureKeyedMemoRows * places * std::min(places, maxCaptureStartsPerPosition), (maxEntries - std::min(entries, maxEntries)) / program.captureKeyedSlotSize())));
     if (program.captureKeyedMemoRows)
         hasRoom = hasRoom && slots.maxSlotCount && program.memoRows * places < std::numeric_limits<uint32_t>::max() && slots.tryResize(std::min(slots.maxSlotCount, CaptureKeyedMemoTable::initialSlotCount));
     // The full machine treats a null pointer as no table.
@@ -2785,7 +2770,7 @@ static NEVER_INLINE JSRegExpResult matchBehindLimit(const FlatProgram& program, 
     if (enclosure.steps == matchLimit || program.jitCountsTurns)
         return JSRegExpResult::ErrorHitLimit;
     if (program.programThatStepsBackwardByCharacter)
-        return matchByPolicy<CharType, true>(*program.programThatStepsBackwardByCharacter, std::span { input, enclosure.length }, enclosure.startOffset(), output, FlatMatchPolicy::HandsOverEarly);
+        return matchRemembering<CharType, true>(*program.programThatStepsBackwardByCharacter, input, enclosure.length, enclosure.startOffset(), output);
     if (program.programThatFindsEndsOfRuns)
         return matchByPolicy<CharType, true>(*program.programThatFindsEndsOfRuns, std::span { input, enclosure.length }, enclosure.startOffset(), output, FlatMatchPolicy::HandsOverEarly);
     if (isFull || program.captureKeyedMemoRows)

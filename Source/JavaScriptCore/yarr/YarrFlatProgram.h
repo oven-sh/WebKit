@@ -52,6 +52,7 @@ namespace JSC { namespace Yarr {
     macro(LazyRun) \
     macro(GreedyRunBeforeKnownCharacters) \
     macro(LazyRunBeforeKnownCharacters) \
+    macro(RunReadBackward) \
     macro(LoggedCaptureStart) \
     macro(LoggedCaptureEnd) \
     macro(LoggedCaptureEmpty) \
@@ -344,11 +345,12 @@ public:
     // FlatProgramForm::Fast: whether the pattern has a program of the form FindsEndsOfRuns, and that program. A search that has taken the steps above is made again with it.
     bool hasRunBeforeReference { false };
     std::unique_ptr<FlatProgram> programThatFindsEndsOfRuns;
-    // FlatProgramForm::Fast: a run of a lookbehind, (?<=a.*), is read in one step. That takes time in proportion to its length, and no entry of the table says that it has failed before, so a search that has
-    // taken many steps is made again with a program of the form StepsBackwardByCharacter, whose table keeps the time in proportion to the subject.
+    // FlatProgramForm::Fast: a run of a lookbehind, (?<=a.*), is read at once. No entry of the table says that it has failed before. Each character counts as a step, as it is one where a run is read
+    // a character at a time: so a search that comes to the table there comes to it here after as many, and then is made again with a program of the form StepsBackwardByCharacter.
     bool readsRunsBackward { false };
+    // That, or a run at the end of a lookbehind is left out.
+    bool hasShorterLookbehinds { false };
     std::unique_ptr<FlatProgram> programThatStepsBackwardByCharacter;
-    static constexpr unsigned charactersReadBackwardPerStep = 4;
     bool needsFullMachine { false };
     bool isEnteredOutOfLine { false };
     // The pattern is one set, or a run of at least one of its members: [aeiou], \d+. A match needs no machine.

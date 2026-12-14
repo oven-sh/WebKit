@@ -3474,11 +3474,15 @@ NEVER_INLINE std::unique_ptr<BytecodePattern> byteCompile(YarrPattern& pattern, 
         if (requiredTexts.isEmpty() && !textsBehindRuns.isEmpty()) {
             dataLogLnIf(Options::verboseRegExpCompilation(), "Searches for ", textsBehindRuns.size(), " texts that every match holds once its attempts have come far");
             (*flatProgram)->setRequiredTextsAskedLate(textsBehindRuns);
+            if (auto& program = (*flatProgram)->programThatStepsBackwardByCharacter)
+                program->setRequiredTextsAskedLate(textsBehindRuns);
         }
     }
     if (!requiredTexts.isEmpty()) {
         dataLogLnIf(Options::verboseRegExpCompilation(), "Searches for ", requiredTexts.size(), " texts that every match holds");
         (*flatProgram)->setRequiredTexts(requiredTexts);
+        if (auto& program = (*flatProgram)->programThatStepsBackwardByCharacter)
+            program->setRequiredTexts(requiredTexts);
     }
     if (textOfEveryMatch && ((*flatProgram)->triesOnlyOnce || textOfEveryMatch->isForFirstAttemptOnly) && !(*flatProgram)->isEnteredOutOfLine && !(*flatProgram)->jitCountsTurns && textOfEveryMatch->greatestDistance == RequiredText::unbounded && !textOfEveryMatch->knowsUnitsInFront) {
         // An attempt that comes to the text at a known place fails there sooner than a search ends.
