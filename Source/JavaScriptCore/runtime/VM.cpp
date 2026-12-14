@@ -891,18 +891,18 @@ void VM::setLastStackTop(const Thread& thread)
 
 Ref<VM> VM::createContextGroup(HeapType heapType)
 {
-    return adoptRef(*new (NotNull, VMMalloc::zeroedMalloc(sizeof(VM))) VM(VMType::APIContextGroup, heapType));
+    return adoptRef(*new (NotNull, WTF_ZEROED_MALLOC_FOR_CLASS(VM, sizeof(VM))) VM(VMType::APIContextGroup, heapType));
 }
 
 Ref<VM> VM::create(HeapType heapType, WTF::RunLoop* runLoop)
 {
-    return adoptRef(*new (NotNull, VMMalloc::zeroedMalloc(sizeof(VM))) VM(VMType::Default, heapType, runLoop));
+    return adoptRef(*new (NotNull, WTF_ZEROED_MALLOC_FOR_CLASS(VM, sizeof(VM))) VM(VMType::Default, heapType, runLoop));
 }
 
 RefPtr<VM> VM::tryCreate(HeapType heapType, WTF::RunLoop* runLoop)
 {
     bool success = true;
-    RefPtr<VM> vm = adoptRef(new (NotNull, VMMalloc::zeroedMalloc(sizeof(VM))) VM(VMType::Default, heapType, runLoop, &success));
+    RefPtr<VM> vm = adoptRef(new (NotNull, WTF_ZEROED_MALLOC_FOR_CLASS(VM, sizeof(VM))) VM(VMType::Default, heapType, runLoop, &success));
     if (!success) {
         // Here, we're destructing a partially constructed VM and we know that
         // no one else can be using it at the same time. So, acquiring the lock

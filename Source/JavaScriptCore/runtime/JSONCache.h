@@ -167,7 +167,7 @@ public:
     };
 
     // Pages of zeros cost no memory until a parse writes to them. They are asked for when the VM starts: no memory may be left at the first parse.
-    static std::unique_ptr<JSONCache> create() { return std::unique_ptr<JSONCache> { std::launder(static_cast<JSONCache*>(fastZeroedMalloc(sizeof(JSONCache)))) }; }
+    static std::unique_ptr<JSONCache> create() { return std::unique_ptr<JSONCache> { std::launder(static_cast<JSONCache*>(WTF_ZEROED_MALLOC_FOR_CLASS(JSONCache, sizeof(JSONCache)))) }; }
 
     template<typename CharacterType>
     ALWAYS_INLINE Ref<AtomStringImpl> makeIdentifier(VM&, std::span<const CharacterType> characters);
