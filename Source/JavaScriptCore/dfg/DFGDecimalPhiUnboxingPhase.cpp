@@ -72,6 +72,7 @@ private:
     struct Input {
         Node* upsilon;
         BasicBlock* block;
+        bool hasPassedTest;
         bool structureIsProved { false };
         bool mayBeDecimal { false };
         bool isHandedOver { false };
@@ -111,10 +112,9 @@ private:
         for (Node* phi : m_phis)
             m_phisWithoutOtherValues.add(phi);
         forInputsUntilSettled([&](Candidate& candidate, Input& input) {
-            SpeculatedType prediction = input.value()->prediction();
-            if (input.structureIsProved || prediction == SpecObjectOther)
+            if (speaksForItself(candidate, input))
                 return false;
-            if ((prediction & SpecObjectOther) && sharesItsProfile(input) && !hasExitedAt(candidate, input))
+            if ((input.value()->prediction() & SpecObjectOther) && sharesItsProfile(input) && !hasExitedAt(candidate, input))
                 return false;
             return m_phisWithoutOtherValues.remove(input.upsilon->phi());
         });
@@ -207,6 +207,52 @@ private:
         return iterator == m_candidates.end() ? nullptr : &iterator->value;
     }
 
+    static SpeculatedType typesThatPass(Node* test, bool answer, Node* value)
+    {
+        if (test == value)
+            return answer ? ~SpecOther : SpecFullTop;
+        auto isAbout = [&](Edge edge, SpeculatedType ifTrue, SpeculatedType ifFalse) {
+            return edge.node() != value ? SpecFullTop : answer ? ifTrue : ifFalse;
+        };
+        switch (test->op()) {
+        case CompareEq:
+        case CompareStrictEq:
+            if (test->child1()->isUndefinedOrNullConstant())
+                return isAbout(test->child2(), SpecFullTop, ~SpecOther);
+            if (!test->child2()->isUndefinedOrNullConstant())
+                return SpecFullTop;
+            [[fallthrough]];
+        case IsUndefinedOrNull:
+        case TypeOfIsUndefined:
+            return isAbout(test->child1(), SpecFullTop, ~SpecOther);
+        case IsNumber:
+            return isAbout(test->child1(), SpecFullTop, ~SpecFullNumber);
+        case IsCellWithType:
+            return isAbout(test->child1(), SpecFullTop, ~test->speculatedTypeForQuery().value_or(SpecNone));
+        case TypeOfIsObject:
+            return isAbout(test->child1(), SpecObject, SpecFullTop);
+        default:
+            return SpecFullTop;
+        }
+    }
+
+    // As in start ?? zero, where the profile is also of what went the other way.
+    static bool hasPassedTest(Node* value, BasicBlock* block)
+    {
+        // The call beside those that are inlined has the profile of all who have this function inlined.
+        if (value->origin.semantic.inlineCallFrame() && block->predecessors.size() == 1) {
+            Node* terminal = block->predecessors[0]->terminal();
+            if (terminal->op() == Switch && terminal->switchData()->kind == SwitchCell && terminal->switchData()->fallThrough.block == block && block->isInBlock(value))
+                return true;
+        }
+        SpeculatedType prediction = value->prediction();
+        for (; block->predecessors.size() == 1 && block->predecessors[0]->terminal()->op() == Branch; block = block->predecessors[0]) {
+            Node* branch = block->predecessors[0]->terminal();
+            prediction &= typesThatPass(branch->child1().node(), branch->branchData()->taken.block == block, value);
+        }
+        return !(prediction & ~SpecObjectOther);
+    }
+
     void findUpsilons()
     {
         for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
@@ -214,7 +260,7 @@ private:
                 if (node->op() == NewDecimal && node->structure() == m_structure)
                     m_owners.add(node, block);
                 if (Candidate* candidate = node->op() == Upsilon ? candidateFor(node->phi()) : nullptr)
-                    candidate->inputs.append({ node, block });
+                    candidate->inputs.append({ node, block, hasPassedTest(node->child1().node(), block) });
             }
             for (auto& entry : block->ssa->valuesAtTail) {
                 Candidate* candidate = entry.node.kind() == NodeFlowProjection::Shadow ? candidateFor(entry.node.node()) : nullptr;
@@ -577,12 +623,25 @@ private:
             && (m_graph.m_plan.mode() == JITCompilationMode::FTLForOSREntry || isGeneratorOrAsyncFunctionBodyParseMode(code->parseMode()) || code->codeType() == ModuleCode);
     }
 
-    bool isExpectedToBeDecimal(const Candidate& candidate, const Input& input)
+    bool speaksForItself(const Candidate& candidate, const Input& input)
+    {
+        return input.structureIsProved || input.value()->prediction() == SpecObjectOther || (input.hasPassedTest && !hasExitedAt(candidate, input));
+    }
+
+    bool isExpectedForItsProfile(const Candidate& candidate, const Input& input)
     {
         SpeculatedType prediction = input.value()->prediction();
         if (input.upsilon->phi()->prediction() == SpecObjectOther || prediction == SpecObjectOther)
             return true;
         return (prediction & SpecObjectOther) && sharesItsProfile(input) && candidate.isCheckedInEachTurn && !candidate.isTested;
+    }
+
+    bool isExpectedForTests(const Candidate& candidate, const Input& input)
+    {
+        if (candidate.isTested)
+            return false;
+        Candidate* join = candidateFor(input.value());
+        return input.hasPassedTest || (join && std::ranges::all_of(join->inputs, [&](const Input& inputOfJoin) { return speaksForItself(*join, inputOfJoin); }));
     }
 
     bool hasExitedAt(const Candidate& candidate, const Input& input)
@@ -597,12 +656,19 @@ private:
         for (Node* phi : m_phis) {
             Candidate& candidate = *candidateFor(phi);
             for (Input& input : candidate.inputs) {
-                if (candidate.isChosen() && needsCheck(input) && isExpectedToBeDecimal(candidate, input) && hasExitedAt(candidate, input))
-                    m_wrongGuesses.add(input.upsilon->origin.semantic);
+                if (!candidate.isChosen() || !needsCheck(input) || !hasExitedAt(candidate, input))
+                    continue;
+                CodeOrigin origin = input.upsilon->origin.semantic;
+                if (isExpectedForItsProfile(candidate, input))
+                    m_wrongGuesses.add(origin);
+                else if (isExpectedForTests(candidate, input))
+                    m_wrongGuessesBehindTests.appendIfNotContains(std::pair { m_graph.baselineCodeBlockFor(origin), origin.bytecodeIndex() });
             }
         }
         auto mayCheck = [&](const Candidate& candidate, const Input& input) {
-            return m_wrongGuesses.size() < 2 && input.upsilon->origin.exitOK && input.value()->op() != NewDecimal && isExpectedToBeDecimal(candidate, input) && !hasExitedAt(candidate, input);
+            if (m_wrongGuesses.size() >= 2 || !input.upsilon->origin.exitOK || input.value()->op() == NewDecimal || hasExitedAt(candidate, input))
+                return false;
+            return isExpectedForItsProfile(candidate, input) || (m_wrongGuessesBehindTests.size() < 2 && isExpectedForTests(candidate, input));
         };
         auto isFit = [&](Candidate& candidate) {
             if (candidate.mayHaveObject && !m_mayWatchStructure)
@@ -716,6 +782,7 @@ private:
     HashMap<Node*, Node*> m_valuesOfInsertedPhis;
     NodeSet m_phisWithoutOtherValues;
     HashSet<CodeOrigin> m_wrongGuesses;
+    Vector<std::pair<CodeBlock*, BytecodeIndex>, 2> m_wrongGuessesBehindTests;
 };
 
 bool performDecimalPhiUnboxing(Graph& graph)

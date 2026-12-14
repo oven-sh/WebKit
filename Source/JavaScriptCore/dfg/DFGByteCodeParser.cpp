@@ -212,6 +212,59 @@ private:
     bool m_built { false };
 };
 
+static bool hasDecimalOperations(CodeBlock* baselineCodeBlock)
+{
+    if (CodeBlock* replacement = baselineCodeBlock->replacement(); replacement && replacement->learnsFromExitSitesAlone())
+        return true;
+    bool result = false;
+    ConcurrentJSLocker locker(baselineCodeBlock->m_lock);
+    baselineCodeBlock->forEachLLIntOrBaselineCallLinkInfo([&](DataOnlyCallLinkInfo& callLinkInfo) {
+        for (CallVariant variant : CallLinkStatus::computeFor(locker, baselineCodeBlock, callLinkInfo).variants())
+            result |= variant.nativeExecutable() && decimalOperationOf(variant.nativeExecutable()->function());
+    });
+    return result;
+}
+
+static bool isFunctionWithDecimals(CallVariant variant)
+{
+    FunctionExecutable* executable = variant ? variant.functionExecutable() : nullptr;
+    CodeBlock* codeBlock = executable ? executable->baselineCodeBlockFor(CodeSpecializationKind::CodeForCall) : nullptr;
+    return codeBlock && canInline(inlineFunctionForCapabilityLevel(JITType::FTLJIT, codeBlock, CodeSpecializationKind::CodeForCall, variant.isClosureCall())) && hasDecimalOperations(codeBlock);
+}
+
+static bool hasLoop(CodeBlock* codeBlock)
+{
+    for (const auto& instruction : codeBlock->instructions()) {
+        if (instruction->is<OpLoopHint>())
+            return true;
+    }
+    return false;
+}
+
+static bool takesFunction(CodeBlock* codeBlock)
+{
+    for (unsigned i = 1; i < codeBlock->numberOfArgumentValueProfiles(); ++i) {
+        if (codeBlock->valueProfileForArgument(i).m_prediction & SpecFunction)
+            return true;
+    }
+    return false;
+}
+
+static bool hasCaught(CodeBlock* codeBlock)
+{
+    for (size_t i = 0; i < codeBlock->numberOfExceptionHandlers(); ++i) {
+        if (codeBlock->instructions().at(codeBlock->exceptionHandler(i).target)->as<OpCatch>().metadata(codeBlock).m_buffer)
+            return true;
+    }
+    return false;
+}
+
+// Only the FTL removes the objects, and a loop that DFG code has inlined has no entry into it.
+static bool isBetterCalledFrom(JITType jitType, CodeBlock* callee)
+{
+    return Options::useDecimal() && jitType == JITType::DFGJIT && callee->mayGetFTLCode() && hasLoop(callee) && hasDecimalOperations(callee) && !takesFunction(callee);
+}
+
 // Chooses whether a callee can be inlined at all and determines what it costs to inline it.
 unsigned InliningPlan::priceCandidate(CallVariant callee, CodeSpecializationKind kind, unsigned depth, const Site& parent) const
 {
@@ -237,7 +290,7 @@ unsigned InliningPlan::priceCandidate(CallVariant callee, CodeSpecializationKind
             targetCodeBlock = newest;
     }
 
-    if (!canInline(inlineFunctionForCapabilityLevel(m_jitType, targetCodeBlock, kind, callee.isClosureCall())))
+    if (!canInline(inlineFunctionForCapabilityLevel(m_jitType, targetCodeBlock, kind, callee.isClosureCall())) || isBetterCalledFrom(m_jitType, baselineCodeBlock))
         return UINT_MAX;
 
     if (!isSmallEnoughToInlineCodeInto(m_rootCodeBlock))
@@ -484,6 +537,15 @@ private:
     void handleMinMax(Operand result, NodeType op, int registerOffset, int argumentCountIncludingThis, NOESCAPE const ChecksFunctor& insertChecks);
     
     void refineStatically(CallLinkStatus&, Node* callTarget);
+    void refineForDecimals(CallLinkStatus&, Node* callTarget);
+    CallVariant likelyCell(Operand);
+    CallVariant likelyCell(Node*);
+    void countTurnInFrameWithCatch()
+    {
+        if (m_isInliningForDecimals && m_inlineStackTop->m_profiledBlock->mayEndExceptions())
+            addToGraph(CountExecution, OpInfo(&m_graph.m_plan.inlineCallFrames()->turnsInFramesWithCatch()));
+    }
+    bool isWorthItsSize(CallVariant callee, CodeSpecializationKind, int registerOffset, int argumentCountIncludingThis);
     // Blocks can either be targetable (i.e. in the m_blockLinkingTargets of one InlineStackEntry) with a well-defined bytecodeBegin,
     // or they can be untargetable, with bytecodeBegin==UINT_MAX, to be managed manually and not by the linkBlock machinery.
     // This is used most notably when doing polyvariant inlining (it requires a fair bit of control-flow with no bytecode analog).
@@ -518,7 +580,7 @@ private:
     Node* getArgumentCount();
     template<typename ChecksFunctor>
     bool handleRecursiveTailCall(Node* callTargetNode, CallVariant, int registerOffset, int argumentCountIncludingThis, NOESCAPE const ChecksFunctor& emitFunctionCheckIfNeeded);
-    std::tuple<unsigned, InlineAttribute> inliningCost(CallVariant, int argumentCountIncludingThis, InlineCallFrame::Kind); // Return UINT_MAX if it's not an inlining candidate. By convention, intrinsics have a cost of 1.
+    std::tuple<unsigned, InlineAttribute> inliningCost(CallVariant, int argumentCountIncludingThis, InlineCallFrame::Kind, bool ignoresSize = false); // Return UINT_MAX if it's not an inlining candidate. By convention, intrinsics have a cost of 1.
     // Handle inlining. Return true if it succeeded, false if we need to plant a call.
     // The functor loads the arguments into the inlined frame; it is only invoked if we actually inline.
     template<typename EmitLoadArgumentsFunctor>
@@ -870,6 +932,10 @@ private:
             m_inlineStackTop->m_exitProfile.hasExitSite(semanticOrigin.bytecodeIndex(), BadIndexingType));
         Node* node = addToGraph(SetLocal, OpInfo(variableAccessData), value);
         m_currentBlock->variablesAtTail.operand(operand) = node;
+        if (Options::useDecimal() && operand.isLocal()) {
+            m_likelyCells.grow(m_numLocals);
+            m_likelyCells[operand.toLocal()] = likelyCell(value);
+        }
         return node;
     }
 
@@ -1621,6 +1687,9 @@ private:
     HashMap<InlineCallFrame*, Vector<ArgumentPosition*>> m_inlineCallFrameToArgumentPositions;
 
     InliningPlan m_inliningPlan;
+    Vector<CallVariant> m_likelyCells; // What a local got last in the order of the bytecode, whichever way the branches go.
+    unsigned m_costOfWhatIsWorthItsSize { 0 };
+    bool m_isInliningForDecimals { false };
 
     // The number of arguments passed to the function.
     const unsigned m_numArguments;
@@ -1849,11 +1918,83 @@ ByteCodeParser::Terminality ByteCodeParser::handleCall(const JSInstruction* pc, 
         m_inlineStackTop->m_profiledBlock, currentCodeOrigin(),
         m_inlineStackTop->m_baselineMap, m_icContextStack);
 
+    if (Options::useDecimal() && callMode != CallMode::Construct)
+        refineForDecimals(callLinkStatus, callTarget);
+
     InlineCallFrame::Kind kind = InlineCallFrame::kindFor(callMode);
     ASSERT(osrExitIndex);
 
     return handleCall(destinationFor(bytecode, m_currentIndex.checkpoint(), JITType::DFGJIT), op, kind, osrExitIndex, callTarget,
         argumentCountIncludingThisFor(bytecode, m_currentIndex.checkpoint()), registerOffset, callLinkStatus, getPrediction(), newTarget);
+}
+
+// All callers of reduce() share the profile of the call in it, and its exit sites.
+void ByteCodeParser::refineForDecimals(CallLinkStatus& callLinkStatus, Node* callTarget)
+{
+    if (!callLinkStatus.isSet() || callLinkStatus.size() > 1)
+        return;
+    CallVariant guess = likelyCell(callTarget);
+    CallVariant callee = guess;
+    if (callLinkStatus.size() && guess != callLinkStatus[0]) {
+        if (callTarget->isCellConstant() || (callLinkStatus.isBasedOnStub() && !guess.isClosureCall()))
+            return;
+        callee = callLinkStatus[0].despecifiedClosure();
+    }
+    if (callLinkStatus.couldTakeSlowPath()) {
+        if (isFunctionWithDecimals(callee))
+            callLinkStatus = CallLinkStatus::likely(callee);
+    } else if (guess == callee && guess.isClosureCall() && isFunctionWithDecimals(callee))
+        callLinkStatus.makeClosureCall();
+}
+
+CallVariant ByteCodeParser::likelyCell(Operand operand)
+{
+    return operand.isLocal() && static_cast<unsigned>(operand.toLocal()) < m_likelyCells.size() ? m_likelyCells[operand.toLocal()] : CallVariant();
+}
+
+CallVariant ByteCodeParser::likelyCell(Node* value)
+{
+    switch (value->op()) {
+    case GetLocal:
+        return likelyCell(value->operand());
+    case GetClosureVar: {
+        JSValue variable = m_graph.tryGetConstantClosureVar(JSValue(likelyCell(value->child1().node()).rawCalleeCell()), value->scopeOffset());
+        return CallVariant(variable && variable.isCell() ? variable.asCell() : nullptr);
+    }
+    case NewFunction:
+        return CallVariant(value->castOperand<FunctionExecutable*>());
+    case NewDecimal:
+        return CallVariant(decimalStructure());
+    default:
+        return CallVariant(value->isCellConstant() ? value->asCell() : nullptr);
+    }
+}
+
+// The code of reduce() does not know what it calls. Inlined, the call has a profile for this caller, and the turns of the loop count for it.
+bool ByteCodeParser::isWorthItsSize(CallVariant callee, CodeSpecializationKind kind, int registerOffset, int argumentCountIncludingThis)
+{
+    if (!Options::useDecimal() || !m_profiledBlock->mayGetFTLCode() || kind != CodeSpecializationKind::CodeForCall)
+        return false;
+    if (m_costOfWhatIsWorthItsSize >= Options::globalInliningPlanBudgetForDFG())
+        return false;
+    // Global code gets no FTL code that a catch leads back to.
+    if (!m_graph.m_plan.isFTL() && m_codeBlock->codeType() == GlobalCode && hasCaught(m_profiledBlock))
+        return false;
+
+    FunctionExecutable* executable = callee.functionExecutable();
+    CodeBlock* codeBlock = executable ? executable->baselineCodeBlockFor(kind) : nullptr;
+    if (!codeBlock || codeBlock->bytecodeCost() > 2 * Options::maximumFunctionForCallInlineCandidateBytecodeCostForFTL() || !isSupportedForInlining(codeBlock) || !isLazyStatePreparedForInlining(codeBlock))
+        return false;
+
+    for (int i = 1; i < argumentCountIncludingThis; ++i) {
+        CallVariant argument = likelyCell(m_inlineStackTop->remapOperand(virtualRegisterForArgumentIncludingThis(i, registerOffset)));
+        if (!argument)
+            continue;
+        JSCell* cell = argument.rawCalleeCell();
+        if ((cell->inherits<Structure>() || cell->inherits<DecimalObject>()) ? takesFunction(codeBlock) : isFunctionWithDecimals(argument))
+            return hasLoop(codeBlock);
+    }
+    return false;
 }
 
 void ByteCodeParser::refineStatically(CallLinkStatus& callLinkStatus, Node* callTarget)
@@ -2164,7 +2305,7 @@ bool ByteCodeParser::handleRecursiveTailCall(Node* callTargetNode, CallVariant c
     return false;
 }
 
-std::tuple<unsigned, InlineAttribute> ByteCodeParser::inliningCost(CallVariant callee, int argumentCountIncludingThis, InlineCallFrame::Kind kind)
+std::tuple<unsigned, InlineAttribute> ByteCodeParser::inliningCost(CallVariant callee, int argumentCountIncludingThis, InlineCallFrame::Kind kind, bool ignoresSize)
 {
     CallMode callMode = InlineCallFrame::callModeFor(kind);
     CodeSpecializationKind specializationKind = specializationKindFor(callMode);
@@ -2223,11 +2364,16 @@ std::tuple<unsigned, InlineAttribute> ByteCodeParser::inliningCost(CallVariant c
     VERBOSE_LOG("    Might compile function: ", mightCompileFunctionFor(targetCodeBlock, specializationKind), "\n");
     VERBOSE_LOG("    Is supported for inlining: ", isSupportedForInlining(targetCodeBlock), "\n");
     VERBOSE_LOG("    Is inlining candidate: ", targetCodeBlock->ownerExecutable()->isInliningCandidate(), "\n");
-    if (!canInline(capabilityLevel)) {
+    if (!ignoresSize && (!canInline(capabilityLevel) || isBetterCalledFrom(m_graph.m_plan.jitType(), codeBlock))) {
         VERBOSE_LOG("    Failing because the function is not inlineable.\n");
         return { UINT_MAX, InlineAttribute::None };
     }
     
+    if (m_isInliningForDecimals && codeBlock->mayEndExceptions() && m_graph.hasGlobalExitSite(CodeOrigin(BytecodeIndex(0)), ExceptionCheck)) {
+        VERBOSE_LOG("    Failing because the caller has exited too often for what was caught in such functions.\n");
+        return { UINT_MAX, InlineAttribute::None };
+    }
+
     if (!isSmallEnoughToInlineCodeInto(m_codeBlock)) {
         VERBOSE_LOG("    Failing because the caller is too large.\n");
         return { UINT_MAX, InlineAttribute::None };
@@ -2353,6 +2499,7 @@ void ByteCodeParser::inlineCall(Node* callTargetNode, Operand result, CallVarian
     InlineStackEntry inlineStackEntry(this, codeBlock, codeBlock, callee.function(), result,
         inlineCallFrameStart.virtualRegister(), argumentCountIncludingThis, kind, continuationBlock);
     inlineStackEntry.m_planSite = planSite;
+    inlineStackEntry.m_inlineCallFrame->isInlinedForDecimals = m_isInliningForDecimals;
 
     // This is where the actual inlining really happens.
     BytecodeIndex oldIndex = m_currentIndex;
@@ -2577,7 +2724,9 @@ ByteCodeParser::CallOptimizationResult ByteCodeParser::handleCallVariant(Node* c
         }
     }
 
-    auto [myInliningCost, inlineAttribute] = inliningCost(callee, argumentCountIncludingThis, kind);
+    bool ignoresSize = isWorthItsSize(callee, specializationKind, registerOffset, argumentCountIncludingThis);
+    SetForScope isInliningForDecimals(m_isInliningForDecimals, m_isInliningForDecimals || ignoresSize);
+    auto [myInliningCost, inlineAttribute] = inliningCost(callee, argumentCountIncludingThis, kind, ignoresSize);
     if (!inliningBalance)
         return CallOptimizationResult::DidNothing;
 
@@ -2587,8 +2736,12 @@ ByteCodeParser::CallOptimizationResult ByteCodeParser::handleCallVariant(Node* c
     if (inlineAttribute != InlineAttribute::Always && !planPermitsInlining())
         return CallOptimizationResult::DidNothing;
 
-    if (inlineAttribute != InlineAttribute::Always && myInliningCost > inliningBalance)
-        return CallOptimizationResult::DidNothing;
+    if (inlineAttribute != InlineAttribute::Always && myInliningCost > inliningBalance) {
+        if (!ignoresSize || myInliningCost == UINT_MAX)
+            return CallOptimizationResult::DidNothing;
+        m_costOfWhatIsWorthItsSize += myInliningCost;
+    } else if (m_isInliningForDecimals && m_inliningPlan.isBuilt() && !m_inlineStackTop->m_planSite)
+        m_costOfWhatIsWorthItsSize += myInliningCost;
 
     auto insertCheck = [&] (CodeBlock*) {
         if (needsToCheckCallee)
@@ -2735,6 +2888,8 @@ bool ByteCodeParser::handleVarargsInlining(Node* callTargetNode, Operand result,
             
             Node* setArgument = addToGraph(numSetArguments >= mandatoryMinimum ? SetArgumentMaybe : SetArgumentDefinitely, OpInfo(variable));
             m_currentBlock->variablesAtTail.setOperand(variable->operand(), setArgument);
+            if (unsigned local = variable->operand().toLocal(); local < m_likelyCells.size())
+                m_likelyCells[local] = CallVariant();
             ++numSetArguments;
         }
     };
@@ -2779,6 +2934,9 @@ ByteCodeParser::CallOptimizationResult ByteCodeParser::handleInlining(
     
     CodeSpecializationKind specializationKind = InlineCallFrame::specializationKindFor(kind);
     unsigned inliningBalance = getInliningBalance(callLinkStatus, specializationKind);
+
+    bool mayCallFunctionWithDecimals = callLinkStatus.isGuess() || (Options::useDecimal() && callLinkStatus.couldTakeSlowPath() && std::ranges::any_of(callLinkStatus.variants(), isFunctionWithDecimals));
+    SetForScope isInliningForDecimals(m_isInliningForDecimals, m_isInliningForDecimals || mayCallFunctionWithDecimals);
 
     // First check if we can avoid creating control flow. Our inliner does some CFG
     // simplification on the fly and this helps reduce compile times, but we can only leverage
@@ -2879,7 +3037,7 @@ ByteCodeParser::CallOptimizationResult ByteCodeParser::handleInlining(
     if (allAreDirectCalls)
         thingToSwitchOn = callTargetNode;
     else if (allAreClosureCalls)
-        thingToSwitchOn = addToGraph(GetExecutable, callTargetNode);
+        thingToSwitchOn = addToGraph(GetExecutable, OpInfo(mayCallFunctionWithDecimals), callTargetNode);
     else {
         // FIXME: We should be able to handle this case, but it's tricky and we don't know of cases
         // where it would be beneficial. It might be best to handle these cases as if all calls were
@@ -8962,6 +9120,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
                 addToGraph(Jump, OpInfo(m_inlineStackTop->m_entryBlockForRecursiveTailCall));
                 m_currentBlock = m_inlineStackTop->m_entryBlockForRecursiveTailCall;
             }
+            countTurnInFrameWithCatch();
 
             if (m_inlineStackTop->m_codeBlock->codeType() == EvalCode) {
                 Node* callee = get(VirtualRegister(CallFrameSlot::callee));
@@ -11634,6 +11793,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
                 m_currentBlock->isOSRTarget = true;
 
             addToGraph(LoopHint);
+            countTurnInFrameWithCatch();
             NEXT_OPCODE(op_loop_hint);
         }
         

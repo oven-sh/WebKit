@@ -4192,6 +4192,10 @@ private:
         switch (m_node->child1().useKind()) {
         case CellUse:
         case KnownCellUse: {
+            if (exitKind == BadDecimalStructure) {
+                LValue value = lowJSValue(m_node->child1(), ManualOperandSpeculation);
+                FTL_TYPE_CHECK_WITH_EXIT_KIND(exitKind, jsValueValue(value), m_node->child1(), SpecCellCheck, isNotCell(value));
+            }
             LValue cell = lowCell(m_node->child1());
 
             checkStructure(
@@ -4347,6 +4351,27 @@ private:
 
     void compileGetExecutable()
     {
+        if (m_node->getsExecutableOfAnyValue()) {
+            LValue value = lowJSValue(m_node->child1());
+            LBasicBlock cellCase = m_out.newBlock();
+            LBasicBlock functionCase = m_out.newBlock();
+            LBasicBlock continuation = m_out.newBlock();
+
+            ValueFromBlock none = m_out.anchor(weakPointer(vm().structureStructure.get()));
+            m_out.branch(isCell(value, provenType(m_node->child1())), usually(cellCase), rarely(continuation));
+
+            LBasicBlock lastNext = m_out.appendTo(cellCase, functionCase);
+            m_out.branch(isFunction(value, provenType(m_node->child1()) & SpecCell), usually(functionCase), rarely(continuation));
+
+            m_out.appendTo(functionCase, continuation);
+            ValueFromBlock executable = m_out.anchor(getExecutable(value));
+            m_out.jump(continuation);
+
+            m_out.appendTo(continuation, lastNext);
+            setJSValue(m_out.phi(pointerType(), none, executable));
+            return;
+        }
+
         LValue cell = lowCell(m_node->child1());
         speculateFunction(m_node->child1(), cell);
         LValue executable = getExecutable(cell);
@@ -10211,6 +10236,7 @@ IGNORE_CLANG_WARNINGS_END
         unsigned wordsRead { 0 };
         TrailingZeros trailingZeros { TrailingZeros::Some };
         Vector<Node*, 1> phis { };
+        Vector<Node*, 1> sums { };
     };
     const ReadsOfDecimal& readsOfDecimal(Node* source)
     {
@@ -10251,6 +10277,8 @@ IGNORE_CLANG_WARNINGS_END
                         reads.phis.appendVector(readsOfSlots[node->slotOfReusedDecimal()]);
                         return;
                     }
+                    if (node->op() == DecimalArith && node->decimalOperation() <= DecimalOperation::Subtract)
+                        reads.sums.append(node);
                     // Otherwise the node does it, on its path only.
                     if (!takesTrailingZeros(node) && (source->owner == block || !(block->executionCount <= source->owner->executionCount)))
                         reads.trailingZeros = TrailingZeros::None;
@@ -10266,14 +10294,18 @@ IGNORE_CLANG_WARNINGS_END
         }
     }
 
-    bool comesBackAs(Node* tuple, Node* phi)
+    bool comesBackAs(Node* tuple, Node* word)
     {
+        Node* operand = sourceOfDecimalWord(word);
         GraphNodeWorklist<Node*> worklist;
         worklist.push(tuple);
         while (Node* source = worklist.pop()) {
-            if (source == phi)
+            if (source == operand)
                 return true;
+            if (readsOfDecimal(source).trailingZeros == TrailingZeros::None)
+                continue;
             worklist.pushAll(readsOfDecimal(source).phis);
+            worklist.pushAll(readsOfDecimal(source).sums);
         }
         return false;
     }
@@ -10382,11 +10414,31 @@ IGNORE_CLANG_WARNINGS_END
         case UntypedUse: {
             LValue value = lowJSValue(m_node->child1());
             setDecimal([&](LBasicBlock slowCase) {
+                LBasicBlock otherCase = m_out.newBlock();
+                LBasicBlock continuation = m_out.newBlock();
+                Vector<ValueFromBlock, 2> low, upper;
+                auto finish = [&](DecimalWords result) {
+                    low.append(m_out.anchor(result.low));
+                    upper.append(m_out.anchor(result.upper));
+                    m_out.jump(continuation);
+                };
+                if (m_node->child1()->prediction() & SpecInt32Only) {
+                    LBasicBlock int32Case = m_out.newBlock();
+                    m_out.branch(isInt32(value, provenType(m_node->child1())), unsure(int32Case), unsure(otherCase));
+                    m_out.appendTo(int32Case);
+                    finish(m_decimals.fromInteger(m_out.signExt32To64(unboxInt32(value)), true, trailingZerosOfTuple(m_node), otherCase));
+                } else
+                    m_out.jump(otherCase);
+
+                m_out.appendTo(otherCase);
                 LValue result = m_out.callWithoutSideEffects(words, operationPrimitiveToDecimal, value);
                 // In front of a check the value can be empty.
                 result->as<CCallValue>()->effects.controlDependent = true;
                 m_decimalGenerator.continueIf(m_out.notEqual(m_out.extract(result, 1), m_out.constInt64(Decimal128::upperOfNoValue)), slowCase);
-                return DecimalWords { m_out.extract(result, 0), m_out.extract(result, 1) };
+                finish({ m_out.extract(result, 0), m_out.extract(result, 1) });
+
+                m_out.appendTo(continuation);
+                return DecimalWords { m_out.phi(Int64, low), m_out.phi(Int64, upper) };
             }, [&] {
                 LValue result = vmCall(words, operationToDecimal, weakPointer(m_graph.globalObjectFor(m_origin.semantic)), value);
                 speculate(exitKindForBadDecimalArgument(), noValue(), nullptr, m_out.equal(m_out.extract(result, 1), m_out.constInt64(Decimal128::upperOfNoValue)));

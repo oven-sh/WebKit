@@ -1,4 +1,4 @@
-//@ requireOptions("--useDecimal=1", "--useDecimalLiterals=1", "--useConcurrentJIT=0")
+//@ requireOptions("--useDecimal=1", "--useDecimalLiterals=1", "--useConcurrentJIT=0", "--thresholdForFTLOptimizeAfterWarmUp=1000", "--thresholdForFTLOptimizeSoon=100")
 //@ runDefault
 //@ runDefault("--useDecimalReuse=0")
 // Only in these modes: in others the code may not have reached the FTL. No result tells whether the compiler knew the function that is
@@ -30,6 +30,10 @@ for (const literal of ["0.01m", "-0.01m"])
 for (const call of ["isNaN()", "isFinite()", "exponent()", "compare(x)", "equals(x)", "notEquals(x)", "lessThan(x)", "lessThanOrEqual(x)", "greaterThan(x)",
     "greaterThanOrEqual(x)", "toString()", "toExponential()", "toFixed({ digits: 1 })"])
     test(call, `let value = x, count = 0; for (let i = 0; i < n; ++i) { value = value.negate(); if (value.${call}) ++count; } return count;`);
+
+// It leaves the frame of a closure, or of a call with spread arguments.
+for (const call of ["add(total, one)", "pass(add, total, one)"])
+    test(call, `const add = (a, b) => a.add(b), pass = globalThis.pass ??= (f, ...rest) => f(...rest); let total = x; for (let i = 0; i < n; ++i) total = ${call}; return total;`);
 
 // An access that has never run ends its branch late, and what only the branch changes becomes a constant at the head of the loop.
 for (const variables of ["count = 0, total = x", "total = x, count = 0"])

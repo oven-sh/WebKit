@@ -1938,6 +1938,13 @@ public:
     void setIsCheckOfDecimalPhi() { mergeFlags(NodeMiscFlag1); }
     bool isCheckOfDecimalPhi() { return flags() & NodeMiscFlag1; }
 
+    // What is no JSFunction gets a cell that is no executable.
+    bool getsExecutableOfAnyValue() const
+    {
+        ASSERT(op() == GetExecutable);
+        return m_opInfo.as<bool>();
+    }
+
     // The node exits for values that it does not take, unless the edge rules them out.
     Edge& argumentOfDecimalNode()
     {

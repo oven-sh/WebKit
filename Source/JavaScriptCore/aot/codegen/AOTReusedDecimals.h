@@ -39,6 +39,8 @@ public:
     bool contains(ValueID value) const { return m_values.get(value.index()); }
     unsigned objectOf(ValueID value) const { return std::ranges::find(m_objects, value, &std::pair<ValueID, unsigned>::first)->second; }
     bool shareObject(ValueID value, ValueID other) const { return contains(value) && contains(other) && objectOf(value) == objectOf(other); }
+    // The result of the sum comes back as the operand, by itself or through other sums.
+    bool isTotal(ValueID operand, ValueID sum) const { return m_totals.contains(std::pair { operand, sum }); }
     bool leavesObjectOfOperand(ValueID reader) const { return m_readersThatLeaveObject.get(reader.index()); }
 
     bool hasStoredObjects() const { return !m_storedObjects.isEmpty(); }
@@ -59,6 +61,7 @@ private:
     }
 
     BitVector m_values;
+    Vector<std::pair<ValueID, ValueID>, 4> m_totals;
     BitVector m_readersThatLeaveObject;
     BitVector m_storedObjects;
     BitVector m_valuesThatWait;

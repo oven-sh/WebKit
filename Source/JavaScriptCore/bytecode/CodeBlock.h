@@ -472,6 +472,7 @@ public:
 
     size_t numberOfExceptionHandlers() const { return m_rareData ? m_rareData->m_exceptionHandlers.size() : 0; }
     HandlerInfo& exceptionHandler(int index) { RELEASE_ASSERT(m_rareData); return m_rareData->m_exceptionHandlers[index]; }
+    bool mayEndExceptions(std::optional<BytecodeIndex> throwSite = std::nullopt) const;
 
     bool hasExpressionInfo() { return m_unlinkedCode->hasExpressionInfo(); }
 
@@ -772,6 +773,7 @@ public:
     NODELETE bool shouldReoptimizeNow();
     bool shouldReoptimizeFromLoopNow();
 
+    bool mayGetFTLCode() const;
     bool learnsFromExitSitesAlone(); // Only optimized code with Decimal operations does.
 
     // Baseline code cannot enter an FTL replacement in a loop, so one exit costs a round of compilations. With

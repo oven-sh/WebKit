@@ -420,7 +420,7 @@ auto DecimalEmitter::compute(const ValueContext& context, const DecimalCall& cal
         };
     };
     auto isTotal = [&](ValueID operand) {
-        return result == TrailingZeros::Some && m_reused.shareObject(operand, context.id());
+        return result == TrailingZeros::Some && m_reused.isTotal(operand, context.id());
     };
     switch (call.operation) {
     case DecimalOperation::Add:
