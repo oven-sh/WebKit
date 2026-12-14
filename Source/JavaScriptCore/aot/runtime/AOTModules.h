@@ -2937,6 +2937,8 @@ private:
         bool runsBeforeLoaderSteps { false };
         std::optional<ModuleID> transferredModule { };
         std::optional<ModuleID> runningRequestOfRoot { };
+        mutable size_t numberOfEndedRequests { 0 };
+        mutable uint64_t timesModulesWereSetBack { 0 };
         BitVector modulesOfLoad { };
         bool isTransferredSynchronousLoad() const { return transferredModule && !load; }
         BitVector requested { };
@@ -2954,6 +2956,7 @@ private:
     std::optional<ModuleID> evaluatingModuleOrFacade(const EagerLoad&) const;
     std::optional<ModuleID> evaluatingRequestOfRoot(EagerLoad&) const;
     bool isEvaluatingModuleOrFileBehind(ModuleID moduleOrFacade) const;
+    uint64_t m_timesModulesWereSetBack { 0 };
     bool isBegunForStatement(ModuleID moduleOrFacade) const;
     bool wasRequestedByLoad(EagerLoad&, ModuleID file);
     struct RequestOfLoad {
@@ -4362,7 +4365,10 @@ ALWAYS_INLINE void Modules::setStoredStatus(ModuleID module, StoredModuleStatus 
     RELEASE_ASSERT(module.index() < m_storedStatuses.size());
     if (status == StoredModuleStatus::Evaluated && m_filesToLoadAgain.get(module.index())) [[unlikely]]
         return;
-    m_storedStatuses[module.index()] = static_cast<uint8_t>(status);
+    uint8_t& stored = m_storedStatuses[module.index()];
+    if (stored == static_cast<uint8_t>(StoredModuleStatus::Evaluated) && status != StoredModuleStatus::Evaluated) [[unlikely]]
+        ++m_timesModulesWereSetBack;
+    stored = static_cast<uint8_t>(status);
     if (status == StoredModuleStatus::InRecord)
         didChangeStatusInRecord(module);
     else if (status == StoredModuleStatus::Unlinked)

@@ -303,7 +303,7 @@ enum RuntimeCounterID {
     DirectEvalsParsed
     ImageStringsKeptOutOfSplitCache
     ReturnAddressTraceFallbacks
-    ModulesScannedForRequireCache ModulesScannedForEvaluationStatus ModulesScannedForPendingCycles RecordsForStatesOfLoads ModuleLinkWalksCreated ThrowStackTracesCaptured StackWalksToCompiledFrames
+    ModulesScannedForRequireCache ModulesScannedForEvaluationStatus ModulesScannedForPendingCycles RecordsForStatesOfLoads ModuleLinkWalksCreated RequestsScannedForRunningFiles ThrowStackTracesCaptured StackWalksToCompiledFrames
     GraphsDeferredForImports DeferredGraphsResumed
     AsyncFunctionsResumedByRuntime
     CellsPoisoned UnpoisonableCellsSkipped CellsPassedToUnknownCode

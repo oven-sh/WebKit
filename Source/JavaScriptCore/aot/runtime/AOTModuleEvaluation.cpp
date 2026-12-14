@@ -1367,19 +1367,28 @@ std::optional<ModuleID> Modules::evaluatingModuleOrFacade(const EagerLoad& load)
 {
     if (load.moduleOrFacade)
         return isEvaluatingModuleOrFileBehind(*load.moduleOrFacade) ? load.moduleOrFacade : std::nullopt;
-    for (const ModuleRequestData& request : m_table.requests(load.root)) {
-        if (request.isRequire)
-            continue;
+    auto hasEnded = [&](ModuleID moduleOrFacade) {
+        return storedStatus(moduleOrFacade) == StoredModuleStatus::Evaluated && storedStatus(fileOf(moduleOrFacade)) == StoredModuleStatus::Evaluated;
+    };
+    if (std::exchange(load.timesModulesWereSetBack, m_timesModulesWereSetBack) != m_timesModulesWereSetBack || isTestRun())
+        load.numberOfEndedRequests = 0;
+    std::span<const ModuleRequestData> requests = m_table.requests(load.root);
+    std::optional<ModuleID> running;
+    size_t first = load.numberOfEndedRequests;
+    size_t place = first;
+    for (; place < requests.size() && !running; ++place) {
+        const ModuleRequestData& request = requests[place];
         ModuleID imported = request.targetModule();
-        if (request.isDeferred || !isCommonJSModuleOrFacade(imported)) {
-            if (endsFilesThatRunAhead(request))
-                break;
-            continue;
-        }
-        if (isEvaluatingModuleOrFileBehind(imported))
-            return imported;
+        bool isFile = !request.isRequire && !request.isDeferred && isCommonJSModuleOrFacade(imported);
+        if (!isFile && !request.isRequire && endsFilesThatRunAhead(request))
+            break;
+        if (isFile && isEvaluatingModuleOrFileBehind(imported))
+            running = imported;
+        else if (load.numberOfEndedRequests == place && (!isFile || hasEnded(imported)))
+            load.numberOfEndedRequests = place + 1;
     }
-    return std::nullopt;
+    countEvent(*m_instance.vm, RuntimeCounterID::RequestsScannedForRunningFiles, place - first);
+    return running;
 }
 
 std::optional<ModuleID> Modules::evaluatingRequestOfRoot(EagerLoad& load) const
