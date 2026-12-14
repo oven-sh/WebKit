@@ -7363,7 +7363,9 @@ static bool bitsAreAllThatIsTaken(Walker& walker, ValueID value)
 static bool requestsBitsAlone(Walker& walker, const BodyValue& operation, ValueID operand, const TestOfGuess& chosen)
 {
     const BodyIndex& index = walker.currentBodyIndex();
-    return chosen.tested == TypeTable::int32 && !chosen.layouts && !chosen.isPassedAlready && allBitwiseOperators.contains(operation.opcode()) && (index.loopOf(index.blockOf(operation.id())) || (walker.depthOfCopies() && walker.isInLoop())) && bitsAreAllThatIsTaken(walker, index.stripCasts(operand));
+    bool failingSideTakesNumbers = walker.mayLeaveCopyForCall() && !walker.canRestartIteration() && !walker.isInSpecializedIteration();
+    bool isInCopyInsideLoop = walker.depthOfCopies() && walker.isInLoop() && !failingSideTakesNumbers;
+    return chosen.tested == TypeTable::int32 && !chosen.layouts && !chosen.isPassedAlready && allBitwiseOperators.contains(operation.opcode()) && (index.loopOf(index.blockOf(operation.id())) || isInCopyInsideLoop) && bitsAreAllThatIsTaken(walker, index.stripCasts(operand));
 }
 
 static std::optional<TestOfGuess> chooseTestOfGuess(Walker& walker, Reference value, TypeID expected)
