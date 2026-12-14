@@ -1097,6 +1097,13 @@ void Heap::pruneDeadReferences()
     if (vm().typeProfiler())
         vm().typeProfiler()->invalidateTypeSetCache(vm());
 
+#if ENABLE(SAMPLING_PROFILER)
+    for (auto& samplingProfiler : vm().samplingProfilers()) {
+        Locker locker { samplingProfiler->getLock() };
+        samplingProfiler->pauseAndClearDataIfOwnerIsDead();
+    }
+#endif
+
     cancelDeferredWorkIfNeeded();
     reapWeakHandles();
     reconcileWeakGCHashTables();

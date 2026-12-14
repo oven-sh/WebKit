@@ -37,6 +37,7 @@
 #include "InspectorScriptProfilerAgent.h"
 #include "JSCInlines.h"
 #include "JSGlobalObjectInspectorController.h"
+#include "JSNativeStdFunction.h"
 #include "LLIntData.h"
 #include "LLIntPCRanges.h"
 #include "MachineContext.h"
@@ -60,6 +61,7 @@
 #include <wtf/WeakRandom.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/StringBuilder.h>
+#include <wtf/threads/BinarySemaphore.h>
 
 #if OS(LINUX)
 #include <signal.h>
@@ -386,7 +388,7 @@ static bool someThreadWaitsForLock(VM& vm)
     return waits;
 }
 
-static Ref<Thread> startSamplingWhileAnotherThreadHasTheLock()
+static void testInspectorTakesTheLockToStartSampling()
 {
     Realms realms;
     VM& vm = realms.vm();
@@ -415,15 +417,103 @@ static Ref<Thread> startSamplingWhileAnotherThreadHasTheLock()
     }
     AOT_TEST_CHECK(vm.hasSamplingProfiler);
     agent->willDestroyFrontendAndBackend(Inspector::DisconnectReason::InspectorDestroyed);
-    return *vm.samplingProfiler()->thread();
 }
 
-static void testInspectorTakesTheLockToStartSampling()
+static void testSamplingThreadIsGoneWithLastProfiler()
 {
-    Ref samplingThread = startSamplingWhileAnotherThreadHasTheLock();
-    // It cannot be joined, and is not to start or end in another test.
-    while (!samplingThread->hasOneRef())
-        Thread::yield();
+    Realms realms;
+    for (unsigned count = 0; count < 100; ++count) {
+        RefPtr first = realms.vm().createSamplingProfiler(Stopwatch::create());
+        RefPtr second = realms.vm().createSamplingProfiler(Stopwatch::create());
+        first->start();
+        Ref thread = *first->thread();
+        std::exchange(first, nullptr)->shutdown();
+        std::exchange(second, nullptr)->shutdown();
+        AOT_TEST_CHECK(thread->hasOneRef());
+    }
+}
+
+static void testSamplerStopsAtFrameThatIsItsOwnCaller()
+{
+    Realms realms;
+    VM& vm = realms.vm();
+    JSGlobalObject* realm = realms.plain();
+    Ref samplingProfiler = vm.createSamplingProfiler(Stopwatch::create());
+    samplingProfiler->setTimingInterval(100_us);
+    {
+        Locker locker { samplingProfiler->getLock() };
+        samplingProfiler->setRecordsSamplesWithoutFrames(true);
+    }
+    realm->putDirect(vm, Identifier::fromString(vm, "host"_s), JSNativeStdFunction::create(vm, realm, 0, "host"_s, [&](JSGlobalObject*, CallFrame* callFrame) {
+        alignas(stackAlignmentBytes()) std::array<Register, CallFrame::headerSizeInRegisters> registers { };
+        auto* frame = std::bit_cast<CallFrame*>(registers.data());
+        frame->setCallerFrame(frame);
+        frame->setCodeBlock(nullptr);
+        frame->setCallee(callFrame->jsCallee());
+        SetForScope topCallFrame(vm.topCallFrame, frame);
+        samplingProfiler->start();
+        for (unsigned count = 0; count < 20;) {
+            WTF::sleep(100_us);
+            Locker locker { samplingProfiler->getLock() };
+            for (auto& stackTrace : samplingProfiler->releaseSamples().stackTraces) {
+                AOT_TEST_CHECK(stackTrace.frames.size() <= 1);
+                ++count;
+            }
+        }
+        samplingProfiler->shutdown();
+        return JSValue::encode(jsUndefined());
+    }));
+    realms.evaluate(realm, "host()"_s);
+}
+
+static void testSamplerGoesOnToLowerStackOfAnotherThread()
+{
+    Realms realms;
+    VM& vm = realms.vm();
+    JSGlobalObject* realm = realms.plain();
+    struct Helper {
+        BinarySemaphore mayStart;
+        ASCIILiteral source;
+        RefPtr<Thread> thread;
+    };
+    std::array<Helper, 2> helpers;
+    for (Helper& helper : helpers) {
+        helper.thread = Thread::create("helper"_s, [&realms, &helper] {
+            helper.mayStart.wait();
+            JSLockHolder lock(realms.vm());
+            realms.evaluate(realms.plain(), helper.source);
+        });
+    }
+    bool firstIsLower = helpers[0].thread->stack().origin() < helpers[1].thread->stack().origin();
+    auto run = [&](Helper& helper, ASCIILiteral source) {
+        JSLock::DropAllLocks dropAllLocks(vm);
+        helper.source = source;
+        helper.mayStart.signal();
+        helper.thread->waitForCompletion();
+    };
+    realm->putDirect(vm, Identifier::fromString(vm, "handOver"_s), JSNativeStdFunction::create(vm, realm, 0, "handOver"_s, [&](JSGlobalObject*, CallFrame*) {
+        run(helpers[firstIsLower], "sample()"_s);
+        return JSValue::encode(jsUndefined());
+    }));
+    realm->putDirect(vm, Identifier::fromString(vm, "sample"_s), JSNativeStdFunction::create(vm, realm, 0, "sample"_s, [&](JSGlobalObject*, CallFrame*) {
+        Ref samplingProfiler = vm.createSamplingProfiler(Stopwatch::create());
+        {
+            Locker locker { samplingProfiler->getLock() };
+            samplingProfiler->setRecordsSamplesWithoutFrames(true);
+        }
+        samplingProfiler->start();
+        for (bool hasSample = false; !hasSample;) {
+            WTF::sleep(100_us);
+            Locker locker { samplingProfiler->getLock() };
+            for (auto& stackTrace : samplingProfiler->releaseSamples().stackTraces) {
+                AOT_TEST_CHECK(stackTrace.frames.size() == 4);
+                hasSample = true;
+            }
+        }
+        samplingProfiler->shutdown();
+        return JSValue::encode(jsUndefined());
+    }));
+    run(helpers[!firstIsLower], "handOver()"_s);
 }
 #endif
 
@@ -1914,6 +2004,9 @@ std::span<const NativeTest> compiledFrameTests()
         { "compiled-frames/no-frame-is-compiled-without-an-image"_s, testNoFrameIsCompiledWithoutAnImage },
 #if ENABLE(SAMPLING_PROFILER)
         { "compiled-frames/inspector-takes-the-lock-to-start-sampling"_s, testInspectorTakesTheLockToStartSampling },
+        { "compiled-frames/sampling-thread-is-gone-with-last-profiler"_s, testSamplingThreadIsGoneWithLastProfiler },
+        { "compiled-frames/sampler-stops-at-frame-that-is-its-own-caller"_s, testSamplerStopsAtFrameThatIsItsOwnCaller },
+        { "compiled-frames/sampler-goes-on-to-lower-stack-of-another-thread"_s, testSamplerGoesOnToLowerStackOfAnotherThread },
 #endif
         { "compiled-frames/which-frames-are-shown"_s, testWhichFramesAreShown },
         { "compiled-frames/caller-of-native-frame"_s, testCallerOfNativeFrame },

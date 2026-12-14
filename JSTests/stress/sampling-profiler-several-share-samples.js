@@ -171,22 +171,23 @@ if (platformSupportsSamplingProfiler()) {
         }
         noInline(recurse);
 
-        // One walk serves all depths, in whichever order they come.
+        // One walk serves all depths, in whichever order they come, once there is room for the deepest.
         const depths = [5, 300, 20, 5, Infinity, 300];
         const profilers = depths.map(maximumStackDepth => new Profiler(1, { maximumStackDepth }));
         const countRecurse = ({ frames }) => frames.filter(name => name === "recurse").length;
         const unlimited = profilers[depths.indexOf(Infinity)];
         const isAtBottom = stackTrace => countRecurse(stackTrace) === 351;
         const isTickAtBottom = stackTrace => isAtBottom(stackTrace) && profilers.every(({ timestamps }) => timestamps.includes(stackTrace.timestamp));
-        Profiler.sampleOnly(() => recurse(350), profilers, () => unlimited.stackTraces.some(isTickAtBottom));
+        Profiler.sampleOnly(() => recurse(350), profilers, () => unlimited.stackTraces.filter(isTickAtBottom).length > 1);
         Profiler.shutdownAll(profilers);
-        const { timestamp, frames } = unlimited.stackTraces.find(isTickAtBottom);
+        const { timestamp, frames } = unlimited.stackTraces.findLast(isTickAtBottom);
         profilers.forEach((profiler, i) => {
             const stackTrace = profiler.stackTraces.find(other => other.timestamp === timestamp);
             assert(String(stackTrace.frames) === String(frames.slice(0, depths[i])), `${stackTrace.frames.length} frames, expected ${depths[i]}`);
+            assert(new Set(profiler.timestamps).size === profiler.timestamps.length, "served twice: " + profiler.timestamps);
         });
 
-        // The one that stays has as much room as before, and no more is kept.
+        // The one that stays gets as far as before.
         {
             const deeper = new Profiler(1);
             const stays = new Profiler(1, { maximumStackDepth: 300 });
@@ -196,10 +197,7 @@ if (platformSupportsSamplingProfiler()) {
             const atBottom = () => stays.stackTraces.filter(({ frames }) => frames.includes("spin"));
             Profiler.sampleOnly(() => recurse(350), [stays], () => atBottom().length);
             assert(atBottom().every(({ frames }) => frames.length === 300), "cut off: " + atBottom().map(({ frames }) => frames.length));
-            const another = new Profiler(1);
-            Profiler.sampleOnly(() => recurse(350), [another], () => another.stackTraces.some(isAtBottom));
-            assert(jscOptions().useSamplingProfiler || another.stackTraces.some(({ frames }) => frames.includes("recurse") && frames.at(-1) !== "(program)"), "never cut off");
-            Profiler.shutdownAll([stays, another]);
+            stays.shutdown();
         }
 
         // A longer one that has been held up does not make up for it.

@@ -53,6 +53,7 @@
 #include <wtf/Condition.h>
 #include <wtf/FilePrintStream.h>
 #include <wtf/HashSet.h>
+#include <wtf/IterationStatus.h>
 #include <wtf/JSONValues.h>
 #include <wtf/PageBlock.h>
 #include <wtf/RefPtr.h>
@@ -211,7 +212,22 @@ protected:
     SUPPRESS_ASAN
     void advanceToParentFrame()
     {
+        CallFrame* calleeFrame = m_callFrame;
+        EntryFrame* calleeEntryFrame = m_entryFrame;
         m_callFrame = m_callFrame->unsafeCallerFrame(m_entryFrame);
+        // What was entered from may be on the stack of another thread.
+        if (!isAtTop() && m_entryFrame == calleeEntryFrame)
+            bailOutUnlessAbove(m_callFrame, calleeFrame);
+    }
+
+    // Or else a walk may go round for ever.
+    NODELETE void bailOutUnlessAbove(const void* callerFrame, const void* calleeFrame)
+    {
+        if (callerFrame > calleeFrame)
+            return;
+        m_bailingOut = true;
+        if (sReportStats)
+            sNumFailedWalks++;
     }
 
     NODELETE bool isAtTop() const
@@ -335,6 +351,7 @@ private:
     {
         if (!isCFrame())
             Base::advanceToParentFrame();
+        bailOutUnlessAbove(frame()->callerFrame, m_machineFrame);
         m_machineFrame = frame()->callerFrame;
     }
 
@@ -441,11 +458,7 @@ protected:
                 m_pc = nullptr;
         }
         // A stub frame records nothing, so m_depth alone does not bound a walk over a cyclic chain of frames.
-        if (m_callFrame <= calleeFrame) {
-            m_bailingOut = true;
-            if (sReportStats)
-                sNumFailedWalks++;
-        }
+        bailOutUnlessAbove(m_callFrame, calleeFrame);
     }
 
     SUPPRESS_ASAN
@@ -522,6 +535,7 @@ private:
     {
         if (!isCFrame())
             Base::advanceToParentFrame();
+        bailOutUnlessAbove(frame()->callerFrame, m_machineFrame);
         m_machineFrame = frame()->callerFrame;
     }
 
@@ -628,7 +642,8 @@ public:
     NODELETE Thread* thread() const { return m_thread.get(); }
 
     void didCreateProfiler() WTF_REQUIRES_LOCK(m_lock) { m_numberOfProfilers++; }
-    void didShutDownProfiler() WTF_REQUIRES_LOCK(m_lock)
+    // Returns the thread if it is about to end.
+    Thread* didShutDownProfiler() WTF_REQUIRES_LOCK(m_lock)
     {
         if (!--m_numberOfProfilers)
             wakeUpTimerLoop();
@@ -641,6 +656,7 @@ public:
         }
         if (numberOfFrames < m_currentFrames.size())
             m_currentFrames = Vector<UnprocessedStackFrame>(numberOfFrames);
+        return m_numberOfProfilers ? nullptr : thread();
     }
 
     void add(SamplingProfiler& profiler) WTF_REQUIRES_LOCK(m_lock)
@@ -668,7 +684,7 @@ private:
     void timerLoop();
     bool waitWithoutBeingWokenUp(Locker<Lock>&, Seconds delay) WTF_REQUIRES_LOCK(m_lock);
     void takeSample(std::span<SamplingProfiler*>, Seconds timingInterval, Seconds& stackTraceProcessingTime) WTF_REQUIRES_LOCK(m_lock);
-    size_t takeStackTrace(std::span<SamplingProfiler*>, MonotonicTime timestamp, Seconds& stackTraceProcessingTime) WTF_REQUIRES_LOCK(m_lock);
+    IterationStatus takeStackTrace(std::span<SamplingProfiler*>, MonotonicTime timestamp, size_t& depthServed, Seconds& stackTraceProcessingTime) WTF_REQUIRES_LOCK(m_lock);
 
     Lock m_lock;
     Condition m_timerCondition;
@@ -728,7 +744,6 @@ void SamplingProfiler::Sampler::createThreadIfNecessary()
     lazyInitialize(m_thread, Thread::create("jsc.sampling-profiler.thread"_s, [sampler = Ref { *this }] {
         sampler->timerLoop();
     }));
-    m_thread->detach();
 #if OS(WINDOWS)
     // An expired timer earns a thread no boost. On a busy machine it would get to run when a core is free, like when the sampled thread waits.
     if (m_highResolutionTimer)
@@ -886,7 +901,9 @@ void SamplingProfiler::Sampler::takeSample(std::span<SamplingProfiler*> profiler
         profiler->m_stopwatchTimestamp = profiler->m_stopwatch->elapsedTimeSince(timestamp);
     }
 
-    size_t depthServed = takeStackTrace(isInJavaScript ? profilers : profilers.first(profilers.size() - recordingProfilers.size()), timestamp, stackTraceProcessingTime);
+    std::span profilersOfStackTrace = isInJavaScript ? profilers : profilers.first(profilers.size() - recordingProfilers.size());
+    size_t depthServed = 0;
+    while (takeStackTrace(profilersOfStackTrace, timestamp, depthServed, stackTraceProcessingTime) == IterationStatus::Continue) { }
     if (recordingProfilers.empty())
         return;
 
@@ -1001,8 +1018,8 @@ CallFrame* SamplingProfiler::findCallerOfSlowPathBeingEntered(VM& vm, const Stac
     return offset && codeBlock->instructionAt(BytecodeIndex(*offset))->opcodeID() != op_call_direct_eval ? callFrame : nullptr;
 }
 
-// Those whose maximum stack depth is no more than the result have got one.
-size_t SamplingProfiler::Sampler::takeStackTrace(std::span<SamplingProfiler*> profilers, MonotonicTime timestamp, Seconds& stackTraceProcessingTime)
+// Those whose maximum stack depth is no more than depthServed have got one. It is to go on if it has made room for what the others want.
+IterationStatus SamplingProfiler::Sampler::takeStackTrace(std::span<SamplingProfiler*> profilers, MonotonicTime timestamp, size_t& depthServed, Seconds& stackTraceProcessingTime)
 {
     ASSERT(m_lock.isLocked());
     if (!profilers.empty() && m_vm.entryScope && !Options::forceSamplingProfilerToMissStacks()) {
@@ -1015,7 +1032,7 @@ size_t SamplingProfiler::Sampler::takeStackTrace(std::span<SamplingProfiler*> pr
 
         Locker machineThreadsLocker { m_vm.heap.machineThreads().getLock() };
         if (!m_vm.heap.machineThreads().threads(machineThreadsLocker).contains(m_jscExecutionThread.get()))
-            return 0; // It has exited, and would never answer.
+            return IterationStatus::Done; // It has exited, and would never answer.
         Locker codeBlockSetLocker { m_vm.heap.codeBlockSet().getLock() };
         std::optional<Locker<Lock>> executableAllocatorLocker;
         if (Options::useJIT())
@@ -1184,13 +1201,14 @@ size_t SamplingProfiler::Sampler::takeStackTrace(std::span<SamplingProfiler*> pr
                 walkSize = depth;
                 wasValidWalk = false;
             }
+            bool needsMoreRoom = wasValidWalk && didRunOutOfVectorSpace && m_currentFrames.size() < maximumStackDepth;
             // What is wrong with a frame is nothing to a profiler that would not have got as far.
-            size_t depthServed = !walkSize ? 0 : wasValidWalk ? unlimitedStackDepth : walkSize - 1;
-            if (depthServed) {
+            size_t depthOfWalk = needsMoreRoom || !walkSize ? walkSize : wasValidWalk ? unlimitedStackDepth : walkSize - 1;
+            if (depthOfWalk > depthServed) {
                 Vector<std::pair<size_t, Ref<SharedStackTrace>>, 2> stackTracesByDepth;
                 for (SamplingProfiler* profiler : profilers) {
                     assertIsHeld(profiler->m_lock);
-                    if (profiler->m_maximumStackDepth > depthServed)
+                    if (profiler->m_maximumStackDepth <= depthServed || profiler->m_maximumStackDepth > depthOfWalk)
                         continue;
                     size_t depth = std::min(walkSize, profiler->m_maximumStackDepth);
                     size_t index = stackTracesByDepth.findIf([&](auto& entry) {
@@ -1206,19 +1224,21 @@ size_t SamplingProfiler::Sampler::takeStackTrace(std::span<SamplingProfiler*> pr
                     }
                     profiler->appendStackTrace(timestamp, stackTracesByDepth[index].second);
                 }
+                depthServed = depthOfWalk;
             }
 
             // The next walk must not be what lets go of their references: that may free memory.
             std::ranges::fill(currentFrames.first(numberOfFramesWritten), UnprocessedStackFrame());
-            if (wasValidWalk && didRunOutOfVectorSpace && m_currentFrames.size() < maximumStackDepth)
-                m_currentFrames.grow(std::min(m_currentFrames.size() + m_currentFrames.size() / 4, maximumStackDepth));
+            if (needsMoreRoom) {
+                m_currentFrames.grow(std::min(m_currentFrames.size() * 2, maximumStackDepth));
+                return IterationStatus::Continue;
+            }
 
             auto endTime = MonotonicTime::now();
             stackTraceProcessingTime = endTime - startTime;
-            return depthServed;
         }
     }
-    return 0;
+    return IterationStatus::Done;
 }
 
 void SamplingProfiler::appendStackTrace(MonotonicTime timestamp, SharedStackTrace& stackTrace)
@@ -1596,6 +1616,8 @@ template<typename Visitor>
 void SamplingProfiler::visit(Visitor& visitor)
 {
     RELEASE_ASSERT(m_lock.isLocked());
+    if (m_owner && !visitor.isMarked(m_owner))
+        return;
     for (JSCell* cell : m_liveCellPointers)
         visitor.appendUnbarriered(cell);
 }
@@ -1603,18 +1625,32 @@ void SamplingProfiler::visit(Visitor& visitor)
 template void SamplingProfiler::visit(AbstractSlotVisitor&);
 template void SamplingProfiler::visit(SlotVisitor&);
 
+void SamplingProfiler::pauseAndClearDataIfOwnerIsDead()
+{
+    if (!m_owner || m_vm.heap.isMarked(m_owner))
+        return;
+    m_owner = nullptr;
+    pause();
+    clearData();
+}
+
 void SamplingProfiler::shutdown()
 {
+    RefPtr<Thread> endingThread;
     {
         Locker locker { m_lock };
         if (std::exchange(m_isShutDown, true))
             return; // The VM may be gone.
         pause();
         clearData();
+        m_owner = nullptr;
         assertIsHeld(m_sampler->lock());
-        m_sampler->didShutDownProfiler();
+        endingThread = m_sampler->didShutDownProfiler();
     }
     m_vm.didShutDownSamplingProfiler(*this);
+    // Short profiles in a row start threads faster than a busy core gets round to ending them.
+    if (endingThread)
+        endingThread->waitForCompletion();
 }
 
 void SamplingProfiler::setTimingInterval(Seconds interval)

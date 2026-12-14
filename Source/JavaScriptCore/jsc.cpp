@@ -4135,7 +4135,7 @@ JSC_DEFINE_HOST_FUNCTION(functionReleaseSamplingProfilerSamples, (JSGlobalObject
     RELEASE_AND_RETURN(scope, releaseSamples(globalObject, *samplingProfiler));
 }
 
-// Starts one that the functions above do not know of. Takes the options of startSamplingProfiler(). Returns { releaseSamples(), report(), start(), pause(), shutdown() }.
+// Starts one that the functions above do not know of. Takes the options of startSamplingProfiler(). Returns { releaseSamples(), report(), start(), pause(), setOwner(object), shutdown() }.
 JSC_DEFINE_HOST_FUNCTION(functionCreateSamplingProfiler, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     VM& vm = globalObject->vm();
@@ -4164,6 +4164,11 @@ JSC_DEFINE_HOST_FUNCTION(functionCreateSamplingProfiler, (JSGlobalObject* global
     result->putDirect(vm, Identifier::fromString(vm, "pause"_s), JSNativeStdFunction::create(vm, globalObject, 0, "pause"_s, [samplingProfiler](JSGlobalObject*, CallFrame*) {
         Locker locker { samplingProfiler->getLock() };
         samplingProfiler->pause();
+        return JSValue::encode(jsUndefined());
+    }));
+    result->putDirect(vm, Identifier::fromString(vm, "setOwner"_s), JSNativeStdFunction::create(vm, globalObject, 1, "setOwner"_s, [samplingProfiler](JSGlobalObject*, CallFrame* callFrame) {
+        Locker locker { samplingProfiler->getLock() };
+        samplingProfiler->setOwner(callFrame->argument(0).getObject());
         return JSValue::encode(jsUndefined());
     }));
     result->putDirect(vm, Identifier::fromString(vm, "shutdown"_s), JSNativeStdFunction::create(vm, globalObject, 0, "shutdown"_s, [samplingProfiler](JSGlobalObject*, CallFrame*) {

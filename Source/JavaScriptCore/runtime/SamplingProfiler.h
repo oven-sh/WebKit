@@ -226,8 +226,16 @@ public:
     SamplingProfiler(VM&, Ref<Stopwatch>&&);
     JS_EXPORT_PRIVATE ~SamplingProfiler();
     // For good. What has not been released is dropped. The first call needs the API lock and heap access.
-    JS_EXPORT_PRIVATE void shutdown();
+    JS_EXPORT_PRIVATE void shutdown() WTF_EXCLUDES_LOCK(m_lock);
     template<typename Visitor> void visit(Visitor&) WTF_REQUIRES_LOCK(m_lock);
+    // The cells of the samples may lead back to it, so they are only kept for as long as something else keeps it.
+    void setOwner(JSCell* owner) WTF_REQUIRES_LOCK(m_lock)
+    {
+        m_owner = owner;
+        m_wasGivenOwner = true;
+    }
+    bool wasGivenOwner() const WTF_REQUIRES_LOCK(m_lock) { return m_wasGivenOwner; }
+    void pauseAndClearDataIfOwnerIsDead() WTF_REQUIRES_LOCK(m_lock);
     // It is the same for all the profilers of a VM.
     Lock& getLock() LIFETIME_BOUND WTF_RETURNS_LOCK(m_lock) { return m_lock; }
     JS_EXPORT_PRIVATE void setTimingInterval(Seconds) WTF_EXCLUDES_LOCK(m_lock);
@@ -288,6 +296,7 @@ private:
     bool m_isWritingReport WTF_GUARDED_BY_LOCK(m_lock) { false };
     bool m_recordsSamplesWithoutFrames WTF_GUARDED_BY_LOCK(m_lock) { false };
     bool m_canExtendLastSamplesWithoutFrames WTF_GUARDED_BY_LOCK(m_lock) { false };
+    bool m_wasGivenOwner WTF_GUARDED_BY_LOCK(m_lock) { false };
     bool m_needsReportAtExit { false };
     VM& m_vm;
     Ref<Stopwatch> m_stopwatch WTF_GUARDED_BY_LOCK(m_lock);
@@ -299,6 +308,7 @@ private:
     Seconds m_stopwatchTimestamp WTF_GUARDED_BY_LOCK(m_lock); // Of the sample that is being taken.
     size_t m_maximumStackDepth WTF_GUARDED_BY_LOCK(m_lock);
     HashSet<JSCell*> m_liveCellPointers WTF_GUARDED_BY_LOCK(m_lock);
+    JSCell* m_owner WTF_GUARDED_BY_LOCK(m_lock) { nullptr };
 };
 
 } // namespace JSC
