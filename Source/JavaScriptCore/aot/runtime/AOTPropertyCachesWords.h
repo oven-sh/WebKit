@@ -547,6 +547,7 @@ struct PropertyCacheWords {
     uint8_t missesOfEmptySites;
     uint8_t missesOfPlacesOfPairs;
     uint8_t hitsOfFurtherAnswers;
+    uint8_t storesBeforeNextRememberedKind;
     uint32_t firstWordOfWideAnswers;
     uint32_t wordOfCageThatHoldsUndefined;
     const CustomAccessorRecord* customAccessors;
