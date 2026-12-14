@@ -7138,11 +7138,18 @@ static bool provesObjectForDefinitions(Walker& walker, const BodyEdgeResult& res
         && walker.types().at(index.value(result.test).as<Opcode::TypeTest>().testedType()).isObject();
 }
 
+// As in front of the use of a static private field. Calls take nothing that may be absent, so even a closed walk has to narrow.
+static bool isResultOfTestForAbsent(const BodyIndex& index, const BodyEdgeResult& result)
+{
+    return result.test && !index.isParameter(result.test) && index.opcodeOf(result.test) == Opcode::TypeTest && index.value(result.test).as<Opcode::TypeTest>().testedType() == TypeTable::absent;
+}
+
 std::optional<Draft> Walker::draftOfNarrowedOnEdge(BlockID from, uint32_t targetIndex, const BodyEdgeResult& result, Reference holderOfSubject, Reference termOfSubject)
 {
     targetIndex = m_edgeOfCodeBeingLed.value_or(targetIndex);
     Reference subject = referenceOf(result.subject);
-    if ((!reckonsOnWhatItHasBuilt() && !provesObjectForDefinitions(*this, result)) || !subject || !subject.isValue())
+    bool narrows = reckonsOnWhatItHasBuilt() || provesObjectForDefinitions(*this, result) || (m_way == WalkMode::Closed && isResultOfTestForAbsent(currentBodyIndex(), result));
+    if (!narrows || !subject || !subject.isValue())
         return std::nullopt;
     Reference named = holderOfSubject ? holderOfSubject : termOfSubject ? termOfSubject : subject;
     if (!named.isValue() || m_state.isFresh(referenceTo(underlyingCellOf(m_code, named.id()))))
