@@ -2133,8 +2133,18 @@ static NEVER_INLINE OperationReturnType<EncodedJSValue> JIT_OPERATION_ATTRIBUTES
         OPERATION_RETURN(scope, JSValue::encode(jsBoolean(!!found)));
 }
 
+static ALWAYS_INLINE std::optional<uint32_t> findBigInt(Instance* instance, CompactTable* table, JSValue key)
+{
+    return table ? table->find(instance->globalObject, key) : std::nullopt;
+}
+
 JSC_DEFINE_JIT_OPERATION(operationAOTMapGet, EncodedJSValue, (Instance* instance, JSCell* map, EncodedJSValue lookupKey))
 {
+    if (JSValue key = JSValue::decode(lookupKey); key.isHeapBigInt()) {
+        CompactTable* table = CompactTable::tableOf(asObject(map));
+        std::optional<uint32_t> found = findBigInt(instance, table, key);
+        return { JSValue::encode(found ? table->valueAt(*found) : jsUndefined()), nullptr };
+    }
     JSValue value;
     switch (tryFindSubstringQuickly(uncheckedDowncast<JSMap>(map), JSValue::decode(lookupKey), false, value)) {
     case CompactTable::QuickLookup::Found:
@@ -2149,6 +2159,8 @@ JSC_DEFINE_JIT_OPERATION(operationAOTMapGet, EncodedJSValue, (Instance* instance
 
 JSC_DEFINE_JIT_OPERATION(operationAOTMapHas, EncodedJSValue, (Instance* instance, JSCell* map, EncodedJSValue lookupKey))
 {
+    if (JSValue key = JSValue::decode(lookupKey); key.isHeapBigInt())
+        return { JSValue::encode(jsBoolean(findBigInt(instance, CompactTable::tableOf(asObject(map)), key).has_value())), nullptr };
     JSValue value;
     if (auto lookup = tryFindSubstringQuickly(asObject(map), JSValue::decode(lookupKey), true, value); lookup != CompactTable::QuickLookup::Unknown)
         return { JSValue::encode(jsBoolean(lookup == CompactTable::QuickLookup::Found)), nullptr };

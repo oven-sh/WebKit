@@ -29,6 +29,8 @@
 #include "ExceptionHelpers.h"
 #include "GetterSetter.h"
 #include "JSCInlines.h"
+#include "JSGenericTypedArrayViewInlines.h"
+#include "JSTypedArrays.h"
 #include "Lookup.h"
 #include "NumericStrings.h"
 #include "ProxyObject.h"
@@ -600,6 +602,13 @@ static bool isPlainObjectBelowNoIndexedProperties(Structure* structure)
     return prototype.isNull() || (realm && prototype == realm->objectPrototype() && realm->objectPrototypeChainIsSane());
 }
 
+template<typename View>
+static ALWAYS_INLINE JSValue tryGetBigIntElement(JSGlobalObject* globalObject, JSCell* cell, uint32_t index)
+{
+    auto* view = uncheckedDowncast<View>(cell);
+    return view->inBounds(index) ? View::Adaptor::toJSValue(globalObject, view->getIndexQuicklyAsNativeValue(index)) : JSValue();
+}
+
 static JSValue getByVal(Instance* instance, JSValue base, JSValue property)
 {
     VM& vm = *instance->vm;
@@ -612,6 +621,12 @@ static JSValue getByVal(Instance* instance, JSValue base, JSValue property)
     if (std::optional<uint32_t> index = indexOfKey(property)) {
         if (base.isObject()) {
             JSObject* object = asObject(base);
+            if (object->type() == BigInt64ArrayType || object->type() == BigUint64ArrayType) {
+                JSValue element = object->type() == BigInt64ArrayType ? tryGetBigIntElement<JSBigInt64Array>(globalObject, object, *index) : tryGetBigIntElement<JSBigUint64Array>(globalObject, object, *index);
+                RETURN_IF_EXCEPTION(scope, { });
+                if (element)
+                    return element;
+            }
             if (JSValue result = object->tryGetIndexQuickly(*index))
                 return result;
             Structure* structure = object->structure();
