@@ -26,6 +26,7 @@
 #include "AOTWalkStrings.h"
 #include "AOTWalkTextBuilders.h"
 #include <algorithm>
+#include <wtf/HashSet.h>
 #include <wtf/Scope.h>
 
 namespace JSC { namespace AOT { namespace Typed {
@@ -3753,28 +3754,67 @@ BitVector Walker::findLoopsThatReckonWithElements(const BodyIndex& index)
     auto isNumericOperator = [](Opcode opcode) {
         return opcode != Opcode::Add && allNumericOperators.contains(opcode);
     };
-    auto isSumForNumericOperator = [&](const BodyValue& sum) {
-        if (sum.opcode() != Opcode::Add)
-            return false;
-        ValueID user = index.onlyUsingValue(sum.id());
-        while (user && (index.opcodeOf(user) == Opcode::Add || opcodesThatStateTypes.contains(index.opcodeOf(user))))
-            user = index.onlyUsingValue(user);
-        return user && isNumericOperator(index.opcodeOf(user));
+    BitVector sumsForNumericOperators;
+    Vector<ValueID, 8> sumsToFollow;
+    auto followSum = [&](ValueID operand) {
+        while (!index.isParameter(operand) && opcodesThatStateTypes.contains(index.opcodeOf(operand))) {
+            if (!index.onlyUsingValue(operand))
+                return;
+            operand = index.value(operand).operand(0);
+        }
+        if (!index.isParameter(operand) && index.opcodeOf(operand) == Opcode::Add && index.onlyUsingValue(operand) && !sumsForNumericOperators.get(operand.index())) {
+            sumsForNumericOperators.set(operand.index());
+            sumsToFollow.append(operand);
+        }
+    };
+    for (uint32_t block = 0; block < index.numberOfBlocks() && index.holdsAnyOf(OpcodeSet { Opcode::Add }); ++block) {
+        for (BodyValue operation : index.block(BlockID(block)).values()) {
+            if (!isNumericOperator(operation.opcode()))
+                continue;
+            operation.forEachOperand([&](ValueID operand, uint32_t) { followSum(operand); });
+            while (!sumsToFollow.isEmpty()) {
+                BodyValue sum = index.value(sumsToFollow.takeLast());
+                followSum(sum.operand(0));
+                followSum(sum.operand(1));
+            }
+        }
+    }
+    auto nameOfHolder = [&](ValueID holder) -> uint64_t {
+        enum class NamedBy : uint8_t { Value = 1, Variable, Key };
+        auto name = [](NamedBy namedBy, uint32_t number) {
+            return static_cast<uint64_t>(namedBy) << 32 | number;
+        };
+        holder = index.stripCasts(holder);
+        while (!index.isParameter(holder) && index.opcodeOf(holder) == Opcode::CheckInitialized)
+            holder = index.stripCasts(index.value(holder).operand(0));
+        if (!index.isParameter(holder) && index.opcodeOf(holder) == Opcode::GetModuleVariable)
+            return name(NamedBy::Variable, index.value(holder).variable().index());
+        if (!index.isParameter(holder) && index.opcodeOf(holder) == Opcode::PropGet)
+            return name(NamedBy::Key, index.value(holder).key().index());
+        return name(NamedBy::Value, holder.index());
     };
     auto readsEveryListItStoresInto = [&](LoopID loop) {
-        return std::ranges::all_of(index.membersOf(loop), [&](BlockID member) {
-            return std::ranges::all_of(index.block(member).values(), [&](BodyValue store) {
-                if (store.opcode() != Opcode::ElemSet)
-                    return true;
-                ValueID holder = index.stripCasts(store.objectOperand());
-                return std::ranges::any_of(index.membersOf(loop), [&](BlockID other) {
-                    return std::ranges::any_of(index.block(other).values(), [&](BodyValue read) {
-                        return read.opcode() == Opcode::ElemGet && isSameHolder(isSameHolder, holder, index.stripCasts(read.objectOperand()));
-                    });
-                });
-            });
-        });
+        HashSet<uint64_t> listsRead;
+        HashSet<uint64_t> listsStoredInto;
+        for (BlockID member : index.membersOf(loop)) {
+            for (BodyValue operation : index.block(member).values()) {
+                if (operation.opcode() == Opcode::ElemGet)
+                    listsRead.add(nameOfHolder(operation.objectOperand()));
+                else if (operation.opcode() == Opcode::ElemSet)
+                    listsStoredInto.add(nameOfHolder(operation.objectOperand()));
+            }
+        }
+        for (uint64_t list : listsStoredInto) {
+            if (!listsRead.contains(list))
+                return false;
+        }
+        return true;
     };
+    auto isReadAnewInTurns = [&](ValueID holder, LoopID loop) {
+        static constexpr OpcodeSet readsOfVariables { Opcode::GetModuleVariable, Opcode::CheckInitialized };
+        return index.isInLoop(index.blockOf(holder), loop) && !readsOfVariables.contains(index.opcodeOf(holder));
+    };
+    BitVector loopsAskedForSums;
     auto isElement = [&](ValueID operand) {
         ValueID element = index.stripCasts(operand);
         return !index.isParameter(element) && index.opcodeOf(element) == Opcode::ElemGet;
@@ -3827,7 +3867,7 @@ BitVector Walker::findLoopsThatReckonWithElements(const BodyIndex& index)
                         loops.set(loop.index());
                 }
             }
-            bool isSum = isSumForNumericOperator(operation);
+            bool isSum = sumsForNumericOperators.get(operation.id().index());
             if (!isNumericOperator(operation.opcode()) && !isSum)
                 continue;
             operation.forEachOperand([&](ValueID operand, uint32_t) {
@@ -3842,8 +3882,12 @@ BitVector Walker::findLoopsThatReckonWithElements(const BodyIndex& index)
                     return;
                 }
                 size_t place = 2 * index.numberOfLoops() + loopOfElement.index();
-                bool isListOfCaller = index.isParameter(index.stripCasts(index.value(element).objectOperand()));
-                if (!loops.get(place) && !isListOfCaller && index.loop(loopOfElement).numberOfLoopsWithin == 1 && exceedsVersionedLoopSize(index, loopOfElement) && readsEveryListItStoresInto(loopOfElement))
+                ValueID list = index.stripCasts(index.value(element).objectOperand());
+                bool canBeTestedInFront = !index.isParameter(list) && !isReadAnewInTurns(list, loopOfElement);
+                if (!canBeTestedInFront || index.loop(loopOfElement).numberOfLoopsWithin != 1 || loopsAskedForSums.get(loopOfElement.index()))
+                    return;
+                loopsAskedForSums.set(loopOfElement.index());
+                if (exceedsVersionedLoopSize(index, loopOfElement) && readsEveryListItStoresInto(loopOfElement))
                     loops.set(place);
             });
         }
