@@ -1428,7 +1428,7 @@ void Flow::store(Step step, Node base, Key key, Node value, AccessKind kind, boo
     // A lookup in its heir can make the stack of an error.
     if (key == Slot::Prototype)
         escape(step, select(step, value, [](auto& data) { return data.isError; }));
-    // An object gets a new structure when it first becomes a prototype. That is safe beside reads, but not beside another such change.
+    // An object gets a new structure when it first becomes a prototype. Classifier::effectOf() says for which that is a write.
     if (key == Slot::Prototype)
         access({ step, select(step, value, [this](auto& data) { return data.isMadeByProgram() ? !data.layoutOfInstances : data.kind == ObjectKind::Unknown || (data.kind == ObjectKind::Builtin && builtins.at(data.builtin).kind != BuiltinKind::Prototype); }), key, AccessKind::Read, false, { }, { }, false, true });
     watch(base, [=, this](Object object) {

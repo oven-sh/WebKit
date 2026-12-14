@@ -183,6 +183,7 @@ private:
     struct Effect {
         bool writes;
         bool isOfOneName;
+        bool precedesHeirs { false }; // No lookup through an heir can race with it.
     };
 
     OfObject& at(Object object) { return m_objects[object.index()]; }
@@ -1088,6 +1089,9 @@ Classifier::Effect Classifier::effectOf(const AccessData& access, Object object)
 {
     const ObjectData& data = m_flow.at(object);
     Key key = access.key;
+    // Code for one thread keeps what it has seen of a structure. The exceptions keep `extends Map` and each call of a generator from being a write.
+    if (access.makesPrototype && data.isMadeByProgram() && !data.isFirstPrototypeOfFunction)
+        return { .writes = true, .isOfOneName = false, .precedesHeirs = true };
     if (access.kind == AccessKind::Read) {
         // These get some of their properties when they are first asked for them.
         bool isLazy = data.isError || (data.isOfHost && data.isMadeByProgram());
@@ -1222,7 +1226,7 @@ void Classifier::findRaces()
         state.all.add(uses);
         if (effect.writes && !effect.isOfOneName)
             state.ofStorage.add(uses);
-        if (isOfAnyName(key) || (effect.writes && key == Slot::Prototype))
+        if (isOfAnyName(key) || (effect.writes && key == Slot::Prototype && !effect.precedesHeirs))
             state.ofAnyName.add(uses);
         else
             m_usesOfNames.add(wordOf(object.index(), key.bits()), Uses()).iterator->value.add(uses);
