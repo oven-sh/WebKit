@@ -18243,6 +18243,11 @@ Vector<HoistedSpeculation, 4> findHoistedSpeculations(Walker& walker, BlockID in
                     : findDetailedExpectation(walker, operand);
                 if (expectation.type && !callsOfValuesForGuesses.contains(operation.opcode()))
                     expectation.type = expectedIndexAddend(walker, operation, operand, { expectation.type, expectation.isDeclared, expectation.isHeld }).type;
+                bool isIndexAddend = false;
+                if (!expectation.type && !readOfVariable && !hoistedField) {
+                    expectation.type = integersExpectedOfIndexAddend(walker, operation, walker.typeOf(value));
+                    isIndexAddend = !!expectation.type;
+                }
                 if (expectation.type && !expectation.isHeld && allBitwiseOperators.contains(operation.opcode()) && types.at(types.withoutNullish(expectation.type)).isInt32() && isOnlyTruncated(walker, operand))
                     expectation.type = TypeTable::number;
                 if (!expectation.type && isConvertedByView)
@@ -18322,7 +18327,7 @@ Vector<HoistedSpeculation, 4> findHoistedSpeculations(Walker& walker, BlockID in
                 bool isTypedWithoutProof = !isNumberOfMath && typedFormForGuesses(walker, operation, typesOfLook) != TypedForm::None;
                 if (isNumberOfMath)
                     walker.count(StatisticID::NumbersSpeculatedForMath);
-                if (isTypedWithoutProof && !rulesOutNullish && !isConvertedByView && (!mayRunCodeAsOperatorForGuesses(walker, operation, typesOfLook) || mayRunCodeAsOperatorForGuesses(walker, operation, typesWithProof)))
+                if (isTypedWithoutProof && !isIndexAddend && !rulesOutNullish && !isConvertedByView && (!mayRunCodeAsOperatorForGuesses(walker, operation, typesOfLook) || mayRunCodeAsOperatorForGuesses(walker, operation, typesWithProof)))
                     return;
                 if (isAskedBesideList)
                     walker.count(StatisticID::ArraysGuardedBesideArrays);
@@ -18330,6 +18335,7 @@ Vector<HoistedSpeculation, 4> findHoistedSpeculations(Walker& walker, BlockID in
                     walker.count(StatisticID::ArraysSpeculatedFromLoopBounds);
                 guesses.append(HoistedSpeculation { value, chosen->tested, chosen->layouts, { } });
                 guesses.last().readOfVariableInLoop = readOfVariable;
+                guesses.last().isIndexAddend = isIndexAddend;
                 if (hoistedField)
                     guesses.last().unknownFieldInPreheader = HoistedSpeculation::FieldInPreheader { holderOfField, index.value(inFront).key() };
             });

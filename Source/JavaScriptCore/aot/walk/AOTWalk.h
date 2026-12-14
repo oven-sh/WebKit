@@ -5940,6 +5940,7 @@ struct HoistedSpeculation {
     bool isOnlyReckonedWith { false };
     bool isReceiverOfInnerLoop { false };
     bool isConvertedToInteger { false };
+    bool isIndexAddend { false };
     std::optional<FieldInPreheader> unknownFieldInPreheader { };
     bool isStoredIntoInLoop { false };
 };

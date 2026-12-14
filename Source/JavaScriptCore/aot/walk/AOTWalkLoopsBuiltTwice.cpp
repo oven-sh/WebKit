@@ -6781,11 +6781,15 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
         Reference proof = buildProofInFrontOfLoop(*this, guess, test, origin);
         if (proof && proof.isValue() && guess.tested && m_types.at(guess.tested).isInt32() && representationOf(proof) == Representation::Double && m_types.at(typeOf(proof)).isInt32()) {
             if (Reference word = convert(proof, guess.isTermOfKey ? Representation::Int64 : Representation::Int32, origin); word && word.isValue() && word != proof) {
-                Draft number(Opcode::IntegerToNumber, origin);
-                number.setOperand(0, word);
-                number.representation = Representation::Double;
-                if (Reference held = build(WTF::move(number)))
-                    proof = held;
+                if (guess.isIndexAddend)
+                    proof = word;
+                else {
+                    Draft number(Opcode::IntegerToNumber, origin);
+                    number.setOperand(0, word);
+                    number.representation = Representation::Double;
+                    if (Reference held = build(WTF::move(number)))
+                        proof = held;
+                }
             }
         }
         if (proof && proof.isValue() && guess.isTermOfKey && representationOf(proof) == Representation::JSValue && m_types.at(typeOf(proof)).isInt32()) {

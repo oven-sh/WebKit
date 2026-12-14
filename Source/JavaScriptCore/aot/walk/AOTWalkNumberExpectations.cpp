@@ -863,6 +863,18 @@ bool readsSumOfWords(Walker& walker, ValueID operand)
     return loop && index.value(read).key() && walker.storesSumOfWords(index, loop, index.value(read).key());
 }
 
+TypeID integersExpectedOfIndexAddend(Walker& walker, const BodyValue& operation, TypeID held)
+{
+    if (!held || !sumsFollowedInNumberExpectations.contains(operation.opcode()) || !walker.has(Mechanism::TypedOperations) || !walker.has(Mechanism::UnboxedNumbers))
+        return { };
+    TypeArena& types = walker.types();
+    Type type = types.at(held);
+    if (!holdsNumbersBesideNullishAlone(type) || type.isInteger())
+        return { };
+    TypeID integers = withNumbersCutToInt32(types, types.at(types.withoutPrimitives(held, Primitive::UndefinedOrNull | Primitive::Absent)));
+    return integers && usesSpeakForInt32(walker, operation.id()) ? integers : TypeID();
+}
+
 ExpectationOfNumber numbersExpectedOfWord(Walker& walker, ValueID operand, ExpectationOfNumber found)
 {
     if (!found.type || found.isDeclared || found.isHeld || !walker.types().at(found.type).isInt32OrNullish() || !walker.has(Mechanism::UnboxedNumbers) || !readsSumOfWords(walker, operand))
