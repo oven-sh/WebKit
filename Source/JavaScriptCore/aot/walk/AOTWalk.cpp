@@ -10120,6 +10120,7 @@ void Walker::walkOperation(const BodyValue& value)
         noteClosuresThatAllocationAloneTakes(value);
     }
     SetForScope valueBeingWalked(m_valueBeingWalked, value.id());
+    uint32_t firstRecordOfOperation = m_code.numberOfValues();
     FunctionID function = currentFunction();
     uint32_t numberThatMayEnterByValueInFront = m_numberOfOperationsBuiltThatMayEnterByValue;
     auto leaveAnythingWhereOperationMayEnterByValue = makeScopeExit([&] {
@@ -10194,7 +10195,7 @@ void Walker::walkOperation(const BodyValue& value)
         if (value.opcode() == Opcode::ElemGet && !isUnreachable() && !hasFailed())
             prefetchElementsAhead(*this, value);
         if (checksProofs()) [[unlikely]]
-            checkClaim(value, function);
+            checkClaim(value, function, firstRecordOfOperation);
         return;
     }
 
@@ -10205,7 +10206,7 @@ void Walker::walkOperation(const BodyValue& value)
     else
         walkMaterializedOperation(value, steps, function, numberThatMayEnterByValueInFront, false, false);
     if (checksProofs()) [[unlikely]]
-        checkClaim(value, function);
+        checkClaim(value, function, firstRecordOfOperation);
 }
 
 /** A call that is awaited, returned or iterated over may have been answered by what its taker makes of it. */
@@ -10219,11 +10220,12 @@ static bool isOnlyTakenWhole(const BodyIndex& index, ValueID value, bool isInCop
     static constexpr OpcodeSet takers { Opcode::Await, Opcode::IteratorOpen };
     if (user->kind == BodyUseKind::Operand)
         return takers.contains(index.opcodeOf(user->value));
-    return isInCopy || (user->kind == BodyUseKind::TerminatorOperand && index.terminator(user->block).kind() == TerminatorKind::Return);
+    TerminatorKind end = index.terminator(user->block).kind();
+    return isInCopy || (user->kind == BodyUseKind::TerminatorOperand && (end == TerminatorKind::Return || end == TerminatorKind::ReturnCall));
 }
 
 /** A type that Link has found is checked where the value comes, whether or not code rests on it. */
-NEVER_INLINE void Walker::checkClaim(const BodyValue& value, FunctionID function)
+NEVER_INLINE void Walker::checkClaim(const BodyValue& value, FunctionID function, uint32_t firstRecordOfOperation)
 {
     if (isUnreachable() || hasFailed() || currentFunction() != function || currentBodyIndex().isUnused(value.id()))
         return;
@@ -10235,11 +10237,19 @@ NEVER_INLINE void Walker::checkClaim(const BodyValue& value, FunctionID function
     // Where only bit operations take an integer it may be held as its lowest 32 bits.
     if (Range integers = m_types.at(claim).integers; !integers.isEmpty() && integers.maximum > INT32_MAX)
         claim = m_types.withIntegers(claim, Range::full());
-    // A hole becomes undefined where the value is used.
-    if (value.opcode() == Opcode::ElemGet)
-        claim = m_types.withPrimitives(claim, Primitive::Absent);
+    // A hole becomes undefined where the value is used, or NaN where that takes a number.
+    uint16_t forHoles = Primitive::Absent;
+    if (value.opcode() == Opcode::ElemGet && m_types.at(claim).primitives & Primitive::Number)
+        forHoles |= Primitive::Number;
+    claim = m_types.withPrimitives(claim, forHoles);
     Reference claimed = referenceOf(value.id());
-    if (claimed && claimed.isValue() && !claimed.isConstant())
+    if (!claimed || !claimed.isValue() || claimed.isConstant())
+        return;
+    // What was not made here, or is of another kind, stands in for the value.
+    const Operation& made = m_code.at(claimed.id());
+    bool isMadeHere = claimed.id().index() >= firstRecordOfOperation && made.block() == currentBlock();
+    bool wouldLoseSignOfNaN = value.opcode() == Opcode::ElemGet && made.representation == Representation::Double;
+    if (isMadeHere && !wouldLoseSignOfNaN && m_types.overlap(typeOf(claimed), claim))
         buildCheckOfProof(claimed, claim, TypeTable::anything, ProofSource::OtherOperation, m_origin, true);
 }
 
