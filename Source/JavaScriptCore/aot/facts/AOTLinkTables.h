@@ -688,6 +688,7 @@ struct LinkTables : LinkedFirstStores {
     Vector<LinkedAccess> accessesUnderOneKey;
     Vector<PropertyKeyID> symbolsWithPreparation;
     bool everySymbolOfLibraryMayHavePreparation { true };
+    bool takesNamesFromTables { false };
     bool lookupUnderKeyMayRunPreparation(const Program&, PropertyKeyID) const;
     Vector<LinkedGetterAtRead> gettersExpectedAtReads;
     Vector<LinkedKeyOfAccessor> keysOfAccessors;

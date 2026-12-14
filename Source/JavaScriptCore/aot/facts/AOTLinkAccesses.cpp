@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <limits>
 #include <optional>
+#include <string_view>
 #include <tuple>
 #include <wtf/HashMap.h>
 #include <wtf/SetForScope.h>
@@ -2861,7 +2862,54 @@ ValueID LinkFlow::findTableInVariable(VariableID id) const
     return isOnlyRead ? table : ValueID();
 }
 
-bool LinkFlow::appendTextsOfTableElement(VariableID variable, Vector<StringID, 8>& texts) const
+bool LinkFlow::mayTableOfStringsGiveAnyName() const
+{
+    const BuiltinTable& builtins = program.builtins();
+    BuiltinID objectPrototype = builtins.canonicalID(Builtins::ObjectPrototype);
+    auto isReplaceable = [&](BuiltinID member) {
+        return program.isUnlocked(member) || program.isUnlocked(builtins.canonicalID(member));
+    };
+    if (program.isSomeNameOpenedOn(objectPrototype))
+        return true;
+    for (BuiltinID member : builtins.membersOf(objectPrototype)) {
+        if (isReplaceable(member))
+            return true;
+    }
+    for (uint32_t index = 0; index < program.types.numberOfPropertyKeys(); ++index) {
+        const PropertyKey& key = program.at(PropertyKeyID(index));
+        if (key.kind != PropertyKeyKind::Text)
+            continue;
+        auto text = byteCast<char>(program.string(key.text));
+        std::string_view name { text.data(), text.size() };
+        if (name.starts_with("function ") && name.find("[native code]") != std::string_view::npos)
+            return true;
+    }
+    return false;
+}
+
+StringID LinkFlow::findNameOfNoField() const
+{
+    const BuiltinTable& builtins = program.builtins();
+    for (BuiltinID member : builtins.membersOf(builtins.canonicalID(Builtins::ArrayBufferPrototype))) {
+        BuiltinName name = builtins.at(member).name;
+        if (!name)
+            continue;
+        PropertyKeyID key = program.keyOf(name);
+        if (program.at(key).kind != PropertyKeyKind::Text || nameClassOf(key) == NameClass::Constructor)
+            continue;
+        auto hasName = [&](const auto& field) {
+            return field.key == key;
+        };
+        bool isField = std::ranges::any_of(program.layouts, [&](const Layout& layout) {
+            return std::ranges::any_of(layout.fields, hasName) || std::ranges::any_of(layout.staticFields, hasName);
+        });
+        if (!isField)
+            return program.at(key).text;
+    }
+    return { };
+}
+
+bool LinkFlow::appendTextsOfTableElement(FunctionID id, const BodyIndex& index, BodyValue element, VariableID variable, Vector<StringID, 8>& texts) const
 {
     ValueID table;
     bool isKnown = false;
@@ -2879,28 +2927,37 @@ bool LinkFlow::appendTextsOfTableElement(VariableID variable, Vector<StringID, 8
     }
     if (!table)
         return false;
-    if (program.isSomeNameOpenedOn(program.builtins().canonicalID(Builtins::ObjectPrototype)))
-        return false;
-    auto isText = [](std::span<const uint8_t> text, ASCIILiteral expected) {
-        return std::ranges::equal(text, byteCast<uint8_t>(expected.span()));
+    const BodyIndex& made = *bodiesLookedAt(looks).find(program.at(program.at(variable).module).body);
+    const auto& object = program.at(made.value(table).as<Opcode::Data>().data()).root.as<DataNode::Object>();
+    auto appendTextsUnderProvenNames = [&] {
+        Vector<StringID, 8> namesRead;
+        if (!appendTextsOfKey(id, index, element.as<Opcode::ElemGet>().propertyOperand(), namesRead) || namesRead.isEmpty())
+            return false;
+        Vector<StringID, 8> found;
+        for (StringID name : namesRead) {
+            std::optional<PropertyKeyID> key = program.types.find(PropertyKey { .kind = PropertyKeyKind::Text, .text = name });
+            if (!key || std::ranges::count(object.members, *key, &DataMember::key) != 1)
+                return false;
+            found.append(std::ranges::find(object.members, *key, &DataMember::key)->value.as<DataNode::String>().value);
+        }
+        texts.appendVector(found);
+        return true;
     };
+    if (appendTextsUnderProvenNames())
+        return true;
+
+    StringID nameOfNoField = mayTableOfStringsGiveAnyName() ? StringID() : findNameOfNoField();
+    if (!nameOfNoField)
+        return false;
+    m_takesNamesFromTables.store(true, std::memory_order_relaxed);
     for (uint32_t index = 0; index < program.types.numberOfPropertyKeys(); ++index) {
         const PropertyKey& key = program.at(PropertyKeyID(index));
-        if (key.kind != PropertyKeyKind::Text)
-            continue;
-        std::span<const uint8_t> text = program.string(key.text);
-        static constexpr ASCIILiteral beginning = "function "_s;
-        static constexpr ASCIILiteral ending = "[native code]\n}"_s;
-        size_t lengthOfBoth = beginning.span().size() + ending.span().size();
-        if (text.size() >= lengthOfBoth && isText(text.first(beginning.span().size()), beginning) && isText(text.last(ending.span().size()), ending)) {
-            texts.shrink(0);
-            return false;
-        }
-        if (isText(text, "[object Object]"_s))
+        if (key.kind == PropertyKeyKind::Text && std::ranges::equal(program.string(key.text), byteCast<uint8_t>("[object Object]"_s.span())))
             texts.append(key.text);
     }
-    appendTextsOfTableForLinkAccesses(program, *bodiesLookedAt(looks).find(program.at(program.at(variable).module).body), table, texts);
+    appendTextsOfTableForLinkAccesses(program, made, table, texts);
     texts.append(program.stringOf(BuiltinNames::undefined));
+    texts.append(nameOfNoField);
     return true;
 }
 
@@ -2908,7 +2965,7 @@ bool LinkFlow::appendTextsOfElement(FunctionID id, const BodyIndex& index, BodyV
 {
     ValueID list = element.as<Opcode::ElemGet>().objectOperand();
     ValueID made = list ? index.stripCasts(list) : ValueID();
-    if (VariableID variable = list ? variableReadAtForLinkAccesses(index, list) : VariableID(); variable && appendTextsOfTableElement(variable, texts))
+    if (VariableID variable = list ? variableReadAtForLinkAccesses(index, list) : VariableID(); variable && appendTextsOfTableElement(id, index, element, variable, texts))
         return true;
     bool mayBeWritten = made && (index.isParameter(made) ? index.blockOf(made) == entryBlock && findOnlyReferrer(id) : index.opcodeOf(made) == Opcode::NewArray || index.opcodeOf(made) == Opcode::Data || variableReadAtForLinkAccesses(index, made));
     if (!mayBeWritten || !readsElementInBoundsForLinkAccesses(program, index, element, list))
@@ -3028,7 +3085,7 @@ Vector<PropertyKeyID, 8> LinkFlow::findNamesOfStore(FunctionID id, const Summary
     Vector<StringID, 8> texts;
     if (ValueID read = index->stripCasts(key); read && !index->isParameter(read) && index->opcodeOf(read) == Opcode::ElemGet) {
         VariableID variable = variableReadAtForLinkAccesses(*index, index->value(read).as<Opcode::ElemGet>().objectOperand());
-        if (variable && appendTextsOfTableElement(variable, texts))
+        if (variable && appendTextsOfTableElement(id, *index, index->value(read), variable, texts))
             return names;
         texts.shrink(0);
     }

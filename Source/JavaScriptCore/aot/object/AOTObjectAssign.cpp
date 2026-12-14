@@ -1644,7 +1644,7 @@ static NEVER_INLINE void offerCopyWithoutFrame(VM& vm, State& state, AssignmentP
 {
     static constexpr uint8_t maxNumberOfCopiesInVain = 8;
     if (!plan.copyWithoutFrame) {
-        auto copy = makeUniqueWithoutFastMallocCheck<MappedCopy>();
+        auto copy = makeUnique<MappedCopy>();
         plan.mayCopyWithoutFrame = !source.compiledObject && !source.object->butterfly() && tryDescribeCopyOutOfOrdinaryObject(vm, state, plan, *copy, target, excludedRunNumberPlusOne);
         if (!plan.mayCopyWithoutFrame) {
             *copy = { };

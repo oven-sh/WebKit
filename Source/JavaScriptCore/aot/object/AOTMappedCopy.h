@@ -21,6 +21,8 @@ class LocalAllocator;
 namespace AOT {
 
 struct MappedCopy {
+    WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(MappedCopy);
+
     enum class MoveKind : uint8_t {
         WordUnlessZero,
         HalfWordUnlessZero,

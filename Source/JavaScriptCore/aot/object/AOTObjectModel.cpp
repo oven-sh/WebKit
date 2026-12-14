@@ -1012,6 +1012,8 @@ ALWAYS_INLINE_INTO_OTHER_FILES CompiledStructure* StructureTable::create(VM& vm,
         LazyConstructors::didGetHeir(object);
     countEvent(vm, RuntimeCounterID::CompiledStructuresCreated);
     ++m_numberOfStructuresMade;
+    if (layout.isDerived && layout.isClass()) [[unlikely]]
+        m_shapesOfDerivedLayouts.set(layout.shape);
     RELEASE_ASSERT(!variant.hasSpareWord || !layout.hasExtraPropertiesSlot);
     RELEASE_ASSERT(!variant.hasExtraProperties || !(layout.hasExtraPropertiesSlot || variant.hasSpareWord) == !!variant.heldExtraProperties);
     RELEASE_ASSERT(!variant.heldExtraProperties || (variant.hasExtraProperties && !variant.extraPropertiesStructure));
@@ -1041,8 +1043,6 @@ ALWAYS_INLINE_INTO_OTHER_FILES CompiledStructure* StructureTable::createUsual(VM
     publicationFence();
     known = created->id().bits();
     m_writtenStructures.record(&known);
-    if (!m_shapeHasStructure.set(layout.shape))
-        m_shapesWithStructure.append(layout.shape);
     if (usual.hasOtherPrototype)
         m_state.objects->classes.didChangeInstancePrototype(vm, layout, usual.prototype);
     return created;
@@ -1679,11 +1679,17 @@ void StructureTable::forgetStructuresOf(const LayoutData& classLayout)
 {
     SharedStateLocker locker { home().m_lock };
     const ClassTable& classes = m_state.objects->classes;
+    // A view makes only variants of a usual structure, which the home has made.
+    const BitVector& shapesOfDerivedLayouts = home().m_shapesOfDerivedLayouts;
     auto belongsToClass = [&](uint32_t shape) {
-        return m_tables.hasLayoutForShape(shape) && classes.classOfInstances(m_tables.layoutForShape(shape)).index == classLayout.index;
+        if (shape == classLayout.shape)
+            return true;
+        return shapesOfDerivedLayouts.get(shape) && classes.classOfInstances(m_tables.layoutForShape(shape)).index == classLayout.index;
     };
-    for (uint32_t shape : home().m_shapesWithStructure) {
-        if (m_structures[shape] && belongsToClass(shape))
+    if (classLayout.shape)
+        m_structures[classLayout.shape] = 0;
+    for (size_t shape : shapesOfDerivedLayouts) {
+        if (m_structures[shape] && belongsToClass(static_cast<uint32_t>(shape)))
             m_structures[shape] = 0;
     }
 
