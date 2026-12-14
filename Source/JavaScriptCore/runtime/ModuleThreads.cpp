@@ -10,6 +10,7 @@
 #include "AOTAsyncResumption.h"
 #include "AOTModuleRecord.h"
 #endif
+#include "AsyncContextSwapScope.h"
 #include "CyclicModuleRecord.h"
 #include "ErrorInstance.h"
 #include "JSAsyncFunctionGenerator.h"
@@ -557,7 +558,7 @@ public:
 
     // Null if it has thrown, or if it waits for pending(). The caller keeps loader(), root(), pending() and what it gets in
     // `unboundRecords` alive until the next call.
-    AbstractModuleRecord* run(JSGlobalObject*, MarkedArgumentBuffer& unboundRecords);
+    AbstractModuleRecord* run(JSGlobalObject*, MarkedArgumentBuffer& unboundRecords, JSValue asyncContextOfRootFetch = { });
 
     JSModuleLoader* loader() const { return m_loader; }
     AbstractModuleRecord* root() const { return m_root; }
@@ -566,7 +567,7 @@ public:
 private:
     using Request = AbstractModuleRecord::ModuleRequest;
 
-    AbstractModuleRecord* obtainRecord(JSGlobalObject*, const Identifier& key, const Request&, const String& referrer, CyclicModuleRecord* compiledImporter = nullptr);
+    AbstractModuleRecord* obtainRecord(JSGlobalObject*, const Identifier& key, const Request&, const String& referrer, CyclicModuleRecord* compiledImporter = nullptr, JSValue asyncContextOfFetch = { });
 
     JSModuleLoader* m_loader;
     Request m_request;
@@ -638,7 +639,7 @@ static bool isCycleOfMainThread(VM& vm, const Identifier& key)
     });
 }
 
-AbstractModuleRecord* DirectLoad::obtainRecord(JSGlobalObject* globalObject, const Identifier& key, const Request& request, const String& referrer, [[maybe_unused]] CyclicModuleRecord* compiledImporter)
+AbstractModuleRecord* DirectLoad::obtainRecord(JSGlobalObject* globalObject, const Identifier& key, const Request& request, const String& referrer, [[maybe_unused]] CyclicModuleRecord* compiledImporter, JSValue asyncContextOfFetch)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -687,6 +688,9 @@ AbstractModuleRecord* DirectLoad::obtainRecord(JSGlobalObject* globalObject, con
         });
         RETURN_IF_EXCEPTION(scope, nullptr);
 #endif
+        std::optional<AsyncContextSwapScope> asyncContext;
+        if (asyncContextOfFetch)
+            asyncContext.emplace(vm, globalObject, asyncContextOfFetch);
         promise = m_loader->fetch(globalObject, identifierToJSValue(vm, key), referrer, request.m_attributes, m_fetcher);
         RETURN_IF_EXCEPTION(scope, nullptr);
     }
@@ -714,7 +718,7 @@ AbstractModuleRecord* DirectLoad::obtainRecord(JSGlobalObject* globalObject, con
     return record;
 }
 
-AbstractModuleRecord* DirectLoad::run(JSGlobalObject* globalObject, [[maybe_unused]] MarkedArgumentBuffer& unboundRecords)
+AbstractModuleRecord* DirectLoad::run(JSGlobalObject* globalObject, [[maybe_unused]] MarkedArgumentBuffer& unboundRecords, JSValue asyncContextOfRootFetch)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -735,7 +739,7 @@ AbstractModuleRecord* DirectLoad::run(JSGlobalObject* globalObject, [[maybe_unus
 #endif
     AbstractModuleRecord* root = m_root;
     if (!root) {
-        root = obtainRecord(globalObject, m_request.m_specifier, m_request, m_referrer);
+        root = obtainRecord(globalObject, m_request.m_specifier, m_request, m_referrer, nullptr, asyncContextOfRootFetch);
         RETURN_IF_EXCEPTION(scope, nullptr);
         if (!root)
             return nullptr;
@@ -867,7 +871,11 @@ static void continueDirectImportAfter(JSGlobalObject* globalObject, JSPromise* t
         auto scope = DECLARE_THROW_SCOPE(vm);
         ModuleLocker locker;
         MarkedArgumentBuffer unboundRecords;
-        AbstractModuleRecord* record = load->run(globalObject, unboundRecords);
+        // As on the main thread, only the fetch of the root is in the async context of the import() call. A module would keep it.
+        JSValue asyncContextOfCall = AsyncContextSwapScope::current(vm, globalObject);
+        AsyncContextSwapScope withoutAsyncContext { vm, globalObject, jsUndefined() };
+        AbstractModuleRecord* record = load->run(globalObject, unboundRecords, asyncContextOfCall);
+        withoutAsyncContext.restoreEarly();
         if (scope.exception()) {
             payload->promise()->rejectWithCaughtException(vm, scope);
             return;
@@ -1307,6 +1315,7 @@ void resumePostponedEndsOfAsyncEvaluation(JSGlobalObject* globalObject)
         if (end.status == JSPromise::Status::Pending) {
             whenSettled(realm, fulfilledPromise(realm), [module = end.module](JSGlobalObject* globalObject) {
                 ModuleLocker locker;
+                AsyncContextSwapScope withoutAsyncContext { globalObject->vm(), globalObject, jsUndefined() };
                 executeReadyModulesFrom(globalObject, module);
             }, end.module);
         } else
