@@ -142,6 +142,7 @@ public:
     bool loaderOfMachineCodeIsInUse() const;
     bool defersRuntimeNames() const;
     Vector<ModuleID> takeModulesSpelledInTexts();
+    bool askLightFormsForMoreBeforeRuntimeNames();
     bool allowRuntimeNames();
     bool objectsMayHaveMethodCalledWithStartupLoads() const;
 

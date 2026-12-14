@@ -4770,6 +4770,8 @@ public:
         return classes;
     }
     Vector<ModuleID> takeModulesSpelledInTexts() { return std::exchange(m_modulesSpelledInTexts, { }); }
+    bool mustAllowRuntimeNames() const { return m_defersRuntimeNames && (hasRecordOfUnseenCode() || m_hasDeferredMembers); }
+    bool askLightFormsForMore();
     BitVector allowRuntimeNames();
     BitVector builtinsThatCodeInSightUses() const;
     bool isReachableByName(BuiltinID member) const;
@@ -6357,6 +6359,19 @@ void BuilderOfProgramFacts::listLoadsOfMachineCode()
                 addAtCallsInTextOfProgram(m_program.loadsOfMachineCode, UnseenCodeCause::RunsMachineCode, loader.named, BuiltinID(index));
         }
     }
+}
+
+bool BuilderOfProgramFacts::askLightFormsForMore()
+{
+    bool someAreAskedNow = false;
+    for (const BuiltinCondition* condition : m_rows.conditionsOnLightForms) {
+        BuiltinID canonical = m_builtins.canonicalID(condition->isAskedForOtherNames);
+        if (!isInReach(canonical) || isAskedForOtherNames(canonical))
+            continue;
+        m_lightFormsAskedForMore.set(canonical.index());
+        someAreAskedNow = true;
+    }
+    return someAreAskedNow;
 }
 
 BitVector BuilderOfProgramFacts::allowRuntimeNames()
@@ -8661,9 +8676,18 @@ Vector<ModuleID> BuiltinsInReach::takeModulesSpelledInTexts()
     return m_builder->takeModulesSpelledInTexts();
 }
 
+// Code that comes in at run time may ask process.stdout for any name, so it is the whole stream that runs. What the whole stream needs, the program needs by name.
+bool BuiltinsInReach::askLightFormsForMoreBeforeRuntimeNames()
+{
+    if (!m_builder->mustAllowRuntimeNames() || !m_builder->askLightFormsForMore())
+        return false;
+    m_wasToldSomethingNew = true;
+    return true;
+}
+
 bool BuiltinsInReach::allowRuntimeNames()
 {
-    if (!m_builder->defersRuntimeNames() || (!m_builder->hasRecordOfUnseenCode() && !m_builder->hasDeferredMembers()))
+    if (!m_builder->mustAllowRuntimeNames())
         return false;
     LookupsPastProgramObjects& lookups = m_linked->lookups;
     lookups.wereRuntimeNamesDeferred = true;
