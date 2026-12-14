@@ -253,6 +253,7 @@ static TypeID typeHeldOfEntryParameterForGuesses(const Walker&, uint32_t entryPa
 static TypeID withOtherClassesThatHaveNames(Walker&, ValueID input, TypeID expected);
 struct ParametersReadInLoopsForGuesses;
 static bool loopsOfFunctionTellListFromBytesForGuesses(Walker&, ValueID parameter);
+static bool loopsOfFunctionReadElementsOfForGuesses(Walker&, ValueID parameter);
 
 static bool hasTypedArraysAloneForGuesses(const Walker& walker, TypeID objects)
 {
@@ -280,6 +281,12 @@ static DetailedExpectation classesSeenInPlaceOfInferredOnesForGuesses(const Walk
     bool listMayArrive = !proven || types.overlap(proven, types.builtinClass(BuiltinClasses::Array));
     if (listMayArrive && loopsOfFunctionTellListFromBytesForGuesses(const_cast<Walker&>(walker), ValueID(entryParameter)))
         return inferred;
+    bool anythingMayArrive = !proven || types.at(proven).hasUnboundedUnknown();
+    bool suggestsList = types.overlap(stated, types.builtinClass(BuiltinClasses::Array));
+    if (anythingMayArrive && suggestsList && hasTypedArraysAloneForGuesses(walker, come) && loopsOfFunctionReadElementsOfForGuesses(const_cast<Walker&>(walker), ValueID(entryParameter))) {
+        inferred.type = types.unionOf(inferred.type, come);
+        return inferred;
+    }
     return { types.withPrimitives(come, static_cast<uint16_t>(types.at(inferred.type).primitives & Primitive::UndefinedOrNull)), true, true };
 }
 
@@ -18882,6 +18889,14 @@ static bool loopsTellListOfNoContentsFromBytesForGuesses(Walker& walker, ValueID
         }
     }
     return true;
+}
+
+static bool loopsOfFunctionReadElementsOfForGuesses(Walker& walker, ValueID parameter)
+{
+    const BodyIndex& index = walker.currentBodyIndex();
+    if (!walker.has(Mechanism::LoopInvariants) || !walker.has(Mechanism::Guesses) || !index.hasLoops() || index.hasIrreducibleFlow())
+        return false;
+    return findParametersReadInLoopsForGuesses(walker.program(), index).leaveFrontStanding(parameter);
 }
 
 static bool loopsOfFunctionTellListFromBytesForGuesses(Walker& walker, ValueID parameter)
