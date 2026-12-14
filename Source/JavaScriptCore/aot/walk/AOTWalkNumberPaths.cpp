@@ -29,6 +29,7 @@ Reference boxNumberIfNeeded(Walker&, Reference, Origin);
 Reference checkIntegerBeforeLoop(Walker&, Reference value, TypeID tested, Origin, StatisticID counted);
 bool isElementIndex(const BodyIndex&, ValueID);
 bool callsArrayPush(Walker&, const BodyValue& call, Reference list);
+bool isSumTakenByBitOperator(const BodyIndex&, const BodyValue& operation);
 
 static constexpr OpcodeSet operatorsOfNumberPaths = allSums | allBitwiseOperators | allRelations | OpcodeSet { Opcode::Mul, Opcode::Negate, Opcode::StrictEq };
 static constexpr OpcodeSet operatorsThatGiveNumbersOnNumberPaths { Opcode::Add, Opcode::Sub, Opcode::Mul, Opcode::Negate, Opcode::Increment, Opcode::Decrement };
@@ -545,7 +546,9 @@ static bool buildBitsOfUnknownValues(Walker& walker, const BodyValue& firstOpera
 {
     static constexpr size_t mostValuesChecked = 4;
     static constexpr uint32_t fewestMentionsInGenericVersion = 4;
-    if (!allBitwiseOperators.contains(firstOperator.opcode()) || !walker.isInLoop() || (walker.canRestartIteration() && !walker.copyIsWalkedWhereItsGuardFailed()) || !walker.has(Mechanism::TypedOperations) || !walker.has(Mechanism::UnboxedNumbers) || walker.isUnreachable())
+    static constexpr uint32_t fewestOperatorsOfSums = 3;
+    bool startsWithSum = walker.isInLoop() && isSumTakenByBitOperator(walker.currentBodyIndex(), firstOperator);
+    if ((!startsWithSum && !allBitwiseOperators.contains(firstOperator.opcode())) || !walker.isInLoop() || (!startsWithSum && walker.canRestartIteration() && !walker.copyIsWalkedWhereItsGuardFailed()) || !walker.has(Mechanism::TypedOperations) || !walker.has(Mechanism::UnboxedNumbers) || walker.isUnreachable())
         return false;
     const BodyIndex& index = walker.currentBodyIndex();
     TypeArena& types = walker.types();
@@ -588,13 +591,15 @@ static bool buildBitsOfUnknownValues(Walker& walker, const BodyValue& firstOpera
         });
         return takesKnownNumbers;
     };
+    if (startsWithSum && isSumOfKnownNumbers(firstOperator))
+        return false;
     for (uint32_t place = begin; place < limit; ++place) {
         BodyValue operation = index.value(ValueID(firstValue + place));
         if (operation.opcode() == Opcode::Integer)
             continue;
         if (binarySumsInNumberPaths.contains(operation.opcode()) && isSumOfKnownNumbers(operation))
             continue;
-        if (!allBitwiseOperators.contains(operation.opcode()))
+        if (!allBitwiseOperators.contains(operation.opcode()) && !isSumTakenByBitOperator(index, operation))
             break;
         size_t checkedBefore = checked.size();
         uint32_t mentionsBefore = mentionsOfChecked;
@@ -613,7 +618,7 @@ static bool buildBitsOfUnknownValues(Walker& walker, const BodyValue& firstOpera
         if (place == begin && checked.isEmpty())
             return false;
     }
-    if (mentionsOfChecked <= tests.size() || (walker.opensGuesses() ? !shouldOpenGuess(walker, checked[0], TypeTable::number, true, numberOfOperators) : mentionsOfChecked < fewestMentionsInGenericVersion))
+    if (tests.isEmpty() || (startsWithSum ? numberOfOperators < fewestOperatorsOfSums : mentionsOfChecked <= tests.size()) || (walker.opensGuesses() ? !shouldOpenGuess(walker, checked[0], TypeTable::number, true, numberOfOperators) : mentionsOfChecked < fewestMentionsInGenericVersion))
         return false;
     walker.count(StatisticID::BitsOfUnknownValuesChecked);
     SetForScope checksBits(walker.checksBitsOfUnknownValues(), true);

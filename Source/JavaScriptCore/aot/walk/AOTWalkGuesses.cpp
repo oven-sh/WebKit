@@ -1001,6 +1001,8 @@ struct BodySpeculationCache final : KeptWithBodyIndex {
     std::atomic<bool> hasBlocksThatBranchOnTruth { false };
     std::atomic<bool> hasBlocksBehindComparisonsOfNewTarget { false };
     std::atomic<bool> hasNamesUsedOffValues { false };
+    BitVector sumsTakenByBitOperators;
+    std::atomic<bool> hasSumsTakenByBitOperators { false };
     std::atomic<bool> hasHoldersFromInFrontReadUnderIndexesInLoops { false };
     Vector<uint32_t> objectsWithComputedReads;
     Vector<std::pair<uint32_t, LayoutID>> recordsFilledFromObjects;
@@ -1957,6 +1959,30 @@ static void ensureCachedList(BodySpeculationCache& kept, std::atomic<bool>& isMa
         return;
     make();
     isMade.store(true, std::memory_order_release);
+}
+
+bool isSumTakenByBitOperator(const BodyIndex& index, const BodyValue& operation)
+{
+    static constexpr OpcodeSet followed = opcodesThatStateTypes | OpcodeSet { Opcode::Add };
+    if (operation.opcode() != Opcode::Add)
+        return false;
+    BodySpeculationCache& kept = bodySpeculationCache(index);
+    ensureCachedList(kept, kept.hasSumsTakenByBitOperators, [&] {
+        BitVector taken(index.numberOfValues());
+        for (uint32_t number = index.numberOfValues(); number--;) {
+            ValueID value(number);
+            if (index.isParameter(value) || !followed.contains(index.opcodeOf(value)))
+                continue;
+            ValueID user = index.onlyUsingValue(value);
+            if (!user || index.isParameter(user))
+                continue;
+            Opcode opcode = index.opcodeOf(user);
+            if (allBitwiseOperators.contains(opcode) || (followed.contains(opcode) && taken.quickGet(user.index())))
+                taken.quickSet(number);
+        }
+        kept.sumsTakenByBitOperators = WTF::move(taken);
+    });
+    return kept.sumsTakenByBitOperators.quickGet(operation.id().index());
 }
 
 static BodySpeculationCache& usesOfValues(Walker& walker, const BodyIndex& index)
