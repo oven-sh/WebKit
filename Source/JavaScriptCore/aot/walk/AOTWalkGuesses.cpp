@@ -1166,16 +1166,17 @@ static void groupRootsThatHandNamesOnForGuesses(BodySpeculationCache& kept, uint
 
 static void collectInnerLoopsTakingElements(const Walker& walker, const BodyIndex& index, Vector<uint32_t>& found)
 {
-    if (!index.hasLoops() || !index.holdsAnyOf(OpcodeSet { Opcode::IteratorOpen }) || !index.holdsAnyOf(OpcodeSet { Opcode::ElemSet, Opcode::Eq, Opcode::StrictEq, Opcode::Call } | allRelations))
+    static constexpr OpcodeSet sumsAndProducts { Opcode::Add, Opcode::Sub, Opcode::Mul, Opcode::Div, Opcode::Mod };
+    if (!index.hasLoops() || !index.holdsAnyOf(OpcodeSet { Opcode::IteratorOpen }) || !index.holdsAnyOf(OpcodeSet { Opcode::ElemSet, Opcode::Eq, Opcode::StrictEq, Opcode::Call } | allRelations | sumsAndProducts))
         return;
     auto isElement = [&](ValueID operand) {
         ValueID made = index.stripCasts(operand);
         return made && !index.isParameter(made) && (index.opcodeOf(made) == Opcode::ElemGet || index.opcodeOf(made) == Opcode::ResultAt);
     };
-    auto isElementOrItsLength = [&](ValueID operand) {
+    auto isElementOrItsField = [&](ValueID operand) {
         ValueID made = index.stripCasts(operand);
-        bool readsLength = made && !index.isParameter(made) && index.opcodeOf(made) == Opcode::PropGet && !index.value(made).isFreeName() && walker.program().nameClassOf(index.value(made).key()) == NameClass::Length;
-        return isElement(readsLength ? index.value(made).objectOperand() : operand);
+        bool readsField = made && !index.isParameter(made) && index.opcodeOf(made) == Opcode::PropGet && !index.value(made).isFreeName();
+        return isElement(readsField ? index.value(made).objectOperand() : operand);
     };
     const std::array readersOfCharacters { walker.program().keyOf(BuiltinNames::charCodeAt), walker.program().keyOf(BuiltinNames::charAt), walker.program().keyOf(BuiltinNames::codePointAt) };
     const bool isChecked = walker.program().at(walker.currentFunction()).has(FunctionFlags::IsChecked);
@@ -1187,8 +1188,7 @@ static void collectInnerLoopsTakingElements(const Walker& walker, const BodyInde
         if (!loop || !index.loop(loop).parent || index.loop(loop).numberOfLoopsWithin > 1 || (!found.isEmpty() && found.last() == loop.index()))
             continue;
         for (BodyValue operation : index.block(BlockID(number)).values()) {
-            bool takesElement = operation.opcode() == Opcode::ElemSet || readsCharacter(operation) || (allEqualities.contains(operation.opcode()) && (isElement(operation.operand(0)) || isElement(operation.operand(1))))
-                || (allRelations.contains(operation.opcode()) && (isElementOrItsLength(operation.operand(0)) || isElementOrItsLength(operation.operand(1))))
+            bool takesElement = operation.opcode() == Opcode::ElemSet || readsCharacter(operation) || ((allEqualities | allRelations | sumsAndProducts).contains(operation.opcode()) && (isElementOrItsField(operation.operand(0)) || isElementOrItsField(operation.operand(1))))
                 || (operation.opcode() == Opcode::Call && isMathCall(walker, index, operation) && std::ranges::any_of(operation.as<Opcode::Call>().argumentsOperands(), isElement));
             if (!takesElement)
                 continue;
