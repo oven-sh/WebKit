@@ -633,7 +633,9 @@ static StructuralRead readByKey(Instance* instance, JSCell* base, JSCell* key, L
         JSValue value = holder ? holder->tryGetIndexQuickly(name.index) : JSValue();
         if (!value && holder)
             value = readSparseElement(holder, name.index);
-        if (!value && isPlainObjectWithoutElement(instance->globalObject, object, holder, name.index))
+        const StringImpl* text = key->isString() ? asString(key)->tryGetValueImpl() : nullptr;
+        const bool slowPathAtomizesKey = text && !text->isAtom();
+        if (!value && !slowPathAtomizesKey && isPlainObjectWithoutElement(instance->globalObject, object, holder, name.index))
             return { jsUndefined(), LeafPresence::Absent };
         if (!value && object->type() == ArrayType && !hasAnyArrayStorage(object->indexingType()) && object->structure()->hasPristineElements())
             return { jsUndefined(), LeafPresence::Absent };
