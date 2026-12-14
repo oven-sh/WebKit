@@ -5718,6 +5718,10 @@ bool testOfBodyHoldsPositionOfCharacterReadBelowLength(Walker&, const BodyValue&
 ValueID findLoweredCounterUnder(Walker&, const BodyIndex&, ValueID value);
 const Walker::IndexedIteration* findIndexedArrayIteration(Walker&, const BodyIndex&, const BodyValue& step, bool allowsAnyIterationKind = false);
 const Walker::IndexedIteration* findDestructuredEntriesIteration(Walker&, const BodyIndex&, const BodyValue& open);
+const Walker::IndexedIteration* findIterationThatGivesElement(Walker&, const BodyIndex&, ValueID value);
+bool takesElidedEntryApart(Walker&, const BodyIndex&, const BodyValue& open);
+bool takesEntryOfViewApart(Walker&, const BodyIndex&, const BodyValue& open);
+bool isElementOfEntryOfView(Walker&, const BodyIndex&, ValueID value);
 bool stepsViewByIndexAlone(Walker&, const BodyIndex&, const BodyValue& step);
 bool stepsTextByIndexAlone(Walker&, const BodyIndex&, const BodyValue& step);
 bool cellAnswersWhetherValueIsArray(const Walker&, TypeID asked);

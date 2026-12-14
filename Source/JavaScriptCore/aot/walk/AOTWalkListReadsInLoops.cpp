@@ -3021,8 +3021,7 @@ static ListThatHoldsRow findListThatHoldsRow(Walker& walker, const BodyIndex& in
         ValueID holder = valueThatEntersLoopInListReadsInLoops(index, index.value(row).objectOperand(), firstValueOfLoop);
         return { holder ? nameThatEntersLoopInListReadsInLoops(walker, index, holder, firstValueOfLoop) : Reference(), false };
     }
-    ValueID step = index.opcodeOf(row) == Opcode::ResultAt ? index.value(row).operand(0) : ValueID();
-    const Walker::IndexedIteration* stepped = step && !index.isParameter(step) ? findIndexedArrayIteration(walker, index, index.value(step)) : nullptr;
+    const Walker::IndexedIteration* stepped = findIterationThatGivesElement(walker, index, row);
     return { stepped ? stepped->list : Reference(), !!stepped };
 }
 
@@ -3172,9 +3171,9 @@ static bool turnMayAppendToTextInListReadsInLoops(Walker& walker, BlockID inputH
                 return true;
         }
         ValueID step = root.index() >= firstValueOfLoop && !index.isParameter(root) && index.opcodeOf(root) == Opcode::ResultAt ? index.value(root).operand(0) : ValueID();
-        if (step && !index.isParameter(step) && stepsViewByIndexAlone(walker, index, index.value(step)))
+        if (step && !index.isParameter(step) && (stepsViewByIndexAlone(walker, index, index.value(step)) || isElementOfEntryOfView(walker, index, root)))
             return true;
-        if (const Walker::IndexedIteration* stepped = step && !index.isParameter(step) ? findIndexedArrayIteration(walker, index, index.value(step)) : nullptr) {
+        if (const Walker::IndexedIteration* stepped = step ? findIterationThatGivesElement(walker, index, root) : nullptr) {
             if (listsByName.anyOf(stepped->list, isNumericArrayAt))
                 return true;
         }
@@ -3359,8 +3358,7 @@ void appendCarriedNumbers(Walker& walker, BlockID inputHead, const LoopPreview& 
             return depth && (self(self, carried, index.value(value).operand(0), depth - 1) || self(self, carried, index.value(value).operand(1), depth - 1));
         if (index.opcodeOf(value) == Opcode::ElemGet)
             return isGuarded(nameThatEntersLoopInListReadsInLoops(walker, index, index.value(value).objectOperand(), firstValueOfLoop));
-        ValueID step = index.opcodeOf(value) == Opcode::ResultAt ? index.value(value).operand(0) : ValueID();
-        const Walker::IndexedIteration* stepped = step && !index.isParameter(step) ? findIndexedArrayIteration(walker, index, index.value(step)) : nullptr;
+        const Walker::IndexedIteration* stepped = findIterationThatGivesElement(walker, index, value);
         return stepped && isGuarded(stepped->list);
     };
     for (uint32_t position = 0; position < head.numberOfParameters() && position < entering.size(); ++position) {
@@ -3594,7 +3592,7 @@ static bool rowFindsListsLeftAsTheyAreInListReadsInLoops(Walker& walker, BlockID
             walker.count(StatisticID::FieldArraysCheckedByIterations);
             continue;
         }
-        if (stepsViewByIndexAlone(walker, index, operation) || stepsTextByIndexAlone(walker, index, operation) || callPreservesArrays(walker, operation, typeInRow) || convertsCheckedCounter(walker, operation, inputHead, entering))
+        if (stepsViewByIndexAlone(walker, index, operation) || takesEntryOfViewApart(walker, index, operation) || stepsTextByIndexAlone(walker, index, operation) || callPreservesArrays(walker, operation, typeInRow) || convertsCheckedCounter(walker, operation, inputHead, entering))
             continue;
         if (operation.opcode() == Opcode::ElemSet && storesListedNumberIntoView(walker, index, operation, typeInRow(operation.objectOperand()), firstValueOfLoop, lists, guesses, proofs))
             continue;
@@ -4595,8 +4593,7 @@ static bool surelyEndsWhatIsShownOfListsInListReadsInLoops(Walker& walker, const
     if (operation.opcode() == Opcode::PropGet && !operation.isFreeName() && operation.objectOperand().index() >= firstValueOfLoop && !usesIterationGuards) {
         const BodyIndex& index = walker.currentBodyIndex();
         ValueID stepValue = index.stripCasts(operation.objectOperand());
-        ValueID step = !index.isParameter(stepValue) && index.opcodeOf(stepValue) == Opcode::ResultAt ? index.value(stepValue).operand(0) : ValueID();
-        if (step && !index.isParameter(step) && findIndexedArrayIteration(walker, index, index.value(step)))
+        if (findIterationThatGivesElement(walker, index, stepValue))
             return false;
         TypeID object = typeInLook(operation.objectOperand());
         return !object || types.at(object).isAnything();

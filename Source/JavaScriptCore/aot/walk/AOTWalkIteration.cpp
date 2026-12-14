@@ -152,6 +152,7 @@ struct ClassSteppedUnseen {
     bool mapMayComeInstead { false };
     LayoutID subclass;
     PropertyKeyID opener;
+    BuiltinName nameOfMethod;
 };
 
 } // namespace
@@ -1794,9 +1795,10 @@ public:
     {
         if (iteration.kind == JSC::IterationKind::Keys)
             return position;
+        const bool isView = iteration.contents == ContentsStepped::View;
         bool restsOnLinksWord = isEffectFree && !iteration.literal && !(isFreshAllocation(m_walker, iteration.list) && isKnownPristine(m_walker, iteration.list));
-        Reference element = elementAt(list, position, isEffectFree, insideLength, iteration.elementsProven, restsOnLinksWord, iteration.listHasNoHoles);
-        if (iteration.kind == JSC::IterationKind::Values && !m_walker.isUnreachable() && !m_walker.hasFailed())
+        Reference element = isView ? elementOfView(list, position, insideLength) : elementAt(list, position, isEffectFree, insideLength, iteration.elementsProven, restsOnLinksWord, iteration.listHasNoHoles);
+        if (iteration.kind == JSC::IterationKind::Values && !isView && !m_walker.isUnreachable() && !m_walker.hasFailed())
             prefetchIteratedElementsAhead(m_walker, list, position);
         if (iteration.kind != JSC::IterationKind::Entries || shouldElideEntryPair || m_walker.isUnreachable())
             return element;
@@ -1903,7 +1905,7 @@ public:
         m_isStepUsedAsIndex = isUsedAsIndex(stepValue);
         m_valueThatStepHandsToArithmeticAlone = stepValue && !m_isStepUsedAsIndex && onlyUserTakesUndefinedForNaNInTypedElements(m_walker, index.value(stepValue)) ? stepValue : ValueID();
         std::optional<PassedTest> insideLength = m_walker.boundsProofAfterComparison(entered.list, inside, length, isInside);
-        Reference given = entered.contents == ContentsStepped::View ? elementOfView(entered.list, inside, insideLength) : stepValueAt(entered, entered.list, inside, isEffectFree, insideLength, entered.isEntryPairElided);
+        Reference given = stepValueAt(entered, entered.list, inside, isEffectFree, insideLength, entered.isEntryPairElided);
         m_valueThatStepHandsToArithmeticAlone = { };
         m_isStepUsedAsIndex = false;
         if (m_walker.isUnreachable() || m_walker.hasFailed())
@@ -2775,7 +2777,7 @@ private:
         BuiltinClassID below = stepped.contents == ContentsStepped::View ? classBelowWithTestedStructure(table, stepped.builtinClass) : BuiltinClassID();
         if (!below)
             return false;
-        BuiltinName name = table.nameOf(WellKnownSymbol::Iterator);
+        BuiltinName name = stepped.nameOfMethod ? stepped.nameOfMethod : table.nameOf(WellKnownSymbol::Iterator);
         std::optional<BuiltinID> own = findMemberAboveForIteration(m_walker, table.at(stepped.builtinClass).prototype, name);
         std::optional<BuiltinID> ofBelow = findMemberAboveForIteration(m_walker, table.at(below).prototype, name);
         return own && *own && ofBelow && *ofBelow && table.canonicalID(*own) == table.canonicalID(*ofBelow);
@@ -3277,7 +3279,7 @@ private:
             return;
         }
         std::optional<PassedTest> insideLength = m_walker.boundsProofAfterComparison(list, inside, length, isInside);
-        Reference value = iteration.contents == ContentsStepped::View ? elementOfView(list, inside, insideLength) : stepValueAt(iteration, list, inside, isEffectFree, insideLength, iteration.isEntryPairElided);
+        Reference value = stepValueAt(iteration, list, inside, isEffectFree, insideLength, iteration.isEntryPairElided);
         Reference next = known ? integer(*known + 1) : operatorOnNumbers(Opcode::Increment, inside);
         if (iteration.isEntryPairElided)
             endStepByProtocol(iteration, after, boolean(false), undefined(), next, inside, value);
@@ -4503,7 +4505,7 @@ bool isListOfEntriesTakenApartAtOnce(Walker& walker, const BodyValue& call)
 
 static bool canElideEntryPair(Walker& walker, const BodyIndex& index, const Walker::IndexedIteration& iteration, ValueID open)
 {
-    bool stepsPairs = (iteration.contents == ContentsStepped::Map && iteration.table) || (iteration.contents == ContentsStepped::List && !iteration.table && !iteration.isStringOrArray && !iteration.isBytesOrArray);
+    bool stepsPairs = (iteration.contents == ContentsStepped::Map && iteration.table) || iteration.contents == ContentsStepped::View || (iteration.contents == ContentsStepped::List && !iteration.table && !iteration.isStringOrArray && !iteration.isBytesOrArray);
     return stepsPairs && iteration.kind == JSC::IterationKind::Entries && walker.has(Mechanism::TypedOperations) && isArrayIteratorProtocolIntact(walker) && isEntryPairOnlyDestructured(index, open);
 }
 
@@ -5617,7 +5619,7 @@ bool openLoopOverIteratorThatEngineMakesOfItsOpcodes(Walker& walker, const BodyV
 
     Reference receiver = walker.referenceOf(receiverID);
     std::optional<ClassSteppedUnseen> proven = findClassSteppedUnseen(walker, receiver);
-    bool isAsMadeForGood = proven && receiverStaysAsMadeByLink(walker, call);
+    bool isAsMadeForGood = proven && proven->contents != ContentsStepped::View && receiverStaysAsMadeByLink(walker, call);
     std::optional<ClassSteppedUnseen> tested = isAsMadeForGood ? proven : findClassToTestFor(walker, receiverID, receiver, !!way.headOfLoopThatSteps, read.key());
     if (!isAsMadeForGood && way.headOfLoopThatSteps && !(tested && tested->subclass) && (name == BuiltinNames::values || name == BuiltinNames::keys) && !isReadUnderIndexesInLoop(index, way.headOfLoopThatSteps, receiverID)) {
         std::optional<ClassSteppedUnseen> maps = orMapToTestFor(walker, receiverID, receiver, tested);
@@ -5627,10 +5629,13 @@ bool openLoopOverIteratorThatEngineMakesOfItsOpcodes(Walker& walker, const BodyV
         else
             tested = maps;
     }
-    if (!tested || (tested->contents != ContentsStepped::Map && tested->contents != ContentsStepped::Set && tested->contents != ContentsStepped::List))
+    bool stepsView = tested && tested->contents == ContentsStepped::View && !delegates && hasInlineElementAccess(walker.program().builtins().typedArrayTypeOf(tested->builtinClass));
+    if (!tested || (!stepsView && tested->contents != ContentsStepped::Map && tested->contents != ContentsStepped::Set && tested->contents != ContentsStepped::List))
         return false;
+    if (stepsView)
+        tested->nameOfMethod = name;
     std::optional<JSC::IterationKind> kind = kindOfIterationThatNobodySees(walker, tested->builtinClass, false, name);
-    if (!kind && !isAsMadeForGood && walker.program().admitsReplacedBuiltins) {
+    if (!kind && !isAsMadeForGood && !stepsView && walker.program().admitsReplacedBuiltins) {
         BuiltinID methodThatOpens;
         kind = kindOfIterationThatNobodySees(walker, tested->builtinClass, false, name, MembersBehindWatch::AreAsBuilt, &methodThatOpens);
         restOnWatchAboveInstances(walker, *tested, methodThatOpens, name);
@@ -5655,6 +5660,7 @@ bool openLoopOverIteratorThatEngineMakesOfItsOpcodes(Walker& walker, const BodyV
         iteration.table = builder.tableThatFirstStepBeginsIn(receiver, tested->contents);
         iteration.isAsMadeForGood = true;
         iteration.canSkipDoneChecks = way.canSkipDoneChecks;
+        iteration.isEntryPairElided = !delegates && canElideEntryPair(walker, index, iteration, openID);
     } else {
         builder.setIteratorCall(block.id(), place, placeOfOpen, open.as<Opcode::IteratorOpen>().iterableOperand());
         iteration = builder.openByIndexOrProtocol(receiver, *tested, way.stepsStandUnderOwnCleanup || !way.closesStandBelowOnlyStep, way.canSkipDoneChecks);
@@ -5664,7 +5670,7 @@ bool openLoopOverIteratorThatEngineMakesOfItsOpcodes(Walker& walker, const BodyV
     }
     iteration.isDelegating = delegates;
     iteration.inputHead = way.headOfLoopThatSteps;
-    if (iteration.contents == ContentsStepped::List && !delegates)
+    if ((iteration.contents == ContentsStepped::List || iteration.contents == ContentsStepped::View) && !delegates)
         iteration.isDeadAfterLoop = !iteration.isProtocolOnly && way.hasSingleStepAtHeader && (!iteration.hasProtocolFallback || iteration.state || iteration.canSkipDoneChecks);
     if (const LinkedContentsAtOperation* contents = walker.facts().linked().contentsAtOperation(walker.currentFunction(), callID)) {
         if (iteration.table && iteration.contents != ContentsStepped::List) {
@@ -5925,15 +5931,62 @@ const Walker::IndexedIteration* findIndexedArrayIteration(Walker& walker, const 
     return &iteration;
 }
 
-const Walker::IndexedIteration* findDestructuredEntriesIteration(Walker& walker, const BodyIndex& index, const BodyValue& open)
+static ValueID stepTakenApartAt(const BodyIndex& index, const BodyValue& open)
 {
     if (open.opcode() != Opcode::IteratorOpen || !open.as<Opcode::IteratorOpen>().isDestructuring())
-        return nullptr;
+        return { };
     ValueID pair = index.stripCasts(open.as<Opcode::IteratorOpen>().iterableOperand());
     if (!pair || index.isParameter(pair) || index.opcodeOf(pair) != Opcode::ResultAt)
-        return nullptr;
+        return { };
     ValueID step = index.value(pair).operand(0);
-    if (index.isParameter(step))
+    return index.isParameter(step) ? ValueID() : step;
+}
+
+bool takesElidedEntryApart(Walker& walker, const BodyIndex& index, const BodyValue& open)
+{
+    ValueID step = &index == &walker.currentBodyIndex() ? stepTakenApartAt(index, open) : ValueID();
+    ValueID opened = step && index.opcodeOf(step) == Opcode::IteratorResume ? index.value(step).operand(0) : ValueID();
+    Reference state = opened && !index.isParameter(opened) && index.opcodeOf(opened) == Opcode::IteratorOpen ? walker.referenceBoundTo(opened) : Reference();
+    return state && state.isVirtual() && walker.indexedIteration(state).isEntryPairElided;
+}
+
+bool takesEntryOfViewApart(Walker& walker, const BodyIndex& index, const BodyValue& open)
+{
+    ValueID step = stepTakenApartAt(index, open);
+    return step && stepsViewByIndexAlone(walker, index, index.value(step));
+}
+
+static ValueID stepOfEntryWhoseValueIs(const BodyIndex& index, ValueID value)
+{
+    ValueID step = value && !index.isParameter(value) && index.opcodeOf(value) == Opcode::ResultAt ? index.value(value).operand(0) : ValueID();
+    if (!step || index.isParameter(step) || index.opcodeOf(step) != Opcode::IteratorResume || index.value(step).as<Opcode::IteratorResume>().stepIndex() != std::optional<uint32_t>(1))
+        return { };
+    ValueID open = index.value(step).operand(0);
+    return open && !index.isParameter(open) ? stepTakenApartAt(index, index.value(open)) : ValueID();
+}
+
+bool isElementOfEntryOfView(Walker& walker, const BodyIndex& index, ValueID value)
+{
+    ValueID step = stepOfEntryWhoseValueIs(index, value);
+    return step && stepsViewByIndexAlone(walker, index, index.value(step));
+}
+
+const Walker::IndexedIteration* findIterationThatGivesElement(Walker& walker, const BodyIndex& index, ValueID value)
+{
+    ValueID step = value && !index.isParameter(value) && index.opcodeOf(value) == Opcode::ResultAt ? index.value(value).operand(0) : ValueID();
+    if (!step || index.isParameter(step))
+        return nullptr;
+    if (const Walker::IndexedIteration* stepped = findIndexedArrayIteration(walker, index, index.value(step)))
+        return stepped;
+    ValueID stepOfEntry = stepOfEntryWhoseValueIs(index, value);
+    const Walker::IndexedIteration* stepped = stepOfEntry ? findIndexedArrayIteration(walker, index, index.value(stepOfEntry), true) : nullptr;
+    return stepped && stepped->isEntryPairElided ? stepped : nullptr;
+}
+
+const Walker::IndexedIteration* findDestructuredEntriesIteration(Walker& walker, const BodyIndex& index, const BodyValue& open)
+{
+    ValueID step = stepTakenApartAt(index, open);
+    if (!step)
         return nullptr;
     const Walker::IndexedIteration* stepped = findIndexedArrayIteration(walker, index, index.value(step), true);
     return stepped && stepped->isEntryPairElided ? stepped : nullptr;

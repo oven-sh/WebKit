@@ -4151,7 +4151,7 @@ static bool belongsToDisposal(const BodyIndex& index, std::span<const BlockID> h
 
 static BlockID findOuterCloseHandler(Walker& walker, const BodyIndex& index, LoopID loop, ValueID open)
 {
-    bool isOpenedByPattern = !index.isParameter(open) && (findDestructuredEntriesIteration(walker, index, index.value(open)) || destructuresReturnedLiteral(walker, index, open));
+    bool isOpenedByPattern = !index.isParameter(open) && (takesElidedEntryApart(walker, index, index.value(open)) || destructuresReturnedLiteral(walker, index, open));
     for (BlockID member : index.membersOf(loop)) {
         BodyBlock block = index.block(member);
         if (block.hasHandler() && !index.isInLoop(block.handler().block(), loop) && (isOpenedByPattern ? iteratorClosedLeavingLoop(index, block, loop) : iteratorClosedLeavingFunction(index, block)) == open)
@@ -5922,10 +5922,10 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
             BodyValue operation = index.value(ran);
             bool storesIntoListTested = operation.opcode() == Opcode::ElemSet && (storesIntoListTestedInFrontOfLoop(*this, index, operation, index.block(inputHead).firstParameter().index(), listsRead.lists.span()) || storesListedNumberIntoView(*this, index, operation, typeInRow(operation.objectOperand()), index.block(inputHead).firstParameter().index(), listsRead.lists.span(), guesses.span(), { }));
             storesIntoListTested |= operation.opcode() == Opcode::ElemSet && areIterationsRestartable(inputHead, preview) && storesNumberIntoRow(*this, index, operation, typeInRow(operation.valueOperand()), index.block(inputHead).firstParameter().index(), listsRead.lists.span());
-            bool readsListTested = !listsRead.lists.isEmpty() && (operation.opcode() == Opcode::ElemGet || storesIntoListTested || (operation.opcode() == Opcode::PropGet && !operation.isFreeName() && operation.key() == program().keyOf(BuiltinNames::length)) || findIndexedArrayIteration(*this, index, operation));
+            bool readsListTested = !listsRead.lists.isEmpty() && (operation.opcode() == Opcode::ElemGet || storesIntoListTested || (operation.opcode() == Opcode::PropGet && !operation.isFreeName() && operation.key() == program().keyOf(BuiltinNames::length)) || findIndexedArrayIteration(*this, index, operation, true) || findDestructuredEntriesIteration(*this, index, operation));
             ValueID step = !listsRead.lists.isEmpty() && operation.opcode() == Opcode::ResultAt ? operation.operand(0) : ValueID();
-            readsListTested |= step && !index.isParameter(step) && findIndexedArrayIteration(*this, index, index.value(step));
-            readsListTested |= stepsViewByIndexAlone(*this, index, operation) || convertsCheckedCounter(*this, operation, inputHead, entering) || convertsInvariantKey(*this, operation);
+            readsListTested |= step && !index.isParameter(step) && findIndexedArrayIteration(*this, index, index.value(step), true);
+            readsListTested |= stepsViewByIndexAlone(*this, index, operation) || takesEntryOfViewApart(*this, index, operation) || convertsCheckedCounter(*this, operation, inputHead, entering) || convertsInvariantKey(*this, operation);
             readsListTested |= stepsTextByIndexAlone(*this, index, operation) || indexesViewByViewElement(*this, index, operation, scopedLambda<TypeID(ValueID)>(typeInRow)) || isServedUnderListedElement(*this, index, operation, TypesOfInputs(typeInRow), index.block(inputHead).firstParameter().index(), listsRead.lists.span(), guesses.span(), { });
             readsListTested |= countsOnListsFoundFromInFront && readsListFoundByReadFromInFront(program(), index, operation, index.block(inputHead).firstParameter().index(), foundFromInFront);
             ValueID row = countsOnListsFoundFromInFront && operation.opcode() == Opcode::ElemGet ? index.stripCasts(operation.objectOperand()) : ValueID();
