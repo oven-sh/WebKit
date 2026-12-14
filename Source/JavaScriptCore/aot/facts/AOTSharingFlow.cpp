@@ -2113,6 +2113,14 @@ Node Flow::thenablesIn(Step step, Node value, Node others)
     return promises;
 }
 
+// Unlike an await, this asks each value for `then` again. What that leads to is added to `promises`.
+Node Flow::adoptValuesOf(Step job, Node promises)
+{
+    Node values = load(job, promises, Slot::Value);
+    flow(thenablesIn(job, values, newNode(job)), promises);
+    return values;
+}
+
 void Flow::react(Step step, Node promise, Step job)
 {
     touch(step, promise, AccessKind::Write);
@@ -2140,7 +2148,7 @@ void Flow::resolve(Step step, Node promise, Node value)
         react(step, promises, job);
         Node adopted = keepFor(job, promises);
         Node target = keepFor(job, promise);
-        store(job, target, Slot::Value, load(job, adopted, Slot::Value));
+        store(job, target, Slot::Value, adoptValuesOf(job, adopted));
         reject(job, target, load(job, adopted, Slot::Reason));
     });
 }

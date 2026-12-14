@@ -1758,7 +1758,7 @@ bool Flow::callThreadBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& cal
         Node values = newNode(job);
         Node adopted = thenablesIn(job, load(job, outcome, Slot::Value, AccessKind::Hold), values);
         touch(job, adopted, AccessKind::Write);
-        store(job, promise, Slot::Value, join(job, { values, load(job, adopted, Slot::Value) }));
+        store(job, promise, Slot::Value, join(job, { values, adoptValuesOf(job, adopted) }));
         reject(job, promise, join(job, { load(job, outcome, Slot::Reason, AccessKind::Hold), load(job, adopted, Slot::Reason) }));
         return answer(promise);
     }

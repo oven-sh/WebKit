@@ -555,6 +555,7 @@ private:
     Node invoke(Step, Node receiver, BuiltinName, std::initializer_list<Node> arguments = { });
     Node resume(Step, Node generator, Node sent);
     Node thenablesIn(Step, Node value, Node others);
+    Node adoptValuesOf(Step job, Node promises);
     Node await(Step, Node);
     void resolve(Step, Node promise, Node value);
     void reject(Step, Node promise, Node reason);
