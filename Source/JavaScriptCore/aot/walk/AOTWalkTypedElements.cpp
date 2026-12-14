@@ -3584,6 +3584,15 @@ static Reference readAsNumber(const AccessOfTypedElements& access)
     return walker.build(WTF::move(read));
 }
 
+static bool mayStoreInLineAtPosition(const AccessOfTypedElements& access)
+{
+    Walker& walker = access.walker;
+    if (isArrayIndexInTypedElements(access.typeOfKey) || walker.findWhatHoldsPositionInsideList(access.base, access.key))
+        return true;
+    bool mayAskForBounds = (walker.depthOfCopies() || access.typeOfKey.integers.isSubsetOf(Range::int32())) && canGuardAccess(access) && !keyIsLengthOfListItselfInTypedElements(access);
+    return mayAskForBounds || mayAppendToLiteral(access, HoistedArrayGuard { access.base, ArrayStorage::Double, true, true });
+}
+
 static bool buildStoreBehindRowOfTypedElements(const AccessOfTypedElements& access)
 {
     Walker& walker = access.walker;
@@ -3636,7 +3645,7 @@ static bool buildStoreBehindRowOfTypedElements(const AccessOfTypedElements& acce
         tested = tryHoistArrayGuardForAccess(walker, access.value, access.base, asked, mayGoByKind);
     }
     bool isCheckedInIteration = !isPush && access.base.isValue() && (!walker.isInvariantInSpecializedVersion(access.base) || isReadOffListInTypedElements(walker.currentBodyIndex(), access.value));
-    if (!tested && !access.isOnlyAskedAbout && storesNumber && isCheckedInIteration && walker.canGuardAfterStores() && !isFreshPristineArray(walker, access.base)) {
+    if (!tested && !access.isOnlyAskedAbout && storesNumber && isCheckedInIteration && walker.canGuardAfterStores() && !isFreshPristineArray(walker, access.base) && mayStoreInLineAtPosition(access)) {
         Origin origin = walker.originOf(access.value);
         origin.isTailCall = false;
         Draft kind(Opcode::HasArrayStorage, origin);
