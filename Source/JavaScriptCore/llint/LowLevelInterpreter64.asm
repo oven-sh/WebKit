@@ -1696,6 +1696,12 @@ end)
 # The base object is expected in t3
 # metadata needs to be loaded in t2
 macro performGetByIDHelper(opcodeStruct, modeMetadataName, valueProfileName, slowLabel, size, return)
+    if AOT and (X86_64 or ARM64)
+        assert(macro (ok)
+            loadBoolJSCOption(useJSThreads, t1)
+            btiz t1, ok
+        end)
+    end
     loadb %opcodeStruct%::Metadata::%modeMetadataName%.mode[t2], t1
 
 .opGetByIdDefault:
