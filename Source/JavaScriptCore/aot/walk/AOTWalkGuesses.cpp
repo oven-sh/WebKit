@@ -276,7 +276,9 @@ static DetailedExpectation classesSeenInPlaceOfInferredOnesForGuesses(const Walk
     bool classesAreSeenAlone = types.at(come).hasOnlyClassObjects() || (!walker.currentBodyIndex().hasLoops() && !types.at(come).hasUnboundedUnknown() && hasTypedArraysAloneForGuesses(walker, come));
     if (!classesAreSeenAlone || !types.at(stated).hasOnlyClassObjects() || types.overlap(come, stated))
         return inferred;
-    if (types.at(held).hasUnboundedUnknown() && loopsOfFunctionTellListFromBytesForGuesses(const_cast<Walker&>(walker), ValueID(entryParameter)))
+    TypeID proven = provenTypeOfInputForGuesses(walker, ValueID(entryParameter));
+    bool listMayArrive = !proven || types.overlap(proven, types.builtinClass(BuiltinClasses::Array));
+    if (listMayArrive && loopsOfFunctionTellListFromBytesForGuesses(const_cast<Walker&>(walker), ValueID(entryParameter)))
         return inferred;
     return { types.withPrimitives(come, static_cast<uint16_t>(types.at(inferred.type).primitives & Primitive::UndefinedOrNull)), true, true };
 }
