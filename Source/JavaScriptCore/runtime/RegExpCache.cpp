@@ -193,10 +193,17 @@ Yarr::LinearMatcherPool& RegExpCache::ensureLinearMatcherPool()
     return *m_linearMatcherPool;
 }
 
+void RegExpCache::didCollectGarbage()
+{
+    if (m_linearMatcherPool)
+        m_linearMatcherPool->forgetDeadSubjects();
+}
+
 void RegExpCache::deleteAllCode()
 {
     // Also empties the matchers of the literals of an image, which are not in the weak cache.
-    m_linearMatcherPool = nullptr;
+    if (m_linearMatcherPool)
+        m_linearMatcherPool->clear();
     m_strongCache.fill(nullptr);
     m_nextEntryInStrongCache = 0;
 #if ENABLE(AOT)
@@ -219,6 +226,9 @@ void RegExpCache::deleteAllCode()
 // next match.
 void RegExpCache::deleteCodeNotUsedInCurrentFullCollectionCycle(VM& vm)
 {
+    // No search is under way, and whatever else the matchers hold is made again when it is needed.
+    if (m_linearMatcherPool)
+        m_linearMatcherPool->clear();
     Locker locker { m_lock };
     for (auto& [key, weakHandle] : m_weakCache) {
         RegExp* regExp = weakHandle.get();

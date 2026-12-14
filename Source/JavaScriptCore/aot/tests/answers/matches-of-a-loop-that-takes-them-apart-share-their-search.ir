@@ -1,0 +1,56 @@
+# The matches of one loop share what they have found out about their subject.
+# -- source: main.js
+# const re = /a*b|(a)/g;
+# function count(s) {
+#     let n = 0;
+#     for (let match; match = re.exec(s);)
+#         n += match[0].length;
+#     return n;
+# }
+# print(count("a".repeat(300000) + "cb"));
+# -- end of source
+# RUN: run-in-shell mechanisms=all
+# CHECK: 300001
+# CHECK-NEXT: exited with 0
+# CHECK-NEXT: the source prints the same
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+variable g0 name="re" module=m0 declared={type=anything|absent} flags=[IsImmutable] place=2
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = NewClosure function=f1
+    v1 = NewRegExp pattern="a*b|(a)" regExpFlags=[Global] @11
+    PutModuleVariable v1 variable=g0 @12
+    v3 = String string="a"
+    v4 = PropGet v3 key="repeat"
+    v5 = Integer integer=300000
+    v6 = Call v4, v3, v5 calleeKey="repeat" calleeName="repeat"
+    v7 = String string="cb"
+    v8 = Add v6, v7
+    v9 = Call v0, -, v8
+    v10 = Builtin builtin=GlobalThis
+    v11 = PropGet v10 key="print" [isFreeName]
+    v12 = Call v11, -, v9
+    Return v12
+}
+function f1 name="count" module=m0 position=20 length=1 thisType={type=anything} parameters=[{type=string}] results=[{type=anything}] {
+  b0(v0: string):
+    v1 = Integer
+    Jump -> next b1(v1)
+  b1(v2: number):
+    LoopHint
+    v4 = GetModuleVariable variable=g0 @21
+    v5 = PropGet v4 key="exec" @22
+    v6 = Call v5, v4, v0 calleeKey="exec" calleeName="exec" @23
+    v7 = ToBoolean v6
+    Branch v7 -> taken b2(), notTaken b3()
+  b2():
+    v8 = Integer integer=0
+    v9 = ElemGet v6, v8 @24
+    v10 = PropGet v9 key="length" @25
+    v11 = Add v2, v10
+    Jump -> next b1(v11)
+  b3():
+    Return v2
+}

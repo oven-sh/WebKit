@@ -523,7 +523,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTRegExpMatchInParts, EncodedJSValue, (Instan
         lastIndex = 0;
 
     auto offsets = cell->ovectorSpan();
-    int position = cell->matchInline<Yarr::MatchFrom::VMThread>(globalObject, vm, input, lastIndex, offsets);
+    int position = cell->matchInline<Yarr::MatchFrom::VMThread>(globalObject, vm, input, lastIndex, offsets, subject);
     OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
     if (position == -1) {
         if (globalOrSticky)

@@ -64,6 +64,9 @@ public:
 
     DECLARE_VISIT_AGGREGATE;
 
+    Yarr::LinearMatcherPool& ensureLinearMatcherPool();
+    void didCollectGarbage();
+
     RegExp* lookup(VM&, const WTF::String& patternString, OptionSet<Yarr::Flags>);
     RegExp* lookup(VM&, StringImpl* patternString, OptionSet<Yarr::Flags>);
 #if ENABLE(AOT)
@@ -82,7 +85,6 @@ private:
     RegExp* lookupOrCreate(VM&, const WTF::String& patternString, OptionSet<Yarr::Flags>);
     template<typename Create> RegExp* lookupOrCreate(VM&, const WTF::String& patternString, OptionSet<Yarr::Flags>, const Create&);
     void addToStrongCache(RegExp*);
-    Yarr::LinearMatcherPool& ensureLinearMatcherPool();
 #if ENABLE(AOT)
     // A compiled program carries the metadata and the code of the patterns that its build knows. A pattern whose source is assembled at run time is parsed when it is created, which is
     // the whole cost of creating it, and a program creates the same few hundred patterns again and again: `new RegExp(escape(name))` in a function that runs for every line.

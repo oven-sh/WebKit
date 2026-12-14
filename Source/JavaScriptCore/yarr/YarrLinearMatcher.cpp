@@ -26,6 +26,11 @@ YarrCodeBlock::~YarrCodeBlock() = default;
 
 LinearMatcherPool::~LinearMatcherPool()
 {
+    clear();
+}
+
+void LinearMatcherPool::clear()
+{
     while (!m_matchers.isEmpty())
         evictLeastRecentlyUsed();
 }
@@ -44,6 +49,17 @@ void LinearMatcherPool::didUse(LinearMatcher& matcher)
     matcher.m_sizeInPool = size;
     m_sizeInBytes += size;
     m_matchers.append(&matcher);
+}
+
+void LinearMatcherPool::forgetDeadSubjects()
+{
+    for (LinearMatcher* matcher = m_matchers.head(); matcher; matcher = matcher->next()) {
+        if (!matcher->forgetDeadSubjects())
+            continue;
+        size_t size = matcher->estimatedSizeInBytes();
+        m_sizeInBytes += size - matcher->m_sizeInPool;
+        matcher->m_sizeInPool = size;
+    }
 }
 
 void LinearMatcherPool::remove(LinearMatcher& matcher)
@@ -69,17 +85,42 @@ struct LinearMatcher::Search {
     void waitForNextMatch() { otherMatchesToWait = length / 8 + 1; }
     bool hasFullTable() const { return table && table->isFull(); }
     // A single match can spend the budget of the whole subject.
-    bool isOverBudget() const { return credit > 2 * (static_cast<int64_t>(length) << Options::regExpBacktrackingStepsPerCharacterLog2()); }
+    bool isOverBudget() const { return 2 * waste > static_cast<int64_t>(length) << Options::regExpBacktrackingStepsPerCharacterLog2(); }
     bool goesFirst() const { return hasFullTable() && isOverBudget() && table->steps() < credit; }
+    void didFillTable() { trust = std::min(trust + 1, 3); }
+    void didMatchWithTable(bool hasMatched, int64_t steps)
+    {
+        constexpr int maxTrust = 10;
+        // The waste of this match says little if the table has answered early.
+        wasteOfHardMatch = std::max(wasteOfMatch, wasteOfHardMatch - wasteOfHardMatch / 16);
+        // The first path through a long lookaround is an investment too. Later ones end where they meet it.
+        if (hasMatched && steps <= 4 * wasteOfHardMatch)
+            trust = std::min(trust + 1, maxTrust);
+        else if (std::exchange(hasRetraced, true))
+            trust = std::max(std::min(trust, 0) - 1, -maxTrust);
+    }
 
     unsigned length;
     unsigned otherMatchesToWait { 0 };
     Weak<JSString> string { };
-    // All that backtracking has wasted in the subject. The steps of the table may reach it.
+    // All the steps that backtracking has wasted in the subject.
+    int64_t waste { 0 };
+    // Each waste times 2^trust. The steps of the table may reach it.
     int64_t credit { 0 };
+    // What was wasted is only a first guess at what the table may cost: a step can take very different times. It counts for more
+    // with each turn while the table is filled, and while it answers with less work than backtracking, and for less when it does not.
+    int trust { 0 };
+    bool hasRetraced { false };
+    int64_t wasteOfMatch { 0 };
+    int64_t wasteOfHardMatch { 0 };
+    int64_t stepsToFillTable { 0 };
+    // In a row. What automata have built is kept, so it takes a few to tell that they are not worth it.
+    unsigned lossesOfAutomata { 0 };
     std::unique_ptr<LinearTable> table { };
     std::unique_ptr<LinearBacktracker> backtracker { };
     bool isOutOfMemory { false };
+    // Backtracking has given up, so nothing is gained by giving up a path.
+    bool isAlone { false };
 };
 
 // What the turns of one match share.
@@ -123,12 +164,15 @@ void LinearMatcher::payForCompiling(uint64_t instructions)
     m_credit -= stepsPerInstruction * instructions;
 }
 
-void LinearMatcher::earn(Search& search, int64_t credit)
+void LinearMatcher::earn(Search& search, int64_t waste)
 {
+    int64_t creditForTable = search.trust < 0 ? waste >> -search.trust : std::min(waste, ampleSteps >> search.trust) << search.trust;
+    search.waste = std::min(search.waste + waste, ampleSteps);
+    search.wasteOfMatch = std::min(search.wasteOfMatch + waste, ampleSteps / 4);
     // Otherwise many cheap matches would save up for one that backtracking does far better.
     constexpr int64_t maxSavings = 1 << 20;
-    m_credit = std::min(m_credit, maxSavings) + credit;
-    search.credit = std::min(search.credit + credit, ampleSteps);
+    m_credit = std::min(m_credit, maxSavings) + (waste >> std::min(search.lossesOfAutomata / 8, 32U));
+    search.credit = std::min(search.credit + creditForTable, ampleSteps);
 }
 
 bool LinearMatcher::compileAtAnyCost()
@@ -158,9 +202,14 @@ bool LinearMatcher::tryCompile()
     return isCompiled();
 }
 
+bool LinearMatcher::forgetDeadSubjects()
+{
+    return m_searches.removeAllMatching([](const Search& search) { return !search.string; });
+}
+
 size_t LinearMatcher::findSearch(const Request& request)
 {
-    m_searches.removeAllMatching([](const Search& search) { return !search.string; });
+    forgetDeadSubjects();
     if (!request.string)
         return notFound;
     return m_searches.findIf([&](const Search& search) { return search.string.get() == request.string && search.length == request.subject.length(); });
@@ -190,6 +239,7 @@ MatchResult LinearMatcher::continueSearch(const Request& request, const Invocabl
     if (size_t index = findSearch(request); index != notFound) {
         search = WTF::move(m_searches[index]);
         m_searches.removeAt(index);
+        search.wasteOfMatch = 0;
     }
 
     MatchResult result = match(progress);
@@ -212,15 +262,16 @@ MatchResult LinearMatcher::continueSearch(const Request& request, const Invocabl
 bool LinearMatcher::isOfUse(const Search& search) const
 {
     if (m_pattern && m_pattern->hasBackReferences)
-        return !search.isOutOfMemory && search.credit < (1 << 24) + 512LL * search.length;
+        return !search.isOutOfMemory && search.waste < (1 << 24) + 512LL * search.length;
     return !m_isUnsupported;
 }
 
 // Either engine can be the slower one by any factor, so they take turns. This one gets as many steps as
 // backtracking has just wasted, and backtracking then gets a multiple of that.
-MatchResult LinearMatcher::takeTurns(const Request& request, unsigned furthestOffset, const Backtrack& backtrack)
+MatchResult LinearMatcher::takeTurns(const Request& request, unsigned furthestOffset, LinearMatcherPool::Counts& counts, const Backtrack& backtrack)
 {
     constexpr int64_t growth = 4;
+    ++counts.overBudget;
 
     return continueSearch(request, [&](Progress& progress) {
         int64_t allowance = std::max(Options::regExpBacktrackingAllowance(), 1);
@@ -231,8 +282,10 @@ MatchResult LinearMatcher::takeTurns(const Request& request, unsigned furthestOf
             if (std::exchange(passes, false))
                 earn(progress.search, credit);
             else if (isOfUse(progress.search)) {
-                if (auto result = takeTurn(request, progress, credit))
+                if (auto result = takeTurn(request, progress, credit)) {
+                    ++counts.answeredByLinearEngine;
                     return *result;
+                }
             }
             allowance = isOfUse(progress.search) ? std::min(growth * credit, ampleSteps) : ampleSteps;
             MatchResult result = backtrack(allowance);
@@ -242,27 +295,31 @@ MatchResult LinearMatcher::takeTurns(const Request& request, unsigned furthestOf
         }
 
         // Backtracking alone reports no match here. Going on without end could take minutes for a pattern with a huge NFA.
-        MatchResult result = takeLastTurns(request, progress, matchLimit + 64LL * request.subject.length());
+        auto result = takeLastTurns(request, progress, matchLimit + 64LL * request.subject.length());
         earn(progress.search, matchLimit);
-        return result;
+        ++(result ? counts.answeredByLinearEngine : counts.givenUp);
+        return result.value_or(MatchResult::failed());
     });
 }
 
-MatchResult LinearMatcher::takeLastTurns(const Request& request, Progress& progress, int64_t maxCredit)
+std::optional<MatchResult> LinearMatcher::takeLastTurns(const Request& request, Progress& progress, int64_t maxCredit)
 {
+    SetForScope isAlone(progress.search.isAlone, true);
     for (int64_t credit = 4096 + static_cast<int64_t>(request.subject.length()); credit < ampleSteps; credit *= 2) {
+        progress.search.trust = 0;
+        progress.search.lossesOfAutomata = 0;
         if (auto result = takeTurn(request, progress, credit))
-            return *result;
+            return result;
         // test() would find these bounds, so exec() has to find the captures.
         if (credit >= maxCredit && !progress.bounds)
             break;
     }
-    return MatchResult::failed();
+    return std::nullopt;
 }
 
 MatchResult LinearMatcher::matchAtAnyCost(const Request& request)
 {
-    return continueSearch(request, [&](Progress& progress) { return takeLastTurns(request, progress, ampleSteps); });
+    return continueSearch(request, [&](Progress& progress) { return takeLastTurns(request, progress, ampleSteps).value_or(MatchResult::failed()); });
 }
 
 bool LinearMatcher::wantsToGoFirst() const
@@ -293,9 +350,27 @@ std::optional<MatchResult> LinearMatcher::takeTurn(const Request& request, Progr
     earn(search, credit);
     if (!tryCompile())
         return std::nullopt;
-    if (auto result = prefersTable ? matchWithTable(request, search) : matchWithAutomata(request, progress))
+    auto tryTable = [&] {
+        int64_t steps = search.table ? search.table->steps() : 0;
+        bool wasFull = search.hasFullTable();
+        auto result = matchWithTable(request, search);
+        // Work with backreferences need not be linear, so it never gets more than its share.
+        if (!m_pattern->hasBackReferences) {
+            if (!wasFull)
+                search.didFillTable();
+            else if (search.table->steps() > steps)
+                search.didMatchWithTable(!!result, search.table->steps() - steps);
+        }
         return result;
-    return prefersTable ? matchWithAutomata(request, progress) : matchWithTable(request, search);
+    };
+    auto tryAutomata = [&] {
+        auto result = matchWithAutomata(request, progress);
+        search.lossesOfAutomata = result ? 0 : search.lossesOfAutomata + 1;
+        return result;
+    };
+    if (auto result = prefersTable ? tryTable() : tryAutomata())
+        return result;
+    return prefersTable ? tryAutomata() : tryTable();
 }
 
 // Each iteration clears the captures of the one before, so a lookaround's captures are those of the last place where it held.
@@ -390,7 +465,12 @@ std::optional<MatchResult> LinearMatcher::matchWithTable(const Request& request,
         search.table = LinearTable::tryCreate(*m_pattern, search.length);
         search.isOutOfMemory = !search.table;
     }
+    bool wasFull = search.hasFullTable();
     if (!search.table || !search.table->fill(request.subject, search.credit))
+        return std::nullopt;
+    if (!wasFull)
+        search.stepsToFillTable = search.table->steps();
+    if (search.table->steps() >= search.credit && !search.isAlone)
         return std::nullopt;
 
     std::array<int, 2> bounds;
@@ -410,15 +490,18 @@ std::optional<MatchResult> LinearMatcher::matchWithTable(const Request& request,
         auto start = search.table->findStartOfMatch(request.start);
         if (!start)
             return MatchResult::failed();
+        // A path that is given up would have to begin again, so it may run into debt, by about what it took to fill the table.
+        int64_t maxDebt = 2 * search.stepsToFillTable + 64LL * search.length;
+        int64_t maxSteps = search.isAlone ? std::numeric_limits<int64_t>::max() : std::max(search.credit, search.table->steps() + maxDebt);
         auto capture = [&](unsigned program, unsigned position) {
             RELEASE_ASSERT(search.table->isStart(program, position));
-            search.table->retrace(request.subject, program, position, output);
-            return true;
+            return search.table->retrace(request.subject, program, position, output, maxSteps);
         };
         output[0] = *start;
-        capture(m_pattern->indexOfBody(), *start);
-        if (!request.output.empty())
-            captureInLookarounds(m_pattern->body, output, capture);
+        if (!capture(m_pattern->indexOfBody(), *start))
+            return std::nullopt;
+        if (!request.output.empty() && !captureInLookarounds(m_pattern->body, output, capture))
+            return std::nullopt;
     }
     if (!request.output.empty())
         numberDuplicateGroups(output);

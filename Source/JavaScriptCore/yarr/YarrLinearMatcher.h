@@ -25,10 +25,23 @@ public:
     // May make any other matcher forget what it has built.
     void didUse(LinearMatcher&);
     void remove(LinearMatcher&);
+    void clear();
+    // After a collection. A table can be much larger than its subject.
+    void forgetDeadSubjects();
+
+    // Of matches, for embedders to see how often patterns get here. Only slow paths count.
+    struct Counts {
+        uint64_t overBudget { 0 };
+        uint64_t answeredByLinearEngine { 0 };
+        // With "no match", right or not.
+        uint64_t givenUp { 0 };
+    };
+    Counts& counts() LIFETIME_BOUND { return m_counts; }
 
 private:
     void evictLeastRecentlyUsed();
 
+    Counts m_counts;
     DoublyLinkedList<LinearMatcher> m_matchers;
     size_t m_sizeInBytes { 0 };
 };
@@ -57,7 +70,7 @@ public:
     ~LinearMatcher();
 
     // Finishes a match that backtracking has begun with its first allowance.
-    MatchResult takeTurns(const Request&, unsigned furthestOffset, const Backtrack&);
+    MatchResult takeTurns(const Request&, unsigned furthestOffset, LinearMatcherPool::Counts&, const Backtrack&);
 
     // Whether a search is under way whose matches together have overrun the budget of its whole subject.
     bool wantsToGoFirst() const;
@@ -69,6 +82,8 @@ public:
 
     bool isCompiled() const { return !!m_pattern; }
     size_t estimatedSizeInBytes() const;
+    // Whether there were any.
+    bool forgetDeadSubjects();
 
     // For LinearAutomaton.
     const LinearPattern& pattern() const LIFETIME_BOUND { return *m_pattern; }
@@ -99,7 +114,7 @@ private:
 
     void earn(Search&, int64_t credit);
     std::optional<MatchResult> takeTurn(const Request&, Progress&, int64_t credit);
-    MatchResult takeLastTurns(const Request&, Progress&, int64_t maxCredit);
+    std::optional<MatchResult> takeLastTurns(const Request&, Progress&, int64_t maxCredit);
     std::optional<MatchResult> matchWithAutomata(const Request&, Progress&);
     std::optional<MatchResult> matchWithTable(const Request&, Search&);
     LinearAutomaton& ensureAutomaton(unsigned program, LinearAutomaton::Goal);

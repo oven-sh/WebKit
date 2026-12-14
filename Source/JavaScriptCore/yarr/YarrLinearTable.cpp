@@ -291,7 +291,7 @@ ALWAYS_INLINE unsigned LinearTable::follow(const LinearProgram& program, unsigne
 }
 
 // A lookaround can cover the same text for every match, as in /\B(?=(\d{3})+$)/g. From where it meets an earlier path it ends as that did.
-void LinearTable::retrace(StringView subject, unsigned partIndex, unsigned position, std::span<int> output)
+bool LinearTable::retrace(StringView subject, unsigned partIndex, unsigned position, std::span<int> output, int64_t maxSteps)
 {
     constexpr unsigned stepsPerCrossing = 32;
     constexpr size_t bytesPerCrossing = 48;
@@ -303,9 +303,12 @@ void LinearTable::retrace(StringView subject, unsigned partIndex, unsigned posit
     const unsigned endTag = isLookaround ? m_pattern.lookarounds[partIndex].endTag : std::min<size_t>(m_pattern.tagCount, output.size());
     const size_t maxSizeOfCrossings = std::max<uint64_t>(Options::regExpLinearMemoryLimit(), std::min<uint64_t>(4ULL * subject.length(), Options::maxRegExpStackSize()));
     Vector<Tag, 16> tags(FillWith { }, endTag - firstTag, Tag { });
-    bool hasNewCrossings = false;
+    Vector<uint64_t, 16> newCrossings;
 
     for (unsigned pc = program.start; ;) {
+        // What it has not finished it has not learned: a crossing is only known with its outcome.
+        if (m_steps > maxSteps)
+            return false;
         unsigned index = indexOf(part, position);
         pc = follow(program, pc, wordsOf(subject, part, index / blockSize), index % blockSize);
         for (unsigned write : m_writes) {
@@ -331,19 +334,19 @@ void LinearTable::retrace(StringView subject, unsigned partIndex, unsigned posit
             }
             break;
         }
-        if (m_sizeOfCrossings < maxSizeOfCrossings) {
-            part.outcomeOfCrossing.add(crossing, part.outcomes.size());
-            m_sizeOfCrossings += bytesPerCrossing;
-            hasNewCrossings = true;
-        }
+        if (m_sizeOfCrossings + newCrossings.size() * bytesPerCrossing < maxSizeOfCrossings)
+            newCrossings.append(crossing);
     }
 
-    if (hasNewCrossings) {
+    if (!newCrossings.isEmpty()) {
+        for (uint64_t crossing : newCrossings)
+            part.outcomeOfCrossing.add(crossing, part.outcomes.size());
         part.outcomes.appendVector(tags);
-        m_sizeOfCrossings += tags.sizeInBytes();
+        m_sizeOfCrossings += newCrossings.size() * bytesPerCrossing + tags.sizeInBytes();
     }
     for (size_t i = 0; i < tags.size(); ++i)
         output[firstTag + i] = tags[i].value;
+    return true;
 }
 
 } } // namespace JSC::Yarr

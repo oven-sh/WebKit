@@ -691,10 +691,11 @@ NEVER_INLINE MatchResult RegExp::matchWithLinearCode(JSGlobalObject* nullOrGloba
     {
         Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
         auto& matcher = *linearMatcher();
-        if (m_state == LinearCode)
-            return matcher.matchAtAnyCost({ s, string, startOffset, offsets });
-        result = matcher.tryToGoFirst({ s, string, startOffset, offsets });
-        vm.regExpCache()->ensureLinearMatcherPool().didUse(matcher);
+        auto& pool = vm.regExpCache()->ensureLinearMatcherPool();
+        Yarr::LinearMatcher::Request request { s, string, startOffset, offsets };
+        result = m_state == LinearCode ? matcher.matchAtAnyCost(request) : matcher.tryToGoFirst(request);
+        pool.counts().answeredByLinearEngine += !!result;
+        pool.didUse(matcher);
     }
 
     if (!result) {
@@ -747,7 +748,8 @@ NEVER_INLINE MatchResult RegExp::matchWithBothEngines(JSGlobalObject* nullOrGlob
     if (Options::useRegExpLinearFallback()) {
         Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
         auto& matcher = ensureLinearMatcher();
-        result = matcher.takeTurns({ s, string, startOffset, unsafeMakeSpan(offsetVector, offsetVector ? offsetVectorSize() : 0) }, furthestOffset, [&](int64_t allowance) {
+        auto& pool = vm.regExpCache()->ensureLinearMatcherPool();
+        result = matcher.takeTurns({ s, string, startOffset, unsafeMakeSpan(offsetVector, offsetVector ? offsetVectorSize() : 0) }, furthestOffset, pool.counts(), [&](int64_t allowance) {
             SetForScope executingScope(vm.m_executingRegExp, this);
             return matchByBacktracking(vm, s, startOffset, offsetVector, allowance);
         });
@@ -755,7 +757,7 @@ NEVER_INLINE MatchResult RegExp::matchWithBothEngines(JSGlobalObject* nullOrGlob
         if (m_state == ImageCode && matcher.isCompiled())
             AOT::countEvent(vm, AOT::RuntimeCounterID::RegExpLongSearchesInterpreted);
 #endif
-        vm.regExpCache()->ensureLinearMatcherPool().didUse(matcher);
+        pool.didUse(matcher);
         setBeginsOnLinearEngine(matcher.wantsToGoFirst());
     } else if (furthestOffset != Yarr::offsetNoMatch) {
         // The code of an image has its budget whatever the option says.

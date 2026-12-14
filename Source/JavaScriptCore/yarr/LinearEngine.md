@@ -34,30 +34,44 @@ position, and where each of many matches does (`/a*b|a/g`). The table has a bit 
 there is **live**, that is, can get to a match. One pass against the direction of the program computes it, 64 positions to a word,
 and lookarounds first. A match then begins at the next live start and takes the preferred live branch at each split, so it reads
 nothing but itself. Only the starts and the carries between blocks of 64 are kept, and a block is computed again when it is needed.
+The table alone could answer everything (`useRegExpLinearAutomata`), but it has to be filled for the whole subject before it answers
+once, and it serves no other subject.
 
 With **backreferences** the table takes a reference to match anything. The backtracker tries only live branches, and remembers where it
 has failed by instruction, position and the texts of the referenced groups. That is linear for a bounded number of such texts, as in
-`/(["']).*?\1/`. Matching backreferences is NP-hard, so no engine is linear for all.
+`/(["']).*?\1/`, unless a lookaround with a backreference or a capture is in a loop: it is run again for each attempt, and what it
+reads is not remembered, as in `/(["'])(?:(?=(.*))a)*?\1/`. Matching backreferences is NP-hard, so no engine is linear for all.
 
 ## The fallback
 
 1. `needsBacktrackingBudget()` bounds the steps of a pattern by its shape. Where that is linear, nothing is counted.
 2. Otherwise the JIT and the bytecode interpreter count steps. A match may take 256, plus 8 for each character it has got from its
    start, forward or in a lookbehind. A `test()` that the DFG or FTL inlined gets those of up to 1024 characters at once.
+   Elsewhere the steps that remain are in a register, but for the code of an image on x86-64 and for code that reads surrogate pairs or
+   calls out. The interpreter has a copy that does not count, for patterns that need no budget.
 3. A match that does not start at 0 is one of many, or a restart behind a match inside a surrogate pair. It keeps only the steps
    that it earned up to its own end (`overdraftOfMatch()`), so matches that are within budget take linear time together.
 4. Over budget, the engines take turns (`LinearMatcher::takeTurns`). The linear one is credited with the steps that backtracking
    wasted. It pays as it goes for compiling, building states and reading, and keeps what it built. The table gets as much, summed
    over the matches in its subject. If that is not enough, backtracking starts over with four times the steps.
-5. One of many matches passes its first turn, and is usually just made again. Once they have wasted twice the budget of their whole
+5. One of many matches passes its first turn, and is usually just made again. Once they have wasted half the budget of their whole
    subject, the table answers without asking backtracking, for as long as that credit lasts. The subject is known by a
    `Weak<JSString>`. Matches in other subjects still begin on backtracking.
-6. When backtracking reaches `Yarr::matchLimit` or runs out of memory, with a budget or without, the linear engine goes on alone.
+6. What a step takes differs between the engines, and for the interpreter between subjects. So the table is credited with twice as
+   much after each turn that fills it or answers with less work than backtracking, up to 2^10 times the waste (`Search::trust`), and
+   with half as much after each that does not: a path through a long lookaround can read much of the table again. A path may run into
+   debt, which is paid before the next. Automata that keep failing in a subject get less and less too.
+7. When backtracking reaches `Yarr::matchLimit` or runs out of memory, with a budget or without, the linear engine goes on alone.
 
-Steps 3 and 5 have a price: `/foo(?=.*bar)/g` with a few matches in each long line takes up to three times as long.
+Steps 3 and 5 have a price: `/foo(?=.*bar)/g` with a few matches in each long line takes up to three times as long. It can be
+ten times where a lookahead counts to hundreds and captures, as in `/\w(?=((?:\w{997})*)(\w*)$)/g`, because no two matches meet in it soon.
 
 A pattern that is hard for this engine, but backtracks little, is still answered by backtracking. When the matchers of a VM
-exceed `regExpLinearMemoryLimit`, the least recently used are emptied. The table of an abandoned search can stay until then.
+exceed `regExpLinearMemoryLimit`, the least recently used are emptied. The table of an abandoned search goes with its subject at a
+collection, after enough matches in other subjects, or when a fifth search of the same `RegExp` is under way.
+
+`$vm.regExpLinearEngineCounts()` returns how many matches of the VM went over budget, how many of all this engine answered, and how
+many were given up with "no match" (`LinearMatcherPool::Counts`).
 
 A new way to repeat work in `YarrJIT.cpp` or `YarrFlatProgramMatcher.cpp` has to be charged for, and needs a line in
 `JSTests/stress/regexp-linear-fallback.js`.
@@ -85,8 +99,8 @@ turns to flat programs after 64 MB of code, so a fuzzer needs a new process ever
 
 By the nature of the problem:
 
-- Backreferences to many different texts: `/<(\w+)>.*?<\/\1>/` is quadratic in a subject of distinct tags. After 512 steps per
-  character the engine leaves the subject to backtracking. In all that can take three times as long as backtracking alone.
+- Backreferences to many different texts: `/<(\w+)>.*?<\/\1>/` is quadratic in a subject of distinct tags. After 2^24 steps and 512
+  per character the engine leaves the subject to backtracking. Until then it can take several times as long as backtracking alone.
 - The size of the pattern. Counted repetition is unrolled, and a character can cost a step for each instruction. Patterns of more
   than 2^18 instructions, or beyond the limits of `LinearCompiler`, are left to backtracking.
 - The answer, for both of those. The last turns end after a few times `Yarr::matchLimit` steps, and then it is still "no match".
@@ -98,7 +112,7 @@ By choice:
   its own. The table would serve, but every pattern of every lexer would have to count its steps.
 - Backreferences where one attempt loops over more than a few million characters. The stack is bounded by `maxRegExpStackSize`.
 - Work that the pattern alone bounds and that is not counted: long literal text, and in machine code a fixed count in a pattern
-  that has no other choice to make. `/\w{1000}=/` can read 1000 characters from each position.
+  that has no other choice to make. `/\w{1000}=/` can read 1000 characters from each position, and `/a{50000}b/` 50000.
 - `Yarr::RegularExpression` and other callers of `Yarr::interpret()`, such as the filters of Bun's bundler plugins. They would have
   to keep their source and call `takeTurns()`. They still give up at `Yarr::matchLimit`.
 - Patterns with `\p{...}` in an executable from which the tables of Unicode properties were removed by name.

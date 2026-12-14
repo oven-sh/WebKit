@@ -32,7 +32,8 @@ public:
     }
 
     // Writes the tags of the match that backtracking would find from a start, as far as the output has room. Not with backreferences.
-    void retrace(StringView subject, unsigned part, unsigned start, std::span<int> output);
+    // False if steps() has exceeded maxSteps before that.
+    bool retrace(StringView subject, unsigned part, unsigned start, std::span<int> output, int64_t maxSteps);
 
     // All the work that was done on it or with it, in steps of backtracking.
     int64_t steps() const { return m_steps; }
