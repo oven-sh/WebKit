@@ -21,6 +21,7 @@
 #include "AOTProgramStatics.h"
 #include "AOTRegExpFlags.h"
 #include "AOTRegExpRecords.h"
+#include "AOTReplaceByCompiledCode.h"
 #include "AOTRopeCharacters.h"
 #include "AOTRuntimeReporter.h"
 #include "AOTState.h"
@@ -978,6 +979,14 @@ static JSString* replaceByCompiledCode(JSGlobalObject* globalObject, VM& vm, JSS
     RELEASE_AND_RETURN(scope, jsString(vm, String { WTF::move(impl) }));
 }
 
+JSString* tryReplaceByCompiledCode(JSGlobalObject* globalObject, VM& vm, JSString* string, RegExpObject* regExpObject, JSObject* replacer, const CallData& callData)
+{
+    RegExp* regExp = regExpObject->regExp();
+    if ((regExp->sticky() && !regExp->global()) || regExp->hasNamedCaptures() || regExp->numSubpatterns() + replacerOperandsWithoutGroups > mostOperandsOfReplacer || string->length() >= Options::thresholdForStringReplaceCache())
+        return nullptr;
+    return replaceByCompiledCode(globalObject, vm, string, regExpObject, replacer, callData);
+}
+
 static JSString* replaceMatches(JSGlobalObject* globalObject, VM& vm, JSString* string, RegExpObject* regExpObject, JSValue replacement)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -991,9 +1000,13 @@ static JSString* replaceMatches(JSGlobalObject* globalObject, VM& vm, JSString* 
             if (hasReplaced)
                 return result;
         }
-        if (RegExp* regExp = regExpObject->regExp(); replacement.isCell() && (regExp->global() || !regExp->sticky()) && !regExp->hasNamedCaptures() && regExp->numSubpatterns() + replacerOperandsWithoutGroups <= mostOperandsOfReplacer && string->length() < Options::thresholdForStringReplaceCache()) {
-            if (CallData callData = compiledCallDataOf(replacement.asCell()); callData.type == CallData::Type::Compiled)
-                RELEASE_AND_RETURN(scope, replaceByCompiledCode(globalObject, vm, string, regExpObject, asObject(replacement), callData));
+        if (replacement.isCell()) {
+            if (CallData callData = compiledCallDataOf(replacement.asCell()); callData.type == CallData::Type::Compiled) {
+                JSString* result = tryReplaceByCompiledCode(globalObject, vm, string, regExpObject, asObject(replacement), callData);
+                RETURN_IF_EXCEPTION(scope, nullptr);
+                if (result)
+                    return result;
+            }
         }
         RELEASE_AND_RETURN(scope, replaceUsingRegExpSearch(vm, globalObject, string, regExpObject, replacement));
     }
@@ -1408,7 +1421,11 @@ JSC_DEFINE_JIT_OPERATION(operationAOTStringReplaceRegExpWithFunction, JSCell*, (
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTStringReplaceRegExpWithFunction);
     auto* subject = cellArgument<JSString>(string, Entry::operationAOTStringReplaceRegExpWithFunction);
     auto* regExpObject = cellArgument<RegExpObject>(regExp, Entry::operationAOTStringReplaceRegExpWithFunction);
-    OPERATION_RETURN(scope, replaceMatches(globalObject, vm, subject, regExpObject, replacement));
+    if (!regExpObject->isSymbolReplaceFastAndNonObservable(globalObject)) [[unlikely]]
+        OPERATION_RETURN(scope, replaceMatches(globalObject, vm, subject, regExpObject, replacement));
+    JSValue result = callMethodInEngine(instance, Builtins::StringPrototypeReplace, subject, regExpObject, replacement);
+    OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
+    OPERATION_RETURN(scope, result.asCell());
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTStringSplitRegExp, JSCell*, (Instance* instance, JSCell* string, JSCell* regExp, uint32_t limit))
