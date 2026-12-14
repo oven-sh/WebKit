@@ -4908,7 +4908,7 @@ static ListsReadInLoop findListsReadInLoopInListReadsInLoops(Walker& walker, Blo
         if (seen && types.at(seen).isNumber())
             return true;
         ValueID made = index.stripCasts(value);
-        return (made && made.index() >= firstValueOfLoop && numbersBehindListsFound.get(made.index() - firstValueOfLoop)) || entersLoopAsNumber(value);
+        return (made && made.index() >= firstValueOfLoop && numbersBehindListsFound.get(made.index() - firstValueOfLoop)) || entersLoopAsNumber(value) || isSteppedPosition(value);
     };
     BitVector wholeNumbersBehindListsFound;
     auto isWholeNumberBehindListsFound = [&](ValueID value) {
@@ -4916,7 +4916,7 @@ static ListsReadInLoop findListsReadInLoopInListReadsInLoops(Walker& walker, Blo
         if (seen && types.at(seen).isNumber())
             return !(types.at(seen).primitives & Primitive::FractionalNumber);
         ValueID made = index.stripCasts(value);
-        return made && made.index() >= firstValueOfLoop && wholeNumbersBehindListsFound.get(made.index() - firstValueOfLoop);
+        return (made && made.index() >= firstValueOfLoop && wholeNumbersBehindListsFound.get(made.index() - firstValueOfLoop)) || isSteppedPosition(value);
     };
     struct JoinAwaited {
         BlockID block;
