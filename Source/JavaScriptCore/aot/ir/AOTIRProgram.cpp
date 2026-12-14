@@ -1239,6 +1239,11 @@ bool loaderEntersBodyAtMostOnce(const Module& module)
     return module.kind == ModuleKind::SourceText && module.syntheticExports.isEmpty();
 }
 
+bool hasTemplateObjectsOfEachRun(const Module& module)
+{
+    return module.kind == ModuleKind::CommonJs && module.flags.contains(ModuleFlags::MayBeReevaluated);
+}
+
 bool isBodyWrittenInAnotherFile(const Program& program, FunctionID id)
 {
     const Function& function = program.at(id);

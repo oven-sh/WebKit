@@ -739,6 +739,7 @@ void Modules::takeTestFileOutOfRequireCache(ModuleID testFile, ModuleID required
     if (ModuleID file = fileOf(required); data(file).kind == ModuleKind::CommonJs && isStartedByHost(file) && !m_testFilesOutOfRequireCache.get(file.index()))
         return;
     uint64_t pair = (static_cast<uint64_t>(testFile.index()) + 1) << 32 | fileOf(required).index();
+    settleOrdinaryRequires();
     if (!m_recordedRequires.contains(pair) && !m_recordedRequires.contains(1ull << 63 | pair))
         return;
     m_testFilesOutOfRequireCache.set(testFile.index());
@@ -8302,7 +8303,9 @@ JSC_DEFINE_JIT_OPERATION(operationAOTRequireModuleWithRequirer, EncodedJSValue, 
 JSC_DEFINE_JIT_OPERATION(operationAOTRecordRequire, void, (Instance* instance, uint32_t module, uint32_t referrer, uint32_t fromCreatedRequire))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTRecordRequire);
-    modulesOf(*instance).recordRequire<Modules::RequireResolver::CompiledCode>(ModuleID(module), ModuleID(referrer), fromCreatedRequire);
+    Modules& modules = modulesOf(*instance);
+    if (fromCreatedRequire || !modules.tryRecordOrdinaryRequire(ModuleID(module), ModuleID(referrer)))
+        modules.recordRequire<Modules::RequireResolver::CompiledCode>(ModuleID(module), ModuleID(referrer), fromCreatedRequire);
     OPERATION_RETURN(scope);
 }
 
@@ -11892,6 +11895,20 @@ void ModuleRecord::checkAccessOnRegistryHit(JSGlobalObject* globalObject, const 
         return;
     ModuleRequesterScope requesterScope(globalObject, modules->requesterForRegistryKey(requesterPath));
     checkModuleAccess(globalObject, *found, LoadKind::Import);
+}
+
+bool ModuleRecord::takeKeyOfCompiledRequest(const Identifier& key)
+{
+    unsigned size = m_compiledRequests.size();
+    for (unsigned passed = 0, index = m_nextKeyOfCompiledRequest; passed < size; ++passed, ++index) {
+        if (index >= size)
+            index = 0;
+        if (m_compiledRequests[index].first != key.impl())
+            continue;
+        m_nextKeyOfCompiledRequest = index + 1;
+        return true;
+    }
+    return false;
 }
 
 AbstractModuleRecord* ModuleRecord::nextRequestedRecord(JSGlobalObject*, const Identifier& key)

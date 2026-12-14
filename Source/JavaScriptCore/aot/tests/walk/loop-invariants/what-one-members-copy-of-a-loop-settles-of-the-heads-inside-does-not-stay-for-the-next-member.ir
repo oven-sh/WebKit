@@ -2,7 +2,7 @@
 #   while (i < n) { let j = 0; while (j !== a.length) { let k = a.length - 1; for (; k >= 1; k--) hits++; if (++g > 8) break; j++; } i++; }
 #   for (let m = 3; m > 0; --m) { try { if (a[m] === 1) throw m; } catch { hits += 2; break; } }
 #   return hits + g; }                                     f is handed a list, a Float64Array and an Int8Array.
-# The loop in the middle is built once for each of the three. At the head of each copy the look of that copy narrows what the look at the outermost loop has settled of the heads inside.
+# The loop in the middle asks which of the three it has. What the look at one of them narrows, of what the look at the outermost loop has settled of the heads inside, holds for that one alone.
 # What the list's copy had settled of k, the length of a list less one, used to stay for the copy of the Float64Array, whose lengths reach further: what entered the innermost head lay outside its type,
 # the unit was walked again, and the verifier stopped the build.
 # f1 = f
@@ -10,10 +10,9 @@
 # RUN: walk f1 mechanisms=all
 # CHECK-LABEL: code f1:Body
 # CHECK: int[-1, 4294967294] @{{*}} = Sub
-# CHECK: int[-1, 4294967294] @{{*}}isLoopHead=true
 # CHECK: = GetTypedArrayLength
 # CHECK: int[-1, 536870911] @{{*}} = Sub
-# CHECK: int[-1, 536870911] @{{*}}isLoopHead=true
+# CHECK: int[-1, 4294967294] @{{*}}isLoopHead=true
 
 module m0 path="main.js" displayPath="main.js" body=f0
 entry module=m0

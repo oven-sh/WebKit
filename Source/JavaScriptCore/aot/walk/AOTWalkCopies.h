@@ -101,7 +101,6 @@ inline bool mayNameProxy(const BodyIndex& index, ValueID receiver)
     ValueID behind = receiver ? index.stripCasts(receiver) : ValueID();
     return behind && (index.isParameter(behind) || namesOfProxies.contains(index.opcodeOf(behind)));
 }
-bool isKnownProxy(const Walker&, Reference);
 inline bool hasIntegerConstantKey(const BodyIndex& index, const BodyValue& access)
 {
     ValueID key = index.stripCasts(access.propertyOperand());

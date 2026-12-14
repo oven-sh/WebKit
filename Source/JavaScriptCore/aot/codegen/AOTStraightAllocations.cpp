@@ -295,6 +295,12 @@ static void generateNewTemplateObject(StraightEmitter& emitter, const BodyValue&
     CodeSymbol siteCell { SymbolSpace::InstanceWord, mentions.templateObjectCell(written) };
     CodeSymbol cardOfSiteCell { SymbolSpace::InstanceWord, mentions.cardOfWord(NumberSpace::TemplateObjectCell, keyOfSiteCell) };
 
+    if (hasTemplateObjectsOfEachRun(emitter.program().at(ModuleID(written.module)))) {
+        emitter.callOperation(value, RuntimeOperation::NewTemplateObject, { StraightArgument::number(request), StraightArgument::word(written.module), StraightArgument::number(mentions.templateObjectCell(written)) });
+        emitter.define(value);
+        return;
+    }
+
     CCallHelpers& jit = emitter.jit();
     RelocationRecorder& relocations = emitter.relocations();
     GPRReg result = emitter.takeResultRegister();

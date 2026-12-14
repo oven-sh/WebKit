@@ -11,6 +11,7 @@
 #include "AOTAllocationCounts.h"
 #include "AOTClosure.h"
 #include "AOTCompiledCallee.h"
+#include "AOTErrorMessages.h"
 #include "AOTGenerator.h"
 #include "AOTImage.h"
 #include "AOTInstance.h"
@@ -937,6 +938,29 @@ Identifier toPropertyKey(Instance* instance, JSValue key)
         RETURN_IF_EXCEPTION(scope, { });
     }
     RELEASE_AND_RETURN(scope, key.toPropertyKey(instance->globalObject));
+}
+
+void checkNameGivenByBuiltinFunction(JSGlobalObject* globalObject, JSCell* function, JSValue name)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    const Image* image = vm.aotState().image;
+    if (!image || !image->takesNamesFromTables() || !function->isCallable())
+        return;
+    if (name.isString()) {
+        auto text = asString(name)->value(globalObject);
+        RETURN_IF_EXCEPTION(scope, void());
+        if (text->startsWith("function "_s) && text->contains("[native code]"_s))
+            return;
+    }
+    JSObject* prototype = globalObject->objectPrototype();
+    bool isMember = false;
+    prototype->structure()->forEachProperty(vm, [&](const PropertyTableEntry& entry) {
+        isMember = prototype->getDirect(entry.offset()) == JSValue(function);
+        return !isMember;
+    });
+    if (isMember)
+        throwTypeError(globalObject, scope, nameOfChangedBuiltinFunctionMessage());
 }
 
 UniquedStringImpl* atomOfKey(JSValue key)

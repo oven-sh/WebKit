@@ -894,6 +894,12 @@ JSPromise* JSModuleLoader::hostLoadImportedModule(JSGlobalObject* globalObject, 
         else {
 #endif
         // 8. Let url be the result of resolving a module specifier given referencingScript and moduleRequest.[[Specifier]], catching any exceptions. If they throw an exception, let resolutionError be the thrown exception.
+#if ENABLE(AOT)
+        auto* compiledReferrer = record && !useImportMap ? AOT::compiledModule(vm, record) : nullptr;
+        if (compiledReferrer && compiledReferrer->takeKeyOfCompiledRequest(specifier))
+            resolved = specifier;
+        else
+#endif
         resolved = resolve(globalObject, specifier, referrerKey, scriptFetcher, useImportMap);
 #if ENABLE(AOT)
         if (hasUncompiledReferrer && !scope.exception())
