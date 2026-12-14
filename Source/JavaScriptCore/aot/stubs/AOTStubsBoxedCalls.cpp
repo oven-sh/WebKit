@@ -1460,7 +1460,7 @@ static void emitFunctionBind(StubAssembler& jit, GPRReg allocator, JumpList& cal
     callsHostFunction.append(jit.jump());
 }
 
-enum class ArgumentGuard : uint8_t { None, IsString, IsObject, IsFunction, IsRegExp, IsUntouchedRegExp };
+enum class ArgumentGuard : uint8_t { None, IsString, IsObject, IsFunction, IsRegExp, IsUntouchedRegExp, IsInt32OrUndefined };
 
 struct CallWithoutHostFunction {
     std::array<ArgumentGuard, 2> arguments;
@@ -1739,6 +1739,7 @@ static constexpr auto anything = ArgumentGuard::None;
 static constexpr auto aText = ArgumentGuard::IsString;
 static constexpr auto aFunction = ArgumentGuard::IsFunction;
 static constexpr auto aPattern = ArgumentGuard::IsUntouchedRegExp;
+static constexpr auto aLimit = ArgumentGuard::IsInt32OrUndefined;
 static constexpr CallWithoutHostFunction arrayJoinCalls[] = { { { anything, anything }, Entry::operationAOTArrayJoinOfAnyReceiver, { }, std::nullopt, true } };
 static constexpr CallWithoutHostFunction arrayToStringCalls[] = { { { anything, anything }, Entry::operationAOTArrayToStringOfAnyReceiver, { }, std::nullopt, true } };
 static constexpr CallWithoutHostFunction arrayPopCalls[] = { { { anything, anything }, Entry::operationAOTArrayPopGeneric } };
@@ -1760,8 +1761,8 @@ static constexpr CallWithoutHostFunction stringReplaceCalls[] = {
 };
 static constexpr CallWithoutHostFunction stringReplaceAllCalls[] = { { { aText, aText }, Entry::operationAOTStringReplaceAllString } };
 static constexpr CallWithoutHostFunction stringSplitCalls[] = {
-    { { aText, anything }, Entry::operationAOTStringSplitString, { }, noSplitLimit },
-    { { aPattern, anything }, Entry::operationAOTStringSplitRegExp, { }, noSplitLimit },
+    { { aText, aLimit }, Entry::operationAOTStringSplitString, { }, noSplitLimit },
+    { { aPattern, aLimit }, Entry::operationAOTStringSplitRegExp, { }, noSplitLimit },
 };
 static constexpr CallWithoutHostFunction stringToLowerCaseCalls[] = { { { anything, anything }, Entry::operationAOTStringToLowerCase } };
 static constexpr CallWithoutHostFunction stringToUpperCaseCalls[] = { { { anything, anything }, Entry::operationAOTStringToUpperCase } };
@@ -1850,7 +1851,7 @@ static constexpr BoxedCallHandler boxedCallHandlers[] = {
     { BoxedCallForm::StringReplace, 2, 2, exactly(StringType), emitFirstCallThatFits, { }, anything, stringReplaceCalls },
     { BoxedCallForm::StringReplaceAll, 2, 2, exactly(StringType), emitFirstCallThatFits, { }, anything, stringReplaceAllCalls },
     { BoxedCallForm::StringSlice, 1, 2, exactly(StringType), emitStringPiece },
-    { BoxedCallForm::StringSplit, 1, 1, exactly(StringType), emitFirstCallThatFits, { }, anything, stringSplitCalls },
+    { BoxedCallForm::StringSplit, 1, 2, exactly(StringType), emitFirstCallThatFits, { }, anything, stringSplitCalls },
     { BoxedCallForm::StringStartsWith, 1, 1, exactly(StringType), emitStringSearchFromPosition },
     { BoxedCallForm::StringSubstr, 1, 2, exactly(StringType), emitStringPiece },
     { BoxedCallForm::StringSubstring, 1, 2, exactly(StringType), emitStringPiece },
@@ -1873,9 +1874,16 @@ static void branchUnlessPasses(StubAssembler& jit, ArgumentGuard guard, GPRReg v
 {
     if (guard == ArgumentGuard::None)
         return;
+    if (guard == ArgumentGuard::IsInt32OrUndefined) {
+        Jump isInt32 = jit.branchIfInt32(value);
+        fails.append(jit.branch64(CCallHelpers::NotEqual, value, TrustedImm64(JSValue::ValueUndefined)));
+        isInt32.link(&jit);
+        return;
+    }
     fails.append(jit.branchIfNotCell(value));
     switch (guard) {
     case ArgumentGuard::None:
+    case ArgumentGuard::IsInt32OrUndefined:
         RELEASE_ASSERT_NOT_REACHED();
     case ArgumentGuard::IsString:
         fails.append(jit.branchIfNotType(value, StringType));
@@ -2068,7 +2076,12 @@ static void emitFirstCallThatFits(StubAssembler& jit, GPRReg scratch, JumpList& 
             jit.move(argumentGPR(i), jit.reuseScratch(operands[i + 1]));
         jit.move(thisGPR, jit.reuseScratch(operands[0]));
         RELEASE_ASSERT(!call.wordBehindArguments || !call.takesCallee);
-        if (call.wordBehindArguments)
+        if (count == 2 && call.arguments[1] == ArgumentGuard::IsInt32OrUndefined) {
+            const GPRReg word = jit.reuseScratch(operands[2]);
+            Jump isInt32 = jit.branchIfInt32(word);
+            jit.move(TrustedImm32(static_cast<int32_t>(*call.wordBehindArguments)), word);
+            isInt32.link(&jit);
+        } else if (call.wordBehindArguments)
             jit.move(TrustedImm32(static_cast<int32_t>(*call.wordBehindArguments)), jit.reuseScratch(operands[count + 1]));
         if (call.takesCallee)
             jit.move(calleeGPR, jit.reuseScratch(operands[count + 1]));
