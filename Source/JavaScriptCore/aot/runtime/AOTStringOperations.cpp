@@ -26,6 +26,7 @@
 #include "AOTOperationScope.h"
 #include "AOTPropertyCachesStringKeys.h"
 #include "AOTQuotedStringCache.h"
+#include "AOTRemovableFeature.h"
 #include "AOTRopeCharacters.h"
 #include "AOTRuntimeReporter.h"
 #include "AOTSlotRepresentation.h"
@@ -2374,7 +2375,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTCodeURIOfAnyValue, EncodedJSValue, (Instanc
     if (value.isString()) {
         auto view = asString(value)->view(globalObject);
         OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
-        if (JSString* coded = tryCodeAsURI(vm, asString(value), view, static_cast<URICoding>(coding)))
+        if (JSString* coded = callRemovable<RemovableFeature::URICoding, RemovedFeatureStub::ReturnDefault, tryCodeAsURI>(vm, asString(value), view, static_cast<URICoding>(coding)))
             OPERATION_RETURN(scope, JSValue::encode(coded));
     }
     OPERATION_RETURN(scope, encodedJSValue());
