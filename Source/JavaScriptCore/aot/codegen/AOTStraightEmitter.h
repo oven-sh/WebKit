@@ -316,6 +316,8 @@ private:
     void generateSwitch(BodyBlock, const BodyTerminator&);
     void generateLandingPads(unsigned bytesBelowFrameRecord);
     HandlerType handlerTypeOf(BlockID handler) const;
+    HandlerType recordedHandlerTypeOf(BlockID handler);
+    void findHandlersThatSeeNothing();
     ValueID resultAt(const BodyValue& producer, uint32_t index) const;
     void moveBetweenSlots(std::span<const std::pair<ValueID, ValueID>>);
     CCallHelpers::Address addressOfSlot(ValueID);
@@ -372,6 +374,9 @@ private:
     Vector<CCallHelpers::Label, 32> m_labels;
     Vector<JumpToBlock, 32> m_jumps;
     Vector<LandingPad, 4> m_landingPads;
+    bool m_knowsHandlersThatSeeNothing { false };
+    BitVector m_handlersThatThrowUnseen;
+    BitVector m_handlersThatDropUnseen;
     uint32_t m_landingPadOfBlockPlusOne { 0 };
     ValueID m_valueInRegister;
     ValueID m_valueTakenOutOfRegister;

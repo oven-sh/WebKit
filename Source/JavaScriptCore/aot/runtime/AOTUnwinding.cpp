@@ -11,6 +11,7 @@
 #include "AOTCallSiteTable.h"
 #include "AOTCompiledCaller.h"
 #include "AOTGenerator.h"
+#include "AOTHost.h"
 #include "AOTImage.h"
 #include "AOTInstance.h"
 #include "AOTInstanceLayout.h"
@@ -34,6 +35,7 @@
 #include "OwedOutOfMemoryError.h"
 #include "Reg.h"
 #include "RegisterSet.h"
+#include "ThrowScope.h"
 #include "TopExceptionScope.h"
 #include "VM.h"
 #include "VMEntryRecord.h"
@@ -50,9 +52,8 @@ static CompiledHandlerKind kindOf(HandlerType type)
     case HandlerType::SynthesizedCatch:
         return CompiledHandlerKind::Catch;
     case HandlerType::Finally:
-        return CompiledHandlerKind::Finally;
     case HandlerType::SynthesizedFinally:
-        break;
+        return CompiledHandlerKind::Finally;
     }
     RELEASE_ASSERT_NOT_REACHED();
 }
@@ -412,7 +413,7 @@ bool isCaughtByCompiledCode(VM&, CompiledFrameIterator frames)
     return findCatchInRun(frames);
 }
 
-enum class HandlerSearch : bool { Nearest, NearestThatEndsThrow };
+enum class HandlerSearch : uint8_t { Nearest, NearestThatEndsThrow, NearestThatSeesValue };
 
 template<HandlerSearch search>
 static ALWAYS_INLINE std::optional<HandlerType> findHandlerInRun(VM& vm, CallFrame* callee, void* stackPointer, void* framePointer, EntryFrame* entryFrame)
@@ -434,13 +435,17 @@ static ALWAYS_INLINE std::optional<HandlerType> findHandlerInRun(VM& vm, CallFra
         if (site->isStubReturnSite()) {
             if (!letsThrowPass(site->stubFrameKind))
                 return std::nullopt;
+            // A module keeps what its body throws.
+            if (search == HandlerSearch::NearestThatSeesValue && site->stubFrameKind == StubFrameKind::ModuleStart)
+                return std::nullopt;
             if (search == HandlerSearch::Nearest && site->stubFrameKind == StubFrameKind::ModuleStart && abandonsModuleOnThrow(static_cast<CallFrame*>(framePointer)))
                 return HandlerType::Finally;
         } else {
             if (site->site.isAwaited())
                 return HandlerType::Catch;
             const HandlerRecord* handler = site->exceptionHandler(*state.image, cache);
-            if (handler && (search == HandlerSearch::Nearest || handler->type() != HandlerType::Finally))
+            bool passesOver = handler && (search == HandlerSearch::NearestThatEndsThrow ? kindOf(handler->type()) == CompiledHandlerKind::Finally : search == HandlerSearch::NearestThatSeesValue && handler->type() == HandlerType::SynthesizedFinally);
+            if (handler && !passesOver)
                 return handler->type();
             if (site->rejectsOnThrow)
                 return HandlerType::Catch;
@@ -455,7 +460,8 @@ static ALWAYS_INLINE std::optional<HandlerType> findHandlerInRun(VM& vm, CallFra
     return std::nullopt;
 }
 
-std::optional<HandlerType> findNearestHandler(VM& vm, CallFrame* stubFrame)
+template<HandlerSearch search>
+static std::optional<HandlerType> findHandlerAbove(VM& vm, CallFrame* stubFrame)
 {
     EntryFrame* entryFrame = vm.topEntryFrame;
     if (stubFrame->callerFrameOrEntryFrame() == entryFrame && !isOperationFrameRecord(vm, stubFrame)) {
@@ -467,12 +473,28 @@ std::optional<HandlerType> findNearestHandler(VM& vm, CallFrame* stubFrame)
             return std::nullopt;
         entryFrame = entry->prevTopEntryFrame();
     }
-    return findHandlerInRun<HandlerSearch::Nearest>(vm, stubFrame, callerStackPointer(stubFrame), stubFrame->callerFrameOrEntryFrame(), entryFrame);
+    return findHandlerInRun<search>(vm, stubFrame, callerStackPointer(stubFrame), stubFrame->callerFrameOrEntryFrame(), entryFrame);
 }
 
-bool nearestHandlerIgnoresValue(VM& vm, const Instance&, CallFrame* stubFrame)
+std::optional<HandlerType> findNearestHandler(VM& vm, CallFrame* stubFrame)
 {
-    return findNearestHandler(vm, stubFrame) == HandlerType::SynthesizedCatch;
+    return findHandlerAbove<HandlerSearch::Nearest>(vm, stubFrame);
+}
+
+bool noHandlerSeesValue(VM& vm, const Instance&, CallFrame* stubFrame)
+{
+    return findHandlerAbove<HandlerSearch::NearestThatSeesValue>(vm, stubFrame) == HandlerType::SynthesizedCatch;
+}
+
+bool tryThrowWithoutError(JSGlobalObject* globalObject)
+{
+    VM& vm = globalObject->vm();
+    Instance* instance = globalObject->aotInstance();
+    if (!instance || !vm.topCallFrame || needsExceptionForEveryThrow(*instance) || !noHandlerSeesValue(vm, *instance, vm.topCallFrame))
+        return false;
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    throwException(globalObject, scope, Exception::create(vm, jsUndefined(), Exception::StackCaptureAction::DoNotCaptureStack));
+    return true;
 }
 
 bool isCaughtAboveCleanup(VM& vm, const ReturnSiteInRun& siteOfCleanup)

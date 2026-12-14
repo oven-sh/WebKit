@@ -10,6 +10,7 @@
 
 #include "AOTBuildContext.h"
 #include "AOTBuiltinTableBindings.h"
+#include "AOTCaughtValues.h"
 #include "AOTCellFormat.h"
 #include "AOTModuleEmitter.h"
 #include "AOTRelocation.h"
@@ -863,6 +864,78 @@ HandlerType StraightEmitter::handlerTypeOf(BlockID handler) const
     return type;
 }
 
+void StraightEmitter::findHandlersThatSeeNothing()
+{
+    CaughtValues caught;
+    m_index.body().forEachBlock([&](BodyBlock block) {
+        for (BodyValue value : block.values()) {
+            value.forEachOperand([&](ValueID operand, uint32_t) {
+                if (!operand)
+                    return;
+                if (value.opcode() == Opcode::NewSuppressedError)
+                    caught.noteFlow(operand, value.id());
+                else
+                    caught.noteUse(operand);
+            });
+        }
+        BodyTerminator terminator = block.terminator();
+        bool isThrow = terminator.kind() == TerminatorKind::Throw || terminator.kind() == TerminatorKind::Rethrow;
+        terminator.forEachOperand([&](ValueID operand, uint32_t) {
+            if (!operand)
+                return;
+            if (!isThrow) {
+                caught.noteUse(operand);
+                return;
+            }
+            if (!block.hasHandler()) {
+                caught.noteThrowOutOfFunction(operand);
+                return;
+            }
+            for (BodyValue value : m_index.block(block.handler().block()).values()) {
+                if (value.opcode() != Opcode::CatchValue && value.opcode() != Opcode::CatchException)
+                    break;
+                caught.noteFlow(operand, value.id());
+            }
+        });
+        block.forEachOutgoingEdge([&](BodyTarget target, bool) {
+            BodyBlock to = m_index.block(target.block());
+            std::span<const ValueID> arguments = target.arguments();
+            for (uint32_t i = 0; i < arguments.size(); ++i)
+                caught.noteFlow(arguments[i], to.parameter(i));
+        });
+    });
+    caught.finish();
+
+    m_index.body().forEachBlock([&](BodyBlock block) {
+        if (!block.isHandlerBlock() || handlerTypeOf(block.id()) == HandlerType::SynthesizedCatch)
+            return;
+        bool throwsOutOfFunction = false;
+        for (BodyValue value : block.values()) {
+            if (value.opcode() != Opcode::CatchValue && value.opcode() != Opcode::CatchException)
+                break;
+            if (!caught.isOnlyThrownAgain(value.id()))
+                return;
+            throwsOutOfFunction |= caught.isThrownOutOfFunction(value.id());
+        }
+        if (block.role() != BlockRole::CatchHandler || handlerTypeOf(block.id()) == HandlerType::Finally)
+            m_handlersThatThrowUnseen.set(block.id().index());
+        else if (!throwsOutOfFunction)
+            m_handlersThatDropUnseen.set(block.id().index());
+    });
+}
+
+HandlerType StraightEmitter::recordedHandlerTypeOf(BlockID handler)
+{
+    // What a suspended function caught may be thrown at whoever resumes it.
+    if (m_generatorFrame || m_inputs.program.at(m_unit.function).isCoroutine())
+        return handlerTypeOf(handler);
+    if (!std::exchange(m_knowsHandlersThatSeeNothing, true))
+        findHandlersThatSeeNothing();
+    if (m_handlersThatDropUnseen.get(handler.index()))
+        return HandlerType::SynthesizedCatch;
+    return m_handlersThatThrowUnseen.get(handler.index()) ? HandlerType::SynthesizedFinally : handlerTypeOf(handler);
+}
+
 void StraightEmitter::noteSiteMayThrow(uint32_t site)
 {
     if (!m_block.hasHandler())
@@ -872,7 +945,7 @@ void StraightEmitter::noteSiteMayThrow(uint32_t site)
         m_records.exceptions.landingPads.append(m_landingPads.last().label);
         m_landingPadOfBlockPlusOne = static_cast<uint32_t>(m_records.exceptions.landingPads.size());
     }
-    m_records.exceptions.sites.append(SiteLandingPad { site, m_landingPadOfBlockPlusOne - 1, handlerTypeOf(m_block.handler().block()) });
+    m_records.exceptions.sites.append(SiteLandingPad { site, m_landingPadOfBlockPlusOne - 1, recordedHandlerTypeOf(m_block.handler().block()) });
 }
 
 void StraightEmitter::generateLandingPads(unsigned bytesBelowFrameRecord)

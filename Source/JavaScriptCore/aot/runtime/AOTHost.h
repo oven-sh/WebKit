@@ -31,6 +31,9 @@ namespace AOT {
 
 JS_EXPORT_PRIVATE JSObject* withAllPropertiesInline(JSGlobalObject*, JSObject*);
 
+// For a native function that is about to make an error, throw it and return. Throws undefined in its place if no code can tell the difference.
+JS_EXPORT_PRIVATE bool tryThrowWithoutError(JSGlobalObject*);
+
 consteval uint32_t fingerprintOfNames(std::span<const ASCIILiteral> names)
 {
     uint32_t result = 2166136261u;

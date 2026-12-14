@@ -1246,7 +1246,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTThrowAtSite, void, (Instance* instance, con
         if (JSValue found = value(); found.isNumber() || found.isBoolean())
             stopAtFalseProofBehind(*instance, site, JSValue::encode(found), static_cast<uint32_t>(Typed::ProofSource::Contents), 0);
     }
-    if (!needsExceptionForEveryThrow(*instance) && nearestHandlerIgnoresValue(vm, *instance, callFrame)) {
+    if (!needsExceptionForEveryThrow(*instance) && noHandlerSeesValue(vm, *instance, callFrame)) {
         instance->runtime.exceptions.thrownValue = JSValue::encode(jsUndefined());
         OPERATION_RETURN(scope);
     }
