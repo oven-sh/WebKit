@@ -30,9 +30,12 @@
 #include "AOTFacts.h"
 #include "AOTOpcodeSets.h"
 #include <algorithm>
+#include <mutex>
 #include <optional>
 #include <span>
+#include <wtf/DataLog.h>
 #include <wtf/ScopedLambda.h>
+#include <wtf/Seconds.h>
 #include <wtf/SetForScope.h>
 #include <wtf/StdLibExtras.h>
 
@@ -1522,9 +1525,21 @@ std::optional<CompiledCode> CompileWorker::compileEntryByHand(CodeUnit unit)
     return compiled;
 }
 
+[[noreturn]] static NEVER_INLINE void waitUntilProcessIsStopped()
+{
+    static std::once_flag saysSo;
+    std::call_once(saysSo, [] {
+        dataLogLn("AOT: waiting in walk");
+    });
+    while (true)
+        sleep(1_s);
+}
+
 std::optional<CompiledCode> CompileWorker::compile(CodeUnit unit)
 {
     CurrentWorkScope work(m_inputs.walk.program, unit.function, "walk"_s);
+    if (AOT::hasFlag(m_build.options().testing, Wire::TestingSwitch::WaitInWalk)) [[unlikely]]
+        waitUntilProcessIsStopped();
 
     m_arena->reset();
     if (std::optional<CompiledCode> straight = compileStraight(unit))
