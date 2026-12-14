@@ -1881,6 +1881,8 @@ private:
     void noteStoreThatBecameEdge(const StoreInScan&);
     void listOperandsOfOperatorsLeftApart();
     void tellWaysToReturnApart();
+    bool everyWayToReturnComesThrough(uint32_t block) const;
+    void listDefinitionsOnEveryWayToReturn();
     void finishKnownEffects();
     OriginInScan narrowerOfTwoTests(OriginInScan, TypeID passes);
 

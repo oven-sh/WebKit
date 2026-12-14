@@ -247,6 +247,7 @@ struct SummaryAccess {
     ValueID site;
     Kind kind { Kind::Read };
     bool isPartOfConstruction : 1 { false };
+    bool standsOnEveryWayToReturn : 1 { false };
     bool subjectIsAnsweredBySuperCall : 1 { false };
     bool storesObjectMadeForIt : 1 { false };
     bool storesConstructedObject : 1 { false };

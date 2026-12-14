@@ -4909,6 +4909,7 @@ private:
     HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_namesThatMembersAboveStore;
     HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_namesThatHoldersLeaveToHeirs;
     const SummaryAccess* m_definitionAtHand { nullptr };
+    bool m_getterLeavesValueOnReceiver { false };
     bool m_accessorOfLiteralIsAtHand { false };
     static constexpr uint32_t formNobodyKnows = 1u << 16;
     HashMap<uint32_t, uint32_t, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_formsLaidInListedFields;
@@ -6547,11 +6548,13 @@ ALWAYS_INLINE void WriterOfLinkLayouts::lookAtAccesses(FunctionID id, const Thin
         }
         m_definitionAtHand = access.kind == SummaryAccess::Kind::Define ? &access : nullptr;
         const SummaryNode& stored = summary.nodes[access.subject];
+        m_getterLeavesValueOnReceiver = m_program.at(id).kind == FunctionKind::Getter && stored.kind == SummaryNode::Kind::Parameter && stored.first == m_program.at(id).thisParameterIndex();
         m_storedObjectIsAllocatedInBody = access.kind == SummaryAccess::Kind::Store && (access.subjectIsMadeInBody || (stored.kind == SummaryNode::Kind::ResultOfCall && summary.calls[stored.first].isConstruction));
         m_storedObjectIsAllocatedInModuleBody = m_storedObjectIsAllocatedInBody && m_program.at(id).isModuleBody();
         noteWrite(subject, key, traits);
         m_storedObjectIsAllocatedInBody = false;
         m_storedObjectIsAllocatedInModuleBody = false;
+        m_getterLeavesValueOnReceiver = false;
         if (m_flow.mayStoreIntoOlderObjectThatSuperCallAnswered(id, access))
             noteStoreIntoOlderObject(id, access, key, traits);
         m_definitionAtHand = nullptr;
@@ -9236,8 +9239,8 @@ bool WriterOfLinkLayouts::noteNameNotListed(LayoutID layout, PropertyKeyID key)
 {
     if (m_program.at(layout).kind == LayoutKind::Instance && m_flow.findMembers(layout, ClassSide::Prototype, key).mayAnswer())
         (m_storedObjectIsAllocatedInBody ? m_namesStoredAtAllocations : m_namesStoredElsewhere).add(static_cast<uint64_t>(layout.index()) << 32 | key.bits());
-    bool definesValueInWrittenForm = m_definitionAtHand && m_definitionAtHand->isByDescriptor && m_definitionAtHand->formCreated && !m_definitionAtHand->formCreated->contains(FieldForm::IsAccessor);
-    if (definesValueInWrittenForm && comesToAccessorAbove(layout, key))
+    // Such a getter runs once for an object, and a read that finds the field empty pays for that run alone.
+    if (m_definitionAtHand && m_definitionAtHand->standsOnEveryWayToReturn && m_getterLeavesValueOnReceiver && comesToAccessorAbove(layout, key))
         m_namesDefinedOverAccessors.add(static_cast<uint64_t>(layout.index()) << 32 | key.bits());
     if (!canHoldAppendedFields(layout) || !canNameAppendedField(layout, key))
         return false;
