@@ -3489,12 +3489,33 @@ static bool looksAtCellShowThatReadFindsNothing(const Walker& walker, const Rece
     return everyMemberMayBeAsked && askAheadAboutReadThatFindsNothing(walker, receivers, field, key);
 }
 
+static bool isReadForArithmeticInTypedAccess(const Walker& walker, const BodyValue& read)
+{
+    static constexpr OpcodeSet operatorsThatGiveNumbers { Opcode::Sub, Opcode::Mul, Opcode::Div, Opcode::Mod, Opcode::Negate, Opcode::Increment, Opcode::Decrement };
+    static constexpr OpcodeSet operatorsOnNumbers = allRelations | operatorsThatGiveNumbers;
+    static constexpr OpcodeSet numbers = operatorsThatGiveNumbers | OpcodeSet { Opcode::Integer, Opcode::Double };
+    const BodyIndex& index = walker.currentBodyIndex();
+    ValueID value = read.id();
+    ValueID user = index.onlyUsingValue(value);
+    while (user && !index.isParameter(user) && opcodesThatStateTypes.contains(index.opcodeOf(user))) {
+        value = user;
+        user = index.onlyUsingValue(user);
+    }
+    if (!user || index.isParameter(user))
+        return false;
+    if (index.opcodeOf(user) != Opcode::Add)
+        return operatorsOnNumbers.contains(index.opcodeOf(user));
+    BodyValue sum = index.value(user);
+    ValueID other = index.stripCasts(sum.operand(sum.operand(0) == value ? 1 : 0));
+    return other && !index.isParameter(other) && numbers.contains(index.opcodeOf(other));
+}
+
 static TypedForm buildReadThatFindsNothingBehindLooksForTypedAccess(Walker& walker, const BodyValue& value, const OperandsOfTypedAccess& operands, const ReceiversOfTypedAccess& receivers, const FieldOfTypedAccess& field, PropertyKeyID key)
 {
     if (value.opcode() != Opcode::PropGet || value.isFreeName())
         return TypedForm::None;
     if (operands.areOnlyTypes) {
-        if (isReadForCallAloneInTypedAccess(walker, value))
+        if (isReadForCallAloneInTypedAccess(walker, value) || isReadForArithmeticInTypedAccess(walker, value))
             return TypedForm::None;
         return paysToLookAtCellWhereReadFindsNothing(walker, value, operands.typeOfObject) && looksAtCellShowThatReadFindsNothing(walker, receivers, field, key) ? TypedForm::BuiltBehindLookAtCell : TypedForm::None;
     }
