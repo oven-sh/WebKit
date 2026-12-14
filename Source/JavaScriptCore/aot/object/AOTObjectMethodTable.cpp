@@ -760,8 +760,8 @@ bool Object::tryDefineAbsentProperty(VM& vm, const FieldData* field, PropertyNam
     if (isNotExtensible())
         return false;
     if (field) {
-        bool mayLieOutsideSlot = orderWord() & orderWordHasFieldOutsideSlot || hasPendingStars(*this);
-        if (field->isPrivate() || (mayLieOutsideSlot ? !!findFieldProperty(vm, *this, *field) : isInSlot(*field)))
+        bool mayBeThereWithEmptySlot = orderWord() & orderWordHasFieldOutsideSlot || field->flags & fieldMayExistWithoutStorage || hasPendingStars(*this);
+        if (field->isPrivate() || (mayBeThereWithEmptySlot ? !!findFieldProperty(vm, *this, *field) : isInSlot(*field)))
             return false;
         StructureID structureBefore = structureID();
         uint32_t orderWordBefore = orderWord();
