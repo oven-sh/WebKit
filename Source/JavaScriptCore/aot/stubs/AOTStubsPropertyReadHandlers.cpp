@@ -26,6 +26,7 @@
 #include "JSArrayBufferView.h"
 #include "JSObject.h"
 #include "JSString.h"
+#include "OrderingAssembler.h"
 #include "ProxyObject.h"
 #include "RegExpObject.h"
 #include "VM.h"
@@ -622,6 +623,7 @@ void generateThroughProxy(StubAssembler& jit)
             callOperation(Entry::operationAOTGetSharedById);
             isDone.append(jit.branchTestPtr(CCallHelpers::NonZero, GPRInfo::returnValueGPR2));
             isFound.link(&jit);
+            Ordering::fenceLoads(jit); // See BarrierEmitter::fenceAfterSubscription().
         } else
             jit.callStub(getByIdOfCell().withCallerFrame(CallerFrame::StubFrame));
         isNoFunction.append(jit.branchIfNotCell(R0));

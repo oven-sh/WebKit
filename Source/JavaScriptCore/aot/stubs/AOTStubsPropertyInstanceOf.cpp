@@ -459,6 +459,8 @@ void generateInstanceOf(StubAssembler& jit)
     RELEASE_ASSERT(method == calleeGPR && argument == argumentGPR(0));
     miss.append(jit.branchIfNotCell(method));
     miss.append(branchIfNotFunctionType(jit, method, current));
+    if (jit.options().usesThreads)
+        Ordering::fenceLoads(jit); // See BarrierEmitter::fenceAfterSubscription().
     jit.emitFunctionPrologue();
     jit.recordClobbers(RegisterSet { thisGPR });
     // In this order: on x86-64 thisGPR is the register of value.

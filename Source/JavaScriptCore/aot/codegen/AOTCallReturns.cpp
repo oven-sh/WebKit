@@ -382,7 +382,13 @@ void CallEmitter::tailCallValue(const ValueContext& value, const ValueCall& call
         branch(isNotEmpty(call.callee), { normalEdge(wasRead), normalEdge(isUnread) });
         m_out.appendTo(isUnread);
         ConventionCall unread { .stub = *call.stubOfSharedMethod, .callee = call.callee.value(), .thisValue = call.thisValue.value(), .arguments = values.span() };
-        emitTailCall(value, CallTarget::stub(unread.stub, std::nullopt), placeConventionArguments(unread));
+        std::span<const ArgumentLocation> results = ownLocations().results.span();
+        if (generator().mayPublishNewCells() && results.size() == 1 && results[0].representation == Representation::JSValue) {
+            // Neither the stub nor a direct caller has a fence behind what the method has read.
+            Operand result = callByConvention(value, unread, { .origin = originAtTailCall(value) });
+            returnValues(singleElementSpan(result));
+        } else
+            emitTailCall(value, CallTarget::stub(unread.stub, std::nullopt), placeConventionArguments(unread));
         m_out.appendTo(wasRead);
     } else if (call.methodMayBeUnread) {
         RELEASE_ASSERT(call.methodOfBuiltinClass && !mayForwardCallToReceiver(value.value()));
