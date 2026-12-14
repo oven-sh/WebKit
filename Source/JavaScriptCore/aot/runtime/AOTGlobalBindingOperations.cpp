@@ -263,6 +263,15 @@ JSC_DEFINE_JIT_OPERATION(operationAOTDeclareGlobal, void, (Instance* instance, u
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTDeclareGlobal);
     const Identifier& name = identifierAt(instance, key);
+    CellLocker locker { globalObject };
+    auto checkProperty = [&] {
+        if (!isFunction && globalObject->isStructureExtensible())
+            return;
+        bool canDeclare = isFunction ? globalObject->canDeclareGlobalFunction(name) : globalObject->canDeclareGlobalVar(name);
+        RETURN_IF_EXCEPTION(scope, void());
+        if (!canDeclare)
+            throwException(globalObject, scope, isFunction ? createErrorForInvalidGlobalFunctionDeclaration(globalObject, name) : createErrorForInvalidGlobalVarDeclaration(globalObject, name));
+    };
     switch (static_cast<Typed::GlobalDeclarationStep>(step)) {
     case Typed::GlobalDeclarationStep::FindDuplicate: {
         JSValue holder = JSScope::resolveScopeForHoistingFuncDeclInEval(globalObject, globalObject->globalScope(), name);
@@ -271,16 +280,15 @@ JSC_DEFINE_JIT_OPERATION(operationAOTDeclareGlobal, void, (Instance* instance, u
             throwSyntaxError(globalObject, scope, makeString("Can't create duplicate variable in eval: '"_s, StringView(name.impl()), '\''));
         break;
     }
-    case Typed::GlobalDeclarationStep::CheckProperty: {
-        if (!isFunction && globalObject->isStructureExtensible())
-            break;
-        bool canDeclare = isFunction ? globalObject->canDeclareGlobalFunction(name) : globalObject->canDeclareGlobalVar(name);
-        OPERATION_RETURN_IF_EXCEPTION(scope);
-        if (!canDeclare)
-            throwException(globalObject, scope, isFunction ? createErrorForInvalidGlobalFunctionDeclaration(globalObject, name) : createErrorForInvalidGlobalVarDeclaration(globalObject, name));
+    case Typed::GlobalDeclarationStep::CheckProperty:
+        checkProperty();
         break;
-    }
     case Typed::GlobalDeclarationStep::Create:
+        // The lock is not held from one step to the next.
+        if (threadsEnabled()) [[unlikely]] {
+            checkProperty();
+            OPERATION_RETURN_IF_EXCEPTION(scope);
+        }
         if (isFunction)
             globalObject->createGlobalFunctionBinding<BindingCreationContext::Eval>(name);
         else
