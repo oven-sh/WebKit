@@ -654,6 +654,10 @@ static bool buildArithmeticOnUnknownValues(Walker& walker, const BodyValue& firs
         TypeID type = walker.typeOf(value);
         if (types.at(type).isNumber() || checked.contains(value))
             return true;
+        ValueID written = index.stripCasts(operand);
+        bool isReadOfField = !index.isParameter(written) && index.opcodeOf(written) == Opcode::PropGet;
+        if (walker.hasReadHoleAsNaN() && !isReadOfField)
+            return false;
         bool isLikelyNumber = isNumberOrBigInt(operand) || (mayTakeAnything && types.isUninformative(type));
         if (!isLikelyNumber || !value.isValue() || !types.overlap(type, TypeTable::number) || walker.representationOf(value) != Representation::JSValue || checked.size() == mostValuesChecked)
             return false;

@@ -2149,6 +2149,7 @@ public:
     bool isShown(Reference value, TypeID within) { return m_types.isSubset(typeShown(value), within); }
     void noteProvenJoinType(Reference join, TypeID type) { setTypeAsked(join.id(), type); }
     TypeID typeThatStoreTakesOnWordOfWalk(const Draft& store);
+    bool hasReadHoleAsNaN() const { return m_readsHoleAsNaN; }
     bool holdsNaNForUndefined(Reference returned) { return returned && returned.isValue() && m_code.at(returned.id()).opcode == Opcode::GetArrayElement && m_code.at(returned.id()).readsHoleAsNaN(); }
     void checkProofOfResultOfCopy(Reference value, TypeID proven, Origin origin, bool someReturnHoldsNaNForUndefined)
     {
@@ -5358,6 +5359,7 @@ private:
     Vector<uint32_t>& m_preheaderDepths;
     uint32_t m_numberOfLoopsThatMayBeLeft { UINT32_MAX };
     bool m_isBuildingInPlace { false };
+    bool m_readsHoleAsNaN { false };
     bool m_hasHoistedFields { false };
     uint32_t m_numberOfLoopsAroundEdgeBeingLed { UINT32_MAX };
     uint32_t m_numberOfScopesWhereProofsHoldEverywhere { 0 };
