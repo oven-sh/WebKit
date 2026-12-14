@@ -32,6 +32,7 @@
 #include "AOTModuleMicrotasks.h"
 #include "AOTModuleRecord.h"
 #include "AOTReactionChain.h"
+#include "AOTRemovableFeature.h"
 #endif
 #include "AggregateError.h"
 #include "BuiltinNames.h"
@@ -240,8 +241,11 @@ static NEVER_INLINE JSValue callMicrotaskGeneric(JSGlobalObject* globalObject, J
     }
 
 #if ENABLE(WEBASSEMBLY)
-    if (callData.native.isWasm)
-        return JSValue::decode(vmEntryToWasm(uncheckedDowncast<WebAssemblyFunction>(functionObject)->jsToWasm(ArityCheckMode::MustCheckArity).taggedPtr(), &vm, &protoCallFrame));
+    if (callData.native.isWasm) {
+        return callRemovableBody<RemovableFeature::WebAssembly, RemovedFeatureStub::Abort, JSValue>(nullptr, [&] {
+            return JSValue::decode(vmEntryToWasm(uncheckedDowncast<WebAssemblyFunction>(functionObject)->jsToWasm(ArityCheckMode::MustCheckArity).taggedPtr(), &vm, &protoCallFrame));
+        });
+    }
 #endif
 
     return JSValue::decode(vmEntryToNative(nativeFunction.taggedPtr(), &vm, &protoCallFrame));

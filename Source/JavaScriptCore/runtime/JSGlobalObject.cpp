@@ -4049,8 +4049,11 @@ void JSGlobalObject::setInspectable(bool inspectable)
 {
 #if ENABLE(REMOTE_INSPECTOR)
     // FIXME: <http://webkit.org/b/246237> Local inspection should be controlled by `inspectable` API.
-    if (m_inspectorDebuggable) [[likely]]
-        m_inspectorDebuggable->setInspectable(inspectable);
+    if (!m_inspectorDebuggable) [[unlikely]]
+        return;
+    JSC_BEGIN_REMOVABLE_ENTRY_POINT(Inspector, Abort, void)
+    m_inspectorDebuggable->setInspectable(inspectable);
+    JSC_END_REMOVABLE_ENTRY_POINT
 #else
     UNUSED_PARAM(inspectable);
 #endif

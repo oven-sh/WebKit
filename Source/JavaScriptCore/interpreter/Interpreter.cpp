@@ -1421,17 +1421,16 @@ public:
         if (!m_isTermination) {
             if (JSWebAssemblyException* wasmException = dynamicDowncast<JSWebAssemblyException>(thrownValue)) {
                 m_catchableFromWasm = true;
-                m_wasmTag = &wasmException->tag();
-                if (m_wasmTag == &Wasm::Tag::jsExceptionTag())
-                    m_exception->tryUnwrapValueForJSTag(m_vm);
+                callRemovableBody<RemovableFeature::WebAssembly, RemovedFeatureStub::Abort, void>(nullptr, [&] {
+                    m_wasmTag = &wasmException->tag();
+                    if (m_wasmTag == &Wasm::Tag::jsExceptionTag())
+                        m_exception->tryUnwrapValueForJSTag(m_vm);
+                });
             } else if (ErrorInstance* error = dynamicDowncast<ErrorInstance>(thrownValue))
                 m_catchableFromWasm = error->isCatchableFromWasm();
             else
                 m_catchableFromWasm = true;
 
-            // https://webassembly.github.io/exception-handling/js-api/#create-a-host-function
-            if (!m_wasmTag && !vm.hasCompiledCode())
-                m_wasmTag = &Wasm::Tag::jsExceptionTag();
         }
     }
 #else
@@ -1490,7 +1489,9 @@ public:
             switch (nativeCallee->category()) {
             case NativeCallee::Category::Wasm: {
 #if ENABLE(WEBASSEMBLY)
-                if (m_catchableFromWasm) {
+                bool isFound = callRemovableBody<RemovableFeature::WebAssembly, RemovedFeatureStub::Abort, bool>(nullptr, [&] {
+                    if (!m_catchableFromWasm)
+                        return false;
                     auto* wasmCallee = uncheckedDowncast<Wasm::Callee>(nativeCallee);
                     if (wasmCallee->hasExceptionHandlers()) {
                         // https://webassembly.github.io/exception-handling/js-api/#create-a-host-function
@@ -1498,16 +1499,19 @@ public:
                             m_wasmTag = &Wasm::Tag::jsExceptionTag();
                         JSWebAssemblyInstance* instance = m_callFrame->wasmInstance();
                         unsigned exceptionHandlerIndex = visitor->wasmCallSiteIndex().bits();
-                        auto* wasmHandler = wasmCallee->handlerForIndex(*instance, exceptionHandlerIndex, m_wasmTag.get());
+                        auto* wasmHandler = wasmCallee->handlerForIndex(*instance, exceptionHandlerIndex, m_wasmTag);
                         m_handler = { wasmHandler, wasmCallee };
                         if (m_handler.m_valid) {
                             if (m_wasmTag == &Wasm::Tag::jsExceptionTag())
                                 m_exception->wrapValueForJSTag(instance->realm());
                             m_callFrame->setCallSiteIndex(visitor->wasmCallSiteIndex());
-                            return IterationStatus::Done;
+                            return true;
                         }
                     }
-                }
+                    return false;
+                });
+                if (isFound)
+                    return IterationStatus::Done;
 #endif
                 break;
             }
@@ -1544,7 +1548,8 @@ private:
 
 #if ENABLE(WEBASSEMBLY)
     Exception* m_exception;
-    mutable RefPtr<const Wasm::Tag> m_wasmTag;
+    // The exception, or the process for the tag of exceptions of JavaScript, keeps it alive.
+    mutable const Wasm::Tag* m_wasmTag { nullptr };
     bool m_catchableFromWasm { false };
 #endif
 #if ENABLE(AOT)
@@ -2024,8 +2029,11 @@ ALWAYS_INLINE JSValue Interpreter::executeCallImpl(VM& vm, JSObject* function, c
     }
 
 #if ENABLE(WEBASSEMBLY)
-    if (callData.native.isWasm)
-        return JSValue::decode(vmEntryToWasm(uncheckedDowncast<WebAssemblyFunction>(function)->jsToWasm(ArityCheckMode::MustCheckArity).taggedPtr(), &vm, &protoCallFrame));
+    if (callData.native.isWasm) {
+        return callRemovableBody<RemovableFeature::WebAssembly, RemovedFeatureStub::Abort, JSValue>(nullptr, [&] {
+            return JSValue::decode(vmEntryToWasm(uncheckedDowncast<WebAssemblyFunction>(function)->jsToWasm(ArityCheckMode::MustCheckArity).taggedPtr(), &vm, &protoCallFrame));
+        });
+    }
 #endif
 
     return JSValue::decode(vmEntryToNative(nativeFunction.taggedPtr(), &vm, &protoCallFrame));
