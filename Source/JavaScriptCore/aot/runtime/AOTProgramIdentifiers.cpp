@@ -10,6 +10,7 @@
 
 #include "AOTBuiltinTable.h"
 #include "AOTEngineNames.h"
+#include "AOTHost.h"
 #include "AOTIdentifierTable.h"
 #include "AOTImage.h"
 #include "AOTPropertyWalk.h"
@@ -83,6 +84,8 @@ ProgramIdentifiers::ProgramIdentifiers(VM& vm, const Image& image, ProgramIdenti
     , m_symbols(createSymbols(ofVM ? minNumberOfSymbolPlaces : std::max(minNumberOfSymbolPlaces, WTF::roundUpToPowerOfTwo(static_cast<uint32_t>(image.programTables().identifiersOfEngineSymbols().size()) * 2 + 2))))
 {
     RELEASE_ASSERT(&image == Image::current());
+    if (std::span<const uint32_t> identifiers = image.programTables().identifiersOfEngineNames(); listsEngineAndHostNames(identifiers)) [[likely]]
+        m_identifiersOfEngineNames = identifiers.data();
     createPlaceForNamesAskedForLately();
     AtomStringTable::setReadOnlyAtomLookup(findAtom);
 }
@@ -440,16 +443,33 @@ UniquedStringImpl* tryFindName(VM& vm, std::span<const Latin1Character> characte
 
 } // namespace PropertyWalk
 
+static constinit std::span<const ASCIILiteral> s_namesOfHost;
+static constinit uint32_t s_fingerprintOfNamesOfHost { 0 };
+
+std::span<const ASCIILiteral> namesOfHost() { return s_namesOfHost; }
+uint32_t fingerprintOfEngineAndHostNames() { return fingerprintOfEngineNames * 16777619u ^ s_fingerprintOfNamesOfHost; }
+bool listsEngineAndHostNames(std::span<const uint32_t> identifiers) { return identifiers.size() == firstNameOfHostAmongEngineNames + s_namesOfHost.size() + 1 && identifiers.back() == fingerprintOfEngineAndHostNames(); }
+
+void setNamesOfHost(std::span<const ASCIILiteral> names, uint32_t fingerprint)
+{
+    s_namesOfHost = names;
+    s_fingerprintOfNamesOfHost = fingerprint;
+}
+
 static ALWAYS_INLINE UniquedStringImpl* tryGetAtomOfEngineName(VM& vm, unsigned index)
 {
-    VMState& state = vm.aotState();
-    if (!state.image || !state.identifiers)
-        return nullptr;
-    std::span<const uint32_t> numbers = state.image->programTables().identifiersOfEngineNames();
-    if (numbers.size() != textsOfEngineNames.size() + numberOfCharactersAmongEngineNames + 1 || numbers.back() != fingerprintOfEngineNames()) [[unlikely]]
-        return nullptr;
-    uint32_t number = numbers[index];
-    return number ? state.identifiers->uid(number) : nullptr;
+    ProgramIdentifiers* identifiers = vm.aotState().identifiers.get();
+    return identifiers ? identifiers->tryGetAtomOfEngineName(index) : nullptr;
+}
+
+Identifier identifierOfNameOfHost(VM& vm, unsigned index, ASCIILiteral text)
+{
+    ASSERT(namesOfHost().empty() || namesOfHost()[index] == text);
+    if (UniquedStringImpl* atom = tryGetAtomOfEngineName(vm, firstNameOfHostAmongEngineNames + index)) [[likely]] {
+        ASSERT(StringView(*atom) == text);
+        return Identifier::fromUid(vm, atom);
+    }
+    return Identifier::fromString(vm, text);
 }
 
 Identifier identifierOfEngineName(VM& vm, EngineName name, ASCIILiteral text)
@@ -464,7 +484,7 @@ Identifier identifierOfEngineName(VM& vm, EngineName name, ASCIILiteral text)
 Ref<AtomStringImpl> atomOfCharacter(VM& vm, Latin1Character character)
 {
     if (character < numberOfCharactersAmongEngineNames) {
-        if (UniquedStringImpl* atom = tryGetAtomOfEngineName(vm, textsOfEngineNames.size() + character)) [[likely]] {
+        if (UniquedStringImpl* atom = tryGetAtomOfEngineName(vm, firstCharacterAmongEngineNames + character)) [[likely]] {
             ASSERT(atom->length() == 1 && atom->span8()[0] == character);
             return *static_cast<AtomStringImpl*>(atom);
         }

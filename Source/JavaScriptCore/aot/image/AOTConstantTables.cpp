@@ -76,14 +76,14 @@ static Vector<uint32_t> listIdentifiersOfEngineNames(const TableEncoder& encoder
 {
     const IdentifierNumbering& identifiers = encoder.numbers.identifiers();
     Vector<uint32_t> numbers;
-    numbers.reserveInitialCapacity(textsOfEngineNames.size() + numberOfCharactersAmongEngineNames + 1);
+    numbers.reserveInitialCapacity(firstNameOfHostAmongEngineNames + namesOfHost().size() + 1);
     forEachTextOfEngineNames([&](std::span<const uint8_t> text) {
         std::optional<uint32_t> number = identifiersByHash.find(StringHasher::computeHashAndMaskTop8Bits(byteCast<Latin1Character>(text)), [&](uint32_t candidate) {
             return equalSpans(encoder.program.strings[identifiers.at(candidate).text], text);
         });
         numbers.append(number.value_or(0));
     });
-    numbers.append(fingerprintOfEngineNames());
+    numbers.append(fingerprintOfEngineAndHostNames());
     return numbers;
 }
 

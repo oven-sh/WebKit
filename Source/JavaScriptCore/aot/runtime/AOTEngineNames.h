@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "AOTHost.h"
 #include "BuiltinNames.h"
 #include "CommonIdentifiers.h"
 #include "IdentifierInlines.h"
@@ -46,7 +47,12 @@ inline constexpr auto textsOfEngineNames = std::to_array<ASCIILiteral>({
 #undef DECLARE_AOT_PROPERTY_NAME
 #undef DECLARE_AOT_TEXT_OF_ENGINE_NAME
 
+#if ENABLE(AOT)
 inline constexpr unsigned numberOfCharactersAmongEngineNames = 128;
+
+std::span<const ASCIILiteral> namesOfHost();
+uint32_t fingerprintOfEngineAndHostNames();
+bool listsEngineAndHostNames(std::span<const uint32_t> identifiers);
 
 void forEachTextOfEngineNames(const Invocable<void(std::span<const uint8_t>)> auto& functor)
 {
@@ -56,19 +62,14 @@ void forEachTextOfEngineNames(const Invocable<void(std::span<const uint8_t>)> au
         uint8_t text = static_cast<uint8_t>(character);
         functor(singleElementSpan(text));
     }
+    for (ASCIILiteral text : namesOfHost())
+        functor(byteCast<uint8_t>(text.span8()));
 }
 
-consteval uint32_t fingerprintOfEngineNames()
-{
-    uint32_t result = 2166136261u;
-    for (ASCIILiteral text : textsOfEngineNames) {
-        for (size_t index = 0; index <= text.length(); ++index)
-            result = (result ^ static_cast<uint8_t>(index < text.length() ? text.codeUnitAt(index) : 0)) * 16777619u;
-    }
-    return result;
-}
+inline constexpr uint32_t fingerprintOfEngineNames = fingerprintOfNames(textsOfEngineNames);
+inline constexpr unsigned firstCharacterAmongEngineNames = textsOfEngineNames.size();
+inline constexpr unsigned firstNameOfHostAmongEngineNames = firstCharacterAmongEngineNames + numberOfCharactersAmongEngineNames;
 
-#if ENABLE(AOT)
 Identifier identifierOfEngineName(VM&, EngineName, ASCIILiteral);
 Ref<AtomStringImpl> atomOfCharacter(VM&, Latin1Character);
 #else

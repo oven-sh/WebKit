@@ -315,7 +315,7 @@ static void testEngineNamesAreAtomsOfImage(LoadedProgram& program)
 {
     VM& vm = program.vm();
     std::span<const uint32_t> numbers = Image::current()->programTables().identifiersOfEngineNames();
-    AOT_TEST_CHECK(numbers.size() == textsOfEngineNames.size() + numberOfCharactersAmongEngineNames + 1 && numbers.back() == fingerprintOfEngineNames());
+    AOT_TEST_CHECK(listsEngineAndHostNames(numbers));
     unsigned numberOfNamesInImage = 0;
     for (size_t index = 0; index < textsOfEngineNames.size(); ++index) {
         ASCIILiteral text = textsOfEngineNames[index];
@@ -327,7 +327,7 @@ static void testEngineNamesAreAtomsOfImage(LoadedProgram& program)
     }
     AOT_TEST_CHECK(numberOfNamesInImage == textsOfEngineNames.size());
     for (unsigned character = 0; character < numberOfCharactersAmongEngineNames; ++character) {
-        uint32_t number = numbers[textsOfEngineNames.size() + character];
+        uint32_t number = numbers[firstCharacterAmongEngineNames + character];
         AOT_TEST_CHECK(number && vm.smallStrings.singleCharacterStringRep(character).ptr() == atomOfImage(number));
     }
     AOT_TEST_CHECK(vm.propertyNames->length.impl() == atomOfImage(findNumber(PropertyKeyKind::Text, "length"_s)));
