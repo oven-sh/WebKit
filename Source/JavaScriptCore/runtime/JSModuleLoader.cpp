@@ -53,6 +53,7 @@
 #include "Symbol.h"
 #include "SyntheticModuleRecord.h"
 #include "TopExceptionScope.h"
+#include "VMGroup.h"
 #include "VMTrapsInlines.h"
 #include <wtf/Scope.h>
 #include <wtf/SetForScope.h>
@@ -365,11 +366,23 @@ void JSModuleLoader::provideFetch(JSGlobalObject* globalObject, const Identifier
         entry->provideFetch(globalObject, WTF::move(sourceCode)); // can throw
 }
 
+static NEVER_INLINE SyntheticSourceProvider* syntheticProviderOf(JSValue moduleData)
+{
+    auto* source = dynamicDowncast<JSSourceCode>(moduleData);
+    SourceProvider* provider = source ? source->sourceCode().provider() : nullptr;
+    return provider && provider->sourceType() == SourceProviderSourceType::Synthetic ? static_cast<SyntheticSourceProvider*>(provider) : nullptr;
+}
+
 void JSModuleLoader::provideFetch(JSGlobalObject* globalObject, const Identifier& key, ScriptFetchParameters::Type type, JSValue moduleData)
 {
     ModuleLocker moduleLocker;
-    if (threadsEnabled() && loadsModulesDirectly(globalObject, key)) [[unlikely]]
-        return provideFetchDirectly(globalObject, this, key, type, moduleData);
+    if (threadsEnabled()) [[unlikely]] {
+        if (loadsModulesDirectly(globalObject, key))
+            return provideFetchDirectly(globalObject, this, key, type, moduleData);
+        // The load got this from an entry. If another thread has removed that since, the load goes on to fetch again.
+        if (auto* synthetic = syntheticProviderOf(moduleData); synthetic && synthetic->isUsedUp() && globalObject->vm().group()->hasThreads())
+            return;
+    }
     ModuleRegistryEntry* entry = ensureRegistered(globalObject, key, type);
     if (entry->status() == ModuleRegistryEntry::Status::New)
         entry->provideFetch(globalObject, moduleData); // can throw
@@ -1844,7 +1857,12 @@ JSPromise* JSModuleLoader::makeModule(JSGlobalObject* globalObject, const Identi
 #if USE(BUN_JSC_ADDITIONS)
     // Making the record of a CommonJS module runs the module.
     // The calls of different threads do not nest.
-    bool counts = !threadsEnabled() || !loadsModulesDirectly(globalObject, moduleKey);
+    bool counts = true;
+    if (threadsEnabled()) [[unlikely]] {
+        counts = !loadsModulesDirectly(globalObject, moduleKey);
+        if (auto* synthetic = syntheticProviderOf(moduleData))
+            synthetic->willBeUsedForRecord();
+    }
     m_modulesBeingMade += counts;
     auto didMakeModule = makeScopeExit([&] {
         m_modulesBeingMade -= counts;
