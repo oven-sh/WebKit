@@ -901,6 +901,7 @@ Symbol* ClassToken::tryNameForText(VM& vm, State& state, JSValue value, UniquedS
 
 UniquedStringImpl* ClassToken::declaredNameUnder(VM& vm, Object& holder, UniquedStringImpl* nameOfEvaluation)
 {
+    SharedCellLocker locker { holder.cellToLock() };
     State& state = holder.state();
     NameOfEvaluation found;
     for (const FieldData& field : holder.layout().fields()) {
@@ -985,6 +986,7 @@ static void collectClassTokens(VM& vm, State& state, const MarkedArgumentBuffer&
     };
     for (size_t index = 0; index < objects.size(); ++index) {
         JSObject* object = asObject(objects.at(index));
+        SharedCellLocker locker { cellToLock(object) };
         if (Object* compiledObject = compiledObjectOrNull(object)) {
             for (const FieldData& field : compiledObject->layout().fields() | std::views::reverse) {
                 if (field.isBrand())
@@ -1005,6 +1007,7 @@ static void collectClassTokens(VM& vm, State& state, const MarkedArgumentBuffer&
 static JSValue findPrivateFieldAmong(VM& vm, State& state, const MarkedArgumentBuffer& objects, size_t numberBelowProxies, JSCellButterfly* token, uint32_t field)
 {
     for (size_t index = 0; index < objects.size(); ++index) {
+        SharedCellLocker locker { cellToLock(objects.at(index)) };
         if (PrivateLocation location = locatePrivateName(vm, state, asObject(objects.at(index)), token, field); location.name)
             return index < numberBelowProxies ? location.property.value : jsUndefined();
     }
