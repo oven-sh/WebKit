@@ -866,6 +866,12 @@ struct Enclosure {
         frame.extra = recordsNothing;
     }
 
+    // Out of line so that the machine does not spill registers in patterns without such runs.
+    NEVER_INLINE void continueRunReadBackward(const FlatProgram& program, const FlatOp& op, const CharType* input, uint32_t* registers, FlatFrame& frame)
+    {
+        frame.position = endOfRunReadBackward(program, op, input, frame.position, registers);
+    }
+
     static constexpr unsigned cannotReadBackward = std::numeric_limits<unsigned>::max();
     static constexpr uint32_t recordsNothing = std::numeric_limits<uint32_t>::max();
 
@@ -956,11 +962,11 @@ struct Enclosure {
         case FlatStepBackward::GreedyRun:
             while (position && isMember(input[position - 1]))
                 --position;
-            stepsReadBackward = begin - position;
+            stepsReadBackward += begin - position;
             if (static_cast<FlatStepBackward>(op.registerIndex) == FlatStepBackward::PossessiveRun) {
                 if (canEndAt(position))
                     return position;
-                stepsReadBackward *= 2;
+                stepsReadBackward += begin - position;
                 return cannotReadBackward;
             }
             registers[op.argument] = begin;
@@ -972,20 +978,20 @@ struct Enclosure {
         case FlatStepBackward::ShorterGreedyRun:
             for (unsigned greatest = registers[op.argument]; position < greatest;) {
                 if (canEndAt(++position)) {
-                    stepsReadBackward = 2 * (position - begin);
+                    stepsReadBackward += 2 * (position - begin);
                     return position;
                 }
             }
-            stepsReadBackward = 2 * (position - begin);
+            stepsReadBackward += 2 * (position - begin);
             return cannotReadBackward;
         case FlatStepBackward::LazyRun:
             while (position && isMember(input[position - 1])) {
                 if (canEndAt(--position)) {
-                    stepsReadBackward = 3 * (begin - position);
+                    stepsReadBackward += 3 * (begin - position);
                     return position;
                 }
             }
-            stepsReadBackward = 3 * (begin - position);
+            stepsReadBackward += 3 * (begin - position);
             return cannotReadBackward;
         default:
             RELEASE_ASSERT_NOT_REACHED();
@@ -1055,7 +1061,7 @@ struct Enclosure {
     const unsigned length;
     const unsigned steps;
     unsigned noNewlineBefore { startSearch.startOffset };
-    // As many as it takes to read them a character at a time.
+    // As many as it takes to read them a character at a time, since the machine last counted them.
     unsigned stepsReadBackward { 0 };
     struct Nothing { };
     NO_UNIQUE_ADDRESS std::conditional_t<sizeof(CharType) == 1, Nothing, bool> hasMetSurrogate { }; // See FlatProgram::decodesSurrogatePairs.
@@ -2370,14 +2376,12 @@ struct Machine {
             RELEASE_ASSERT_NOT_REACHED();
         else {
             const FlatOp* from = opOf(top[-1]);
-            unsigned end = enclosure.endOfRunReadBackward(program, *from, input, top[-1].position, registers());
-            countStepsReadBackward();
-            if (end == Enclosure<CharType>::cannotReadBackward) {
+            enclosure.continueRunReadBackward(program, *from, input, registers(), top[-1]);
+            position = top[-1].position;
+            if (position == Enclosure<CharType>::cannotReadBackward) {
                 --top;
                 return Step::Failed;
             }
-            top[-1].position = end;
-            position = end;
             op = from;
             return Step::Next;
         }
