@@ -8303,9 +8303,9 @@ JSC_DEFINE_JIT_OPERATION(operationAOTRequireModuleWithRequirer, EncodedJSValue, 
 JSC_DEFINE_JIT_OPERATION(operationAOTRecordRequire, void, (Instance* instance, uint32_t module, uint32_t referrer, uint32_t fromCreatedRequire))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTRecordRequire);
-    Modules& modules = modulesOf(*instance);
-    if (fromCreatedRequire || !modules.tryRecordOrdinaryRequire(ModuleID(module), ModuleID(referrer)))
-        modules.recordRequire<Modules::RequireResolver::CompiledCode>(ModuleID(module), ModuleID(referrer), fromCreatedRequire);
+    // The short way has no lock, and takes a file that is being evaluated for one that this require() will return.
+    if (threadsEnabled() || fromCreatedRequire || !instance->state->modules->tryRecordOrdinaryRequire(ModuleID(module), ModuleID(referrer)))
+        modulesOf(*instance).recordRequire<Modules::RequireResolver::CompiledCode>(ModuleID(module), ModuleID(referrer), fromCreatedRequire);
     OPERATION_RETURN(scope);
 }
 
