@@ -152,7 +152,23 @@ static ALWAYS_INLINE size_t reverseFindCharacter(const CharacterType* characters
 {
     if (position < 0 || !length || !canRepresent<CharacterType>(character))
         return notFound;
-    return WTF::reverseFind(unsafeMakeSpan(characters, length), static_cast<CharacterType>(character), std::min<unsigned>(position, length - 1));
+    size_t end = std::min<size_t>(position, length - 1) + 1;
+    if constexpr (sizeof(CharacterType) == 2) {
+        constexpr size_t stride = SIMD::stride<uint16_t>;
+        const auto sought = SIMD::splat<uint16_t>(character);
+        while (end >= 4 * stride) {
+            const uint16_t* units = std::bit_cast<const uint16_t*>(characters) + end - 4 * stride;
+            auto equalUnits = [&](size_t vector) ALWAYS_INLINE_LAMBDA {
+                return SIMD::equal(SIMD::load(units + vector * stride), sought);
+            };
+            if (SIMD::isNonZero(SIMD::bitOr(SIMD::bitOr(equalUnits(0), equalUnits(1)), SIMD::bitOr(equalUnits(2), equalUnits(3)))))
+                break;
+            end -= 4 * stride;
+        }
+        if (!end)
+            return notFound;
+    }
+    return WTF::reverseFind(unsafeMakeSpan(characters, length), static_cast<CharacterType>(character), end - 1);
 }
 
 constexpr uint32_t longestTextComparedAtEveryPlace = 32;
@@ -445,6 +461,8 @@ static ALWAYS_INLINE size_t reverseFindString(const char16_t* characters, uint32
     unsigned start = std::min<unsigned>(std::max(position, 0), length - otherLength);
     if (!otherLength)
         return start;
+    if (otherLength == 1)
+        return reverseFindCharacter(characters, length, other[0], start);
     char16_t first = other[0];
     auto rest = unsafeMakeSpan(other + 1, otherLength - 1);
     auto starts = unsafeMakeSpan(characters, start + 1);
@@ -660,6 +678,58 @@ extern "C" size_t AOT_PRESERVE_MOST_LEAF_ATTRIBUTES operationAOTStringReverseFin
 }
 
 #if CPU(X86_64)
+template<typename OtherCharacterType>
+__attribute__((target("avx2"))) static NEVER_INLINE size_t AOT_PRESERVE_MOST_LEAF_ATTRIBUTES findInWideStringWithAVX2(const char16_t* characters, uint32_t length, const OtherCharacterType* other, uint32_t otherLength, uint32_t start)
+{
+    const size_t numberOfStarts = length - otherLength + 1;
+    const char16_t* firsts = characters;
+    const char16_t* lasts = firsts + otherLength - 1;
+    const __m256i first = _mm256_set1_epi16(static_cast<short>(other[0]));
+    const __m256i last = _mm256_set1_epi16(static_cast<short>(other[otherLength - 1]));
+    auto rest = unsafeMakeSpan(other + 1, otherLength - 1);
+    size_t place = start;
+    for (; place + 32 <= numberOfStarts; place += 32) {
+        auto* ofFirsts = reinterpret_cast<const __m256i*>(firsts + place);
+        auto* ofLasts = reinterpret_cast<const __m256i*>(lasts + place);
+        __m256i low = _mm256_and_si256(_mm256_cmpeq_epi16(_mm256_loadu_si256(ofFirsts), first), _mm256_cmpeq_epi16(_mm256_loadu_si256(ofLasts), last));
+        __m256i high = _mm256_and_si256(_mm256_cmpeq_epi16(_mm256_loadu_si256(ofFirsts + 1), first), _mm256_cmpeq_epi16(_mm256_loadu_si256(ofLasts + 1), last));
+        __m256i any = _mm256_or_si256(low, high);
+        if (_mm256_testz_si256(any, any)) [[likely]]
+            continue;
+        // Two bits a character.
+        uint64_t candidates = static_cast<uint32_t>(_mm256_movemask_epi8(low)) | static_cast<uint64_t>(static_cast<uint32_t>(_mm256_movemask_epi8(high))) << 32;
+        for (candidates &= 0x5555555555555555ull; candidates; candidates &= candidates - 1) {
+            size_t candidate = place + std::countr_zero(candidates) / 2;
+            if (WTF::equal(characters + candidate + 1, rest))
+                return candidate;
+        }
+    }
+    if (place == numberOfStarts)
+        return notFound;
+    return findShortString(characters, length, other, otherLength, place);
+}
+#endif
+
+template<typename OtherCharacterType>
+static ALWAYS_INLINE size_t findInWideString(const char16_t* characters, uint32_t length, const OtherCharacterType* other, uint32_t otherLength, uint32_t start)
+{
+    if (start > length)
+        return notFound;
+    if (!otherLength)
+        return start;
+    if (otherLength > length - start)
+        return notFound;
+    if (otherLength > longestTextComparedAtEveryPlace)
+        return findLongString(characters, length, other, otherLength, start);
+#if CPU(X86_64)
+    constexpr uint32_t leastPlacesOfVectors = 128;
+    if (length - start >= otherLength + leastPlacesOfVectors && CPUFeatureSet::host().contains(CPUFeature::AVX2))
+        return findInWideStringWithAVX2(characters, length, other, otherLength, start);
+#endif
+    return findShortString(characters, length, other, otherLength, start);
+}
+
+#if CPU(X86_64)
 __attribute__((target("avx2"))) static NEVER_INLINE size_t AOT_PRESERVE_MOST_LEAF_ATTRIBUTES findStringWithAVX2(const Latin1Character* characters, uint32_t length, const Latin1Character* other, uint32_t otherLength, uint32_t start)
 {
     const size_t numberOfStarts = length - otherLength + 1;
@@ -719,7 +789,7 @@ static ALWAYS_INLINE size_t findText(VM& vm, StringView subject, StringView soug
 
 extern "C" size_t AOT_PRESERVE_MOST_LEAF_ATTRIBUTES operationAOTStringFind16(const char16_t* characters, uint32_t length, const char16_t* other, uint32_t otherLength, uint32_t start)
 {
-    return findString(characters, length, other, otherLength, start);
+    return findInWideString(characters, length, other, otherLength, start);
 }
 
 extern "C" size_t AOT_PRESERVE_MOST_LEAF_ATTRIBUTES operationAOTStringReverseFind8(const Latin1Character* characters, uint32_t length, const Latin1Character* other, uint32_t otherLength, int32_t position)
@@ -1211,19 +1281,6 @@ JSC_DEFINE_JIT_OPERATION(operationAOTStringHasAt, size_t, (Instance* instance, J
     [[clang::musttail]] return stringHasAtGeneric(instance, string, other, position);
 }
 
-static ALWAYS_INLINE size_t findNarrowStringInWideOne(const char16_t* characters, uint32_t length, const Latin1Character* other, uint32_t otherLength, uint32_t start)
-{
-    if (start > length)
-        return notFound;
-    if (!otherLength)
-        return start;
-    if (otherLength > length - start)
-        return notFound;
-    if (otherLength > longestTextComparedAtEveryPlace)
-        return findLongString(characters, length, other, otherLength, start);
-    return findShortString(characters, length, other, otherLength, start);
-}
-
 static ALWAYS_INLINE std::optional<size_t> tryFindInFlatString(JSCell* string, JSCell* other, uint32_t start)
 {
     std::optional<StringView> base = tryGetFlatView(uncheckedDowncast<JSString>(string));
@@ -1241,10 +1298,10 @@ static ALWAYS_INLINE std::optional<size_t> tryFindInFlatString(JSCell* string, J
     if (argument->is8Bit()) {
         if (base->is8Bit())
             return length > 256 ? operationAOTStringFind8(base->span8().data(), length, argument->span8().data(), otherLength, start) : findString(base->span8().data(), length, argument->span8().data(), otherLength, start);
-        return findNarrowStringInWideOne(base->span16().data(), length, argument->span8().data(), otherLength, start);
+        return findInWideString(base->span16().data(), length, argument->span8().data(), otherLength, start);
     }
     if (!base->is8Bit())
-        return findString(base->span16().data(), length, argument->span16().data(), otherLength, start);
+        return findInWideString(base->span16().data(), length, argument->span16().data(), otherLength, start);
     if (otherLength && argument->span16()[0] > maxLatin1Character)
         return notFound;
     return std::nullopt;
