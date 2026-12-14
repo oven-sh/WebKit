@@ -10248,8 +10248,9 @@ NEVER_INLINE void Walker::checkClaim(const BodyValue& value, FunctionID function
     // What was not made here, or is of another kind, stands in for the value.
     const Operation& made = m_code.at(claimed.id());
     bool isMadeHere = claimed.id().index() >= firstRecordOfOperation && made.block() == currentBlock();
-    bool wouldLoseSignOfNaN = value.opcode() == Opcode::ElemGet && made.representation == Representation::Double;
-    if (isMadeHere && !wouldLoseSignOfNaN && m_types.overlap(typeOf(claimed), claim))
+    // A number that is held as itself may stand for null or for a hole by its bits.
+    bool holdsWholeValue = made.representation == Representation::JSValue || made.representation == Representation::Cell;
+    if (isMadeHere && holdsWholeValue && m_types.overlap(typeOf(claimed), claim))
         buildCheckOfProof(claimed, claim, TypeTable::anything, ProofSource::OtherOperation, m_origin, true);
 }
 
