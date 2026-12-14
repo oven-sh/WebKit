@@ -694,6 +694,9 @@ void generateThroughProxy(StubAssembler& jit)
         loadExtraPropertiesByStructure(jit, target, scratch, handler, extraProperties, runTimeFinishes);
         runTimeFinishes.append(jit.branchIfNotType(extraProperties, FinalObjectType));
         loadStructure(jit, extraProperties, scratch);
+        // Another thread may be growing their storage. Structures are aligned, so the bit of the ID shows in the address.
+        if (jit.options().usesThreads)
+            runTimeFinishes.append(jit.branchTest32(CCallHelpers::NonZero, scratch, TrustedImm32(StructureID::nukedStructureIDBit)));
         bindsNothing.append(jit.branchTest32(CCallHelpers::Zero, Address(scratch, Structure::bitFieldOffset()), TrustedImm32(Structure::s_hasNonConfigurablePropertiesBits)));
         runTimeFinishes.append(jit.jump());
 

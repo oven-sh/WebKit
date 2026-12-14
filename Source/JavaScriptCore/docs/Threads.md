@@ -229,7 +229,8 @@ and loads the butterfly after it has the lock, makes no call and takes no second
 after it has let go.
 
 The marker takes a held lock for a nuked `StructureID`, and visits the object again later. So an object that other threads can reach
-is never nuked. The marker takes the lock itself where a butterfly's header can move.
+is never nuked, with one exception: the extra properties of a compiled object grow under that object's lock and not their own. So machine code
+that decodes their `StructureID` without that lock tests the bit. The marker takes the lock itself where a butterfly's header can move.
 
 ## Named properties
 
