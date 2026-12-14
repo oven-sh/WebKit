@@ -86,22 +86,17 @@ private:
         Vector<int> marks;
     };
 
-    static ALWAYS_INLINE MatchResult run(LinearAutomaton& automaton, StringView subject, unsigned start, int* output)
-    {
-        return subject.is8Bit() ? automaton.run(subject.span8(), start, output) : automaton.run(subject.span16(), start, output);
-    }
-
     ALWAYS_INLINE MatchResult search(StringView subject, unsigned start, int* output)
     {
         if (output && m_capturingSearcher)
             return capture(*m_capturingSearcher, subject, start, output);
-        return run(*m_searcher, subject, start, output ? output : m_bounds.data());
+        return m_searcher->run(subject, start, output ? output : m_bounds.data());
     }
 
     ALWAYS_INLINE MatchResult capture(LinearAutomaton& automaton, StringView subject, unsigned start, int* output)
     {
         if (!automaton.hasTooManyStatesForCaptures()) [[likely]] {
-            MatchResult result = run(automaton, subject, start, output);
+            MatchResult result = automaton.run(subject, start, output);
             if (!automaton.hasTooManyStatesForCaptures()) [[likely]]
                 return result;
         }

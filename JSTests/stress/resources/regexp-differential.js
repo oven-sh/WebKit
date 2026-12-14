@@ -120,7 +120,6 @@ function compareRegExpWithSpecification(firstSeed, patternCount, report = messag
         const pattern = disjunction(flags, 1, random(4));
         const regExp = new RegExp(pattern.source, Object.keys(flags).filter(flag => flags[flag]).join(""));
 
-        // Long runs of one character are what gets a state a vector scan.
         const filler = pick(random(3) ? narrow : wide), hasRuns = random(2);
         for (let n = 0; n < 16; ++n) {
             const characters = ["a", "a", "b", pick(narrow), pick(narrow), ...(random(2) ? [] : [pick(wide), pick(wide)])];

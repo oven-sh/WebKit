@@ -190,7 +190,7 @@ NEVER_INLINE MatchResult LinearMatcher::captureByRetracing(LinearAutomaton& auto
     // The body of a lookaround is known to match at the start.
     MatchResult bounds { start, subject.length() };
     if (&automaton == m_capturingSearcher.get()) {
-        bounds = run(*m_searcher, subject, start, m_bounds.data());
+        bounds = m_searcher->run(subject, start, m_bounds.data());
         if (static_cast<int>(bounds.start) < 0)
             return bounds;
     }
@@ -200,7 +200,7 @@ NEVER_INLINE MatchResult LinearMatcher::captureByRetracing(LinearAutomaton& auto
     m_credit -= creditOfAutomaton;
     bool didRetrace = automaton.retrace(subject, bounds.start, bounds.end, output);
     m_credit += creditOfAutomaton;
-    return didRetrace ? bounds : run(automaton, subject, bounds.start, output);
+    return didRetrace ? bounds : automaton.run(subject, bounds.start, output);
 }
 
 ALWAYS_INLINE LinearAutomaton& LinearMatcher::ensureAutomaton(std::unique_ptr<LinearAutomaton>& automaton, unsigned index, LinearAutomaton::Goal goal)
@@ -226,7 +226,7 @@ JSRegExpResult LinearMatcher::testLookaround(unsigned index, unsigned position)
     if (!lookaround.marks.isEmpty())
         return (lookaround.marks[position / 32] >> (position % 32)) & 1 ? JSRegExpResult::Match : JSRegExpResult::NoMatch;
 
-    MatchResult result = run(ensureAutomaton(lookaround.tester, index, LinearAutomaton::Goal::Test), m_subject, position, nullptr);
+    MatchResult result = ensureAutomaton(lookaround.tester, index, LinearAutomaton::Goal::Test).run(m_subject, position, nullptr);
     if (result.start == static_cast<size_t>(JSRegExpResult::ErrorHitLimit))
         return JSRegExpResult::ErrorHitLimit;
     uint64_t charactersRead = std::abs(static_cast<int64_t>(result.end) - position) + 1;
@@ -245,7 +245,7 @@ NEVER_INLINE bool LinearMatcher::markPositions(unsigned index)
         return true;
     lookaround.marks.fill(0);
     unsigned start = m_pattern->lookarounds[index].reversedBody.direction == Forward ? 0 : m_subject.length();
-    MatchResult result = run(ensureAutomaton(lookaround.marker, index, LinearAutomaton::Goal::MarkEnds), m_subject, start, lookaround.marks.mutableSpan().data());
+    MatchResult result = ensureAutomaton(lookaround.marker, index, LinearAutomaton::Goal::MarkEnds).run(m_subject, start, lookaround.marks.mutableSpan().data());
     if (result.start == static_cast<size_t>(JSRegExpResult::ErrorHitLimit)) {
         // captureByRetracing() goes on with more credit.
         lookaround.marks.clear();

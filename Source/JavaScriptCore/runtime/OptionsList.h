@@ -126,7 +126,6 @@ bool hasCapacityToUseLargeGigacage();
     v(Unsigned, regExpBacktrackingStepsPerCharacterLog2, 3, Normal, "log2 of the steps of backtracking that a match earns for each character it gets further in the subject"_s) \
     v(Unsigned, regExpLinearCacheSize, 2 * MB, Normal, "bytes of states after which an automaton of the non-backtracking RegExp engine forgets them"_s) \
     v(Unsigned, regExpLinearMemoryLimit, 32 * MB, Normal, "bytes that the non-backtracking RegExp engine keeps for all the RegExps of a VM"_s) \
-    v(Unsigned, thresholdForRegExpLinearJIT, 32768, Normal, "characters that an automaton of the non-backtracking RegExp engine interprets before it is compiled"_s) \
     v(Bool, useRegExpLookbehindJIT, true, Normal, "allows patterns containing lookbehind assertions to use the RegExp JIT"_s) \
     v(Bool, useRegExpAlternationFactoring, true, Normal, "factors shared prefixes out of wide alternations and folds wide top-level alternations into a group"_s) \
     v(Bool, useRegExpAlternationDispatch, true, Normal, "lets the RegExp JIT dispatch a group's alternatives on their first character and compare short literal alternatives inline"_s) \

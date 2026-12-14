@@ -31,16 +31,10 @@ private:
     Vector<CharacterRange> m_ranges;
 };
 
-// Characters that no set of the pattern tells apart are one symbol. Latin-1 symbols come first, then wide ones, then the edge.
+// Characters that no set of the pattern tells apart are one symbol. Those of Latin-1 come first, and the edge is the last.
 struct LinearAlphabet {
     static constexpr unsigned pageShift = 8;
     static constexpr unsigned pageSize = 1 << pageShift;
-
-    struct Interval {
-        char32_t begin;
-        char32_t end;
-        unsigned symbol;
-    };
 
     unsigned size() const { return representatives.size(); }
     unsigned edgeSymbol() const { return size() - 1; }
@@ -53,11 +47,9 @@ struct LinearAlphabet {
     }
 
     std::array<uint8_t, pageSize> latin1Symbols;
-    unsigned firstWideSymbol { 0 };
     Vector<uint16_t> pageIndices;
     Vector<uint16_t> pages;
     Vector<char32_t> representatives;
-    Vector<Interval> intervals;
 };
 
 // A tag is an index into the offset vector. "Ahead" and "behind" are relative to the direction of the program.

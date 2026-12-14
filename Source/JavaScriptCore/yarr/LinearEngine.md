@@ -10,7 +10,6 @@ time linear in the subject. Every match still begins on the backtracking engines
 |---|---|
 | `YarrLinearPattern` | Yarr's unoptimized parse tree to prioritized NFAs, over an alphabet of character classes |
 | `YarrLinearAutomaton` | A tagged DFA for one NFA, built lazily in a bounded cache, and its interpreter |
-| `YarrLinearJIT` | Machine code for a hot automaton (x86-64, ARM64) |
 | `YarrLinearMatcher` | The automata of one `RegExp`, lookarounds, and the account of work |
 
 A **state** is the list of threads of a Pike VM, in the order backtracking would try them. For each capture bound (tag) a thread
@@ -29,8 +28,7 @@ the credit, or more memory than `maxRegExpStackSize` (a `.*` over 8 million char
 Any other **lookaround** is a query on the transition. It is answered by running the body's own automaton, until that has read
 twice the subject. Then one pass of the reversed body answers it for all positions. Its captures are found after the match.
 
-The **JIT** makes a block of each state, ordered by the interpreter's counts. A state that mostly loops, and a state that waits for
-a match to begin, skip 16 characters at a time. At a transition that was not compiled the match starts over in the interpreter.
+The engine generates no machine code. Which states exist is up to the subject, and the subjects that get here are often hostile.
 
 ## The fallback
 
@@ -53,8 +51,8 @@ A new way to repeat work in `YarrJIT.cpp` or `YarrFlatProgramMatcher.cpp` has to
 
 ## Compiled programs
 
-They have the same budget and take the same turns. They have no JIT, so automata are interpreted. Nothing of an automaton is in the
-image: it is made from the source of the pattern when a match first needs it.
+They have the same budget and take the same turns. Nothing of an automaton is in the image: it is made from the source of the
+pattern when a match first needs it.
 
 - **Code in an image** counts as the JIT's does. A stub that gets any result below -1 leaves the match to its operation, which
   makes it again through `RegExp::match()`.
@@ -96,6 +94,5 @@ turns to flat programs after 64 MB of code, so a fuzzer needs a new process ever
 | `regExpBacktrackingStepsPerCharacterLog2` | 3 | |
 | `regExpLinearCacheSize` | 2 MB | For each search automaton (with and without captures). Divided among lookarounds |
 | `regExpLinearMemoryLimit` | 32 MB | For all matchers of a VM. The one used last stays even if it is larger |
-| `thresholdForRegExpLinearJIT` | 32768 | Characters |
 
 `PerformanceTests/RegExpLinear` has the benchmarks, and `JSTests/stress/resources/regexp-differential.js` is the fuzzer.

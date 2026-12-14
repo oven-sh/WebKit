@@ -111,9 +111,6 @@ public:
         m_pattern.tagCount = m_tree.offsetVectorBaseForNamedCaptures();
         m_pattern.duplicateNamedGroupForSubpatternId = m_tree.m_duplicateNamedGroupForSubpatternId;
 
-        LinearSet latin1;
-        latin1.add(0, 0xff);
-        intern(WTF::move(latin1));
         LinearSet edge;
         edge.add(LinearSet::edge);
         m_edgeSet = intern(WTF::move(edge));
@@ -544,7 +541,7 @@ private:
 
     void computeAlphabet()
     {
-        Vector<char32_t> bounds;
+        Vector<char32_t> bounds { U'\0' };
         for (auto& set : m_pattern.sets) {
             for (auto range : set.ranges())
                 bounds.appendList({ range.begin, static_cast<char32_t>(range.end + 1) });
@@ -565,23 +562,21 @@ private:
         }
 
         auto& alphabet = m_pattern.alphabet;
-        auto leaders = partition.takeLeaders();
-        for (unsigned i = 0; i < leaders.size(); ++i) {
-            if (bounds[i] == LinearAlphabet::pageSize)
-                alphabet.firstWideSymbol = alphabet.size();
-            unsigned symbol = leaders[i] == i ? alphabet.size() : alphabet.intervals[leaders[i]].symbol;
-            if (leaders[i] == i)
-                alphabet.representatives.append(bounds[i]);
-            alphabet.intervals.append({ bounds[i], static_cast<char32_t>(bounds[i + 1] - 1), symbol });
+        Vector<unsigned> symbolOfInterval;
+        for (unsigned leader : partition.takeLeaders()) {
+            bool isNew = leader == symbolOfInterval.size();
+            symbolOfInterval.append(isNew ? alphabet.size() : symbolOfInterval[leader]);
+            if (isNew)
+                alphabet.representatives.append(bounds[leader]);
         }
         if (!require(alphabet.size() <= maxSymbols))
             return;
 
         unsigned interval = 0;
         auto symbolOf = [&](char32_t character) {
-            while (alphabet.intervals[interval].end < character)
+            while (bounds[interval + 1] <= character)
                 ++interval;
-            return alphabet.intervals[interval].symbol;
+            return symbolOfInterval[interval];
         };
         for (char32_t character = 0; character < LinearAlphabet::pageSize; ++character)
             alphabet.latin1Symbols[character] = symbolOf(character);
@@ -591,7 +586,7 @@ private:
         alphabet.pageIndices.fill(0, limit >> LinearAlphabet::pageShift);
         for (char32_t begin = LinearAlphabet::pageSize; begin < limit; begin += LinearAlphabet::pageSize) {
             auto& uniformPage = uniformPageOfSymbol[symbolOf(begin)];
-            bool isUniform = alphabet.intervals[interval].end >= begin + LinearAlphabet::pageSize - 1;
+            bool isUniform = bounds[interval + 1] >= begin + LinearAlphabet::pageSize;
             auto& page = alphabet.pageIndices[begin >> LinearAlphabet::pageShift];
             if (isUniform && uniformPage) {
                 page = *uniformPage;
@@ -678,7 +673,7 @@ size_t LinearPattern::estimatedSizeInBytes() const
 {
     auto capacityOf = [](auto&... vectors) { return (... + (vectors.capacity() * sizeof(vectors[0]))); };
     auto sizeOf = [&](const LinearProgram& program) { return capacityOf(program.instructions, program.contextOfSymbol); };
-    size_t size = sizeof(*this) + sizeOf(body) + capacityOf(lookarounds, sets, alphabet.pageIndices, alphabet.pages, alphabet.representatives, alphabet.intervals);
+    size_t size = sizeof(*this) + sizeOf(body) + capacityOf(lookarounds, sets, alphabet.pageIndices, alphabet.pages, alphabet.representatives);
     for (auto& lookaround : lookarounds)
         size += sizeOf(lookaround.body) + sizeOf(lookaround.reversedBody);
     for (auto& set : sets)

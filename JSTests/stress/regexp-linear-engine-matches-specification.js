@@ -1,5 +1,4 @@
-//@ runDefault("--forceRegExpLinearEngine=1", "--useRegExpJIT=0")
-//@ run("compiled", "--forceRegExpLinearEngine=1", "--thresholdForRegExpLinearJIT=60", "--verifyRegExpJITReads=1")
+//@ runDefault("--forceRegExpLinearEngine=1")
 //@ run("no-cache", "--forceRegExpLinearEngine=1", "--regExpLinearCacheSize=0")
 //@ run("no-cache-no-retracing", "--forceRegExpLinearEngine=1", "--regExpLinearCacheSize=0", "--maxRegExpStackSize=0")
 //@ run("early-fallback", "--regExpBacktrackingAllowance=0", "--regExpBacktrackingStepsPerCharacterLog2=0")

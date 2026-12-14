@@ -1,7 +1,6 @@
 #pragma once
 
 #include "MatchResult.h"
-#include "YarrLinearJIT.h"
 #include "YarrLinearPattern.h"
 #include <wtf/HashMap.h>
 #include <wtf/text/StringView.h>
@@ -26,16 +25,26 @@ public:
         MarkEnds,
     };
 
+    LinearAutomaton(LinearMatcher&, const LinearProgram&, Goal, unsigned firstTag, unsigned endTag, size_t cacheLimit);
+    ~LinearAutomaton();
+
+    // The start of the result is JSRegExpResult::ErrorHitLimit if the matcher ran out of credit.
+    MatchResult run(StringView subject, unsigned start, int* output);
+
+    // Whether it tracks captures and has filled its cache. The run that first fills it stops as if out of credit.
+    bool hasTooManyStatesForCaptures() const { return m_hasTooManyStatesForCaptures; }
+
+    // Finds the tags of a match that is known to begin at `start` and to end no later than `end`, without states.
+    // Returns false when out of credit or memory.
+    bool retrace(StringView subject, unsigned start, unsigned end, int* output);
+
+    size_t estimatedSizeInBytes() const;
+
+private:
     // Below firstAction: go on in the state whose row of transitions begins at this index.
     using Edge = uint32_t;
     static constexpr Edge firstAction = 1U << 31;
     static constexpr Edge unknownEdge = std::numeric_limits<Edge>::max();
-
-    struct Transition {
-        Edge edge { unknownEdge };
-        // The profile for the JIT.
-        uint32_t count { 0 };
-    };
 
     struct Move {
         enum class From : uint8_t { Register, Position, Unset };
@@ -60,35 +69,6 @@ public:
         std::array<Edge, 2> edgeForAnswer { unknownEdge, unknownEdge };
         Edge previousOfState { unknownEdge };
     };
-
-    LinearAutomaton(LinearMatcher&, const LinearProgram&, Goal, unsigned firstTag, unsigned endTag, size_t cacheLimit);
-    ~LinearAutomaton();
-
-    // The start of the result is JSRegExpResult::ErrorHitLimit if the matcher ran out of credit.
-    template<typename CharType>
-    ALWAYS_INLINE MatchResult run(std::span<const CharType> subject, unsigned start, int* output)
-    {
-#if ENABLE(YARR_LINEAR_JIT)
-        if (auto& code = m_code[sizeof(CharType) - 1]) [[likely]] {
-            MatchResult result = code.execute(subject, start, output);
-            if (result.start != static_cast<size_t>(JSRegExpResult::JITCodeFailure)) [[likely]]
-                return result;
-        }
-#endif
-        return interpret(subject, start, output);
-    }
-
-    // Whether it tracks captures and has filled its cache. The run that first fills it stops as if out of credit.
-    bool hasTooManyStatesForCaptures() const { return m_hasTooManyStatesForCaptures; }
-
-    // Finds the tags of a match that is known to begin at `start` and to end no later than `end`, without states.
-    // Returns false when out of credit or memory.
-    bool retrace(StringView subject, unsigned start, unsigned end, int* output);
-
-    size_t estimatedSizeInBytes() const;
-
-private:
-    friend class LinearGenerator;
 
     enum class Starts : uint8_t { Never, Once, Always };
 
@@ -116,8 +96,7 @@ private:
 
     enum class Closure : uint8_t { Complete, CutsOffRest, NeedsAnswer };
 
-    template<typename CharType> MatchResult interpret(std::span<const CharType>, unsigned start, int* output);
-    template<MatchDirection, typename CharType> MatchResult interpretInDirection(std::span<const CharType>, unsigned start, int* output);
+    template<MatchDirection, typename CharType> MatchResult runInDirection(std::span<const CharType>, unsigned start, int* output);
     template<MatchDirection, typename CharType> bool retraceInDirection(std::span<const CharType>, unsigned start, unsigned end, int* output);
     Edge resolve(unsigned row, unsigned symbol, unsigned position);
     void perform(const Action&, unsigned position, int* output);
@@ -136,22 +115,9 @@ private:
     size_t cacheSizeInBytes() const;
     unsigned clearCacheKeeping(unsigned row);
 
-#if ENABLE(YARR_LINEAR_JIT)
-    bool tierUp(CharSize);
-    void explore(unsigned row, unsigned symbol);
-#endif
-
     Action& actionOf(Edge edge) { return m_actions[edge - firstAction]; }
     State& stateOf(unsigned row) { return m_states[row / m_symbolCount]; }
     std::span<const Move> movesOf(const Action& action) const { return m_moves.subspan(action.firstMove, action.moveCount); }
-
-#if ENABLE(YARR_LINEAR_JIT)
-    std::array<LinearCode, 2> m_code;
-    std::array<bool, 2> m_codeIsCurrent { };
-    uint64_t m_tierUpInterval { 0 };
-#endif
-    // In characters interpreted.
-    int64_t m_timeUntilTierUp { std::numeric_limits<int64_t>::max() };
 
     LinearMatcher& m_matcher;
     const LinearPattern& m_pattern;
@@ -163,7 +129,7 @@ private:
     const size_t m_cacheLimit;
 
     // The cache.
-    Vector<Transition> m_transitions;
+    Vector<Edge> m_transitions;
     Vector<State> m_states;
     Vector<unsigned> m_words;
     Vector<Action> m_actions;

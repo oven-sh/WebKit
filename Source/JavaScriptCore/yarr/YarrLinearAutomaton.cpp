@@ -1,7 +1,6 @@
 #include "config.h"
 #include "YarrLinearAutomaton.h"
 
-#include "AOTRemovableFeature.h"
 #include "Options.h"
 #include "YarrLinearMatcher.h"
 #include <wtf/Scope.h>
@@ -64,12 +63,6 @@ LinearAutomaton::LinearAutomaton(LinearMatcher& matcher, const LinearProgram& pr
     , m_tags(FillWith { }, m_tagCount, TagValue::unset)
     , m_stamps(program.instructions.size())
 {
-#if ENABLE(YARR_LINEAR_JIT)
-    if (Options::useRegExpJIT() && program.direction == Forward && goal != Goal::MarkEnds) {
-        m_tierUpInterval = std::max(Options::thresholdForRegExpLinearJIT(), 1U);
-        m_timeUntilTierUp = m_tierUpInterval;
-    }
-#endif
 }
 
 LinearAutomaton::~LinearAutomaton() = default;
@@ -78,12 +71,7 @@ size_t LinearAutomaton::estimatedSizeInBytes() const
 {
     auto capacityOf = [](auto&... vectors) { return (... + (vectors.capacity() * sizeof(vectors[0]))); };
     size_t size = sizeof(*this) + capacityOf(m_transitions, m_states, m_words, m_actions, m_moves, m_startRowOfContext) + m_lastStateOfHash.capacity() * 2 * sizeof(uint64_t);
-    size += capacityOf(m_registers, m_answers, m_jobs, m_tags, m_newWords, m_newMoves, m_newRegisterOf, m_stamps);
-#if ENABLE(YARR_LINEAR_JIT)
-    for (auto& code : m_code)
-        size += code.code.size() + code.data.size();
-#endif
-    return size;
+    return size + capacityOf(m_registers, m_answers, m_jobs, m_tags, m_newWords, m_newMoves, m_newRegisterOf, m_stamps);
 }
 
 size_t LinearAutomaton::cacheSizeInBytes() const
@@ -91,26 +79,13 @@ size_t LinearAutomaton::cacheSizeInBytes() const
     return m_transitions.sizeInBytes() + m_states.sizeInBytes() + m_words.sizeInBytes() + m_actions.sizeInBytes() + m_moves.sizeInBytes() + m_lastStateOfHash.capacity() * 2 * sizeof(uint64_t);
 }
 
-template<typename CharType>
-MatchResult LinearAutomaton::interpret(std::span<const CharType> subject, unsigned start, int* output)
+MatchResult LinearAutomaton::run(StringView subject, unsigned start, int* output)
 {
-    if (m_program.direction == Backward)
-        return interpretInDirection<Backward>(subject, start, output);
-
-    while (true) {
-        MatchResult result = interpretInDirection<Forward>(subject, start, output);
-#if ENABLE(YARR_LINEAR_JIT)
-        // Each tier starts over. That adds a constant factor, since the interval between compilations grows geometrically.
-        if (result.start == static_cast<size_t>(JSRegExpResult::JITCodeFailure))
-            result = m_code[sizeof(CharType) - 1].execute(subject, start, output);
-#endif
-        if (result.start != static_cast<size_t>(JSRegExpResult::JITCodeFailure))
-            return result;
-    }
+    auto runOn = [&](auto characters) {
+        return m_program.direction == Forward ? runInDirection<Forward>(characters, start, output) : runInDirection<Backward>(characters, start, output);
+    };
+    return subject.is8Bit() ? runOn(subject.span8()) : runOn(subject.span16());
 }
-
-template MatchResult LinearAutomaton::interpret(std::span<const Latin1Character>, unsigned, int*);
-template MatchResult LinearAutomaton::interpret(std::span<const char16_t>, unsigned, int*);
 
 ALWAYS_INLINE void LinearAutomaton::perform(const Action& action, unsigned position, int* output)
 {
@@ -126,45 +101,30 @@ ALWAYS_INLINE void LinearAutomaton::perform(const Action& action, unsigned posit
     }
 }
 
-// Returns JSRegExpResult::JITCodeFailure when it has compiled new code to start over with.
 template<MatchDirection direction, typename CharType>
-MatchResult LinearAutomaton::interpretInDirection(std::span<const CharType> subject, unsigned position, int* output)
+MatchResult LinearAutomaton::runInDirection(std::span<const CharType> subject, unsigned position, int* output)
 {
-    constexpr unsigned timeOfCall = 8;
     constexpr unsigned maxMovesWithoutCharge = 8;
     constexpr auto outOfCredit = static_cast<size_t>(JSRegExpResult::ErrorHitLimit);
 
     const LinearPattern& pattern = m_pattern;
     unsigned row = startRow(readSymbol<direction == Forward ? Backward : Forward>(pattern, subject, position).symbol);
-    auto transitions = m_transitions.mutableSpan();
-    int64_t timeUntilTierUp = m_timeUntilTierUp - timeOfCall;
+    auto transitions = m_transitions.span();
     auto saveProgress = makeScopeExit([&] {
-        m_timeUntilTierUp = timeUntilTierUp;
         if (m_goal == Goal::Search)
             m_matcher.endOfSearch() = position;
     });
 
     while (true) {
-#if ENABLE(YARR_LINEAR_JIT)
-        if (direction == Forward && --timeUntilTierUp < 0) [[unlikely]] {
-            bool hasNewCode = tierUp(sizeof(CharType) == 1 ? CharSize::Char8 : CharSize::Char16);
-            timeUntilTierUp = m_tierUpInterval;
-            if (hasNewCode)
-                return { static_cast<size_t>(JSRegExpResult::JITCodeFailure), 0 };
-            transitions = m_transitions.mutableSpan();
-        }
-#endif
         auto [symbol, nextPosition] = readSymbol<direction>(pattern, subject, position);
-        Transition& transition = transitions[row + symbol];
-        ++transition.count;
-        Edge edge = transition.edge;
+        Edge edge = transitions[row + symbol];
 
         if (edge >= firstAction) [[unlikely]] {
             if (edge == unknownEdge || actionOf(edge).kind == Action::Kind::Query) {
                 edge = resolve(row, symbol, position);
                 if (edge == unknownEdge)
                     return { outOfCredit, position };
-                transitions = m_transitions.mutableSpan();
+                transitions = m_transitions.span();
             }
             if (edge >= firstAction) {
                 const Action& action = actionOf(edge);
@@ -300,7 +260,7 @@ bool LinearAutomaton::retraceInDirection(std::span<const CharType> subject, unsi
 auto LinearAutomaton::edgeBehindAnswers(unsigned row, unsigned symbol) -> Edge&
 {
     if (m_answers.isEmpty())
-        return m_transitions[row + symbol].edge;
+        return m_transitions[row + symbol];
     return actionOf(m_answers.last().query).edgeForAnswer[m_answers.last().holds];
 }
 
@@ -382,7 +342,7 @@ unsigned LinearAutomaton::internState(unsigned context, Starts starts)
     lastState = m_states.size() - 1;
     m_words.appendVector(m_newWords);
     unsigned row = m_transitions.size();
-    m_transitions.grow(row + m_symbolCount);
+    m_transitions.insertFill(row, unknownEdge, m_symbolCount);
     m_work += m_symbolCount / 2;
     return row;
 }
@@ -409,9 +369,6 @@ auto LinearAutomaton::internAction(unsigned row, Action action) -> Edge
 // One step of a Pike VM, made on the places where tags are kept rather than on their values.
 auto LinearAutomaton::buildEdge(unsigned row, unsigned symbol) -> Edge
 {
-#if ENABLE(YARR_LINEAR_JIT)
-    m_codeIsCurrent = { };
-#endif
     if (!++m_stamp) [[unlikely]] {
         m_stamps.fill({ });
         m_stamp = 1;
@@ -672,57 +629,6 @@ void LinearAutomaton::allocateRegisters()
             value = m_newRegisterOf[value];
     });
 }
-
-#if ENABLE(YARR_LINEAR_JIT)
-
-void LinearAutomaton::explore(unsigned row, unsigned symbol)
-{
-    constexpr unsigned maxAnswersExplored = 4;
-
-    Edge edge = edgeBehindAnswers(row, symbol);
-    if (edge == unknownEdge) {
-        edge = buildEdge(row, symbol);
-        edgeBehindAnswers(row, symbol) = edge;
-    }
-    if (edge < firstAction || actionOf(edge).kind != Action::Kind::Query || m_answers.size() == maxAnswersExplored)
-        return;
-    for (bool holds : { false, true }) {
-        m_answers.append({ edge, holds });
-        explore(row, symbol);
-        m_answers.removeLast();
-    }
-}
-
-NEVER_INLINE bool LinearAutomaton::tierUp(CharSize charSize)
-{
-    constexpr size_t maxStatesCompiled = 2048;
-    constexpr uint64_t maxInterval = 1ULL << 40;
-
-    unsigned index = charSize == CharSize::Char16;
-    if (m_codeIsCurrent[index])
-        return false;
-    uint64_t maxWork = 16 * std::exchange(m_tierUpInterval, std::min(4 * m_tierUpInterval, maxInterval));
-    m_code[index] = { };
-
-    // Compiled code gives up at an edge that was not built, so build the ones that no subject has taken yet too.
-    auto hasRoom = [&] {
-        return m_states.size() < maxStatesCompiled && cacheSizeInBytes() < m_cacheLimit / 2;
-    };
-    for (unsigned symbol = 0; symbol < m_symbolCount && hasRoom(); ++symbol)
-        startRow(symbol);
-    size_t maxStatesExplored = std::min(2 * m_states.size() + 128, maxStatesCompiled / 2);
-    m_answers.shrink(0);
-    for (unsigned i = 0; i < m_transitions.size() && m_work < maxWork && m_states.size() < maxStatesExplored && hasRoom(); ++i)
-        explore(i - i % m_symbolCount, i % m_symbolCount);
-    m_work = 0;
-
-    if (m_states.size() <= maxStatesCompiled)
-        callRemovable<RemovableFeature::JIT, RemovedFeatureStub::Abort, &jitCompileLinear>(*this, charSize, m_code[index]);
-    m_codeIsCurrent[index] = true;
-    return !!m_code[index];
-}
-
-#endif // ENABLE(YARR_LINEAR_JIT)
 
 } } // namespace JSC::Yarr
 
