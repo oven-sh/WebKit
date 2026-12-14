@@ -234,6 +234,10 @@ struct KeyedValuePlace {
     static constexpr uint32_t notOwnBits = getterBit | absenceBit;
     static constexpr uint32_t getterAboveBits = getterBit | fieldBit;
     static constexpr uint32_t fieldInExtensionBits = getterBit | fieldBit | absenceBit;
+    static constexpr uint32_t leastKindOfInheritedValue = 8;
+    static constexpr int32_t leastInheritedWordIndex = -80;
+    static constexpr int32_t numberOfInheritedWordIndices = 120;
+    static_assert(leastKindOfInheritedValue + numberOfInheritedWordIndices == 1u << structureIDPlaceShift);
     static constexpr uint32_t globalObjectBit = 1;
     static constexpr uint32_t additionBit = 4;
     static constexpr uint32_t fieldOfAnyValueBits = additionBit | absenceBit;
