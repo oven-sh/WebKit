@@ -652,6 +652,11 @@ String prototypeChangeOfLockedBuiltinMessage(const String& holder, LockedIn lock
     return withAOTErrorNote(makeString("Cannot change the prototype of "_s, holder, " because built-in objects are read-only in a compiled executable"_s));
 }
 
+String nameOfChangedBuiltinFunctionMessage()
+{
+    return withAOTErrorNote("Cannot use a function of Object.prototype that converts to another text as a property name because built-in objects are read-only in a compiled executable"_s);
+}
+
 static String makeUncompiledCallerReason(const String& file, ASCIILiteral made)
 {
     return makeString(" because \""_s, file, "\", which makes the "_s, made, ", wasn't compiled with your tests: the build couldn't follow the path that loads it. Import that file by a constant path, or put its path together from import.meta.dir: import(import.meta.dir + \"/folder/\" + name)"_s, pageOnCompiledTests);

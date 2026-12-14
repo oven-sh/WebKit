@@ -981,6 +981,12 @@ JSPromise* JSModuleLoader::hostLoadImportedModule(JSGlobalObject* globalObject, 
         else {
 #endif
         // 8. Let url be the result of resolving a module specifier given referencingScript and moduleRequest.[[Specifier]], catching any exceptions. If they throw an exception, let resolutionError be the thrown exception.
+#if ENABLE(AOT)
+        auto* compiledReferrer = record && !useImportMap ? AOT::compiledModule(vm, record) : nullptr;
+        if (compiledReferrer && compiledReferrer->takeKeyOfCompiledRequest(specifier))
+            resolved = specifier;
+        else
+#endif
         {
 #if USE(BUN_JSC_ADDITIONS)
             // The hooks of the host run under the async context of the load, whoever makes the request, and what a hook leaves in the slot ends with the hook.

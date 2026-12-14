@@ -199,12 +199,16 @@ ALWAYS_INLINE_INTO_OTHER_FILES TypeID Arrivals::askedByDoorsOfCapture(TypeArena&
     uint32_t capture = entryParameter - function.numberOfEntryParametersBefore(EntryParameter::Capture);
     if (function.captures[capture].isEstablished() || !withoutMechanismsMissingDependencies(m_facts.mechanisms()).contains(Mechanism::TypedOperations))
         return { };
-    const LinkedCell& cell = linkTablesOfArrivals(m_facts).capture(id, capture);
+    const LinkTables& link = linkTablesOfArrivals(m_facts);
+    const LinkedCell& cell = link.capture(id, capture);
     if (!cell.everyWriterIsKnown || !cell.proven || !types.at(cell.proven).isJavaScriptValue())
         return { };
     TypeID asked = types.testablePartOf(cell.proven);
-    bool someMakerMayAskLess = m_facts.testMentionsWhatIsOutOfReach(types, asked, scopedLambda<bool(FunctionID)>([](FunctionID) {
-        return false;
+    bool someMakerMayAskLess = m_facts.testMentionsWhatIsOutOfReach(types, asked, scopedLambda<bool(FunctionID)>([&](FunctionID named) {
+        const Function& captured = m_program.at(named);
+        if (isClassConstructorOf(captured.kind) || captured.constructedClass || captured.isModuleBody())
+            return false;
+        return link.function(named).isInQueueFromStart || link.leadsTo(id, named);
     }));
     if (!someMakerMayAskLess)
         return asked;

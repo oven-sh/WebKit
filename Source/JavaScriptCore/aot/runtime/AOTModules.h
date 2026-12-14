@@ -2098,6 +2098,7 @@ public:
     void mockWhatRequireCacheHolds(ModuleID, JSObject* exports);
     void releaseMockInRequireCache(ModuleID);
     enum class RequireResolver : bool { CompiledCode, Runtime };
+    bool tryRecordOrdinaryRequire(ModuleID target, ModuleID referrer);
     template<RequireResolver> void recordRequire(ModuleID, ModuleID referrer, bool isFromCreatedRequire = false, JSObject* staleRequirerObject = nullptr, bool isAfterLoad = false);
     JSObject* findStaleRequirerObject(ModuleID file, JSValue moduleObjectOrRequire);
     static bool isCreatedRequireFunction(JSValue);
@@ -2366,26 +2367,45 @@ private:
 
         Vector<ModuleID> requiredModules;
         unsigned numberOfChildrenShown { 0 };
-        std::optional<ModuleID> firstRequirer;
     };
     WaysToModule& ensureWaysTo(ModuleID module)
     {
+        settleOrdinaryRequires();
         return *m_waysToModules.ensure(module, [] {
             return makeUnique<WaysToModule>();
         }).iterator->value;
     }
-    WaysToModule* waysToIfRecorded(ModuleID module) const { return m_waysToModules.get(module); }
+    WaysToModule* waysToIfRecorded(ModuleID module)
+    {
+        settleOrdinaryRequires();
+        return m_waysToModules.get(module);
+    }
     std::optional<ModuleID> firstRequirerOf(ModuleID module) const
     {
-        WaysToModule* ways = waysToIfRecorded(module);
-        return ways ? ways->firstRequirer : std::nullopt;
+        uint32_t numberedFromOne = module.index() < m_firstRequirers.size() ? m_firstRequirers[module.index()] : 0;
+        return numberedFromOne ? std::optional(ModuleID(numberedFromOne - 1)) : std::nullopt;
     }
-    void forgetFirstRequirerOf(ModuleID module)
+    void setFirstRequirerOf(ModuleID module, std::optional<ModuleID> requirer)
     {
-        if (WaysToModule* ways = waysToIfRecorded(module))
-            ways->firstRequirer = std::nullopt;
+        if (module.index() >= m_firstRequirers.size()) {
+            if (!requirer)
+                return;
+            m_firstRequirers.fill(0, m_storedStatuses.size());
+        }
+        m_firstRequirers[module.index()] = requirer ? requirer->index() + 1 : 0;
     }
+    void forgetFirstRequirerOf(ModuleID module) { setFirstRequirerOf(module, std::nullopt); }
+    void settleOrdinaryRequires()
+    {
+        if (!m_ordinaryRequires.isEmpty()) [[unlikely]]
+            settleOrdinaryRequiresSlowCase();
+    }
+    void settleOrdinaryRequiresSlowCase();
+    void forgetLastRequirers() { m_lastRequirers.fill(0); }
     HashMap<ModuleID, std::unique_ptr<WaysToModule>> m_waysToModules;
+    Vector<uint32_t> m_firstRequirers;
+    Vector<uint32_t> m_lastRequirers;
+    Vector<uint64_t> m_ordinaryRequires;
 
     struct DynamicExport {
         Identifier name;
@@ -2839,9 +2859,11 @@ private:
         size_t jobCountBeforeModule { 0 };
         bool runsBeforeLoaderSteps { false };
         std::optional<ModuleID> transferredModule { };
+        std::optional<ModuleID> runningRequestOfRoot { };
         BitVector modulesOfLoad { };
         bool isTransferredSynchronousLoad() const { return transferredModule && !load; }
         BitVector requested { };
+        bool hasBegunToCollectRequests { false };
         Vector<ModuleID> nextLevelImporters { };
         BitVector requestedByOuterLoads { };
         bool hasCollectedOuterRequests { false };
@@ -2859,6 +2881,8 @@ private:
     };
     void noteJobsAround(EagerLoad&, JSValue asyncContextOfLoad) const;
     std::optional<ModuleID> evaluatingModuleOrFacade(const EagerLoad&) const;
+    std::optional<ModuleID> evaluatingRequestOfRoot(EagerLoad&) const;
+    bool isEvaluatingModuleOrFileBehind(ModuleID moduleOrFacade) const;
     bool isBegunForStatement(ModuleID moduleOrFacade) const;
     bool wasRequestedByLoad(EagerLoad&, ModuleID file);
     struct RequestOfLoad {

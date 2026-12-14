@@ -631,6 +631,47 @@ static void checkFunctionTables(const JoinedTables& check)
     }
 }
 
+static void checkStateOfLibraryModules(const JoinedTables& check)
+{
+    using Kind = StateOfLibraryModuleData::Kind;
+    auto isLibraryModule = [&](ModuleID module) {
+        return module && check.program.at(module).kind == ModuleKind::RuntimeSource;
+    };
+    auto isListed = [&](ModuleID module, Kind kind, uint32_t place) {
+        auto states = std::ranges::equal_range(check.tables.stateOfLibraryModules(), module.index(), { }, &StateOfLibraryModuleData::module);
+        return std::ranges::any_of(states, [&](const StateOfLibraryModuleData& state) {
+            return state.kind() == kind && state.first <= place && place - state.first < state.count;
+        });
+    };
+
+    for (uint32_t index = 0; index < check.program.functions.size(); ++index) {
+        FunctionID id(index);
+        ModuleID module = check.program.at(id).module;
+        uint32_t cell = check.numbers.closureCellNumber(id);
+        if (cell && isLibraryModule(module))
+            check.expect(isListed(module, Kind::Closures, cell), "StateOfLibraryModuleIsNotListed"_s, id);
+    }
+
+    for (uint32_t index = 0; index < check.program.layouts.size(); ++index) {
+        LayoutID id(index);
+        FunctionID constructor = check.program.at(id).constructor;
+        ModuleID module = constructor ? check.program.at(constructor).module : ModuleID();
+        if (check.plan.hasClassRecord(id) && isLibraryModule(module))
+            check.expect(isListed(module, Kind::Classes, index), "StateOfLibraryModuleIsNotListed"_s, id);
+    }
+
+    const Vector<PlacedVariable>& variables = check.numbers.statics().variables;
+    for (uint32_t index = 0; index < variables.size(); ++index) {
+        VariableID id(index);
+        if (!variables[index].hasWordInStatics() || check.plan.promotedEnvironments().find(id))
+            continue;
+        ModuleID module = check.program.at(id).module;
+        bool isAlwaysStoredFirst = check.encoder.facts.variable(id).location.initialization != Typed::InitializationState::Unknown;
+        if (!isAlwaysStoredFirst && isLibraryModule(module))
+            check.expect(isListed(module, Kind::Variables, variables[index].offset), "StateOfLibraryModuleIsNotListed"_s, module);
+    }
+}
+
 static void checkNamesForHeapSnapshots(const JoinedTables& check)
 {
     const ProgramTables& tables = check.tables;
@@ -1408,6 +1449,7 @@ void checkProgramTables(const TableInputs& inputs, const ImageNumbers& numbers, 
     checkModuleTables(check);
     checkRowsNamedByNumber(check);
     checkFunctionTables(check);
+    checkStateOfLibraryModules(check);
     if (!build.diagnostics().hasErrors())
         checkNamesForHeapSnapshots(check);
     checkListedFunctions(check);
