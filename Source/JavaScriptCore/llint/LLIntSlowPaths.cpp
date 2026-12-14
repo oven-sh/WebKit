@@ -3435,8 +3435,9 @@ static void handleOpInstanceofCheckpoint(VM& vm, CallFrame* callFrame, JSGlobalO
     if (checkpointIndex == OpInstanceof::getPrototype) {
         auto constructor = getOperand(callFrame, bytecode.m_constructor);
         if (hasInstanceOrPrototype != globalObject->functionProtoHasInstanceSymbolFunction() || !constructor.getObject()->structure()->typeInfo().implementsDefaultHasInstance()) {
-            dst = jsBoolean(constructor.getObject()->hasInstance(globalObject, value, hasInstanceOrPrototype));
+            bool result = constructor.getObject()->hasInstance(globalObject, value, hasInstanceOrPrototype);
             RETURN_IF_EXCEPTION(scope, void());
+            dst = jsBoolean(result);
             return;
         }
         if (!value.isObject()) {
