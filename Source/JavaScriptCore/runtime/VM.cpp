@@ -2173,6 +2173,9 @@ void VM::promiseRejected(JSPromise* promise)
 
 static NEVER_INLINE void performMicrotaskCheckpointWithThreads(VM& vm, MicrotaskQueue& queue, VMEntryScope* entryScope)
 {
+    // Between two tasks of the host, whose callbacks can be native too.
+    if (vm.traps().needHandling(VMTraps::NeedSafepoint) && queue.isEmpty() && !vm.disallowVMEntryCount) [[unlikely]]
+        MicrotaskQueue::pollBetweenJobs(vm, MicrotaskQueue::MayTerminate::No);
 #if USE(BUN_JSC_ADDITIONS)
     bool trackedAsyncContexts = vm.isAsyncContextTrackingEnabled();
 #endif
