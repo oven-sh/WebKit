@@ -1391,21 +1391,43 @@ CompactTable* CompactTable::tryMoveToHeap(JSGlobalObject* globalObject, JSObject
     auto scope = DECLARE_THROW_SCOPE(vm);
     CompactTable* table = tableOf(owner);
     RELEASE_ASSERT(table->isInImage());
+    const TableInImage& entries = table->tableInImage();
     uint32_t count = table->m_used;
     DeferGCForAWhile deferGC(vm);
-    Width narrowest = vm.aotState().image->header().options.useWideReferences() ? Width::Wide : Width::Narrow;
-    Width keyWidth = narrowest;
-    for (uint32_t entry = 0; keyWidth == Width::Narrow && entry < count; ++entry)
-        keyWidth = widthFor(vm, table->keyAt(entry));
-    Width valueWidth = table->hasValues() ? narrowest : Width::None;
-    for (uint32_t entry = 0; valueWidth == Width::Narrow && entry < count; ++entry)
-        valueWidth = widthFor(vm, table->valueInImage(entry));
-    CompactTable* copy = tryCreate(globalObject, keyWidth, valueWidth, count);
+    Vector<JSValue, 64> keys(count, [&](size_t entry) {
+        return table->keyAt(entry);
+    });
+    Vector<JSValue, 64> values(table->hasValues() ? count : 0, [&](size_t entry) {
+        return table->valueInImage(entry);
+    });
+    auto widthOfColumn = [&](const Vector<JSValue, 64>& column) {
+        bool isNarrow = !vm.aotState().image->header().options.useWideReferences() && std::ranges::all_of(column, [&](JSValue held) {
+            return canHold(vm, Width::Narrow, held);
+        });
+        return isNarrow ? Width::Narrow : Width::Wide;
+    };
+    CompactTable* copy = tryCreate(globalObject, widthOfColumn(keys), table->hasValues() ? widthOfColumn(values) : Width::None, count);
     RETURN_IF_EXCEPTION(scope, nullptr);
-    for (uint32_t entry = 0; entry < count; ++entry) {
-        JSValue key = table->keyAt(entry);
-        copy->append(vm, key, hashOfStoredKey(key), table->valueAt(entry));
+    // The index of a table in the image says where its entries are, so it holds for a copy of the same size.
+    bool takesIndex = copy->slotKind() == slotKindFor(entries.capacity) && copy->indexBits() == entries.indexBits;
+    if (takesIndex) {
+        size_t sizeOfIndex = static_cast<size_t>(2) << entries.keysShift;
+        RELEASE_ASSERT(copy->offsetOfKeys() == offsetOfIndex() + sizeOfIndex);
+        memcpy(copy->at<uint8_t>(offsetOfIndex()), entries.index(), sizeOfIndex);
     }
+    for (uint32_t entry = 0; entry < count; ++entry) {
+        copy->setKey(entry, keys[entry]);
+        if (table->hasValues())
+            copy->setValueInline(entry, values[entry]);
+        // A search compares the hashes that its keys have, so each has to have one.
+        unsigned hash = hashOfStoredKey(keys[entry]);
+        if (!takesIndex)
+            copy->addToIndex(entry, hash);
+    }
+    WTF::storeStoreFence();
+    copy->m_used = count;
+    copy->m_alive = count;
+    vm.writeBarrier(copy);
     table->becomeObsolete(vm, Status::Replaced, copy);
     setStorage(vm, owner, copy);
     return copy;
