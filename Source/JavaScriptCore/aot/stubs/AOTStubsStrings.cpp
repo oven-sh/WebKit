@@ -263,8 +263,7 @@ void generateStackStringBuilderAppendString(StubAssembler& jit)
 
     jit.loadPtr(Address(string, JSString::offsetOfValue()), source);
     Jump isRope = jit.branchIfRopeStringImpl(source);
-    JumpList isWide;
-    isWide.append(jit.branchTest32(CCallHelpers::Zero, Address(source, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIs8Bit())));
+    Jump isWide = jit.branchTest32(CCallHelpers::Zero, Address(source, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIs8Bit()));
     jit.load32(Address(source, StringImpl::lengthMemoryOffset()), length);
     slowPath.append(jit.branch32(CCallHelpers::AboveOrEqual, length, TrustedImm32(StackStringBuilder::minLengthAppendedByReference)));
     jit.add64(length, cursor, end);
@@ -279,7 +278,7 @@ void generateStackStringBuilderAppendString(StubAssembler& jit)
     Jump hasPieces = jit.branchTestPtr(CCallHelpers::Zero, source, TrustedImm32(JSRopeString::isSubstringInPointer));
     loadSubstringBaseAndOffset(jit, string, source, offset);
     jit.loadPtr(Address(source, JSString::offsetOfValue()), source);
-    isWide.append(jit.branchTest32(CCallHelpers::Zero, Address(source, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIs8Bit())));
+    Jump isPartOfWide = jit.branchTest32(CCallHelpers::Zero, Address(source, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIs8Bit()));
     jit.add64(length, cursor, end);
     slowPath.append(jit.branchPtr(CCallHelpers::Above, end, limit));
     jit.loadPtr(Address(source, StringImpl::dataOffset()), source);
@@ -294,6 +293,63 @@ void generateStackStringBuilderAppendString(StubAssembler& jit)
     jit.returnToCaller();
 
     isWide.link(&jit);
+    jit.load32(Address(source, StringImpl::lengthMemoryOffset()), length);
+    jit.move(TrustedImm32(0), offset);
+    isPartOfWide.link(&jit);
+    JumpList hasNoRoomForUnits;
+    {
+        constexpr ptrdiff_t offsetOfRoom = OBJECT_OFFSETOF(StackStringBuilder, buffer);
+        const Address endOfUnits(builder, offsetOfRoom + OBJECT_OFFSETOF(StackStringBuilder::RoomForUnits, end));
+        const Address limitOfUnits(builder, offsetOfRoom + OBJECT_OFFSETOF(StackStringBuilder::RoomForUnits, limit));
+        const Address cursorOfUnits(builder, offsetOfRoom + OBJECT_OFFSETOF(StackStringBuilder::RoomForUnits, cursor));
+        const Address lengthOrigin(builder, OBJECT_OFFSETOF(StackStringBuilder, lengthOrigin));
+        hasNoRoomForUnits.append(jit.branch32(CCallHelpers::Above, length, TrustedImm32(StringBuilderStorage::maxCopiedWideLength)));
+        jit.loadPtr(limit, first);
+        jit.addPtr(TrustedImm32(offsetOfRoom), builder, second);
+        hasNoRoomForUnits.append(jit.branchPtr(CCallHelpers::Equal, first, second));
+        jit.addPtr(TrustedImm32(StackStringBuilder::capacity), second);
+        hasNoRoomForUnits.append(jit.branchPtr(CCallHelpers::Equal, first, second));
+
+        const GPRReg lengthOfLatin1 = second;
+        jit.loadPtr(cursorOfUnits, first);
+        jit.move(cursor, lengthOfLatin1);
+        jit.subPtr(first, lengthOfLatin1);
+        hasNoRoomForUnits.append(jit.branch64(CCallHelpers::Above, lengthOfLatin1, TrustedImm32(StackStringBuilder::maxLengthWidenedByStub)));
+        const GPRReg target = end;
+        jit.loadPtr(endOfUnits, target);
+        jit.add64(length, lengthOfLatin1, first);
+        jit.lshift64(TrustedImm32(1), first);
+        jit.addPtr(target, first);
+        hasNoRoomForUnits.append(jit.branchPtr(CCallHelpers::Above, first, limitOfUnits));
+        jit.storePtr(first, endOfUnits);
+        jit.loadPtr(lengthOrigin, first);
+        jit.subPtr(length, first);
+        jit.subPtr(lengthOfLatin1, first);
+        jit.storePtr(first, lengthOrigin);
+
+        jit.loadPtr(Address(source, StringImpl::dataOffset()), source);
+        jit.lshift64(TrustedImm32(1), offset);
+        jit.addPtr(offset, source);
+        jit.lshift32(TrustedImm32(1), length);
+        Jump hasNoLatin1 = jit.branchTestPtr(CCallHelpers::Zero, lengthOfLatin1);
+        const GPRReg latin1 = offset;
+        jit.move(cursor, latin1);
+        jit.subPtr(lengthOfLatin1, latin1);
+        Label nextCharacter = jit.label();
+        jit.load8(Address(latin1), first);
+        jit.store16(first, Address(target));
+        jit.addPtr(TrustedImm32(1), latin1);
+        jit.addPtr(TrustedImm32(2), target);
+        jit.branchPtr(CCallHelpers::Below, latin1, cursor).linkTo(nextCharacter, &jit);
+        hasNoLatin1.link(&jit);
+        JumpList isCopied;
+        CopyIntoStringBuilder { jit, source, target, length, first, second, offset }.copy(&isCopied);
+        isCopied.link(&jit);
+        jit.loadPtr(cursorOfUnits, end);
+        jit.returnToCaller();
+    }
+
+    hasNoRoomForUnits.link(&jit);
     const GPRReg instanceArgument = jit.reuseScratch(StubRegister::A0);
     RELEASE_ASSERT(instanceArgument == leafArgumentGPR(0) && builder == leafArgumentGPR(1) && cursor == leafArgumentGPR(2) && string == leafArgumentGPR(3));
     RegisterSet lostAnyway = jit.callerKeepsNoFPRs() ? RegisterSet::allFPRs() : RegisterSet();
