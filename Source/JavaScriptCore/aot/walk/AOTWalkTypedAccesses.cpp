@@ -34,6 +34,8 @@
 
 namespace JSC { namespace AOT { namespace Typed {
 
+TypeID tryTypeOfFieldRead(const TypingContext&, TypeID receiver, PropertyKeyID);
+
 static constexpr OpcodeSet accessesByNameWithTypedForms { Opcode::PropGet, Opcode::PropSet, Opcode::PropHas, Opcode::PropDefine };
 static constexpr OpcodeSet accessesUnderPrivateNames = opcodesOfFamily(OperationFamily::PrivateAccess);
 static_assert(accessesUnderPrivateNames == OpcodeSet { Opcode::PrivateGet, Opcode::PrivateSet, Opcode::PrivateDefine, Opcode::PrivateHas });
@@ -2232,7 +2234,62 @@ Reference buildHoistedFieldRead(Walker& walker, const BodyValue& read, Reference
     return walker.build(WTF::move(held));
 }
 
-static Reference readFieldArrayInPreheader(Walker& walker, PropertyKeyID key, Origin readOrigin, Reference object, const ReceiversOfTypedAccess& receivers, const FieldOfTypedAccess& field)
+static bool onlyArraysAreSeenStored(Walker& walker, const ReceiversOfTypedAccess& receivers, PropertyKeyID key)
+{
+    TypeArena& types = walker.types();
+    return std::ranges::all_of(receivers.members.span(), [&](LayoutID member) {
+        std::optional<FieldReference> field = findField(walker.program(), member, key);
+        const LinkedCell* seen = field ? walker.facts().held().findCellOfField(declarationOf(walker.program(), *field)) : nullptr;
+        if (!seen || !seen->proven)
+            return false;
+        std::span<const ClassPart> parts = classPartsOf(types, types.at(seen->proven));
+        return !parts.empty() && std::ranges::all_of(parts, [](const ClassPart& part) { return part.builtinClass == BuiltinClasses::Array; });
+    });
+}
+
+static bool isFieldExpectedToHoldArray(Walker& walker, TypeID holder, PropertyKeyID key)
+{
+    if (!walker.has(Mechanism::Guesses) || !walker.opensGuesses())
+        return false;
+    TypeArena& types = walker.types();
+    TypingContext expecting { walker.program(), types, walker.positionsKnowingNothing(), TypeLevel::Expected };
+    TypeID expected = tryTypeOfFieldRead(expecting, holder, key);
+    return expected && !types.isUninformative(expected) && hasKind(types, types.withoutNullish(expected), OperandKind::Array);
+}
+
+static bool loopOfReadStoresElements(Walker& walker, const BodyValue& read)
+{
+    const BodyIndex& index = walker.currentBodyIndex();
+    LoopID loop = index.loopOf(index.blockOf(read.id()));
+    return loop && std::ranges::any_of(walker.listAccessesOfLoop(loop), [&](const Walker::ListAccessesInBlock& listed) {
+        return index.loopOf(listed.block) == loop && std::ranges::any_of(listed.accesses, [&](ValueID access) {
+            return index.opcodeOf(access) == Opcode::ElemSet;
+        });
+    });
+}
+
+static Reference narrowToArray(Walker& walker, Reference value, Origin origin, BlockID otherwise)
+{
+    Draft question(Opcode::TypeTest, origin);
+    question.setValueOperand(value);
+    question.setTestedType(walker.types().builtinClass(BuiltinClasses::Array));
+    Reference isArray = walker.build(WTF::move(question));
+    if (!isArray || !isArray.isValue() || walker.isUnreachable() || walker.hasFailed())
+        return { };
+    BlockID passed = walker.addBlock();
+    walker.branch(isArray, passed, otherwise);
+    walker.continueIn(passed);
+    if (walker.isUnreachable())
+        return { };
+    Draft proof(Opcode::Narrowed, origin);
+    proof.setValueOperand(value);
+    proof.setTestOperand(isArray);
+    proof.setOperandIndex(OperandIndex::TypeTest::value);
+    proof.setIsOnTakenEdge(true);
+    return walker.build(WTF::move(proof));
+}
+
+static Reference readFieldArrayInPreheader(Walker& walker, PropertyKeyID key, Origin readOrigin, Reference object, const ReceiversOfTypedAccess& receivers, const FieldOfTypedAccess& field, bool mayBeExpectedAlone)
 {
     if (std::optional<uint64_t> known = findKnown(walker, KnownNote::FieldArrayInPreheader, object, { }, key.index()))
         return Reference::fromBits(static_cast<uint32_t>(*known));
@@ -2244,7 +2301,10 @@ static Reference readFieldArrayInPreheader(Walker& walker, PropertyKeyID key, Or
     walker.chooseConservativeFields(held);
     fillSlotOperationForTypedAccess(held, object, receivers, key);
     TypeID type = walker.resultTypeOf(held);
-    if (!type || !hasKind(walker.types(), walker.types().withoutNullish(type), OperandKind::Array))
+    if (!type)
+        return { };
+    bool isExpectedToHoldArray = mayBeExpectedAlone && walker.types().isUninformative(type) && isFieldExpectedToHoldArray(walker, walker.typeOf(object), key) && onlyArraysAreSeenStored(walker, receivers, key);
+    if (!isExpectedToHoldArray && !hasKind(walker.types(), walker.types().withoutNullish(type), OperandKind::Array))
         return { };
     Draft test(Opcode::IsSlotFilled, origin);
     walker.chooseConservativeFields(test);
@@ -2256,12 +2316,15 @@ static Reference readFieldArrayInPreheader(Walker& walker, PropertyKeyID key, Or
     BlockID empty = walker.addBlock(BlockFrequency::Rare);
     walker.branch(isFilled, filled, empty);
     Vector<Walker::JoinArm, 2> arms;
+    walker.continueIn(filled);
+    Reference value = walker.isUnreachable() ? Reference() : walker.build(WTF::move(held));
+    if (value && isExpectedToHoldArray)
+        value = narrowToArray(walker, value, origin, empty);
+    if (value && !walker.isUnreachable())
+        arms.append({ walker.currentBlock(), { value } });
     walker.continueIn(empty);
     if (!walker.isUnreachable())
         arms.append({ empty, { walker.constant(Draft(Opcode::Undefined)) } });
-    walker.continueIn(filled);
-    if (Reference value = walker.isUnreachable() ? Reference() : walker.build(WTF::move(held)))
-        arms.append({ filled, { value } });
     std::array<Reference, 1> array;
     if (walker.hasFailed() || !walker.joinArms(arms.span(), walker.addBlock(), array) || !array[0].isValue())
         return { };
@@ -2312,7 +2375,7 @@ static Reference readNullishHolderFieldArray(Walker& walker, const BodyValue& re
         proof.setOperandIndex(OperandIndex::TypeTest::value);
         proof.setIsOnTakenEdge(true);
         Reference holder = walker.build(WTF::move(proof));
-        Reference held = holder && holder.isValue() ? readFieldArrayInPreheader(walker, key, origin, holder, *receivers, field) : Reference();
+        Reference held = holder && holder.isValue() ? readFieldArrayInPreheader(walker, key, origin, holder, *receivers, field, loopOfReadStoresElements(walker, read)) : Reference();
         if (walker.hasFailed())
             return { };
         if (!walker.isUnreachable())
@@ -2366,7 +2429,7 @@ Reference readFilledFieldInPreheader(Walker& walker, const BodyValue& read, Refe
         return { };
     if (!isFilledForBodyBeingReadInTypedAccess(walker, *receivers, field, read.objectOperand(), key)) {
         Reference filled = mustHoldArray ? Reference() : readFilledFieldOfProvenObject(walker, object, key, walker.originOf(read));
-        return filled || !mayCheckSlot || read.opcode() != Opcode::PropGet ? filled : readFieldArrayInPreheader(walker, read.key(), walker.originOf(read), object, *receivers, field);
+        return filled || !mayCheckSlot || read.opcode() != Opcode::PropGet ? filled : readFieldArrayInPreheader(walker, read.key(), walker.originOf(read), object, *receivers, field, loopOfReadStoresElements(walker, read));
     }
     if (Reference held = valueInSlotForTypedAccess(walker, object, field))
         return held;
@@ -2394,7 +2457,7 @@ Reference readFieldArrayOfHolder(Walker& walker, Reference object, PropertyKeyID
         return { };
     if (Reference held = valueInSlotForTypedAccess(walker, object, field))
         return held;
-    return readFieldArrayInPreheader(walker, key, origin, object, *receivers, field);
+    return readFieldArrayInPreheader(walker, key, origin, object, *receivers, field, false);
 }
 
 FunctionID findMethodInSightOfProvenType(Walker& walker, TypeID proven, PropertyKeyID key)
