@@ -88,29 +88,29 @@ ALWAYS_INLINE static void reportStats()
     }
 }
 
-static StackBounds readableStackOf(Thread& thread, void* sampledStackPointer)
+static StackBounds readableStackBounds(Thread& thread, void* machineStackPointer)
 {
     const StackBounds& stack = thread.stack();
 #if OS(WINDOWS)
-    // The bounds are those of the reservation. Only the thread itself can commit more of it: a read from here faults.
-    void* lowestCommitted = thread.lowestPreCommittedStackAddress();
-    if (!lowestCommitted)
-        lowestCommitted = stack.origin();
-    if (stack.contains(sampledStackPointer))
-        lowestCommitted = std::min(lowestCommitted, sampledStackPointer);
-    return stack.withSoftEnd(roundDownToMultipleOf(pageSize(), static_cast<uint8_t*>(lowestCommitted)));
+    // Thread::stack() covers the whole reservation. Only the owning thread can commit more of it, so reading below the committed pages faults here.
+    void* lowestCommittedAddress = thread.lowestPreCommittedStackAddress();
+    if (!lowestCommittedAddress)
+        lowestCommittedAddress = stack.origin();
+    if (stack.contains(machineStackPointer))
+        lowestCommittedAddress = std::min(lowestCommittedAddress, machineStackPointer);
+    return stack.withSoftEnd(roundDownToMultipleOf(pageSize(), static_cast<uint8_t*>(lowestCommittedAddress)));
 #else
-    UNUSED_PARAM(sampledStackPointer);
+    UNUSED_PARAM(machineStackPointer);
     return stack;
 #endif
 }
 
 class FrameWalker {
 public:
-    FrameWalker(VM& vm, CallFrame* callFrame, void* stackPointer, const AbstractLocker& codeBlockSetLocker, const AbstractLocker& machineThreadsLocker)
+    FrameWalker(VM& vm, CallFrame* callFrame, void* machineStackPointer, const AbstractLocker& codeBlockSetLocker, const AbstractLocker& machineThreadsLocker)
         : m_vm(vm)
         , m_callFrame(callFrame)
-        , m_stackPointer(stackPointer)
+        , m_machineStackPointer(machineStackPointer)
         , m_entryFrame(vm.topEntryFrame)
         , m_codeBlockSetLocker(codeBlockSetLocker)
         , m_machineThreadsLocker(machineThreadsLocker)
@@ -232,7 +232,7 @@ protected:
     {
         uint8_t* fpCast = std::bit_cast<uint8_t*>(callFrame);
         for (auto& thread : m_vm.heap.machineThreads().threads(m_machineThreadsLocker)) {
-            StackBounds stack = readableStackOf(thread.get(), m_stackPointer);
+            StackBounds stack = readableStackBounds(thread.get(), m_machineStackPointer);
             uint8_t* stackBase = static_cast<uint8_t*>(stack.origin());
             uint8_t* stackLimit = static_cast<uint8_t*>(stack.end());
             RELEASE_ASSERT(stackBase);
@@ -254,7 +254,7 @@ protected:
 
     VM& m_vm;
     CallFrame* m_callFrame;
-    void* m_stackPointer;
+    void* m_machineStackPointer;
     EntryFrame* m_entryFrame;
     const AbstractLocker& m_codeBlockSetLocker;
     const AbstractLocker& m_machineThreadsLocker;
@@ -266,8 +266,8 @@ class CFrameWalker : public FrameWalker {
 public:
     typedef FrameWalker Base;
 
-    CFrameWalker(VM& vm, void* machineFrame, CallFrame* callFrame, void* stackPointer, const AbstractLocker& codeBlockSetLocker, const AbstractLocker& machineThreadsLocker)
-        : Base(vm, callFrame, stackPointer, codeBlockSetLocker, machineThreadsLocker)
+    CFrameWalker(VM& vm, void* machineFrame, CallFrame* callFrame, void* machineStackPointer, const AbstractLocker& codeBlockSetLocker, const AbstractLocker& machineThreadsLocker)
+        : Base(vm, callFrame, machineStackPointer, codeBlockSetLocker, machineThreadsLocker)
         , m_machineFrame(machineFrame)
     {
     }
@@ -346,8 +346,8 @@ class FrameWalkerWithCompiledFrames : public FrameWalker {
 public:
     typedef FrameWalker Base;
 
-    FrameWalkerWithCompiledFrames(VM& vm, const AOT::Image& image, const AOT::SampledTop& top, void* stackPointer, const StackBounds& stackBounds, const AbstractLocker& codeBlockSetLocker, const AbstractLocker& machineThreadsLocker)
-        : Base(vm, top.callFrame, stackPointer, codeBlockSetLocker, machineThreadsLocker)
+    FrameWalkerWithCompiledFrames(VM& vm, const AOT::Image& image, const AOT::SampledTop& top, void* machineStackPointer, const StackBounds& stackBounds, const AbstractLocker& codeBlockSetLocker, const AbstractLocker& machineThreadsLocker)
+        : Base(vm, top.callFrame, machineStackPointer, codeBlockSetLocker, machineThreadsLocker)
         , m_image(image)
         , m_stack { stackBounds }
         , m_pc(top.pc)
@@ -456,8 +456,8 @@ class CFrameWalkerWithCompiledFrames : public FrameWalkerWithCompiledFrames {
 public:
     typedef FrameWalkerWithCompiledFrames Base;
 
-    CFrameWalkerWithCompiledFrames(VM& vm, const AOT::Image& image, void* machineFrame, const AOT::SampledTop& top, void* stackPointer, const StackBounds& stackBounds, const AbstractLocker& codeBlockSetLocker, const AbstractLocker& machineThreadsLocker)
-        : Base(vm, image, { top.callFrame, top.pc, nullptr, top.framePointer }, stackPointer, stackBounds, codeBlockSetLocker, machineThreadsLocker)
+    CFrameWalkerWithCompiledFrames(VM& vm, const AOT::Image& image, void* machineFrame, const AOT::SampledTop& top, void* machineStackPointer, const StackBounds& stackBounds, const AbstractLocker& codeBlockSetLocker, const AbstractLocker& machineThreadsLocker)
+        : Base(vm, image, { top.callFrame, top.pc, nullptr, top.framePointer }, machineStackPointer, stackBounds, codeBlockSetLocker, machineThreadsLocker)
         , m_machineFrame(machineFrame)
     {
     }
@@ -623,7 +623,7 @@ void SamplingProfiler::takeSample(Seconds& stackTraceProcessingTime)
             // While the JSC thread is suspended, we can't do things like malloc because the JSC thread
             // may be holding the malloc lock.
             void* machineFrame;
-            void* stackPointer;
+            void* machineStackPointer;
             CallFrame* callFrame;
             void* machinePC;
             bool topFrameIsLLInt = false;
@@ -637,7 +637,7 @@ void SamplingProfiler::takeSample(Seconds& stackTraceProcessingTime)
                 PlatformRegisters registers;
                 m_jscExecutionThread->getRegisters(threadSuspendLocker, registers);
                 machineFrame = MachineContext::framePointer(registers);
-                stackPointer = MachineContext::stackPointer(registers);
+                machineStackPointer = MachineContext::stackPointer(registers);
                 callFrame = static_cast<CallFrame*>(machineFrame);
                 auto instructionPointer = MachineContext::instructionPointer(registers);
                 if (instructionPointer)
@@ -648,7 +648,7 @@ void SamplingProfiler::takeSample(Seconds& stackTraceProcessingTime)
                 assertIsNotTagged(machinePC);
 #if ENABLE(AOT)
                 if (image) [[unlikely]]
-                    sampledRegisters = { machineFrame, machinePC, linkRegisterOf(registers), stackPointer };
+                    sampledRegisters = { machineFrame, machinePC, linkRegisterOf(registers), machineStackPointer };
 #endif
             }
 
@@ -682,7 +682,7 @@ void SamplingProfiler::takeSample(Seconds& stackTraceProcessingTime)
             bool didRunOutOfVectorSpace;
 #if ENABLE(AOT)
             if (image) [[unlikely]] {
-                StackBounds stackBounds = readableStackOf(*m_jscExecutionThread, stackPointer);
+                StackBounds stackBounds = readableStackBounds(*m_jscExecutionThread, machineStackPointer);
                 AOT::SampledTop top { callFrame, machinePC, nullptr };
                 if (!topFrameIsLLInt) {
                     if (auto sampledTop = AOT::findSampledTop(*image, sampledRegisters, callFrame, stackBounds))
@@ -691,22 +691,22 @@ void SamplingProfiler::takeSample(Seconds& stackTraceProcessingTime)
                         top.pc = nullptr;
                 }
                 if (Options::sampleCCode()) {
-                    CFrameWalkerWithCompiledFrames walker(m_vm, *image, machineFrame, top, stackPointer, stackBounds, codeBlockSetLocker, machineThreadsLocker);
+                    CFrameWalkerWithCompiledFrames walker(m_vm, *image, machineFrame, top, machineStackPointer, stackBounds, codeBlockSetLocker, machineThreadsLocker);
                     walkSize = walker.walk(m_currentFrames, didRunOutOfVectorSpace);
                     wasValidWalk = walker.wasValidWalk();
                 } else {
-                    FrameWalkerWithCompiledFrames walker(m_vm, *image, top, stackPointer, stackBounds, codeBlockSetLocker, machineThreadsLocker);
+                    FrameWalkerWithCompiledFrames walker(m_vm, *image, top, machineStackPointer, stackBounds, codeBlockSetLocker, machineThreadsLocker);
                     walkSize = walker.walk(m_currentFrames, didRunOutOfVectorSpace);
                     wasValidWalk = walker.wasValidWalk();
                 }
             } else
 #endif
             if (Options::sampleCCode()) {
-                CFrameWalker walker(m_vm, machineFrame, callFrame, stackPointer, codeBlockSetLocker, machineThreadsLocker);
+                CFrameWalker walker(m_vm, machineFrame, callFrame, machineStackPointer, codeBlockSetLocker, machineThreadsLocker);
                 walkSize = walker.walk(m_currentFrames, didRunOutOfVectorSpace);
                 wasValidWalk = walker.wasValidWalk();
             } else {
-                FrameWalker walker(m_vm, callFrame, stackPointer, codeBlockSetLocker, machineThreadsLocker);
+                FrameWalker walker(m_vm, callFrame, machineStackPointer, codeBlockSetLocker, machineThreadsLocker);
                 walkSize = walker.walk(m_currentFrames, didRunOutOfVectorSpace);
                 wasValidWalk = walker.wasValidWalk();
             }

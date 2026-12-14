@@ -491,15 +491,16 @@ static inline uint64_t readXCR0()
 }
 
 #if OS(DARWIN)
-// Rosetta translates AVX and AVX2 since macOS 15, and does not advertise them.
-static bool rosettaTranslatesAVX()
+// Rosetta translates AVX and AVX2 since macOS 15.
+static bool rosettaSupportsAVX()
 {
-    constexpr unsigned darwinVersionOfMacOS15 = 24;
-    std::array<Latin1Character, 32> release { };
-    size_t size = release.size();
-    if (sysctlbyname("kern.osrelease", release.data(), &size, nullptr, 0))
+    constexpr unsigned macOS15DarwinMajorVersion = 24;
+    std::array<Latin1Character, 32> osRelease { };
+    size_t osReleaseSize = osRelease.size();
+    if (sysctlbyname("kern.osrelease", osRelease.data(), &osReleaseSize, nullptr, 0))
         return false;
-    return parseIntegerAllowingTrailingJunk<unsigned>(std::span<const Latin1Character> { release }.first(size)).value_or(0) >= darwinVersionOfMacOS15;
+    auto darwinMajorVersion = parseIntegerAllowingTrailingJunk<unsigned>(std::span<const Latin1Character> { osRelease }.first(osReleaseSize));
+    return darwinMajorVersion.value_or(0) >= macOS15DarwinMajorVersion;
 }
 #endif
 
@@ -537,15 +538,15 @@ CPUFeatureSet MacroAssemblerX86_64::collectCPUFeatures()
         // (Xen, KVM, Hyper-V, etc.) the AVX feature bit can be passed
         // through from the host CPU while XSAVE/YMM state is not enabled
         // in the guest, causing every VEX-encoded instruction to #UD.
-#if OS(DARWIN)
-        if (isTranslated)
-            hasAVX = rosettaTranslatesAVX();
-        else
-#endif
-        if ((cpuid[2] & (1 << 28)) && (cpuid[2] & (1 << 27))) {
+        if (!isTranslated && (cpuid[2] & (1 << 28)) && (cpuid[2] & (1 << 27))) {
             constexpr uint64_t ymmStateMask = 0x6; // XCR0.SSE | XCR0.AVX
             hasAVX = (readXCR0() & ymmStateMask) == ymmStateMask;
         }
+#if OS(DARWIN)
+        // Rosetta does not advertise AVX through CPUID.
+        if (isTranslated)
+            hasAVX = rosettaSupportsAVX();
+#endif
         add(CPUFeature::AVX, hasAVX);
         // F16C is VEX-encoded, so it needs what AVX needs. Rosetta translates F16C even though it does not advertise it, the same as AVX.
         add(CPUFeature::F16C, hasAVX && (isTranslated || (cpuid[2] & (1 << 29))));

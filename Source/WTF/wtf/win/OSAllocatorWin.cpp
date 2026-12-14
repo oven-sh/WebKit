@@ -77,7 +77,7 @@ void* OSAllocator::tryReserveUncommittedAligned(size_t bytes, size_t alignment, 
     return aligned;
 }
 
-static void* tryCommitWithRetry(void* address, size_t bytes, DWORD allocationType, DWORD protection)
+static void* tryVirtualAllocWithRetry(void* address, size_t bytes, DWORD allocationType, DWORD protection)
 {
     // A commit that hits the commit limit is retried the way libpas does it, with the same numbers
     // (virtual_alloc_with_retry in pas_page_malloc.c).
@@ -97,7 +97,7 @@ static void* tryCommitWithRetry(void* address, size_t bytes, DWORD allocationTyp
 
 void* OSAllocator::tryReserveAndCommit(size_t bytes, Usage, void* address, bool writable, bool executable, bool, unsigned)
 {
-    return tryCommitWithRetry(address, bytes, MEM_RESERVE | MEM_COMMIT, protection(writable, executable));
+    return tryVirtualAllocWithRetry(address, bytes, MEM_RESERVE | MEM_COMMIT, protection(writable, executable));
 }
 
 void* OSAllocator::reserveAndCommit(size_t bytes, Usage usage, void* address, bool writable, bool executable, bool jitCageEnabled, unsigned numGuardPagesToAddOnEachEnd)
@@ -109,7 +109,7 @@ void* OSAllocator::reserveAndCommit(size_t bytes, Usage usage, void* address, bo
 
 void OSAllocator::commit(void* address, size_t bytes, bool writable, bool executable)
 {
-    if (!tryCommitWithRetry(address, bytes, MEM_COMMIT, protection(writable, executable)))
+    if (!tryVirtualAllocWithRetry(address, bytes, MEM_COMMIT, protection(writable, executable)))
         CRASH();
 }
 
@@ -197,7 +197,7 @@ bool OSAllocator::tryProtect(void* address, size_t bytes, bool readable, bool wr
         ASSERT(memInfo.RegionSize > 0);
         ASSERT(static_cast<char*>(memInfo.BaseAddress) == currentPtr);
         size_t chunkSize = std::min(static_cast<size_t>(memInfo.RegionSize), bytes - totalSeen);
-        if (!tryCommitWithRetry(currentPtr, chunkSize, MEM_COMMIT, protection))
+        if (!tryVirtualAllocWithRetry(currentPtr, chunkSize, MEM_COMMIT, protection))
             return false;
         currentPtr += chunkSize;
         totalSeen += chunkSize;
