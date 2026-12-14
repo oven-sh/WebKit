@@ -186,6 +186,8 @@ void Object::didMoveEveryFieldBackToSlot()
 
 bool Object::tryMoveFieldBackToSlot(VM& vm, const FieldData& field)
 {
+    if (field.takesAccessorsOfLibraryAlone())
+        return false;
     JSObject* extra = extraProperties();
     if (!extra)
         return false;
