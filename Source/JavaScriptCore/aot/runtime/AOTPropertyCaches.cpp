@@ -1145,10 +1145,10 @@ void VMPropertyCaches::rememberNameOfText(const NameOfText& name)
     entry = name;
 }
 
-static unsigned firstIndexOfLongText(std::span<const Latin1Character> characters)
+static unsigned firstIndexOfLongText(std::span<const uint8_t> bytes)
 {
-    const Latin1Character* start = characters.data();
-    const size_t length = characters.size();
+    const uint8_t* start = bytes.data();
+    const size_t length = bytes.size();
     uint64_t first = WTF::unalignedLoad<uint64_t>(start);
     uint64_t middle = WTF::unalignedLoad<uint64_t>(start + length / 2 - sizeof(uint64_t) / 2);
     uint64_t last = WTF::unalignedLoad<uint64_t>(start + length - sizeof(uint64_t));
@@ -1158,9 +1158,9 @@ static unsigned firstIndexOfLongText(std::span<const Latin1Character> characters
 
 void VMPropertyCaches::rememberNameOfLongText(UniquedStringImpl* uid)
 {
-    if (uid->isSymbol() || !uid->is8Bit() || uid->length() < NameOfLongText::minLength || uid->length() > NameOfLongText::maxLength)
+    if (uid->isSymbol() || !NameOfLongText::isLength(uid->length(), !uid->is8Bit()))
         return;
-    UniquedStringImpl** pair = &m_tables.namesOfLongTexts[firstIndexOfLongText(uid->span8())];
+    UniquedStringImpl** pair = &m_tables.namesOfLongTexts[firstIndexOfLongText(uid->is8Bit() ? asBytes(uid->span8()) : asBytes(uid->span16()))];
     if (pair[0] == uid || pair[1] == uid)
         return;
     uid->ref();
@@ -1168,24 +1168,34 @@ void VMPropertyCaches::rememberNameOfLongText(UniquedStringImpl* uid)
         replaced->deref();
 }
 
-UniquedStringImpl* VMPropertyCaches::findNameOfLongText(std::span<const Latin1Character> characters)
+template<typename CharacterType>
+UniquedStringImpl* VMPropertyCaches::findNameOfLongText(std::span<const CharacterType> characters)
 {
-    const unsigned firstIndex = firstIndexOfLongText(characters);
+    constexpr bool isWide = sizeof(CharacterType) == sizeof(char16_t);
+    ASSERT(NameOfLongText::isLength(characters.size(), isWide));
+    const unsigned firstIndex = firstIndexOfLongText(asBytes(characters));
     for (unsigned index : { firstIndex, firstIndex + 1 }) {
         UniquedStringImpl* uid = m_tables.namesOfLongTexts[index];
-        if (uid && uid->length() == characters.size() && equalSpans(uid->span8(), characters)) {
-            m_tables.missesOfLongTextsInARow = 0;
+        if (uid && uid->length() == characters.size() && uid->is8Bit() != isWide && equalSpans(uid->span<CharacterType>(), characters)) {
+            missesOfLongTextsInARow<CharacterType>() = 0;
             return uid;
         }
     }
-    ++m_tables.missesOfLongTextsInARow;
+    ++missesOfLongTextsInARow<CharacterType>();
     return nullptr;
 }
 
+template UniquedStringImpl* VMPropertyCaches::findNameOfLongText(std::span<const Latin1Character>);
+template UniquedStringImpl* VMPropertyCaches::findNameOfLongText(std::span<const char16_t>);
+
 void VMPropertyCaches::rememberNameOfWideText(UniquedStringImpl* uid)
 {
+    if (!uid->is8Bit()) {
+        rememberNameOfLongText(uid);
+        return;
+    }
     uint32_t length = uid->length();
-    if (uid->isSymbol() || !uid->is8Bit() || length < NameOfText::minLength || length > NameOfText::maxLength)
+    if (uid->isSymbol() || length < NameOfText::minLength || length > NameOfText::maxLength)
         return;
     std::array<char16_t, NameOfText::maxLength> units;
     StringImpl::copyCharacters(std::span { units }.first(length), uid->span8());

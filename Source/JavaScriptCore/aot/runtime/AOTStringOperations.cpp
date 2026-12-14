@@ -1041,20 +1041,47 @@ JSC_DEFINE_JIT_OPERATION(operationAOTSubstring, JSCell*, (Instance* instance, JS
     OPERATION_RETURN(scope, jsSubstring(globalObject, base, from, to - from));
 }
 
-const Latin1Character* tryWriteRope(const JSString* rope, Latin1Character* to, const Latin1Character* endOfRoom)
+static ALWAYS_INLINE std::optional<unsigned> tryWritePart(const JSString* part, Latin1Character* to, const Latin1Character* end, const Latin1Character* endOfRoom)
+{
+    unsigned length;
+    const Latin1Character* characters = latin1CharactersInPlace(part, length);
+    if (!characters)
+        return std::nullopt;
+    if (length <= static_cast<size_t>(end - to)) [[likely]]
+        copyIntoRoom(characters, length, to, endOfRoom - to);
+    return length;
+}
+
+static ALWAYS_INLINE std::optional<unsigned> tryWritePart(const JSString* part, char16_t* to, const char16_t* end, const char16_t*)
+{
+    const StringImpl* base = part->tryGetValueImpl();
+    unsigned start = 0;
+    const unsigned length = part->length();
+    if (!base) {
+        auto* rope = uncheckedDowncast<JSRopeString>(part);
+        if (!rope->isSubstring())
+            return std::nullopt;
+        base = rope->substringBase()->tryGetValueImpl();
+        start = rope->substringOffset();
+    }
+    if (length <= static_cast<size_t>(end - to)) [[likely]]
+        StringView { *base }.substring(start, length).getCharacters(std::span { to, length });
+    return length;
+}
+
+template<typename CharacterType>
+static ALWAYS_INLINE const CharacterType* tryWriteParts(const JSString* rope, CharacterType* to, const CharacterType* endOfRoom)
 {
     constexpr size_t maxPendingParts = 32;
     std::array<const JSString*, maxPendingParts> pendingParts;
     size_t numberOfPendingParts = 0;
-    const Latin1Character* const end = to + rope->length();
+    const CharacterType* const end = to + rope->length();
     const JSString* current = rope;
     while (true) {
-        unsigned length;
-        if (const Latin1Character* characters = latin1CharactersInPlace(current, length)) {
-            if (length > static_cast<size_t>(end - to)) [[unlikely]]
+        if (std::optional<unsigned> length = tryWritePart(current, to, end, endOfRoom)) {
+            if (*length > static_cast<size_t>(end - to)) [[unlikely]]
                 return nullptr;
-            copyIntoRoom(characters, length, to, endOfRoom - to);
-            to += length;
+            to += *length;
             if (!numberOfPendingParts)
                 break;
             current = pendingParts[--numberOfPendingParts];
@@ -1071,6 +1098,16 @@ const Latin1Character* tryWriteRope(const JSString* rope, Latin1Character* to, c
     }
     RELEASE_ASSERT(to == end);
     return to;
+}
+
+const Latin1Character* tryWriteRope(const JSString* rope, Latin1Character* to, const Latin1Character* endOfRoom)
+{
+    return tryWriteParts(rope, to, endOfRoom);
+}
+
+const char16_t* tryWriteRope(const JSString* rope, char16_t* to, const char16_t* endOfRoom)
+{
+    return tryWriteParts(rope, to, endOfRoom);
 }
 
 static ALWAYS_INLINE bool tryResolveShortRope(VM& vm, JSRopeString* rope)

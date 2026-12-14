@@ -201,6 +201,9 @@ struct NameOfLongText {
     static constexpr unsigned pairShift = 64 - 10;
     static constexpr uint32_t minLength = 8;
     static constexpr uint32_t maxLength = 128;
+    static constexpr uint32_t minLengthOfWideText = minLength / sizeof(char16_t);
+
+    static constexpr bool isLength(uint32_t length, bool isWide) { return length >= (isWide ? minLengthOfWideText : minLength) && length <= maxLength; }
 };
 
 struct FirstElementTransition {

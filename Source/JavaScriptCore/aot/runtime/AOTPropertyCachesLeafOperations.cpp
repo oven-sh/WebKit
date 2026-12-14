@@ -483,21 +483,25 @@ static JSValue readSparseElement(JSObject* object, uint32_t index)
     return entry->get();
 }
 
+template<typename CharacterType>
 static NEVER_INLINE UniquedStringImpl* findNameEqualToLongRope(Instance* instance, const JSRopeString* rope)
 {
     VMPropertyCaches& tables = instance->state->propertyCaches->tables();
-    if (!tables.shouldLookForNameOfLongText())
+    if (!tables.shouldLookForNameOfLongText<CharacterType>())
         return nullptr;
     const unsigned length = rope->length();
-    std::array<Latin1Character, NameOfLongText::maxLength> buffer;
-    unsigned lengthInPlace;
-    const Latin1Character* characters = latin1CharactersInPlace(rope, lengthInPlace);
+    std::array<CharacterType, NameOfLongText::maxLength> buffer;
+    const CharacterType* characters = nullptr;
+    if constexpr (std::is_same_v<CharacterType, Latin1Character>) {
+        unsigned lengthInPlace;
+        characters = latin1CharactersInPlace(rope, lengthInPlace);
+    }
     if (!characters) {
         if (!tryWriteRope(rope, buffer.data(), std::to_address(buffer.end())))
             return nullptr;
         characters = buffer.data();
     }
-    UniquedStringImpl* name = tables.findNameOfLongText(unsafeMakeSpan(characters, length));
+    UniquedStringImpl* name = tables.findNameOfLongText<CharacterType>(unsafeMakeSpan(characters, length));
     if (name)
         rope->resolveBySharing(*name);
     return name;
@@ -508,8 +512,10 @@ static ALWAYS_INLINE UniquedStringImpl* findNameOfLongKey(Instance* instance, co
     if (!key->isString() || !uncheckedDowncast<JSString>(key)->isRope())
         return nullptr;
     auto* rope = uncheckedDowncast<JSRopeString>(key);
-    const unsigned length = rope->length();
-    return length >= NameOfLongText::minLength && length <= NameOfLongText::maxLength && rope->is8Bit() ? findNameEqualToLongRope(instance, rope) : nullptr;
+    const bool isWide = !rope->is8Bit();
+    if (!NameOfLongText::isLength(rope->length(), isWide))
+        return nullptr;
+    return isWide ? findNameEqualToLongRope<char16_t>(instance, rope) : findNameEqualToLongRope<Latin1Character>(instance, rope);
 }
 
 static KeyName nameOfKeyForLeaf(Instance* instance, JSCell* key, KeyAtomization atomization)

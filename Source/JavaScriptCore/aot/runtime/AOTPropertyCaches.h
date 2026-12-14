@@ -444,13 +444,15 @@ public:
     const AbsenceFilter& absenceFilterFor(StructureID id) const { return m_absenceFilters[AbsenceFilter::indexFor(id.bits())]; }
     void rememberNameOfText(UniquedStringImpl*);
     void rememberNameOfWideText(UniquedStringImpl*);
-    UniquedStringImpl* findNameOfLongText(std::span<const Latin1Character>);
+    template<typename CharacterType> UniquedStringImpl* findNameOfLongText(std::span<const CharacterType>);
 
+    template<typename CharacterType>
     bool shouldLookForNameOfLongText()
     {
+        uint32_t& misses = missesOfLongTextsInARow<CharacterType>();
         constexpr uint32_t numberOfMissesInARowThatTire = 64;
         constexpr uint32_t oneOf = 8;
-        return m_tables.missesOfLongTextsInARow < numberOfMissesInARowThatTire || !(++m_tables.missesOfLongTextsInARow % oneOf);
+        return misses < numberOfMissesInARowThatTire || !(++misses % oneOf);
     }
     const JSCell*& lastKeyWithoutAtomLike(const JSCell* key) { return m_tables.keysThatCameWithoutAtom[std::bit_cast<uintptr_t>(key) / MarkedBlock::atomSize % std::tuple_size_v<decltype(Tables::keysThatCameWithoutAtom)>]; }
 
@@ -474,6 +476,7 @@ private:
     void forgetCreations();
     void rememberNameOfText(const NameOfText&);
     void rememberNameOfLongText(UniquedStringImpl*);
+    template<typename CharacterType> uint32_t& missesOfLongTextsInARow() { return sizeof(CharacterType) == 1 ? m_tables.missesOfLongTextsInARow : m_tables.missesOfLongWideTextsInARow; }
 
     NameShapesOfStructure shapesBeforeListing(JSGlobalObject*, Structure*) const;
     NameShapes listOwnNames(Structure*) const;
@@ -488,6 +491,7 @@ private:
         std::array<uint8_t, NameOfText::numberOfPairs> numbersOfNamesRemembered;
         std::array<UniquedStringImpl*, 2 * NameOfLongText::numberOfPairs> namesOfLongTexts;
         uint32_t missesOfLongTextsInARow;
+        uint32_t missesOfLongWideTextsInARow;
         std::array<const JSCell*, 256> keysThatCameWithoutAtom;
         std::array<NameShapesOfStructure, NameShapesOfStructure::numberOfEntries> nameShapes;
         NameShapes nameShapesOfObjectPrototypes;

@@ -93,6 +93,7 @@ ALWAYS_INLINE void copyIntoRoom(const Latin1Character* from, size_t length, Lati
 }
 
 const Latin1Character* tryWriteRope(const JSString* rope, Latin1Character* to, const Latin1Character* endOfRoom);
+const char16_t* tryWriteRope(const JSString* rope, char16_t* to, const char16_t* endOfRoom);
 
 } } // namespace JSC::AOT
 
