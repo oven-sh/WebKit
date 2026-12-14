@@ -104,13 +104,13 @@ public:
 #endif
 
 #if USE(BUN_JSC_ADDITIONS)
-    const String& sourceURL() const { return m_rareData ? m_rareData->sourceURL : nullString(); }
+    const String& sourceURL() const { ASSERT(m_rareData || !m_errorInfoMaterialized); return m_rareData ? m_rareData->sourceURL : nullString(); }
     void setSourceURL(String sourceURL) { ensureRareData().sourceURL = sourceURL; }
 
-    unsigned line() const { return m_rareData ? m_rareData->lineColumn.line : 0; }
+    unsigned line() const { ASSERT(m_rareData || !m_errorInfoMaterialized); return m_rareData ? m_rareData->lineColumn.line : 0; }
     void setLine(unsigned line) { ensureRareData().lineColumn.line = line; }
 
-    unsigned column() const { return m_rareData ? m_rareData->lineColumn.column : 0; }
+    unsigned column() const { ASSERT(m_rareData || !m_errorInfoMaterialized); return m_rareData ? m_rareData->lineColumn.column : 0; }
     void setColumn(unsigned column) { ensureRareData().lineColumn.column = column; }
     JS_EXPORT_PRIVATE bool tryReplaceStackTraceByFramesBelow(VM&, JSCell* caller, unsigned limit);
     void setStackFrames(VM& vm, WTF::Vector<JSC::StackFrame>&& stackFrames);
