@@ -7596,10 +7596,12 @@ void WriterOfLinkLayouts::findClassesThatOnlyTheirMembersName()
     auto runsInitializer = [&](const SummaryCall& call) {
         return call.callee == SummaryCall::Callee::Binding && call.function && m_program.at(call.function).kind == FunctionKind::Initializer;
     };
-    for (size_t index : m_flow.reached) {
-        FunctionID maker(static_cast<uint32_t>(index));
-        if (std::ranges::none_of(m_flow.summaries.at(maker).calls, runsInitializer))
-            continue;
+    unsigned numberOfFunctions = static_cast<unsigned>(m_program.functions.size());
+    Vector<uint32_t> functionsRunningInitializers = findIndicesInParallel(m_flow.loopsOfReading(), numberOfFunctions, [&](unsigned index) {
+        return m_flow.reached.get(index) && std::ranges::any_of(m_flow.summaries.at(FunctionID(index)).calls, runsInitializer);
+    });
+    for (uint32_t index : functionsRunningInitializers) {
+        FunctionID maker(index);
         m_program.at(maker).body.forEachBlock([&](const BodyBlock& block) {
             BitVector parts;
             Vector<FunctionID, 16> members;
@@ -7661,13 +7663,17 @@ void WriterOfLinkLayouts::findClassesThatOnlyTheirMembersName()
             }
         });
     }
-    for (size_t index : m_flow.reached) {
-        for (const SummaryNode& node : m_flow.summaries.at(FunctionID(static_cast<uint32_t>(index))).nodes) {
+    Vector<uint32_t> initializersOfClassesNamedElsewhere = collectInParallel<uint32_t>(m_flow.loopsOfReading(), numberOfFunctions, [&](unsigned index, Vector<uint32_t>& named) {
+        if (!m_flow.reached.get(index))
+            return;
+        for (const SummaryNode& node : m_flow.summaries.at(FunctionID(index)).nodes) {
             FunctionID initializer = node.kind == SummaryNode::Kind::Variable ? m_initializersBehindVariables[node.first] : FunctionID();
             if (initializer && initializer != initializersAbove[index] && makers[initializer.index()].index() != index)
-                m_initializersOfClassesThatOnlyMembersName.clear(initializer.index());
+                named.append(initializer.index());
         }
-    }
+    });
+    for (uint32_t initializer : initializersOfClassesNamedElsewhere)
+        m_initializersOfClassesThatOnlyMembersName.clear(initializer);
 }
 
 void WriterOfLinkLayouts::lookAtInitializer(FunctionID id)
