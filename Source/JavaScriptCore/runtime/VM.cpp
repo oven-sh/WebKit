@@ -1198,7 +1198,9 @@ NEVER_INLINE static NativeExecutable* hostFunctionStubWithThunk(VM& vm, NativeFu
 NativeExecutable* VM::getHostFunction(NativeFunction function, ImplementationVisibility implementationVisibility, Intrinsic intrinsic, NativeFunction constructor, const DOMJIT::Signature* signature, unsigned length, const String& name)
 {
     function = functionUnlessRemoved(function);
-    constructor = functionUnlessRemoved(constructor);
+    // Looking a function up in the list of removed ones isn't free, and nearly every function has this constructor.
+    if (constructor != NativeFunction(callHostFunctionAsConstructor))
+        constructor = functionUnlessRemoved(constructor);
 #if ENABLE(JIT)
     if (Options::useJIT())
         return hostFunctionStubWithThunk(*this, function, implementationVisibility, intrinsic, constructor, signature, length, name);
