@@ -8,6 +8,8 @@
 #if ENABLE(AOT)
 
 #include "AOTID.h"
+#include <algorithm>
+#include <utility>
 #include <wtf/BitVector.h>
 #include <wtf/Vector.h>
 
@@ -25,16 +27,35 @@ public:
 
     void finish()
     {
-        bool changed;
-        do {
-            changed = false;
-            for (auto [from, to] : m_flows) {
-                if (m_used.get(to.index()) && !m_used.set(from.index()))
-                    changed = true;
-                if (m_leaving.get(to.index()) && !m_leaving.set(from.index()))
-                    changed = true;
+        uint32_t numberOfTargets = 0;
+        for (const Flow& flow : m_flows)
+            numberOfTargets = std::max(numberOfTargets, flow.to.index() + 1);
+        if (!numberOfTargets)
+            return;
+        Vector<uint32_t> lastFlowInto;
+        lastFlowInto.fill(0, numberOfTargets);
+        for (uint32_t i = 0; i < m_flows.size(); ++i)
+            m_flows[i].previousPlusOne = std::exchange(lastFlowInto[m_flows[i].to.index()], i + 1);
+
+        Vector<uint32_t, 32> marked;
+        for (size_t value : m_used)
+            marked.append(value);
+        for (size_t value : m_leaving)
+            marked.append(value);
+        while (!marked.isEmpty()) {
+            uint32_t value = marked.takeLast();
+            if (value >= numberOfTargets)
+                continue;
+            bool isUsed = m_used.get(value);
+            bool isLeaving = m_leaving.get(value);
+            for (uint32_t next = lastFlowInto[value]; next; next = m_flows[next - 1].previousPlusOne) {
+                uint32_t from = m_flows[next - 1].from.index();
+                bool isNew = isUsed && !m_used.set(from);
+                isNew |= isLeaving && !m_leaving.set(from);
+                if (isNew)
+                    marked.append(from);
             }
-        } while (changed);
+        }
     }
 
     bool isOnlyThrownAgain(ValueID value) const { return !m_used.get(value.index()); }
@@ -44,6 +65,7 @@ private:
     struct Flow {
         ValueID from;
         ValueID to;
+        uint32_t previousPlusOne { 0 };
     };
 
     BitVector m_used;
