@@ -57,6 +57,7 @@ using Opcode = OpcodeID;
 class CallLinkInfo;
 namespace AOT {
 class CompiledFrameIterator;
+struct AwaitingCallers;
 struct CompiledFrameExit;
 struct CompiledHandler;
 }
@@ -192,7 +193,7 @@ using JSOrWasmInstruction = Variant<const JSInstruction*, uintptr_t /* IPIntOffs
         JS_EXPORT_PRIVATE static void appendAsyncStackFrame(VM&, JSCell* owner, Vector<StackFrame>& results, JSCell* awaiter);
         JS_EXPORT_PRIVATE static JSCell* asyncFunctionIn(JSValue context);
         JS_EXPORT_PRIVATE static JSPromise* asyncFunctionPromise(JSCell* awaiter);
-        JS_EXPORT_PRIVATE static JSCell* appendDirectAsyncCallers(VM&, JSCell* owner, Vector<StackFrame>& results, JSCell* awaiter, size_t maxStackSize);
+        JS_EXPORT_PRIVATE static JSCell* appendDirectAsyncCallers(VM&, JSCell* owner, Vector<StackFrame>& results, JSCell* awaiter, size_t maxStackSize, AOT::AwaitingCallers* = nullptr);
 
         // Says of each frame on the stack whether it goes into the results. A frame that it refuses does not count against maxStackSize.
         using StackFrameFilter = ScopedLambda<bool(const StackFrame&)>;
@@ -209,7 +210,7 @@ using JSOrWasmInstruction = Variant<const JSInstruction*, uintptr_t /* IPIntOffs
             std::optional<AOT::CompiledFrameIterator>* compiledFramesBelow { nullptr };
         };
         JS_EXPORT_PRIVATE void appendStackTrace(JSCell* owner, Vector<StackFrame>& results, const StackTraceStart&, size_t maxStackSize);
-        void getAsyncStackTrace(JSCell* owner, Vector<StackFrame>& results, JSCell* awaiter, size_t maxStackSize);
+        void getAsyncStackTrace(JSCell* owner, Vector<StackFrame>& results, JSCell* awaiter, size_t maxStackSize, AOT::AwaitingCallers* = nullptr);
         bool isExceptionCaughtByUserCatchClause();
         bool isCaughtByInterpretedTopFrame();
 

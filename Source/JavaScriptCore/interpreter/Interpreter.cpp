@@ -725,22 +725,23 @@ JSPromise* Interpreter::asyncFunctionPromise(JSCell* awaiter)
 #endif
 }
 
-JSCell* Interpreter::appendDirectAsyncCallers(VM& vm, JSCell* owner, Vector<StackFrame>& results, JSCell* awaiter, size_t maxStackSize)
+JSCell* Interpreter::appendDirectAsyncCallers(VM& vm, JSCell* owner, Vector<StackFrame>& results, JSCell* awaiter, size_t maxStackSize, AOT::AwaitingCallers* callers)
 {
     if (dynamicDowncast<JSAsyncFunctionGenerator>(awaiter))
         return awaiter;
 #if ENABLE(AOT)
-    return AOT::appendDirectAsyncCallers(vm, owner, results, awaiter, maxStackSize);
+    return AOT::appendDirectAsyncCallers(vm, owner, results, awaiter, maxStackSize, callers);
 #else
     UNUSED_PARAM(vm);
     UNUSED_PARAM(owner);
     UNUSED_PARAM(results);
     UNUSED_PARAM(maxStackSize);
+    UNUSED_PARAM(callers);
     return awaiter;
 #endif
 }
 
-void Interpreter::getAsyncStackTrace(JSCell* owner, Vector<StackFrame>& results, JSCell* awaiter, size_t maxStackSize)
+void Interpreter::getAsyncStackTrace(JSCell* owner, Vector<StackFrame>& results, JSCell* awaiter, size_t maxStackSize, AOT::AwaitingCallers* callers)
 {
     RELEASE_ASSERT(Options::useAsyncStackTrace());
     ASSERT(awaiter);
@@ -806,10 +807,21 @@ void Interpreter::getAsyncStackTrace(JSCell* owner, Vector<StackFrame>& results,
     };
 
     auto next = [&](JSCell* current) -> JSCell* {
-        JSCell* last = appendDirectAsyncCallers(vm, owner, results, current, maxStackSize);
+        JSCell* last = appendDirectAsyncCallers(vm, owner, results, current, maxStackSize, callers);
         return last ? getParentGenerator(last) : nullptr;
     };
     JSCell* currentGenerator = next(awaiter);
+#if ENABLE(AOT)
+    if (callers) {
+        for (; currentGenerator && !callers->areIncomplete; currentGenerator = next(currentGenerator)) {
+            if (dynamicDowncast<JSAsyncFunctionGenerator>(currentGenerator))
+                callers->areIncomplete = true;
+            else
+                AOT::appendSuspendedAsyncFunction(vm, owner, results, currentGenerator, callers);
+        }
+        return;
+    }
+#endif
     while (currentGenerator && results.size() < maxStackSize) {
         appendAsyncStackFrame(vm, owner, results, currentGenerator);
         currentGenerator = next(currentGenerator);

@@ -79,10 +79,11 @@ StackFrame::StackFrame(VM& vm, JSCell* owner, CodeBlock* codeBlock, BytecodeInde
 #if ENABLE(AOT)
 void StackFrame::appendCompiledFrames(const AOT::ReturnAddressTrace& trace, Vector<StackFrame>& results)
 {
-    results.reserveCapacity(results.size() + std::min<uint32_t>(trace.limit, trace.numberOfReturnAddresses));
+    results.reserveCapacity(results.size() + std::min<uint32_t>(trace.limit, trace.numberOfReturnAddresses) + std::min<uint32_t>(trace.limit, trace.numberOfAwaitingCallers));
     AOT::forEachShownFrame(trace, [&](const AOT::TraceFrame& frame) {
         results.constructAndAppend(frame);
     });
+    AOT::appendAwaitingCallers(trace, results);
 }
 
 std::optional<AOT::SourcePosition> StackFrame::compiledPosition() const
