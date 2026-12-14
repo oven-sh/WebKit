@@ -285,6 +285,8 @@ struct Limits {
     bool givesUpOnFullSet;
     uint64_t work;
     bool tellsLibraryApart { false };
+    // Unsound, for tests: unknown code stores on no built-in, and a prototype or a method that it reaches is only Exposed.
+    bool assumesNothingAdded { false };
 };
 
 // No Node is as good as one that stays empty.
@@ -332,7 +334,7 @@ public:
     bool isOfLibrary(FunctionID) const;
     bool isConstantMember(Object, Key);
     bool isOwnLength(Object, Key);
-    // For one that is Exposed to local code.
+    // For one that is Exposed.
     bool mayBeWrittenAsUnknown(Object);
     FunctionID functionOf(RuntimeFunctionID) const;
     Vector<FunctionID> functionsBehind(BuiltinID) const;
