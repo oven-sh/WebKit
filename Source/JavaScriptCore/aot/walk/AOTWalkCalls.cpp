@@ -18,6 +18,7 @@
 #include "AOTLinkTables.h"
 #include "AOTOpcodeSets.h"
 #include "AOTRepresentationRules.h"
+#include "AOTStubsCallLists.h"
 #include "AOTWalkCoroutineCalls.h"
 #include "AOTWalkCoroutineCallsInternal.h"
 #include "AOTWalkKnown.h"
@@ -34,7 +35,6 @@ namespace JSC { namespace AOT { namespace Typed {
 OperatorForm operatorFormFor(Walker&, const Draft&);
 
 static constexpr OpcodeSet opcodesOfWalkCalls { Opcode::Call, Opcode::Construct, Opcode::SuperConstruct, Opcode::CallList, Opcode::CallDirect, Opcode::ConstructList, Opcode::SuperConstructList };
-static constexpr int64_t lengthOfShortListInWalkCalls = defaultLimitValue(LimitID::MaxReservedStackArguments, hostArchitecture());
 static constexpr OpcodeSet appendsToListInWalkCalls { Opcode::AppendElement, Opcode::AppendSpread };
 static_assert(!OperandIndex::AppendElement::array && !OperandIndex::AppendSpread::array);
 
@@ -470,10 +470,18 @@ static Reference buildSpreadArrayLength(Walker& walker, Reference array, Origin 
     return walker.build(WTF::move(length));
 }
 
+static int64_t lengthOfShortListInWalkCalls(const Walker& walker, const CallInWalkCalls& request)
+{
+    // A call that passes many arguments to a function without any may be there to find out how much of the stack is left. The call as written looks at the stack.
+    if (!request.isConstruction && walker.program().at(request.callee).readsNoArgument())
+        return maxListLengthCopiedUnasked;
+    return defaultLimitValue(LimitID::MaxReservedStackArguments, hostArchitecture());
+}
+
 static bool buildCallAsWrittenForLongListInWalkCalls(Walker& walker, const Draft& written, const CallInWalkCalls& request, Origin originInFrontOfCall, BlockID& continuationBlock, Reference& mergedResult)
 {
     Draft lengthOfShortList(Opcode::Integer, originInFrontOfCall);
-    lengthOfShortList.setInteger(lengthOfShortListInWalkCalls);
+    lengthOfShortList.setInteger(lengthOfShortListInWalkCalls(walker, request));
 
     Draft test(Opcode::LessEq, originInFrontOfCall);
     walker.chooseConservativeFields(test);
