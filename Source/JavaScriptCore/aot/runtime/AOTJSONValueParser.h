@@ -150,6 +150,7 @@ class JSONValueParser::LearnedStrings {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(LearnedStrings);
 public:
     static constexpr size_t maxLength = 256;
+    static constexpr size_t maxShortStringLength = 16;
     static constexpr unsigned bitsOfIndex = 11;
 
     LearnedString& unlearned() { return m_strings[0]; }
@@ -162,6 +163,8 @@ public:
     }
     LearnedString& withIndex(unsigned index) { return m_strings.data()[index]; }
     unsigned indexOf(const LearnedString& string) const { return &string - m_strings.data(); }
+    JSString* findShortString(uint64_t hash, std::span<const uint8_t> text) const;
+    void addShortString(uint64_t hash, JSString*);
     uint16_t* predictions(JSONSourceEncoding encoding) { return encoding == JSONSourceEncoding::Latin1 ? m_predictions.data() : m_noPredictions.data(); }
     static unsigned indexOfPrediction(const LearnedName&);
     void set(LearnedString&, Cursor quote, size_t textLength, JSString*);
@@ -170,6 +173,9 @@ public:
         if (m_hasEntries)
             memset(static_cast<void*>(m_strings.data()), 0, sizeof(m_strings));
         m_hasEntries = false;
+        if (m_hasShortStrings)
+            memset(static_cast<void*>(m_shortStrings.data()), 0, sizeof(m_shortStrings));
+        m_hasShortStrings = false;
     }
 
 private:
@@ -178,11 +184,27 @@ private:
     static constexpr unsigned numberOfPredictions = 2048;
     static size_t placeOf(uint64_t hash) { return hash >> (64 - WTF::fastLog2(capacity)); }
 
+    class ShortString {
+    public:
+        static uint16_t tagOf(uint64_t hash) { return hash >> 32; }
+        uint16_t tag() const { return m_bits >> numberOfAddressBits; }
+        JSString* string() const { return std::bit_cast<JSString*>(m_bits & ((1ULL << numberOfAddressBits) - 1)); }
+        void set(JSString* string, uint16_t tag) { m_bits = std::bit_cast<uint64_t>(string) | static_cast<uint64_t>(tag) << numberOfAddressBits; }
+
+    private:
+        static constexpr unsigned numberOfAddressBits = 48;
+        uint64_t m_bits;
+    };
+    static constexpr unsigned numberOfShortStrings = 8192;
+    static size_t placeOfShortString(uint64_t hash) { return hash >> (64 - WTF::fastLog2(numberOfShortStrings)); }
+
     bool m_hasEntries;
+    bool m_hasShortStrings;
     std::array<uint16_t, numberOfPredictions> m_predictions;
     std::array<uint16_t, numberOfPredictions> m_noPredictions;
     std::array<uint16_t, capacity> m_tags;
     std::array<LearnedString, 1 + capacity> m_strings;
+    std::array<ShortString, numberOfShortStrings> m_shortStrings;
 };
 
 struct alignas(64) JSONValueParser::LearnedName {

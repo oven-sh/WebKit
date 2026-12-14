@@ -839,6 +839,24 @@ ALWAYS_INLINE void JSONValueParser::LearnedStrings::set(LearnedString& learned, 
     learned.next = nullptr;
 }
 
+ALWAYS_INLINE JSString* JSONValueParser::LearnedStrings::findShortString(uint64_t hash, std::span<const uint8_t> text) const
+{
+    const ShortString& known = m_shortStrings.data()[placeOfShortString(hash)];
+    JSString* string = known.string();
+    if (!string || known.tag() != ShortString::tagOf(hash))
+        return nullptr;
+    StringImpl* impl = string->tryGetValueImpl();
+    if (!impl || !impl->is8Bit() || impl->length() != text.size() || !equal(impl->span8().data(), byteCast<Latin1Character>(text)))
+        return nullptr;
+    return string;
+}
+
+ALWAYS_INLINE void JSONValueParser::LearnedStrings::addShortString(uint64_t hash, JSString* string)
+{
+    m_hasShortStrings = true;
+    m_shortStrings.data()[placeOfShortString(hash)].set(string, ShortString::tagOf(hash));
+}
+
 NEVER_INLINE auto JSONValueParser::parseString(Cursor quote) -> LearnedString*
 {
     if (m_words.sourceEncoding != JSONSourceEncoding::Latin1) [[unlikely]] {
@@ -870,7 +888,15 @@ NEVER_INLINE auto JSONValueParser::parseString(Cursor quote) -> LearnedString*
         return impl && impl->is8Bit() && equal(impl->span8().data(), byteCast<Latin1Character>(text));
     }();
     if (!isKnown) {
-        JSString* string = m_cache.tryMakeJSString(m_vm, byteCast<Latin1Character>(text), isSourceText);
+        JSString* string;
+        if (length > 1 && length <= LearnedStrings::maxShortStringLength) {
+            string = m_learnedStrings.findShortString(hash, text);
+            if (!string) {
+                string = jsNontrivialString(m_vm, String { StringImpl::create(byteCast<Latin1Character>(text)) });
+                m_learnedStrings.addShortString(hash, string);
+            }
+        } else
+            string = m_cache.tryMakeJSString(m_vm, byteCast<Latin1Character>(text), isSourceText);
         if (!m_learnedStrings.wasSeen(hash))
             return unlearnedString(quote, { string, string ? end + 1 : nullptr });
         if (!string) [[unlikely]]
