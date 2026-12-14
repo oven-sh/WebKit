@@ -691,6 +691,7 @@ public:
 
     ThreadCarrier& root() { return m_root; }
     bool isTerminating() const { return m_isTerminating.load(); }
+    void setRefusesThreads(bool value) { m_refusesThreads.store(value); }
     void terminateThreads();
     // False if no thread is left.
     bool addWaiterForAllThreads(ThreadWaiter&);
@@ -815,6 +816,7 @@ private:
     // The root's event loop is being kept alive.
     std::atomic<bool> m_isActive { false };
     std::atomic<bool> m_isTerminating { false };
+    std::atomic<bool> m_refusesThreads { false };
     Published<bool> m_cannotGrow;
     std::atomic<bool> m_mayTryAgainAtOnce { false };
 

@@ -269,6 +269,8 @@ public:
     JS_EXPORT_PRIVATE bool isTerminatingThreads() const;
     // On the root VM's thread, which checks failed threads meanwhile. False if that VM has been asked to terminate.
     JS_EXPORT_PRIVATE bool waitUntilNoThreadRuns();
+    // No Thread starts until it returns. One that the client has requested would not be terminated, and might never end.
+    JS_EXPORT_PRIVATE void terminateThreadsAndWait();
 
     // On the root VM's thread. Terminates the threads and returns when each has been through Client::willDestroyVM().
     // The root VM's destructor does it too.

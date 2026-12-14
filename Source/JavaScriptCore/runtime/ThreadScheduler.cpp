@@ -551,6 +551,14 @@ void ThreadScheduler::terminateThreads()
     m_pool->terminateThreads();
 }
 
+void ThreadScheduler::terminateThreadsAndWait()
+{
+    m_pool->setRefusesThreads(true);
+    terminateThreads();
+    waitUntilNoThreadRuns();
+    m_pool->setRefusesThreads(false);
+}
+
 bool ThreadScheduler::waitUntilNoThreadRuns()
 {
     VM& vm = m_group.rootVM();

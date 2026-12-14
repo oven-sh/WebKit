@@ -726,6 +726,8 @@ bool ThreadCarrierPool::tryActivate(ThreadCarrier& starter, JSGlobalObject* real
 #endif
 
     Locker locker { m_lock };
+    if (m_refusesThreads.load())
+        return false;
     if (isTerminating()) {
         if (m_isShuttingDown || numberOfLiveThreads())
             return false;
