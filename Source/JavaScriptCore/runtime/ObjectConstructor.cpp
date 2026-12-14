@@ -498,7 +498,7 @@ static NEVER_INLINE bool tryCollectElementsWithThreads(JSObject* target, Vector<
 {
     if (!target->canHaveExistingOwnIndexedProperties())
         return true;
-    target->forEachOwnIndexedProperty<JSObject::SortMode::Ascending>([&](unsigned index, JSValue value) {
+    target->forEachOwnIndexedProperty<JSObject::SortMode::Ascending>([&](unsigned index, JSValue value) ALWAYS_INLINE_LAMBDA {
         if (indices)
             indices->append(index);
         values.append(value);
