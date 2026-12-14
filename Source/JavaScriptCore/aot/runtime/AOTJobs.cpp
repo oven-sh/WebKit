@@ -15,6 +15,7 @@
 #include "AOTGenerator.h"
 #include "AOTOperationArguments.h"
 #include "AOTOperationScope.h"
+#include "AOTPropertyWalk.h"
 #include "AOTReactionChain.h"
 #include "AOTRuntimeReporter.h"
 #include "AOTSavedFrame.h"
@@ -148,6 +149,68 @@ static void reportErrorOfFunctionOfJob(Instance& instance, JSValue exceptionOrVa
     reportErrorOfMicrotask(instance.globalObject, exceptionOrValue);
 }
 
+static JSValue tryGetThenQuickly(VM& vm, JSObject* object)
+{
+    const Identifier& name = vm.propertyNames->then;
+    JSObject* holder = object;
+    while (true) {
+        if (PropertyWalk::isCompiledObject(holder)) {
+            JSValue value;
+            PropertyWalk::Presence presence = PropertyWalk::tryGetOwnValue(holder, name.impl(), value);
+            if (presence == PropertyWalk::Presence::Present)
+                return value;
+            if (presence == PropertyWalk::Presence::Unknown)
+                return { };
+        } else {
+            if (TypeInfo::overridesGetOwnPropertySlot(holder->inlineTypeFlags()) || TypeInfo::hasStaticPropertyTable(holder->inlineTypeFlags()))
+                return { };
+            unsigned attributes;
+            PropertyOffset offset = holder->structure()->get(vm, name, attributes);
+            if (isValidOffset(offset))
+                return attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue ? JSValue() : holder->getDirect(offset);
+        }
+        if (TypeInfo::overridesGetPrototype(holder->inlineTypeFlags()))
+            return { };
+        JSValue prototype = holder->getPrototypeDirect();
+        if (!prototype.isObject())
+            return jsUndefined();
+        holder = asObject(prototype);
+    }
+}
+
+static void resumeWhenOtherObjectSettles(JSGlobalObject* globalObject, VM& vm, JSObject* object, SavedFrame* waiter, InternalMicrotask task)
+{
+    ASSERT(object->type() != JSPromiseType);
+    JSValue asyncContext = AsyncContextSwapScope::current(vm, globalObject);
+    auto queueResume = [&](JSPromise::Status status, JSValue value) {
+        globalObject->queueMicrotask(vm, task, static_cast<uint8_t>(status), jsUndefined(), value, waiter, asyncContext);
+    };
+    bool canKnowWithoutLookup = object->structure()->definitelyNonThenableState() != Structure::DefinitelyNonThenableState::Uncacheable;
+    if (canKnowWithoutLookup && isDefinitelyNonThenable(object, globalObject)) {
+        queueResume(JSPromise::Status::Fulfilled, object);
+        return;
+    }
+
+    JSValue then;
+    {
+        auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+        then = tryGetThenQuickly(vm, object);
+        if (!then)
+            then = object->get(globalObject, vm.propertyNames->then);
+        if (scope.exception()) [[unlikely]] {
+            JSValue error = scope.exception()->value();
+            if (scope.clearExceptionExceptTermination())
+                queueResume(JSPromise::Status::Rejected, error);
+            return;
+        }
+    }
+    if (!then.isCallable()) {
+        queueResume(JSPromise::Status::Fulfilled, object);
+        return;
+    }
+    globalObject->queueMicrotask(vm, InternalMicrotask::PromiseResolveThenableJobWithInternalMicrotask, static_cast<uint8_t>(task), object, then, waiter, asyncContext);
+}
+
 static void resumeWhenSettled(JSGlobalObject* globalObject, VM& vm, JSValue awaited, SavedFrame* waiter, InternalMicrotask task)
 {
     if (!awaited.isObject()) {
@@ -160,8 +223,8 @@ static void resumeWhenSettled(JSGlobalObject* globalObject, VM& vm, JSValue awai
         uncheckedDowncast<JSPromise>(awaited)->performPromiseThenWithInternalMicrotask(vm, task, nullptr, waiter, AsyncContextSwapScope::current(vm, globalObject));
         return;
     }
-    if (awaited.asCell()->type() != JSPromiseType && isDefinitelyNonThenable(asObject(awaited), globalObject)) {
-        globalObject->queueMicrotask(vm, task, static_cast<uint8_t>(JSPromise::Status::Fulfilled), jsUndefined(), awaited, waiter, AsyncContextSwapScope::current(vm, globalObject));
+    if (awaited.asCell()->type() != JSPromiseType) {
+        resumeWhenOtherObjectSettles(globalObject, vm, asObject(awaited), waiter, task);
         return;
     }
     JSPromise::resolveWithInternalMicrotaskForAsyncAwait(globalObject, vm, awaited, task, waiter);
@@ -362,41 +425,6 @@ bool tryFinishCurrentStep(JSValue settlementTarget, JSValue value, bool isDone)
     step->value = value;
     step->isDone = isDone;
     return true;
-}
-
-AsyncGeneratorBodyEntry willEnterAsyncGeneratorBody(JSAsyncGenerator* generator, bool isEnteredByJobLoop)
-{
-    SavedFrame* saved = savedFrameIn(generator->next());
-    if (!saved)
-        return { };
-    Instance* instance = Instance::owning(saved);
-    instance->coroutines.nextEntryEndsJob = isEnteredByJobLoop;
-    saved->setIsEnteredByJobLoop(isEnteredByJobLoop);
-    return { instance, willEnterAdapter(*instance, saved, generator, instance->coroutines.nextEntryEndsJob && instance->vm->isAsyncContextTrackingEnabled()) };
-}
-
-JSAsyncGenerator* didReturnFromAsyncGeneratorBody(const AsyncGeneratorBodyEntry& entry, JSAsyncGenerator* entered, JSValue returned, JSValue error, bool isTerminated)
-{
-    if (!entry.instance)
-        return entered;
-    Instance& instance = *entry.instance;
-    auto [lastFrame, lastAsyncGenerator, promiseOfHandler, handlerReturnsFulfillment] = didLeaveAdapter(instance, entry.adapterEntry);
-    if (lastFrame && lastFrame->kind() == CoroutineKind::AsyncGenerator)
-        return uncheckedDowncast<JSAsyncGenerator>(lastAsyncGenerator);
-    if (isTerminated)
-        return nullptr;
-    if (!lastFrame) {
-        if (promiseOfHandler)
-            settlePromiseOfHandler(*instance.vm, promiseOfHandler, handlerReturnsFulfillment ? promiseReturnedByHandler(instance, returned) : returned, error);
-        else if (error) [[unlikely]]
-            reportErrorOfFunctionOfJob(instance, error);
-    } else if (error) [[unlikely]] {
-        EnsureStillAliveScope keepsLastFrame(lastFrame);
-        lastFrame->reject(instance.globalObject, *instance.vm, error);
-    }
-    if (instance.coroutines.waiterToResume)
-        resumeRemainingWaiters(instance);
-    return nullptr;
 }
 
 static SavedFrame* savedFrameOfDriver(JSValue driver)
@@ -822,12 +850,35 @@ static NEVER_INLINE EncodedJSValue stackOverflowErrorOfAsyncGeneratorBody(JSGlob
     return JSValue::encode(createStackOverflowError(realm));
 }
 
-static ALWAYS_INLINE void resumeAsyncGeneratorBody(VM& vm, JSAsyncGenerator* generator, JSValue resumeValue, JSGenerator::ResumeMode resumeMode, MicrotaskCallCache* microtaskCallCache)
+static NEVER_INLINE void settleAfterAsyncGeneratorBody(Instance& instance, const LastEnteredByAdapter& last, JSValue returned, JSValue error)
 {
-    SavedFrame* saved = savedFrameIn(generator->next());
+    if (!last.frame) {
+        if (last.promiseOfHandler)
+            settlePromiseOfHandler(*instance.vm, last.promiseOfHandler, last.handlerReturnsFulfillment ? promiseReturnedByHandler(instance, returned) : returned, error);
+        else if (error) [[unlikely]]
+            reportErrorOfFunctionOfJob(instance, error);
+    } else if (error) [[unlikely]] {
+        EnsureStillAliveScope keepsLastFrame(last.frame);
+        last.frame->reject(instance.globalObject, *instance.vm, error);
+    }
+    if (instance.coroutines.waiterToResume)
+        resumeRemainingWaiters(instance);
+}
+
+struct AsyncGeneratorBodyResult {
+    JSAsyncGenerator* lastGenerator { nullptr };
+    JSValue value;
+    JSValue error;
+};
+
+static ALWAYS_INLINE AsyncGeneratorBodyResult callAsyncGeneratorBody(VM& vm, Instance& instance, SavedFrame* saved, JSAsyncGenerator* generator, JSValue resumeValue, JSGenerator::ResumeMode resumeMode, bool isEnteredByJobLoop)
+{
+    ASSERT(saved == savedFrameIn(generator->next()));
     int32_t state = generator->state();
     generator->setState(static_cast<int32_t>(JSAsyncGenerator::AsyncGeneratorState::Executing));
-    AsyncGeneratorBodyEntry entry = willEnterAsyncGeneratorBody(generator, microtaskCallCache && microtaskCallCache->isOwnedByJobLoop());
+    instance.coroutines.nextEntryEndsJob = isEnteredByJobLoop;
+    saved->setIsEnteredByJobLoop(isEnteredByJobLoop);
+    AdapterEntry entry = willEnterAdapter(instance, saved, generator, isEnteredByJobLoop && vm.isAsyncContextTrackingEnabled());
 
     JSValue value;
     JSValue error;
@@ -836,7 +887,7 @@ static ALWAYS_INLINE void resumeAsyncGeneratorBody(VM& vm, JSAsyncGenerator* gen
         error = JSValue::decode(stackOverflowErrorOfAsyncGeneratorBody(saved->realm()));
     else {
         auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
-        CallData callData = CallData::forCompiledCode(entry.instance->state->coroutines->savedFrameEntrypoint(), entry.instance->globalObject);
+        CallData callData = CallData::forCompiledCode(instance.state->coroutines->savedFrameEntrypoint(), instance.globalObject);
         value = enterCompiledCode(vm, callData, saved, generator->thisValue(), generator,
             generator, jsNumber(state >> JSAsyncGenerator::reasonShift), resumeValue, jsNumber(static_cast<int32_t>(resumeMode)));
         if (scope.exception()) [[unlikely]] {
@@ -844,10 +895,53 @@ static ALWAYS_INLINE void resumeAsyncGeneratorBody(VM& vm, JSAsyncGenerator* gen
             isTerminated = !scope.clearExceptionExceptTermination();
         }
     }
-    generator = didReturnFromAsyncGeneratorBody(entry, generator, value, error, isTerminated);
-    if (!generator || isTerminated)
+    LastEnteredByAdapter last = didLeaveAdapter(instance, entry);
+    if (isTerminated) [[unlikely]]
+        return { };
+    if (!last.frame || last.frame->kind() != CoroutineKind::AsyncGenerator) [[unlikely]] {
+        settleAfterAsyncGeneratorBody(instance, last, value, error);
+        return { };
+    }
+    return { uncheckedDowncast<JSAsyncGenerator>(last.asyncGenerator), value, error };
+}
+
+static ALWAYS_INLINE bool tryAwaitYieldedValue(JSGlobalObject* globalObject, VM& vm, const Instance& instance, JSAsyncGenerator* generator, JSValue value)
+{
+    int32_t state = generator->state();
+    if (state <= 0 || static_cast<JSAsyncGenerator::AsyncGeneratorSuspendReason>(state & JSAsyncGenerator::reasonMask) != JSAsyncGenerator::AsyncGeneratorSuspendReason::Yield)
+        return false;
+    if (instance.coroutines.stepInProgress || value == vm.fastAsyncGeneratorSentinel()) [[unlikely]]
+        return false;
+    generator->setState((state & ~JSAsyncGenerator::reasonMask) | static_cast<int32_t>(JSAsyncGenerator::AsyncGeneratorSuspendReason::Await));
+    JSPromise::resolveWithInternalMicrotaskForAsyncAwait(globalObject, vm, value, InternalMicrotask::AsyncGeneratorYieldAwaited, generator);
+    return true;
+}
+
+bool tryCallAsyncGeneratorBody(JSGlobalObject* globalObject, VM& vm, JSAsyncGenerator* generator, JSValue resumeValue, int32_t resumeMode, MicrotaskCallCache* microtaskCallCache)
+{
+    SavedFrame* saved = savedFrameIn(generator->next());
+    if (!saved)
+        return false;
+    Instance& instance = *Instance::owning(saved);
+    AsyncGeneratorBodyResult result = callAsyncGeneratorBody(vm, instance, saved, generator, resumeValue, static_cast<JSGenerator::ResumeMode>(resumeMode), microtaskCallCache && microtaskCallCache->isOwnedByJobLoop());
+    if (!result.lastGenerator) [[unlikely]]
+        return true;
+    // Code of this task runs further out, so a body that is called from here may not leave its work to the job loop.
+    if (!tryAwaitYieldedValue(globalObject, vm, instance, result.lastGenerator, result.value))
+        finishAsyncGeneratorBodyCall(globalObject, result.lastGenerator, result.value, result.error, &vm.syncResumeCallCache());
+    return true;
+}
+
+static ALWAYS_INLINE void resumeAsyncGeneratorBody(VM& vm, JSAsyncGenerator* generator, JSValue resumeValue, JSGenerator::ResumeMode resumeMode, MicrotaskCallCache* microtaskCallCache)
+{
+    SavedFrame* saved = savedFrameIn(generator->next());
+    Instance& instance = *Instance::owning(saved);
+    AsyncGeneratorBodyResult result = callAsyncGeneratorBody(vm, instance, saved, generator, resumeValue, resumeMode, microtaskCallCache && microtaskCallCache->isOwnedByJobLoop());
+    if (!result.lastGenerator)
         return;
-    finishAsyncGeneratorBodyCall(generator->realm(), generator, value, error, microtaskCallCache);
+    JSGlobalObject* realm = result.lastGenerator->realm();
+    if (!tryAwaitYieldedValue(realm, vm, instance, result.lastGenerator, result.value))
+        finishAsyncGeneratorBodyCall(realm, result.lastGenerator, result.value, result.error, microtaskCallCache);
 }
 
 static NEVER_INLINE void resumeAsyncGeneratorBodyInAsyncContext(JSGlobalObject* globalObject, VM& vm, JSAsyncGenerator* generator, JSValue resumeValue, JSGenerator::ResumeMode resumeMode, MicrotaskCallCache* microtaskCallCache, JSValue asyncContext)
