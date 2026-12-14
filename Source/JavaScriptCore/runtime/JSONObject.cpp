@@ -490,13 +490,13 @@ Stringifier::StringifyResult Stringifier::appendStringifiedValue(StringBuilder& 
     }
 
 #if ENABLE(AOT)
-    if (object->type() == CompiledObjectType && !isCallableReplacer() && !m_usingArrayReplacer && !willIndent() && tryAppendCompiledObjectOfPrimitives(builder, object))
+    if (object->type() == CompiledObjectType && !m_holderStack.isEmpty() && !isCallableReplacer() && !m_usingArrayReplacer && !willIndent() && tryAppendCompiledObjectOfPrimitives(builder, object))
         return StringifySucceeded;
 #endif
 
     bool holderStackWasEmpty = m_holderStack.isEmpty();
     Structure* structure = object->structure();
-    m_holderStack.append(Holder(m_globalObject, object, structure));
+    m_holderStack.constructAndAppend(m_globalObject, object, structure);
     m_objectStack.appendWithCrashOnOverflow(object);
     m_objectStack.appendWithCrashOnOverflow(structure);
     RETURN_IF_EXCEPTION(scope, StringifyFailed);
