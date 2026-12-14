@@ -103,7 +103,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 #include "TargetCPUBegin.h"
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 namespace {
 
@@ -7970,7 +7970,7 @@ void lowerToAirForOtherCPU(Procedure& procedure)
     Air::fixSpillsAfterTerminals(procedure.code());
 }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #include "TargetCPUEnd.h"
 

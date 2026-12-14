@@ -77,7 +77,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 #include "TargetCPUBegin.h"
 
-namespace JSC { namespace Wasm { namespace BBQJITImpl {
+namespace JSC::Wasm::BBQJITImpl {
 
 Location Location::fromArgumentLocation(ArgumentLocation argLocation, TypeKind)
 {
@@ -5521,7 +5521,7 @@ void BBQJIT::linkTableInImage(MacroAssembler::Label table, Vector<Box<CCallHelpe
     });
 }
 
-} } } // namespace JSC::Wasm::BBQJITImpl
+} // namespace JSC::Wasm::BBQJITImpl
 
 #include "TargetCPUEnd.h"
 

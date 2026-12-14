@@ -74,7 +74,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 namespace {
 
@@ -6129,7 +6129,7 @@ bool reduceStrength(Procedure& proc, ReduceStrengthPass pass)
     return reduceStrength.run();
 }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

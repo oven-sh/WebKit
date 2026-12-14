@@ -39,7 +39,7 @@
 
 #include "TargetCPUBegin.h"
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 using JIT = CCallHelpers;
 
@@ -152,7 +152,7 @@ std::expected<MacroAssemblerCodeRef<WasmEntryPtrTag>, BindingFailure> wasmToWasm
 }
 #endif
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 #include "TargetCPUEnd.h"
 

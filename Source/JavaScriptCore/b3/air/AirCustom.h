@@ -36,7 +36,7 @@
 #include "B3WasmBoundsCheckValue.h"
 #include "MacroAssembler.h"
 
-namespace JSC { namespace B3 { namespace Air {
+namespace JSC::B3::Air {
 
 // This defines the behavior of custom instructions - i.e. those whose behavior cannot be
 // described using AirOpcode.opcodes. If you define an opcode as "custom Foo" in that file, then
@@ -493,6 +493,6 @@ struct LeaveFrameCustom : public CommonCustomBase<LeaveFrameCustom> {
     static MacroAssembler::Jump generate(Inst&, CCallHelpersOfOtherCPU&, GenerationContext&);
 };
 
-} } } // namespace JSC::B3::Air
+} // namespace JSC::B3::Air
 
 #endif // ENABLE(B3_JIT)

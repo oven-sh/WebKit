@@ -69,7 +69,7 @@
 #include <span>
 #include <wtf/IndexMap.h>
 
-namespace JSC { namespace B3 { namespace Air {
+namespace JSC::B3::Air {
 
 #if JSC_COMPILES_FOR_THIS_CPU
 
@@ -611,6 +611,6 @@ void generate(Code& code, CCallHelpers& jit)
 
 #include "TargetCPUEnd.h"
 
-} } } // namespace JSC::B3::Air
+} // namespace JSC::B3::Air
 
 #endif // ENABLE(B3_JIT)

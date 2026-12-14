@@ -31,7 +31,7 @@
 #include "CCallHelpers.h"
 #include <wtf/TZoneMallocInlines.h>
 
-namespace JSC { namespace B3 { namespace Air {
+namespace JSC::B3::Air {
 
 #if JSC_COMPILES_FOR_THIS_CPU
 
@@ -185,6 +185,6 @@ void CCallSpecial::deepDumpImpl(PrintStream& out) const
 
 #endif // JSC_COMPILES_FOR_THIS_CPU
 
-} } } // namespace JSC::B3::Air
+} // namespace JSC::B3::Air
 
 #endif // ENABLE(B3_JIT)

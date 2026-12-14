@@ -263,6 +263,8 @@ public:
         CustomStateSet = 1 << 27,
         UserInfo = 1 << 28,
         InvokedPopover = 1 << 29,
+        DirtyPresentationalHintAttributes = 1 << 30,
+        CanvasTransform = 1 << 31,
     };
 #endif
 

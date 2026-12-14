@@ -31,7 +31,7 @@
 #include <wtf/HashMap.h>
 #include <wtf/PrintStream.h>
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 // Implements a four-level type hierarchy:
 // - World is the supertype of all of the things.
@@ -98,11 +98,11 @@ enum AbstractHeapKind : uint8_t {
 #undef ABSTRACT_HEAP_DECLARATION
 };
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #if ENABLE(DFG_JIT)
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 class AbstractHeap {
 public:
@@ -396,7 +396,7 @@ private:
     int64_t m_value;
 };
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 namespace WTF {
 

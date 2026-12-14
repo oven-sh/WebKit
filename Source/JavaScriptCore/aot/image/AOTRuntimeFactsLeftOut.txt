@@ -43,6 +43,7 @@ WeakMapBucket<WeakMapBucketDataKeyValue>::offsetOfValue() | no constant expressi
 AOTAsyncAwaitConditions.h: OBJECT_OFFSETOF(VM, m_asyncContextTrackingEnabled) | for the run time's own test of the condition; the stubs read RuntimeLayout
 AOTThisAllocationInlines.h: OBJECT_OFFSETOF(Heap, cellSpace) | for the interpreter's assembly
 AOTThisAllocationInlines.h: OBJECT_OFFSETOF(VM, heap) | for the interpreter's assembly
+AssemblyHelpers.cpp: Generator::offsetOfNumberOfFrameSlots() | a parameter of a template; in an assertion that only code of the JITs has
 B3LowerMacros.cpp: MarkedSpace::largeCutoff | allocates structs and arrays of WebAssembly, and BBQ compiles the modules of an image that have such types
 Location::asGlobalOffset() | a member function of the compiler
 Location::asStackArgumentOffset() | a member function of the compiler

@@ -241,6 +241,10 @@ void RemotePageProxy::injectPageIntoNewProcess()
 
     page->sendPageLevelStorageAccessToProcess(m_process, m_webPageID);
 
+#if ENABLE(WRITING_TOOLS)
+    page->sendWritingToolsAvailabilityToProcess(m_process, m_webPageID);
+#endif
+
     // frameTreeCreationParameters above contains the main frame's current frameViewportInfo.
     m_lastSentMainFrameViewportInfo = protect(page->mainFrame())->frameViewportInfo();
 
@@ -349,6 +353,9 @@ void RemotePageProxy::isPlayingMediaDidChange(WebCore::MediaProducerMediaStateFl
 #endif
 
     m_mediaState = newState;
+
+    m_process->updateAudibleMediaAssertions();
+    m_process->updateMediaStreamingActivity();
 
     RefPtr page = m_page.get();
     if (!page || page->isClosed())

@@ -34,7 +34,7 @@ namespace JSC {
 
 class CCallHelpers;
 
-namespace B3 { namespace Air {
+namespace B3::Air {
 
 class Code;
 
@@ -51,6 +51,7 @@ JS_EXPORT_PRIVATE void prepareForGeneration(std::span<Code* const>);
 JS_EXPORT_PRIVATE void generate(Code&, CCallHelpersOfThisCPU&);
 JS_EXPORT_PRIVATE void generate(Code&, CCallHelpersOfOtherCPU&);
 
-} } } // namespace JSC::B3::Air
+} // namespace B3::Air
+} // namespace JSC
 
 #endif // ENABLE(B3_JIT)

@@ -31,6 +31,11 @@ import unittest
 class TestExpectedBuildSteps(unittest.TestCase):
 
     generic_branch_queues = ['Bindings-Tests-EWS', 'Style-EWS', 'Unsafe-Merge-Queue', 'WebKitPerl-Tests-EWS', 'WebKitPy-Tests-EWS']
+    # These only test the feature branch they are restricted to.
+    feature_branch_queues = [
+        'macOS-Golden-Gate-Debug-SwiftExperiments-Build-EWS',
+        'macOS-Golden-Gate-Debug-SwiftExperiments-WK2-Tests-EWS',
+    ]
 
     expected_steps = {
         'Style-EWS': [
@@ -588,25 +593,6 @@ class TestExpectedBuildSteps(unittest.TestCase):
             'validate-change',
             'compile-webkit'
         ],
-        'tvOS-27-Simulator-Build-EWS': [
-            'configure-build',
-            'check-change-relevance',
-            'validate-change',
-            'configuration',
-            'clean-up-git-repo',
-            'clean-webkitbuild-if-base-changed',
-            'set-credential-helper',
-            'checkout-source',
-            'fetch-branch-references',
-            'checkout-specific-revision',
-            'show-identifier',
-            'show-webkit-version',
-            'checkout-pull-request',
-            'validate-change-content',
-            'kill-old-processes',
-            'validate-change',
-            'compile-webkit'
-        ],
         'PlayStation-Build-EWS': [
             'configure-build',
             'check-change-relevance',
@@ -967,6 +953,7 @@ class TestExpectedBuildSteps(unittest.TestCase):
             'ews-unit-tests',
             'buildbot-check-config-for-ews',
             'shared-unit-tests',
+            'built-product-archive-unit-tests',
             'resultsdbpy-unit-tests'
         ],
         'Merge-Queue': [
@@ -1041,6 +1028,9 @@ class TestExpectedBuildSteps(unittest.TestCase):
             'retrieve-pr-data-from-label'
         ],
     }
+    # Swift experiments queues are copies of the mac-cmake-debug and mac-cmake-debug-wk2 queues
+    expected_steps['macOS-Golden-Gate-Debug-SwiftExperiments-Build-EWS'] = expected_steps['macOS-Golden-Gate-Debug-Build-EWS']
+    expected_steps['macOS-Golden-Gate-Debug-SwiftExperiments-WK2-Tests-EWS'] = expected_steps['macOS-Golden-Gate-Debug-WK2-Tests-EWS']
 
     def setUp(self):
         cwd = os.path.dirname(os.path.abspath(__file__))
@@ -1096,13 +1086,19 @@ class TestExpectedBuildSteps(unittest.TestCase):
                                       'macOS-Golden-Gate-Debug-Build-EWS', 'iOS-27-Simulator-Build-EWS', 'visionOS-27-Build-EWS', 'macOS-Safer-CPP-Checks-EWS',
                                       'Bindings-Tests-EWS') if rules[name].is_relevant(changed_files)}
 
-        apple = {'macOS-Sequoia-Release-Build-EWS', 'macOS-Golden-Gate-Debug-Build-EWS', 'iOS-27-Simulator-Build-EWS', 'visionOS-27-Build-EWS'}
+        mac = {'macOS-Sequoia-Release-Build-EWS', 'macOS-Golden-Gate-Debug-Build-EWS'}
+        ios = {'iOS-27-Simulator-Build-EWS', 'visionOS-27-Build-EWS'}
+        apple = mac | ios
         non_apple = {'GTK-Build-EWS', 'WPE-Build-EWS', 'Win-Build-EWS', 'PlayStation-Build-EWS'}
         self.assertEqual(queues_running('Source/WebKit/UIProcess/ios/WKContentView.mm'), apple | {'macOS-Safer-CPP-Checks-EWS'})
         self.assertEqual(queues_running('Source/WebCore/platform/mac/ScrollbarThemeMac.mm'), apple | {'macOS-Safer-CPP-Checks-EWS', 'Bindings-Tests-EWS'})
         self.assertEqual(queues_running('Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.cpp'), non_apple | {'Bindings-Tests-EWS'})
         # PlayStation-Build-EWS triggers no tests, so it skips changes to LayoutTests.
         self.assertEqual(queues_running('LayoutTests/platform/glib/TestExpectations'), non_apple - {'PlayStation-Build-EWS'})
+        # visionOS-27-Build-EWS triggers no tests, so it skips changes to LayoutTests.
+        ios_with_tests = ios - {'visionOS-27-Build-EWS'}
+        self.assertEqual(queues_running('LayoutTests/platform/ios/TestExpectations'), ios_with_tests)
+        self.assertEqual(queues_running('LayoutTests/platform/mac-wk2/TestExpectations'), mac)
         self.assertEqual(queues_running('Source/WebKit/UIProcess/win/WebView.cpp'), {'Win-Build-EWS'})
         self.assertEqual(queues_running('Source/WebKit/UIProcess/playstation/WebPageProxyPlayStation.cpp'), {'PlayStation-Build-EWS'})
         self.assertEqual(queues_running('Source/WebKit/UIProcess/gtk/WebPageProxyGtk.cpp', 'Source/WebKit/UIProcess/ios/WKContentView.mm'), apple | non_apple | {'macOS-Safer-CPP-Checks-EWS'})
@@ -1135,13 +1131,16 @@ class TestExpectedBuildSteps(unittest.TestCase):
 
     def test_feature_branch_queues(self):
         for builder in self.config['builders']:
-            expected = builder['name'] not in self.generic_branch_queues
+            expected = builder['name'] not in self.generic_branch_queues + self.feature_branch_queues
             for step in builder['factory'].steps:
                 if not issubclass(step.step_class, ValidateChange):
                     continue
                 self.assertEqual(step.kwargs.get('excludeFeatureBranches', True), expected, msg='%s should %s feature branches' % (
                     builder['name'], 'skip' if expected else 'test',
                 ))
+            if builder['name'] in self.feature_branch_queues:
+                branches = [step.kwargs.get('branches') for step in builder['factory'].steps if issubclass(step.step_class, ValidateChange)]
+                self.assertIn([r'^swift-adoption-experiments$'], branches, msg=builder['name'])
 
 
 def change_relevance_ignoring_port(rule):
@@ -1180,7 +1179,10 @@ class TestLayoutTestQueueRelevance(unittest.TestCase):
                 if issubclass(step.step_class, CheckChangeRelevance):
                     self.rules[builder['name']] = step.args[0]
 
-    apple_layout_test_queues = [name for name in layout_test_queues if not name.startswith(('GTK-', 'Win-', 'WPE-'))]
+    ios_layout_test_queues = [name for name in layout_test_queues if name.startswith(('iOS-', 'visionOS-'))]
+    mac_layout_test_queues = [name for name in layout_test_queues if name.startswith('macOS-')]
+    ios_wpt_queues = ['iOS-27-Simulator-WPT-WK2-Tests-EWS']
+    mac_wpt_queues = ['macOS-Sequoia-Release-Site-Isolation-Tests-EWS']
 
     def queues_that_run(self, *files):
         changed_files = '\n'.join(f'+++ {path}' for path in files)
@@ -1207,7 +1209,8 @@ class TestLayoutTestQueueRelevance(unittest.TestCase):
 
     def test_layout_test_changes_skip_wpt_queues(self):
         self.assertEqual(self.queues_that_run('LayoutTests/fast/dom/foo.html', 'LayoutTests/fast/dom/foo-expected.txt'), set(self.layout_test_queues))
-        self.assertEqual(self.queues_that_run('LayoutTests/platform/ios/fast/dom/foo-expected.txt'), set(self.apple_layout_test_queues))
+        self.assertEqual(self.queues_that_run('LayoutTests/platform/ios/fast/dom/foo-expected.txt'), set(self.ios_layout_test_queues))
+        self.assertEqual(self.queues_that_run('LayoutTests/platform/mac-wk2/fast/dom/foo-expected.txt'), set(self.mac_layout_test_queues))
         self.assertEqual(self.queues_that_run('LayoutTests/fast/dom/foo.html', 'Tools/TestWebKitAPI/Tests/WebKit/Foo.mm'), set(self.layout_test_queues))
 
     def test_wpt_changes_run_every_layout_test_queue(self):
@@ -1222,14 +1225,17 @@ class TestLayoutTestQueueRelevance(unittest.TestCase):
             'LayoutTests/tests-options.json',
         ]:
             self.assertEqual(self.queues_that_run(path), everything, path)
-        # Expectations and baselines for Apple platforms can't affect the other ports.
+        # Expectations and baselines for one Apple family can't affect the other ports.
         for path in [
             'LayoutTests/platform/ios-wk2/TestExpectations',
-            'LayoutTests/platform/mac-site-isolation/TestExpectations',
-            'LayoutTests/platform/mac/imported/w3c/web-platform-tests/dom/foo-expected.txt',
             'LayoutTests/platform/ios/http/wpt/foo-expected.txt',
         ]:
-            self.assertEqual(self.queues_that_run(path), set(self.apple_layout_test_queues + self.wpt_queues), path)
+            self.assertEqual(self.queues_that_run(path), set(self.ios_layout_test_queues + self.ios_wpt_queues), path)
+        for path in [
+            'LayoutTests/platform/mac-site-isolation/TestExpectations',
+            'LayoutTests/platform/mac/imported/w3c/web-platform-tests/dom/foo-expected.txt',
+        ]:
+            self.assertEqual(self.queues_that_run(path), set(self.mac_layout_test_queues + self.mac_wpt_queues), path)
         self.assertEqual(self.queues_that_run('LayoutTests/fast/dom/foo.html', 'LayoutTests/imported/w3c/web-platform-tests/dom/foo.html'), everything)
 
     def test_source_and_tooling_changes_run_every_layout_test_queue(self):
@@ -1280,7 +1286,7 @@ class TestQueuesRunningForChanges(unittest.TestCase):
     def test_api_test_expectations(self):
         # run-api-tests reads them, and only the macOS and iOS simulator queues run it.
         # Style and WebKitPerl run for every change.
-        expected = ['api-ios-cmake', 'api-mac', 'api-mac-cmake-debug', 'ios-sim-cmake', 'mac', 'mac-cmake-debug', 'style', 'webkitperl']
+        expected = ['api-ios-cmake', 'api-mac', 'api-mac-cmake-debug', 'ios-sim-cmake', 'mac', 'mac-cmake-debug', 'mac-swift', 'style', 'webkitperl']
         self.assertEqual(self.queues_running(self.API_TEST_EXPECTATIONS), expected)
         self.assertEqual(self.queues_running(self.API_TEST_EXPECTATIONS, '+++ docs/porting-webkit.md'), expected)
 
@@ -1293,7 +1299,7 @@ class TestQueuesRunningForChanges(unittest.TestCase):
     def test_both_api_test_expectations(self):
         self.assertEqual(self.queues_running(self.API_TEST_EXPECTATIONS, self.GLIB_API_TEST_EXPECTATIONS), [
             'api-gtk', 'api-ios-cmake', 'api-mac', 'api-mac-cmake-debug', 'api-wpe', 'bindings', 'gtk', 'ios-sim-cmake',
-            'mac', 'mac-cmake-debug', 'style', 'webkitperl', 'wpe',
+            'mac', 'mac-cmake-debug', 'mac-swift', 'style', 'webkitperl', 'wpe',
         ])
 
     def test_api_test_expectations_with_other_changes(self):
@@ -1333,7 +1339,6 @@ class TestBuildQueueChangeRelevance(unittest.TestCase):
         'watchOS-27-Build-EWS',
         'watchOS-27-Simulator-Build-EWS',
         'tvOS-27-Build-EWS',
-        'tvOS-27-Simulator-Build-EWS',
         'visionOS-27-Build-EWS',
         'PlayStation-Build-EWS',
         'GTK-GTK3-GCC-Build-EWS',
@@ -1344,6 +1349,7 @@ class TestBuildQueueChangeRelevance(unittest.TestCase):
         'GTK-Build-EWS',
         'iOS-27-Simulator-Build-EWS',
         'macOS-Golden-Gate-Debug-Build-EWS',
+        'macOS-Golden-Gate-Debug-SwiftExperiments-Build-EWS',
         'macOS-Sequoia-Release-Build-EWS',
         'visionOS-27-Simulator-Build-EWS',
         'Win-Build-EWS',

@@ -75,7 +75,7 @@
 
 #include "TargetCPUBegin.h"
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 namespace BBQJITImpl {
 
@@ -6330,7 +6330,7 @@ void BBQJIT::emitRestoreCalleeSaves()
     m_jit.emitRestoreCalleeSavesFor(&m_calleeSaves);
 }
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 #include "TargetCPUEnd.h"
 

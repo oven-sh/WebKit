@@ -33,7 +33,7 @@
 #include "FTLState.h"
 #include "Options.h"
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 #if ENABLE(AOT_CROSS_COMPILATION)
 constinit std::atomic<bool> hasGeneratedForOtherCPU { false };
@@ -122,6 +122,6 @@ GPRReg extendedOffsetAddrRegister()
 #endif
 }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)

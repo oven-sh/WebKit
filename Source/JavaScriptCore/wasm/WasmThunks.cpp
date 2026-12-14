@@ -47,7 +47,7 @@
 
 #include "TargetCPUBegin.h"
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 #if JSC_COMPILES_FOR_THIS_CPU
 WTF_MAKE_TZONE_ALLOCATED_IMPL(Thunks);
@@ -392,7 +392,7 @@ MacroAssemblerCodeRef<JITThunkPtrTag> Thunks::existingStub(ThunkGenerator genera
 }
 #endif
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 #include "TargetCPUEnd.h"
 

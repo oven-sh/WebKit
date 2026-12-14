@@ -28,7 +28,7 @@
 #include "GridFormattingContext.h"
 #include "GridTypeAliases.h"
 #include "StyleGridTrackBreadth.h"
-#include "UsedTrackSizes.h"
+#include "TrackPositions.h"
 
 namespace WebCore {
 
@@ -40,20 +40,15 @@ namespace Layout {
 
 struct GridAreaSizes;
 struct GridLayoutState;
-struct UsedMargins;
 
 class GridLayout {
 public:
     NODELETE GridLayout(const GridFormattingContext&);
 
     GridItemRects layout(const PlacedGridItems&, const TrackSizingFunctionsList& columnTrackSizingFunctions, const TrackSizingFunctionsList& rowTrackSizingFunctions,
-        const UsedTrackSizes&, const GridLayoutState&);
+        const UsedTrackPositions&, const GridLayoutState&);
 
 private:
-    static Vector<UsedMargins> computeMarginsForAlignment(const PlacedGridItems&, LogicalBoxAxis alignmentAxis, const Vector<LayoutUnit>& borderBoxSizes, const GridAreaSizes&);
-
-    BorderBoxPositions performSelfAlignment(const PlacedGridItems&, LogicalBoxAxis alignmentAxis, const Vector<UsedMargins>&, const Vector<LayoutUnit>& borderBoxSizes, const Vector<LayoutUnit>& gridAreaSizes, const Vector<std::optional<LayoutUnit>>& baselineAlignedMarginBoxPositions);
-
     const GridFormattingContext& formattingContext() const LIFETIME_BOUND { return m_gridFormattingContext; }
 
     const GridFormattingContext& m_gridFormattingContext;

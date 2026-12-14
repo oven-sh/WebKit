@@ -33,7 +33,7 @@
 #include "B3ValueInlines.h"
 #include <wtf/TZoneMallocInlines.h>
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(StackmapSpecial);
 
@@ -307,7 +307,7 @@ ValueRep StackmapSpecial::repForArg(Air::Code& code, const Arg& arg)
     }
 }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 namespace WTF {
 

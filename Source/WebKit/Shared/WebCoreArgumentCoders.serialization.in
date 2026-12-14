@@ -3621,7 +3621,7 @@ header: <WebCore/ImageTypes.h>
     float headroom;
 };
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 [AdditionalEncoder=StreamConnectionEncoder] enum class WebCore::InvertContent : uint8_t {
     FromResource,
     No,
@@ -3635,7 +3635,7 @@ header: <WebCore/ImageTypes.h>
     WebCore::BlendMode blendMode();
     WebCore::ImageOrientation::Orientation orientation().orientation();
     WebCore::InterpolationQuality interpolationQuality();
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     WebCore::InvertContent invertContent();
 #endif
     WebCore::DrawsHDRContent drawsHDRContent();
@@ -5121,6 +5121,9 @@ header: <WebCore/TextExtractionTypes.h>
 };
 
 header: <WebCore/TextExtractionTypes.h>
+[CustomHeader] enum class WebCore::TextExtraction::TextVisibility : bool;
+
+header: <WebCore/TextExtractionTypes.h>
 [CustomHeader] struct WebCore::TextExtraction::Interaction {
     WebCore::TextExtraction::Action action;
     String text;
@@ -5155,6 +5158,7 @@ header: <WebCore/TextExtractionTypes.h>
     std::optional<WebCore::NodeIdentifier> contextMenuTargetNodeIdentifier;
     bool mergeParagraphs;
     bool skipNearlyTransparentContent;
+    bool detectTextWithUncertainVisibility;
     WebCore::TextExtraction::NodeIdentifierInclusion nodeIdentifierInclusion;
     OptionSet<WebCore::TextExtraction::EventListenerCategory> eventListenerCategories;
     bool includeAccessibilityAttributes;
@@ -5188,6 +5192,7 @@ header: <WebCore/TextExtractionTypes.h>
     std::optional<WebCore::CharacterRange> selectedRange;
     String content;
     std::optional<WebCore::TextExtraction::Editable> editable;
+    WebCore::TextExtraction::TextVisibility visibility;
 };
 
 header: <WebCore/TextExtractionTypes.h>
@@ -5619,6 +5624,13 @@ class WebCore::InspectorOverlayLabel {
     Vector<WebCore::InspectorOverlayLabel> labels;
 };
 
+[Nested] struct WebCore::InspectorOverlayHighlight::RulerData {
+    WebCore::FloatRect bounds;
+    Vector<WebCore::FloatRect> boundsForGuides;
+    [Validator='WebCore::InspectorOverlayHighlight::RulerData::isValidPageZoomFactor(*pageZoomFactor)'] float pageZoomFactor;
+    String fontFamily;
+};
+
 [Nested] enum class WebCore::InspectorOverlayHighlight::Type : uint8_t {
     None,
     Node,
@@ -5638,6 +5650,7 @@ header: <WebCore/InspectorOverlay.h>
     Vector<WebCore::FloatQuad> quads;
     Vector<WebCore::InspectorOverlayHighlight::GridHighlightOverlay> gridHighlightOverlays;
     Vector<WebCore::InspectorOverlayHighlight::FlexHighlightOverlay> flexHighlightOverlays;
+    std::optional<WebCore::InspectorOverlayHighlight::RulerData> rulerData;
 };
 
 #endif
@@ -5709,6 +5722,7 @@ header: <WebCore/InspectorFrontendClient.h>
 [Nested] enum class WebCore::InspectorFrontendClient::SaveMode : uint8_t {
     SingleFile,
     FileVariants,
+    MultipleFiles,
 };
 
 header: <WebCore/InspectorFrontendClient.h>
@@ -7297,6 +7311,7 @@ header: <WebCore/TrackInfo.h>
     std::optional<uint8_t> reorderQueueMaxSize;
     std::optional<WebCore::VideoPixelFormat> pixelFormat;
     bool hasSeparateAlphaStream;
+    std::optional<WebCore::AlphaPremultiplication> alphaChannelMode;
 
 #if PLATFORM(VISION)
     std::optional<WebCore::ImmersiveVideoMetadata> immersiveVideoMetadata;

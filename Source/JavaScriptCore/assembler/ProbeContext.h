@@ -39,8 +39,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC {
-namespace Probe {
+namespace JSC::Probe {
 
 #if CPU(ARM64E)
 using MacroAssemblerOfProbes = MacroAssemblerARM64E;
@@ -283,8 +282,7 @@ private:
 
 extern "C" void SYSV_ABI executeJSCJITProbe(State*) REFERENCED_FROM_ASM WTF_INTERNAL;
 
-} // namespace Probe
-} // namespace JSC
+} // namespace JSC::Probe
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

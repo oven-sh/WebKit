@@ -27,7 +27,7 @@
 
 #if ENABLE(B3_JIT)
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 class Procedure;
 namespace Air { class Code; }
@@ -38,6 +38,6 @@ namespace Air { class Code; }
 JS_EXPORT_PRIVATE void lowerToAir(Procedure&);
 void lowerToAirForOtherCPU(Procedure&);
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)

@@ -34,7 +34,7 @@
 #include "B3StackmapGenerationParams.h"
 #include "B3ValueInlines.h"
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 using Arg = Air::Arg;
 using Inst = Air::Inst;
@@ -194,6 +194,6 @@ void PatchpointSpecial::deepDumpImpl(PrintStream& out) const
     out.print("Lowered B3::PatchpointValue.");
 }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)

@@ -37,6 +37,8 @@
 #import "WebEvent.h"
 #import "WindowsKeyboardCodes.h"
 #import <wtf/MonotonicTime.h>
+#import <wtf/ObjCRuntimeExtras.h>
+#import <wtf/cocoa/TypeCastsCocoa.h>
 
 namespace WebCore {
 
@@ -614,7 +616,7 @@ public:
         unsigned touchCount = event.touchCount;
         m_touchPoints = Vector<PlatformTouchPoint>(touchCount, [&](size_t i) -> PlatformTouchPoint {
             unsigned identifier = [(NSNumber *)[event.touchIdentifiers objectAtIndex:i] unsignedIntValue];
-            IntPoint location = IntPoint([(NSValue *)[event.touchLocations objectAtIndex:i] pointValue]);
+            IntPoint location = IntPoint(nsValueAs<CGPoint>(checked_objc_cast<NSValue>([event.touchLocations objectAtIndex:i])));
             PlatformTouchPoint::TouchPhaseType touchPhase = convertTouchPhase([event.touchPhases objectAtIndex:i]);
             return PlatformTouchPointBuilder(identifier, location, std::nullopt, touchPhase);
         });

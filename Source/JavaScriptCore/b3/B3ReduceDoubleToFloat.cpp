@@ -35,7 +35,7 @@
 #include "B3ValueInlines.h"
 #include <wtf/IndexSet.h>
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 namespace {
 
@@ -563,7 +563,7 @@ void reduceDoubleToFloat(Procedure& procedure)
     printGraphIfConverting(procedure);
 }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)
 

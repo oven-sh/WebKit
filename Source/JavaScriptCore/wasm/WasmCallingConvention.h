@@ -40,7 +40,7 @@
 #include "WasmTypeDefinitionInlines.h"
 #include "WasmValueLocation.h"
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 constexpr unsigned numberOfIPIntCalleeSaveRegisters = 2;
 constexpr unsigned numberOfIPIntInternalRegisters = 1; // UnboxedWasmCalleeStackSlot
@@ -345,7 +345,7 @@ const JSCallingConvention& jsCallingConventionOfOtherCPU();
 const WasmCallingConvention& wasmCallingConvention();
 const WasmCallingConvention& wasmCallingConventionOfOtherCPU();
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 namespace WTF {
 

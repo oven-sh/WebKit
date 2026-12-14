@@ -44,7 +44,7 @@
 #include <wtf/HashSet.h>
 #include <wtf/RangeSet.h>
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 // A load that can trap reports exitsSideways, which normally disqualifies it from hoisting. The
 // fault is its only escaping effect, so it can still move to a point where it is certain to run and
@@ -354,7 +354,7 @@ bool hoistLoopInvariantValues(Procedure& proc)
     return changed;
 }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)
 

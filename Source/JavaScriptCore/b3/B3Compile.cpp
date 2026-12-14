@@ -36,7 +36,7 @@
 
 #include "TargetCPUBegin.h"
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 Compilation compile(Procedure& proc)
 {
@@ -51,7 +51,7 @@ Compilation compile(Procedure& proc)
     return Compilation(FINALIZE_CODE(linkBuffer, JITCompilationPtrTag, nullptr, "Compilation"), proc.releaseByproducts());
 }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #include "TargetCPUEnd.h"
 

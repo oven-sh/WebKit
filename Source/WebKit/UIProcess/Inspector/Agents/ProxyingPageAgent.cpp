@@ -41,8 +41,10 @@
 #include "WebPageProxy.h"
 #include "WebProcessProxy.h"
 #include <JavaScriptCore/InspectorProtocolObjects.h>
+#include <WebCore/FloatSize.h>
 #include <WebCore/ImageUtilities.h>
 #include <WebCore/InspectorIdentifierRegistry.h>
+#include <WebCore/InspectorPageAgent.h>
 #include <WebCore/SecurityOriginData.h>
 #include <WebCore/ShareableBitmap.h>
 #include <wtf/Borrow.h>
@@ -109,8 +111,9 @@ static String protocolFrameIdForFrameID(FrameIdentifier frameID)
     return IdentifierRegistry::protocolFrameId(frameID);
 }
 
-void ProxyingPageAgent::frameNavigated(IPC::Connection& connection, FrameIdentifier frameID, const URL& url, const String& mimeType, IPC::Untrusted<WebCore::SecurityOriginData>&& untrustedSecurityOrigin, std::optional<FrameIdentifier> parentFrameID, const String& name, const String& loaderId)
+void ProxyingPageAgent::frameNavigated(IPC::Connection& connection, FrameIdentifier frameID, IPC::Untrusted<URL>&& untrustedURL, const String& mimeType, IPC::Untrusted<WebCore::SecurityOriginData>&& untrustedSecurityOrigin, std::optional<FrameIdentifier> parentFrameID, const String& name, const String& loaderId)
 {
+    auto url = WTF::move(untrustedURL).unsafeExtractWithoutValidation(IPC::UnvalidatedReason::NeedsReview);
     EXTRACT_WITH_MESSAGE_CHECK(securityOrigin, untrustedSecurityOrigin, ProcessSpeaksForDomain { connection });
 
     // Cache the committing frame's real document info so getResourceTree()/buildFrameTree()
@@ -143,14 +146,14 @@ void ProxyingPageAgent::frameNavigated(IPC::Connection& connection, FrameIdentif
     m_frontendDispatcher->frameNavigated(WTF::move(frameObject));
 }
 
-void ProxyingPageAgent::domContentEventFired(double timestamp)
+void ProxyingPageAgent::domContentEventFired(double timestamp, FrameIdentifier frameID)
 {
-    m_frontendDispatcher->domContentEventFired(timestamp);
+    m_frontendDispatcher->domContentEventFired(timestamp, protocolFrameIdForFrameID(frameID));
 }
 
-void ProxyingPageAgent::loadEventFired(double timestamp)
+void ProxyingPageAgent::loadEventFired(double timestamp, FrameIdentifier frameID)
 {
-    m_frontendDispatcher->loadEventFired(timestamp);
+    m_frontendDispatcher->loadEventFired(timestamp, protocolFrameIdForFrameID(frameID));
 }
 
 void ProxyingPageAgent::frameDetached(FrameIdentifier)
@@ -265,6 +268,19 @@ void ProxyingPageAgent::disableInstrumentationForProcess(WebProcessProxy& webPro
     }
     if (!processStillHasRegistrations)
         m_pinnedInstrumentedProcesses.remove(processID);
+}
+
+void ProxyingPageAgent::processDidTerminate(WebKit::WebProcessProxy& webProcess)
+{
+    // The frames of a terminated subframe process have no page ID to release their registrations.
+    auto processID = webProcess.coreProcessIdentifier();
+    m_instrumentedProcessPageCounts.removeIf([&](auto& entry) {
+        if (entry.key.first != processID)
+            return false;
+        webProcess.removeMessageReceiver(Messages::ProxyingPageAgent::messageReceiverName(), entry.key.second);
+        return true;
+    });
+    m_pinnedInstrumentedProcesses.remove(processID);
 }
 
 void ProxyingPageAgent::forEachInstrumentedProcess(NOESCAPE const Function<void(WebProcessProxy&, PageIdentifier)>& function)
@@ -608,7 +624,7 @@ void ProxyingPageAgent::getResourceContent(const Protocol::Network::FrameId& fra
 
     targetProcess->sendWithAsyncReply(
         Messages::WebInspectorBackend::GetFrameResourceContent { frameID, url },
-        [callback = WTF::move(callback)](String content, bool base64Encoded, String errorString) mutable {
+        [callback = WTF::move(callback)](const String& content, bool base64Encoded, const String& errorString) mutable {
             if (!errorString.isEmpty())
                 callback->sendFailure(errorString);
             else
@@ -650,7 +666,7 @@ void ProxyingPageAgent::searchInResource(const Protocol::Network::FrameId& frame
 
     // The frontend may send an empty string when there is no requestId; treat that as the
     // frame+URL branch, matching the legacy InspectorPageAgent::searchInResource shape.
-    auto convertMatchesAndForward = [callback = callback.copyRef()](Vector<Inspector::SearchMatch>&& matches, String errorString) mutable {
+    auto convertMatchesAndForward = [callback = callback.copyRef()](Vector<Inspector::SearchMatch>&& matches, const String& errorString) mutable {
         if (!errorString.isEmpty()) {
             callback->sendFailure(errorString);
             return;
@@ -809,12 +825,10 @@ void ProxyingPageAgent::searchInResources(const String& text, std::optional<bool
 // FIXME: <https://webkit.org/b/308899> Draw rulers in every WebContent process. Rulers render via
 // InspectorOverlay, which subframe processes don't have wired up, and need page-wide (cross-process)
 // geometry rather than the per-frame local drawing used for paint rects.
-#if !PLATFORM(IOS_FAMILY)
 CommandResult<void> ProxyingPageAgent::setShowRulers(bool)
 {
     return { };
 }
-#endif
 
 // Fan the paint-rects toggle out to every WebContent process and remember it so a process that
 // registers later (enableInstrumentationForProcess) gets it replayed. Each process draws in its own
@@ -976,19 +990,33 @@ void ProxyingPageAgent::snapshotNode(Protocol::DOM::NodeId nodeId, const String&
 
 // WebPageProxy::takeSnapshot() draws the frames of every process (remote snapshotting), so cross-origin
 // iframes are included. Only the UI process receives the image, not a WebContent process.
-void ProxyingPageAgent::snapshotRect(int x, int y, int width, int height, Protocol::Page::CoordinateSystem coordinateSystem, Ref<SnapshotRectCallback>&& callback)
+void ProxyingPageAgent::snapshotRect(int x, int y, int width, int height, Protocol::Page::CoordinateSystem coordinateSystem, std::optional<double>&& scale, std::optional<Protocol::GenericTypes::ImageFormat>&& format, std::optional<int>&& quality, Ref<SnapshotRectCallback>&& callback)
 {
 #if PLATFORM(COCOA)
+    auto parameters = WebCore::InspectorPageAgent::snapshotParameters(WTF::move(scale), WTF::move(format), WTF::move(quality));
+    if (!parameters) {
+        callback->sendFailure(parameters.error());
+        return;
+    }
+
     SnapshotOptions options;
     if (coordinateSystem == Protocol::Page::CoordinateSystem::Viewport)
         options.add(SnapshotOption::InViewCoordinates);
 
-    protect(m_inspectedPage.get())->takeSnapshot({ x, y, width, height }, { }, options, [callback = WTF::move(callback)](CGImageRef image) {
+    // With an empty bitmap size the snapshot has the device scale factor. Otherwise the bitmap size gives the scale.
+    IntSize bitmapSize;
+    if (parameters->scale) {
+        FloatSize scaledSize { static_cast<float>(width), static_cast<float>(height) };
+        scaledSize.scale(*parameters->scale);
+        bitmapSize = expandedIntSize(scaledSize);
+    }
+
+    protect(m_inspectedPage.get())->takeSnapshot({ x, y, width, height }, bitmapSize, options, [callback = WTF::move(callback), parameters = WTF::move(*parameters)](CGImageRef image) {
         if (!image) {
             callback->sendFailure("Could not capture snapshot"_s);
             return;
         }
-        callback->sendSuccess(encodeDataURL(image, "image/png"_s));
+        callback->sendSuccess(encodeDataURL(image, parameters.mimeType, parameters.quality));
     });
 #else
     UNUSED_PARAM(x);
@@ -996,6 +1024,9 @@ void ProxyingPageAgent::snapshotRect(int x, int y, int width, int height, Protoc
     UNUSED_PARAM(width);
     UNUSED_PARAM(height);
     UNUSED_PARAM(coordinateSystem);
+    UNUSED_PARAM(scale);
+    UNUSED_PARAM(format);
+    UNUSED_PARAM(quality);
     callback->sendFailure("Not yet implemented under Site Isolation"_s);
 #endif
 }

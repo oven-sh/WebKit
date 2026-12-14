@@ -219,7 +219,7 @@ public:
 
     template<PtrTag tag, typename Func>
         requires (std::is_function_v<typename std::remove_pointer_t<Func>>)
-    void link(Call call, Func funcName)
+    void link(const Call& call, Func funcName)
     {
         CodePtr<tag> function(funcName);
         link(call, function);
@@ -237,7 +237,7 @@ public:
     }
     
     template<PtrTag tag>
-    void link(Call call, CodeLocationLabel<tag> label)
+    void link(const Call& call, CodeLocationLabel<tag> label)
     {
         link(call, CodePtr<tag>(label));
     }
@@ -266,7 +266,7 @@ public:
             link(jump, label);
     }
 
-    void patch(DataLabelPtr label, void* value)
+    void patch(const DataLabelPtr& label, void* value)
     {
         AssemblerLabel target = applyOffset(label.m_label);
         MacroAssembler::linkPointer(code(), target, value);
@@ -275,7 +275,7 @@ public:
     }
 
     template<PtrTag tag>
-    void patch(DataLabelPtr label, CodeLocationLabel<tag> value)
+    void patch(const DataLabelPtr& label, CodeLocationLabel<tag> value)
     {
         AssemblerLabel target = applyOffset(label.m_label);
         MacroAssembler::linkPointer(code(), target, value);
@@ -296,56 +296,56 @@ public:
     }
 
     template<PtrTag tag>
-    CodeLocationCall<tag> locationOf(Call call)
+    CodeLocationCall<tag> locationOf(const Call& call)
     {
         ASSERT(call.isFlagSet(Call::Linkable));
         ASSERT(!call.isFlagSet(Call::Near));
-        return CodeLocationCall<tag>(getLinkerAddress<tag>(applyOffset(call.m_label)));
+        return CodeLocationCall<tag>(getLinkerAddress<tag>(call.m_label));
     }
 
     template<PtrTag tag>
-    CodeLocationNearCall<tag> locationOfNearCall(Call call)
+    CodeLocationNearCall<tag> locationOfNearCall(const Call& call)
     {
         ASSERT(call.isFlagSet(Call::Linkable));
         ASSERT(call.isFlagSet(Call::Near));
-        return CodeLocationNearCall<tag>(getLinkerAddress<tag>(applyOffset(call.m_label)),
+        return CodeLocationNearCall<tag>(getLinkerAddress<tag>(call.m_label),
             call.isFlagSet(Call::Tail) ? NearCallMode::Tail : NearCallMode::Regular);
     }
 
     template<PtrTag tag>
-    CodeLocationLabel<tag> locationOf(PatchableJump jump)
+    CodeLocationLabel<tag> locationOf(const PatchableJump& jump)
     {
-        return CodeLocationLabel<tag>(getLinkerAddress<tag>(applyOffset(jump.m_jump.m_label)));
+        return CodeLocationLabel<tag>(getLinkerAddress<tag>(jump.m_jump.m_label));
     }
 
     template<PtrTag tag>
-    CodeLocationLabel<tag> locationOf(Label label)
+    CodeLocationLabel<tag> locationOf(const Label& label)
     {
-        return CodeLocationLabel<tag>(getLinkerAddress<tag>(applyOffset(label.m_label)));
+        return CodeLocationLabel<tag>(getLinkerAddress<tag>(label.m_label));
     }
 
     template<PtrTag tag>
-    CodeLocationDataLabelPtr<tag> locationOf(DataLabelPtr label)
+    CodeLocationDataLabelPtr<tag> locationOf(const DataLabelPtr& label)
     {
-        return CodeLocationDataLabelPtr<tag>(getLinkerAddress<tag>(applyOffset(label.m_label)));
+        return CodeLocationDataLabelPtr<tag>(getLinkerAddress<tag>(label.m_label));
     }
 
     template<PtrTag tag>
-    CodeLocationDataLabel32<tag> locationOf(DataLabel32 label)
+    CodeLocationDataLabel32<tag> locationOf(const DataLabel32& label)
     {
-        return CodeLocationDataLabel32<tag>(getLinkerAddress<tag>(applyOffset(label.m_label)));
+        return CodeLocationDataLabel32<tag>(getLinkerAddress<tag>(label.m_label));
     }
     
     template<PtrTag tag>
-    CodeLocationDataLabelCompact<tag> locationOf(DataLabelCompact label)
+    CodeLocationDataLabelCompact<tag> locationOf(const DataLabelCompact& label)
     {
-        return CodeLocationDataLabelCompact<tag>(getLinkerAddress<tag>(applyOffset(label.m_label)));
+        return CodeLocationDataLabelCompact<tag>(getLinkerAddress<tag>(label.m_label));
     }
 
     template<PtrTag tag>
-    CodeLocationConvertibleLoad<tag> locationOf(ConvertibleLoadLabel label)
+    CodeLocationConvertibleLoad<tag> locationOf(const ConvertibleLoadLabel& label)
     {
-        return CodeLocationConvertibleLoad<tag>(getLinkerAddress<tag>(applyOffset(label.m_label)));
+        return CodeLocationConvertibleLoad<tag>(getLinkerAddress<tag>(label.m_label));
     }
 
     // This method obtains the return address of the call, given as an offset from
@@ -356,14 +356,14 @@ public:
         return MacroAssembler::getLinkerCallReturnOffset(call);
     }
 
-    uint32_t offsetOf(Label label)
+    uint32_t offsetOf(const Label& label)
     {
-        return applyOffset(label.m_label).offset();
+        return executableOffsetOf(label.m_label);
     }
 
-    unsigned offsetOf(PatchableJump jump)
+    unsigned offsetOf(const PatchableJump& jump)
     {
-        return applyOffset(jump.m_jump.m_label).offset();
+        return executableOffsetOf(jump.m_jump.m_label);
     }
 
     // Upon completion of all patching 'FINALIZE_CODE()' should be called once to
@@ -480,16 +480,23 @@ private:
     }
 #endif
     
-    template <typename T> T applyOffset(T src)
+    uint32_t executableOffsetOf(const AssemblerLabel& label)
     {
+        uint32_t offset = label.offset();
+        ASSERT(AssemblerLabel::isSetOffset(offset));
 #if ENABLE(BRANCH_COMPACTION)
-        src = src.labelAtOffset(-executableOffsetFor(src.offset()));
+        offset -= executableOffsetFor(offset);
 #endif
 #if CPU(X86_64)
         if (m_records) [[unlikely]]
-            src = src.labelAtOffset(-static_cast<int>(jumpShiftAt(src.offset())));
+            offset -= jumpShiftAt(offset);
 #endif
-        return src;
+        return offset;
+    }
+
+    AssemblerLabel applyOffset(const AssemblerLabel& src)
+    {
+        return AssemblerLabel(executableOffsetOf(src));
     }
 
     // Keep this private! - the underlying code should only be obtained externally via finalizeCode().
@@ -529,13 +536,12 @@ private:
     
     void allocate(MacroAssembler&, JITCompilationEffort);
 
-    template<PtrTag tag, typename T>
-    void* getLinkerAddress(T src)
+    template<PtrTag tag>
+    void* getLinkerAddress(const AssemblerLabel& label)
     {
-        void *code = this->code();
-        void* address = MacroAssembler::getLinkerAddress<tag>(code, src);
-        RELEASE_ASSERT(code <= untagCodePtr<tag>(address) && untagCodePtr<tag>(address) <= static_cast<char*>(code) + size());
-        return address;
+        uint32_t offset = executableOffsetOf(label);
+        RELEASE_ASSERT(offset <= size());
+        return tagCodePtr<tag>(static_cast<char*>(code()) + offset);
     }
 
     JS_EXPORT_PRIVATE void linkCode(MacroAssembler&, JITCompilationEffort);

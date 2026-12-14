@@ -37,7 +37,7 @@
 #include <wtf/StdLibExtras.h>
 #include <wtf/text/ASCIILiteral.h>
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 class Procedure;
 
@@ -125,6 +125,6 @@ inline unsigned defaultOptLevel()
 
 NODELETE GPRReg extendedOffsetAddrRegister();
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)

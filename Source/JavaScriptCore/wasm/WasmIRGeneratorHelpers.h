@@ -43,7 +43,7 @@
 
 #include "TargetCPUBegin.h"
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 static constexpr unsigned wasmInvalidCallSiteIndex = std::numeric_limits<unsigned>::max();
 
@@ -375,7 +375,7 @@ inline void emitRestoreInstanceFrameIfNeeded(CCallHelpers& jit, GPRReg currentIn
     hasExistingThunk.link(jit);
 }
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 #include "TargetCPUEnd.h"
 

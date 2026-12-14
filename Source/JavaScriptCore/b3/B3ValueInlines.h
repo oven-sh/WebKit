@@ -65,7 +65,7 @@
 #include <array>
 #include <wtf/GraphNodeWorklist.h>
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 inline constexpr unsigned numberOfB3Opcodes = static_cast<unsigned>(Oops) + 1;
 
@@ -621,6 +621,6 @@ inline bool givesQuietNaN(const Value* value)
     }
 }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)

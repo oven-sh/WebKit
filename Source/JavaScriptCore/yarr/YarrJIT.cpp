@@ -69,7 +69,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 #include "TargetCPUBegin.h"
 
-namespace JSC { namespace Yarr {
+namespace JSC::Yarr {
 namespace YarrJITInternal {
 static constexpr bool verbose = false;
 }
@@ -14133,7 +14133,7 @@ std::expected<std::unique_ptr<GeneratedCode>, JITFailureReason> generateCode(con
 #endif
 }
 
-}}
+}
 
 #include "TargetCPUEnd.h"
 

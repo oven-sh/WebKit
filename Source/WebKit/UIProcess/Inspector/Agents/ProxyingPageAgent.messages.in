@@ -31,8 +31,8 @@
 ]
 messages -> Inspector::ProxyingPageAgent {
     # Page lifecycle events
-    FrameNavigated(WebCore::FrameIdentifier frameID, URL url, String mimeType, IPC::Untrusted<WebCore::SecurityOriginData> securityOrigin, std::optional<WebCore::FrameIdentifier> parentFrameID, String name, String loaderId)
-    DomContentEventFired(double timestamp)
-    LoadEventFired(double timestamp)
+    FrameNavigated(WebCore::FrameIdentifier frameID, IPC::Untrusted<URL> url, String mimeType, IPC::Untrusted<WebCore::SecurityOriginData> securityOrigin, std::optional<WebCore::FrameIdentifier> parentFrameID, String name, String loaderId)
+    DomContentEventFired(double timestamp, WebCore::FrameIdentifier frameID)
+    LoadEventFired(double timestamp, WebCore::FrameIdentifier frameID)
     FrameDetached(WebCore::FrameIdentifier frameID)
 }
