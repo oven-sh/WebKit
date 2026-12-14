@@ -32,7 +32,8 @@ static constexpr OpcodeSet stepsByNumberOrFactorOfCountersOfLoops = stepsByNumbe
 static constexpr OpcodeSet operatorsOnBitsOfCountersOfLoops { Opcode::BitOr, Opcode::BitAnd, Opcode::BitXor, Opcode::BitNot, Opcode::LShift, Opcode::RShift };
 static constexpr OpcodeSet accessesUnderKeysInCountersOfLoops { Opcode::ElemGet, Opcode::ElemSet };
 static constexpr size_t mostNamesOfCounterOfLoop = 16;
-static constexpr size_t maxLoopCounterSteps = 64;
+static constexpr size_t mostNamesOfStep = 4;
+static constexpr size_t maxLoopCounterSteps = 128;
 
 using NamesOfCounterOfLoop = Vector<ValueID, mostNamesOfCounterOfLoop>;
 
@@ -438,7 +439,7 @@ static bool isSteppedAllRoundInCountersOfLoops(Walker& walker, const BodyIndex& 
     UsersOfNamesInCountersOfLoops usersLeft(users);
     size_t numberOfSteps = 0;
     auto add = [&](ValueID name, bool standsBehindStep) {
-        if (names.size() >= mostNamesOfCounterOfLoop + std::min<size_t>(numberOfSteps * 2, maxLoopCounterSteps))
+        if (names.size() >= mostNamesOfCounterOfLoop + std::min<size_t>(numberOfSteps * mostNamesOfStep, maxLoopCounterSteps))
             return;
         numberOfSteps += !index.isParameter(name) && (stepsByOneOfCountersOfLoops | stepsByNumberOfCountersOfLoops).contains(index.opcodeOf(name));
         names.append(name);
@@ -3109,16 +3110,6 @@ static bool isPositionInView(Walker& walker, const BodyIndex& index, const Users
     return false;
 }
 
-static bool isOperandOfBitwiseOperator(const BodyIndex& index, const UsersOfValuesInCountersOfLoops& users, const NamesOfCounterOfLoop& names)
-{
-    UsersOfNamesInCountersOfLoops usersLeft(users, names);
-    while (ValueID user = usersLeft.next()) {
-        if (!index.isParameter(user) && allBitwiseOperators.contains(index.opcodeOf(user)))
-            return true;
-    }
-    return false;
-}
-
 static void guessAddendsOfCarriedSum(Walker& walker, const BodyIndex& index, BlockID inputHead, uint32_t position, NamesBeforeLoop& namesBeforeLoop, std::span<const Reference> entering, Vector<HoistedSpeculation, 4>& guesses)
 {
     uint32_t firstValueOfLoop = index.block(inputHead).firstParameter().index();
@@ -3364,11 +3355,6 @@ Vector<HoistedCounterCheck, 2> findHoistedCounterChecks(Walker& walker, BlockID 
             TypeID asked = isIncreasingKey(index, users(), names) ? walker.types().integer(Range { 0, std::numeric_limits<int32_t>::max() }) : TypeID(TypeTable::int32);
             guesses[placeOfGuess].tested = asked;
             counters.append({ position, asked });
-            continue;
-        }
-        if (NamesOfCounterOfLoop names; isCheckedForNumber && isBoxOrDoubleThatMayBeInt32InCountersOfLoops(walker, enters) && isSteppedAllRoundInCountersOfLoops(walker, index, users(), inputHead, position, names, &preview) && isOperandOfBitwiseOperator(index, users(), names)) {
-            guesses[placeOfGuess].tested = TypeTable::int32;
-            counters.append({ position, TypeTable::int32, true });
             continue;
         }
         bool isTestedAlready = placeOfGuess != notFound || std::ranges::find(entering.first(position), enters) != entering.first(position).end();
