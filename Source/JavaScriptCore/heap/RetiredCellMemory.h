@@ -5,41 +5,109 @@
 
 #if BUSE(HARDENED_MALLOC)
 
+#include <atomic>
+#include <wtf/ApproximateTime.h>
+#include <wtf/Condition.h>
+#include <wtf/DoublyLinkedList.h>
 #include <wtf/Lock.h>
 #include <wtf/Noncopyable.h>
+#include <wtf/ScopedLambda.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/Vector.h>
 #include <wtf/text/CString.h>
 
 namespace JSC {
 
+class AlignedMemoryAllocator;
+class MarkedSpace;
+class RetiredMemoryOfGroup;
+
 // An address of the cage that has held cells of one kind holds no cells of another kind while the heap lives. So what a directory or a subspace has no use
-// for goes into one of these lists and not back to the cage. But for a little the pages go back to the system. Without threads all of this is for the thread
-// with access to the heap.
+// for goes into one of these lists and not back to the cage. Only the pages go back, to the system. Without threads all of this is for the thread with access to
+// the heap. With threads the lock of a RetiredPages also guards all of its lists.
 
-// The memory of MarkedBlocks.
-class RetiredBlocks {
-    WTF_MAKE_NONCOPYABLE(RetiredBlocks);
+// Pieces of memory of one size: MarkedBlocks, or cells that are larger than a block.
+class RetiredMemory : public DoublyLinkedListNode<RetiredMemory> {
+    WTF_MAKE_NONCOPYABLE(RetiredMemory);
+    WTF_DEPRECATED_MAKE_FAST_ALLOCATED(RetiredMemory);
 public:
-    RetiredBlocks() = default;
-
-    void* tryTake();
-    void add(void* block);
-
-    template<typename Functor> void removeAll(const Functor& functor)
+    explicit RetiredMemory(size_t pieceSize)
+        : m_pieceSize(pieceSize)
     {
-        for (void* block : std::exchange(m_residentBlocks, { }))
-            functor(block);
-        for (void* block : std::exchange(m_blocks, { }))
-            functor(block);
     }
 
-private:
-    static constexpr size_t maxResidentBlocks = 64;
+    size_t pieceSize() const { return m_pieceSize; }
+    bool hasResidentPiece(MarkedSpace&) const;
 
-    Lock m_lockForThreads;
-    Vector<void*> m_residentBlocks;
-    Vector<void*> m_blocks;
+    // Null is taken to mean that the caller allocates a new piece.
+    void* tryTake(MarkedSpace&);
+    void add(MarkedSpace&, void*);
+
+private:
+    friend class RetiredMemoryOfGroup;
+    friend class RetiredPages;
+    friend class WTF::DoublyLinkedListNode<RetiredMemory>;
+
+    bool hasResidentPiece() const { return m_numberOfReleasedPieces < m_pieces.size(); }
+
+    RetiredMemory* m_prev { nullptr };
+    RetiredMemory* m_next { nullptr };
+    const size_t m_pieceSize;
+    // A stack. Both numbers count from its bottom.
+    Vector<void*> m_pieces;
+    size_t m_numberOfReleasedPieces { 0 };
+    size_t m_numberOfUnusedPieces { 0 }; // Since RetiredPages::releaseUnused().
+};
+
+// The pages that the lists of one heap or one group keep resident, so that a kind that is needed again soon takes no page faults.
+class RetiredPages {
+    WTF_MAKE_NONCOPYABLE(RetiredPages);
+public:
+    RetiredPages() = default;
+
+    bool isEmpty();
+
+    // Memory that is not resident is about to be used. As much of the surplus is released, so that the peaks of different kinds do not add up.
+    void willTouch(size_t numberOfBytes);
+    void releaseSurplus();
+    void releaseAll() { release(SIZE_MAX, 0); }
+    // Those that nobody has taken since the last call.
+    void releaseUnused(ApproximateTime deadline);
+
+    // Only the first call after a collection releases any. The other heaps of a group would release what the first has just retired.
+    void releaseSurplusOfLastCycle();
+    void didFinishCollection() { m_hasCycleEnded.store(true, std::memory_order_relaxed); }
+
+    // For a thread that sleeps where no timer fires. While another allocates, this is left to that one.
+    void releaseAllUnlessWantedWithin(Seconds, const ScopedLambda<bool()>& shouldStop);
+
+private:
+    friend class RetiredLargeCells;
+    friend class RetiredMemory;
+
+    // Returns how many to release for them.
+    size_t countTouchedBytes(size_t);
+    void release(size_t numberOfBytes, size_t numberOfBytesToKeep);
+
+    // With threads these are called with the lock, and let go of it for a while.
+    size_t releaseBatch(RetiredMemory&, size_t end);
+    void releaseWithoutLock(std::span<void* const> sortedPieces, size_t pieceSize);
+    void waitUntilReleased(void* piece);
+
+    struct BatchInRelease;
+
+    // Those that have a resident piece, the least recently used first.
+    DoublyLinkedList<RetiredMemory> m_lists;
+    size_t m_numberOfBytes { 0 };
+    size_t m_numberOfBytesToMakeUpFor { 0 };
+    std::atomic<bool> m_hasCycleEnded { false };
+
+    // These are only used with threads.
+    Lock m_lock;
+    Condition m_didReleaseBatch;
+    BatchInRelease* m_batchesInRelease { nullptr };
+    ApproximateTime m_lastTimeWanted;
+    ApproximateTime m_timeToLookForUnused;
 };
 
 // The memory of cells that are larger than a block.
@@ -51,69 +119,62 @@ public:
     // Large cells have every length. Their memory comes in steps, so that it fits more than one of them.
     static size_t roundUp(size_t);
 
-    void* tryTake(size_t);
+    void* tryTake(MarkedSpace&, size_t);
     // The size is what roundUp() has returned for this memory.
-    void add(void*, size_t);
+    void add(MarkedSpace&, void*, size_t);
 
-    template<typename Functor> void removeAll(const Functor& functor)
-    {
-        for (auto& ofOneSize : std::exchange(m_bySize, { })) {
-            for (auto& entry : ofOneSize.entries)
-                functor(entry.memory);
-        }
-        m_numberOfResidentBytes = 0;
-    }
+    void freeAll(MarkedSpace&, AlignedMemoryAllocator&);
 
 private:
-    static constexpr size_t maxResidentBytes = 16 * MB;
+    friend class RetiredMemoryOfGroup;
 
-    struct Entry {
-        void* memory;
-        bool isResident;
-    };
-    struct OfOneSize {
-        size_t size;
-        Vector<Entry> entries;
-    };
+    RetiredMemory* find(size_t) const;
 
-    Lock m_lockForThreads;
-    Vector<OfOneSize> m_bySize;
-    size_t m_numberOfResidentBytes { 0 };
+    Vector<std::unique_ptr<RetiredMemory>> m_bySize;
 };
 
 // The heaps of a VMGroup share their cage, so they share the list of each kind too. A subspace has the same name in all of them.
 class RetiredMemoryOfGroup {
     WTF_MAKE_NONCOPYABLE(RetiredMemoryOfGroup);
 public:
-    RetiredMemoryOfGroup() = default;
+    RetiredMemoryOfGroup();
 
-    RetiredBlocks& blocksOfIsoSubspaces() LIFETIME_BOUND { return m_blocksOfIsoSubspaces; }
-    RetiredBlocks& blocksOf(const ASCIICString& subspaceName, size_t cellSize) LIFETIME_BOUND { return ensureKind(subspaceName, cellSize).blocks; }
+    RetiredPages& pages() LIFETIME_BOUND { return m_pages; }
+    RetiredMemory& blocksOfIsoSubspaces() LIFETIME_BOUND { return m_blocksOfIsoSubspaces; }
+    RetiredMemory& blocksOf(const ASCIICString& subspaceName, size_t cellSize) LIFETIME_BOUND { return ensureKind(subspaceName, cellSize).blocks; }
     RetiredLargeCells& largeCellsOf(const ASCIICString& subspaceName) LIFETIME_BOUND { return ensureKind(subspaceName, 0).largeCells; }
 
     // After the last heap has ended.
-    template<typename Functor> void removeAll(const Functor& functor)
+    template<typename Functor> void forEachPiece(const Functor& functor)
     {
+        auto visit = [&](RetiredMemory& list) {
+            for (void* piece : list.m_pieces)
+                functor(piece);
+        };
         Locker locker { m_lock };
-        m_blocksOfIsoSubspaces.removeAll(functor);
+        visit(m_blocksOfIsoSubspaces);
         for (auto& kind : m_kinds) {
-            kind->blocks.removeAll(functor);
-            kind->largeCells.removeAll(functor);
+            visit(kind->blocks);
+            for (auto& list : kind->largeCells.m_bySize)
+                visit(*list);
         }
     }
 
 private:
     struct Kind {
         WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(Kind);
+        Kind();
+
         Vector<char> subspaceName;
         size_t cellSize { 0 };
-        RetiredBlocks blocks;
+        RetiredMemory blocks;
         RetiredLargeCells largeCells;
     };
 
     Kind& ensureKind(const ASCIICString& subspaceName, size_t cellSize);
 
-    RetiredBlocks m_blocksOfIsoSubspaces;
+    RetiredPages m_pages;
+    RetiredMemory m_blocksOfIsoSubspaces;
     Lock m_lock;
     Vector<std::unique_ptr<Kind>> m_kinds WTF_GUARDED_BY_LOCK(m_lock);
 };

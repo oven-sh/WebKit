@@ -235,7 +235,7 @@ public:
 
 private:
 #if BUSE(HARDENED_MALLOC)
-    RetiredBlocks& retiredBlocks();
+    RetiredMemory& retiredBlocks();
 #endif
     friend class AlignedMemoryAllocator;
     friend class CompleteSubspace;
@@ -276,8 +276,8 @@ private:
     NO_UNIQUE_ADDRESS BlockOwnership m_blockOwnership;
     Lock m_localAllocatorsLock;
 #if BUSE(HARDENED_MALLOC)
-    RetiredBlocks m_retiredBlocks;
-    RetiredBlocks* m_retiredBlocksOfKind { nullptr };
+    RetiredMemory m_retiredBlocks { MarkedBlock::blockSize };
+    RetiredMemory* m_retiredBlocksOfKind { nullptr };
 #endif
     CellAttributes m_attributes;
 

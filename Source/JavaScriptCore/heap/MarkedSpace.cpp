@@ -22,6 +22,7 @@
 #include "MarkedSpace.h"
 
 #include "BlockDirectoryInlines.h"
+#include "CagedAlignedMemoryAllocator.h"
 #include "Collector.h"
 #include "HeapInlines.h"
 #include "IncrementalSweeper.h"
@@ -230,6 +231,15 @@ void MarkedSpace::freeMemory()
 }
 
 #if BUSE(HARDENED_MALLOC)
+RetiredPages& MarkedSpace::retiredPages()
+{
+    if (threadsEnabled() && heap().cagedAllocator) [[unlikely]] {
+        if (auto* shared = heap().cagedAllocator->cage().retiredMemoryOfGroup())
+            return shared->pages();
+    }
+    return m_retiredPages;
+}
+
 void MarkedSpace::releaseRetiredMemory()
 {
     forEachSubspace([&](Subspace& subspace) {
@@ -237,7 +247,8 @@ void MarkedSpace::releaseRetiredMemory()
         return IterationStatus::Continue;
     });
     if (heap().cagedAllocator)
-        heap().cagedAllocator->releaseRetiredMemory();
+        heap().cagedAllocator->releaseRetiredMemory(*this);
+    ASSERT(m_retiredPages.isEmpty());
 }
 #endif
 
@@ -315,6 +326,10 @@ void MarkedSpace::postponeSweepOfPreciseAllocations()
 
 void MarkedSpace::sweepPreciseAllocations()
 {
+#if BUSE(HARDENED_MALLOC)
+    // The cycle that has ended had no use for these. What retires below is what the next one allocates from, so it stays however much it is.
+    retiredPages().releaseSurplusOfLastCycle();
+#endif
     // In a VMGroup the thread may have allocated since the collection, and the next one may have begun.
     unsigned nurserySize = m_preciseAllocations.size() - m_preciseAllocationsNurseryOffset;
     RELEASE_ASSERT(!nurserySize || threadsEnabled());

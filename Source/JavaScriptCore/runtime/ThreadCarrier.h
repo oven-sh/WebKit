@@ -11,6 +11,7 @@
 #include "ThreadPlatform.h"
 #include "ThreadScheduler.h"
 #include "UGPRPair.h"
+#include <bmalloc/BPlatform.h>
 #include <wtf/FixedVector.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -817,6 +818,9 @@ private:
     std::atomic<bool> m_isActive { false };
     std::atomic<bool> m_isTerminating { false };
     std::atomic<bool> m_refusesThreads { false };
+#if BUSE(HARDENED_MALLOC)
+    std::atomic<ThreadCarrier*> m_watcherOfRetiredPages { nullptr };
+#endif
     Published<bool> m_cannotGrow;
     std::atomic<bool> m_mayTryAgainAtOnce { false };
 
