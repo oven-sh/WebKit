@@ -1,5 +1,5 @@
 # function f(n) { n |= 0; let k = 0; while (n % 3 === 1) { n /= 3; k++; } return n + k; }
-# The quotient is a fraction. The control: a-number-that-a-test-found-to-be-a-multiple-is-divided-as-an-integer.ir.
+# The quotient is a fraction. The control: division-after-a-remainder-test-is-integer-division.ir.
 # RUN: walk f1 mechanisms=all
 # CHECK-LABEL: code f1
 # CHECK-NOT: DivideIntegers

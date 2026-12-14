@@ -1,6 +1,6 @@
 # function f(rows) { let t = 0; for (let i = 0; i < rows.length; i++) { const row = rows[i]; for (let j = 0; j <= row.length; j++) t += row[j].price; } return t; }
 # f(JSON.parse(text));
-# The loop runs a turn over an empty list: it is not passed. The control: a-loop-over-an-empty-list-of-no-kind-is-passed.ir.
+# The loop runs a turn over an empty list: it is not passed. The control: loop-over-an-empty-untyped-list-is-skipped.ir.
 # RUN: walk f1 mechanisms=all
 # STATISTIC: LoopsOverEmptyListsPassed = 0
 # CHECK: code f1
