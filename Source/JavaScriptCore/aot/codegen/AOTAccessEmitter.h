@@ -128,6 +128,7 @@ public:
     LValue newestAnswerByStructure(NumberedImmediate answers);
     LValue newestAnswerOfSite(Boxed receiver, ValueID receiverID, NumberedImmediate answers, LBasicBlock asksStub, LBasicBlock hasOtherKey = nullptr);
     bool isInRepeatedCallback(const ValueContext&) const;
+    bool isTestedForUndefined(const ValueContext&);
     std::optional<NumberedImmediate> inlineReadAnswers(const ValueContext&);
     Boxed readWithInlineSiteCheck(const ValueContext&, Boxed receiver, ValueID receiverID, NumberedImmediate answers);
     StubKey stubOfEffectFreeRead(const Operation&);

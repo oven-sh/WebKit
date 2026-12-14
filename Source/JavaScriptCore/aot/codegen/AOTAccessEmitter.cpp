@@ -222,6 +222,21 @@ std::optional<NumberedImmediate> AccessEmitter::inlineReadAnswers(const ValueCon
     return answersOfKeyThatIsNoSymbolOfRealm(read, key, SiteUse::Read);
 }
 
+bool AccessEmitter::isTestedForUndefined(const ValueContext& read)
+{
+    auto testsRead = [&](ValueID id) {
+        const Operation& test = operationAt(id);
+        if (test.opcode == Opcode::ToBoolean)
+            return test.operand(0) == read.id();
+        return test.opcode == Opcode::TypeTest && test.operand(0) == read.id() && types().at(test.testedType()).primitives & Primitive::Undefined;
+    };
+    if (ValueID onlyUser = m_code.onlyUserOf(read.id()))
+        return testsRead(onlyUser);
+    std::span<const ValueID> values = m_code.valuesOf(read.block());
+    size_t next = std::ranges::find(values, read.id()) - values.begin() + 1;
+    return next < values.size() && testsRead(values[next]);
+}
+
 Boxed AccessEmitter::readWithInlineSiteCheck(const ValueContext& read, Boxed receiver, ValueID receiverID, NumberedImmediate answers)
 {
     build().statistics().count(StatisticID::SiteCachedReadsEmittedInline);
@@ -230,8 +245,7 @@ Boxed AccessEmitter::readWithInlineSiteCheck(const ValueContext& read, Boxed rec
     LBasicBlock liesInStorage = newBlock();
     const bool someLayoutHasField = m_plan.slots().someLayoutHasField(read->key());
     const bool asksShape = someLayoutHasField && !read->receiverIsNoObjectOfCompiledCode();
-    ValueID onlyUser = m_code.onlyUserOf(read.id());
-    const bool asksAbove = m_cellCageBase && onlyUser && operationAt(onlyUser).opcode == Opcode::ToBoolean;
+    const bool asksAbove = m_cellCageBase && isTestedForUndefined(read);
     LBasicBlock hasOtherKey = asksShape || asksAbove ? newBlock() : nullptr;
     Join<Boxed> join(m_out);
     {
