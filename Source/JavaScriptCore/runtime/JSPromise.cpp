@@ -589,6 +589,7 @@ bool JSPromise::hasUnhandledRejectionChain() const
         if (!visitedPromises.add(promise).isNewEntry)
             continue;
 
+        SharedCellLocker threadLocker { promise };
         if (promise->status() != Status::Pending)
             continue;
 
