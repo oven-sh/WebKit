@@ -2708,14 +2708,22 @@ bool AnswersAtSites::tryDropWideAnswers(uint32_t place, WideSiteAnswers& wide)
     return true;
 }
 
-bool AnswersAtSites::beginTrialUnlessTried(uint32_t place, WideSiteAnswers& wide)
+static bool isRoad(SiteUse, SiteAnswers::Answer);
+static bool borrowsOperandOfOtherAnswer(SiteUse, SiteAnswers::Answer);
+
+bool AnswersAtSites::beginTrialUnlessTried(uint32_t place, SiteUse use, WideSiteAnswers& wide)
 {
     if (!m_states.hasReachedLongestWait(keyOfState(place)))
         return false;
     uint8_t& timesWithoutRoom = m_timesWithoutRoom.add(place, 0).iterator->value;
     if (timesWithoutRoom == TrialOfFurtherAnswers::overflowsBeforeTrial || ++timesWithoutRoom != TrialOfFurtherAnswers::overflowsBeforeTrial)
         return false;
-    m_trials.set(place, TrialOfFurtherAnswers { wide });
+    TrialOfFurtherAnswers trial { wide };
+    if (SiteAnswers::Answer& second = wide.answers.second; second.isByStructure() && !isRoad(use, second) && !borrowsOperandOfOtherAnswer(use, second)) {
+        trial.hidesSecondAnswer = true;
+        second = { };
+    }
+    m_trials.set(place, trial);
     wide.structuresOfFurtherAnswers.fill(0);
     wide.structuresThatLackName.fill(0);
     samplesLeftOutAt(place) = 0;
@@ -2742,6 +2750,11 @@ auto AnswersAtSites::TrialOfFurtherAnswers::mostFrequent() -> FrequentStructures
     size_t numberWithName = 0;
     size_t numberWithoutName = 0;
     for (const Counted& candidate : counted) {
+        if (hidesSecondAnswer && !frequent.ofSecondAnswer) {
+            frequent.ofSecondAnswer = candidate.structure;
+            frequent.samplesOfSecondAnswer = candidate.times;
+            continue;
+        }
         std::span<uint32_t> structures = candidate.presence == PresenceOfName::IsPresent ? std::span<uint32_t>(frequent.withName) : std::span<uint32_t>(frequent.withoutName);
         size_t& number = candidate.presence == PresenceOfName::IsPresent ? numberWithName : numberWithoutName;
         if (number == structures.size())
@@ -2762,17 +2775,25 @@ bool AnswersAtSites::noteSampleOfTrial(uint32_t place, StructureID id, PresenceO
     samplesLeftOutAt(place) = 0;
     if (trial.samples.size() < TrialOfFurtherAnswers::numberOfSamples)
         return true;
-    finishTrial(place, trial.hidden, trial.mostFrequent());
-    m_trials.remove(place);
+    finishTrial(place, m_trials.take(place));
     return true;
 }
 
-void AnswersAtSites::finishTrial(uint32_t place, WideSiteAnswers hidden, const FrequentStructures& frequent)
+void AnswersAtSites::finishTrial(uint32_t place, TrialOfFurtherAnswers trial)
 {
+    const FrequentStructures frequent = trial.mostFrequent();
+    const WideSiteAnswers& hidden = trial.hidden;
     unsigned fifthsToServe = m_frequentStructures.contains(place) ? 1 : 2;
-    bool servesMany = frequent.samplesServed * 5 >= TrialOfFurtherAnswers::numberOfSamples * fifthsToServe;
+    unsigned samplesOfOthers = TrialOfFurtherAnswers::numberOfSamples - frequent.samplesOfSecondAnswer;
+    bool servesMany = frequent.samplesServed * 5 >= samplesOfOthers * fifthsToServe;
     WideSiteAnswers* wide = wideAnswersOf(place);
-    if (!wide || (!servesMany && tryDropWideAnswers(place, *wide))) {
+    if (!wide) {
+        waitLongerForNextFill(place);
+        return;
+    }
+    if (trial.hidesSecondAnswer && !wide->answers.second.key && (!servesMany || hidden.answers.second.structureID().bits() == frequent.ofSecondAnswer))
+        wide->answers.second = hidden.answers.second;
+    if (!servesMany && tryDropWideAnswers(place, *wide)) {
         waitLongerForNextFill(place);
         return;
     }
@@ -2802,7 +2823,7 @@ bool AnswersAtSites::isFrequentOrNotKnown(uint32_t place, StructureID id, Presen
     if (found == m_frequentStructures.end())
         return true;
     FrequentStructures& frequent = found->value;
-    if (frequent.isOutdated())
+    if (frequent.isOutdated() || frequent.ofSecondAnswer == id.bits())
         return true;
     if (presence == PresenceOfName::IsPresent ? std::ranges::contains(frequent.withName, id.bits()) : std::ranges::contains(frequent.withoutName, id.bits()))
         return true;
@@ -2883,11 +2904,13 @@ static bool isLaterStructureOfSameObjects(Structure* before, Structure* after)
 void AnswersAtSites::fill(uint32_t place, SiteUse use, const AnswerByStructure& filled, UniquedStringImpl* uid, std::span<JSObject* const> changeableObjects, bool stubFollowsFurtherAnswers)
 {
     RELEASE_ASSERT(filled.answer.isByStructure());
+    if (isRead(use) && noteSampleOfTrial(place, filled.answer.structureID(), PresenceOfName::IsPresent))
+        return;
     if (isRead(use) && holdsAnotherStructure(place, use, filled.answer.structureID())) {
         SiteAnswers::Form form = SiteAnswers::formOf(use, filled.answer.key);
         bool comesBack = stubFollowsFurtherAnswers && wasPutOut(place, filled.answer.structureID());
         if (std::ranges::contains(WideSiteAnswers::formsOfFurtherAnswers, form) || (comesBack && WideSiteAnswers::canBeFurtherAnswer(form, filled.indexInStorageOfHolder))) {
-            addFurtherAnswer(place, filled, uid, changeableObjects);
+            addFurtherAnswer(place, use, filled, uid, changeableObjects);
             return;
         }
         if (stubFollowsFurtherAnswers)
@@ -2980,9 +3003,20 @@ void AnswersAtSites::fillByShape(uint32_t place, SiteUse use, SiteAnswers::Answe
     }
 }
 
+bool AnswersAtSites::awaitsStructureOfSecondAnswer(uint32_t place, StructureID id) const
+{
+    auto found = m_frequentStructures.isEmpty() ? m_frequentStructures.end() : m_frequentStructures.find(place);
+    if (found == m_frequentStructures.end())
+        return false;
+    const FrequentStructures& frequent = found->value;
+    return frequent.ofSecondAnswer && frequent.ofSecondAnswer != id.bits() && frequent.samplesLeftToFill && !frequent.isOutdated();
+}
+
 bool AnswersAtSites::holdsAnotherStructure(uint32_t place, SiteUse use, StructureID id) const
 {
     const SiteAnswers* answers = answersOf(place);
+    if (answers && !answers->second.key && isRead(use) && awaitsStructureOfSecondAnswer(place, id))
+        return true;
     return answers && answers->second.isByStructure() && answers->second.structureID() != id && !secondRepeatsFirst(use, *answers) && !isRoad(use, answers->second);
 }
 
@@ -3028,11 +3062,9 @@ void AnswersAtSites::moveUpFurtherAnswer(uint32_t place, SiteUse use, StructureI
     m_wasWrittenSinceLastSweep = true;
 }
 
-void AnswersAtSites::addFurtherAnswer(uint32_t place, const AnswerByStructure& filled, UniquedStringImpl* uid, std::span<JSObject* const> changeableObjects)
+void AnswersAtSites::addFurtherAnswer(uint32_t place, SiteUse use, const AnswerByStructure& filled, UniquedStringImpl* uid, std::span<JSObject* const> changeableObjects)
 {
     const SiteAnswers::Answer answer = filled.answer;
-    if (noteSampleOfTrial(place, answer.structureID(), PresenceOfName::IsPresent))
-        return;
     WideSiteAnswers* wide = ensureWideAnswersOf(place);
     if (!wide) {
         waitLongerForNextFill(place);
@@ -3047,7 +3079,7 @@ void AnswersAtSites::addFurtherAnswer(uint32_t place, const AnswerByStructure& f
         return;
     auto room = std::ranges::find(structures, 0u);
     if (room == structures.end()) {
-        if (beginTrialUnlessTried(place, *wide))
+        if (beginTrialUnlessTried(place, use, *wide))
             return;
         room = structures.begin() + m_nextStructureToForget++ % structures.size();
         waitLongerForNextFill(place);
@@ -3061,7 +3093,7 @@ void AnswersAtSites::addFurtherAnswer(uint32_t place, const AnswerByStructure& f
         m_state.chainDependents->add(changeableObjects, { uid, place, m_ownerID });
 }
 
-void AnswersAtSites::addStructureThatLacksName(uint32_t place, StructureID id, UniquedStringImpl* uid, std::span<JSObject* const> changeableObjects, bool mayGiveUp)
+void AnswersAtSites::addStructureThatLacksName(uint32_t place, SiteUse use, StructureID id, UniquedStringImpl* uid, std::span<JSObject* const> changeableObjects, bool mayGiveUp)
 {
     if (noteSampleOfTrial(place, id, PresenceOfName::IsMissing))
         return;
@@ -3079,7 +3111,7 @@ void AnswersAtSites::addStructureThatLacksName(uint32_t place, StructureID id, U
         return;
     auto room = std::ranges::find(structures, 0u);
     if (room == structures.end()) {
-        if (mayGiveUp && beginTrialUnlessTried(place, *wide))
+        if (mayGiveUp && beginTrialUnlessTried(place, use, *wide))
             return;
         room = structures.begin() + m_nextStructureToForget++ % structures.size();
         waitLongerForNextFill(place);
@@ -3804,7 +3836,7 @@ void PropertyCaches::fillSiteAnswers(uint32_t place, JSCell* base, uint32_t iden
         if (!answer)
             m_answersAtSites.didFailToFill(place);
         else if (answers && answers->first.isByStructure() && answers->second.isByStructure())
-            m_answersAtSites.addStructureThatLacksName(place, id, name.uid, { }, false);
+            m_answersAtSites.addStructureThatLacksName(place, use, id, name.uid, { }, false);
         else
             m_answersAtSites.fill(place, use, { *answer }, name.uid, { });
         return;
@@ -3925,11 +3957,13 @@ void PropertyCaches::fillSiteAnswers(uint32_t place, JSCell* base, uint32_t iden
         m_answersAtSites.didFailToFill(place);
         return;
     }
+    if (slot->kind == Slot::Kind::Absent && isRead(use) && m_answersAtSites.noteSampleOfTrial(place, id, AnswersAtSites::PresenceOfName::IsMissing))
+        return;
     bool isOneMoreStructureThatLacksName = slot->kind == Slot::Kind::Absent && m_answersAtSites.holdsAnotherStructure(place, use, id);
     bool mayGiveUp = isRead(use) && !testsForPresence;
     if (!slot->has(Slot::dependsOnChain)) {
         if (isOneMoreStructureThatLacksName)
-            m_answersAtSites.addStructureThatLacksName(place, id, name.uid, { }, mayGiveUp);
+            m_answersAtSites.addStructureThatLacksName(place, use, id, name.uid, { }, mayGiveUp);
         else
             m_answersAtSites.fill(place, use, *answer, name.uid, { }, stubFollowsFurtherAnswers);
         return;
@@ -3946,7 +3980,7 @@ void PropertyCaches::fillSiteAnswers(uint32_t place, JSCell* base, uint32_t iden
     }
     ensureChangesAreReported(walk.changeableObjects.span());
     if (isOneMoreStructureThatLacksName)
-        m_answersAtSites.addStructureThatLacksName(place, id, name.uid, walk.changeableObjects.span(), mayGiveUp);
+        m_answersAtSites.addStructureThatLacksName(place, use, id, name.uid, walk.changeableObjects.span(), mayGiveUp);
     else
         m_answersAtSites.fill(place, use, *answer, name.uid, walk.changeableObjects.span(), stubFollowsFurtherAnswers);
 }

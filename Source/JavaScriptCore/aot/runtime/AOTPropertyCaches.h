@@ -233,7 +233,9 @@ public:
     bool tryMakeRoomForShape(uint32_t place, uint32_t shapeWord, StructureID);
     void fillByShape(uint32_t place, SiteUse, SiteAnswers::Answer, std::optional<SiteAnswers::Answer> sameByStructure = std::nullopt);
     bool holdsAnotherStructure(uint32_t place, SiteUse, StructureID) const;
-    void addStructureThatLacksName(uint32_t place, StructureID, UniquedStringImpl*, std::span<JSObject* const> changeableObjects, bool mayGiveUp);
+    enum class PresenceOfName : bool { IsMissing, IsPresent };
+    bool noteSampleOfTrial(uint32_t place, StructureID, PresenceOfName);
+    void addStructureThatLacksName(uint32_t place, SiteUse, StructureID, UniquedStringImpl*, std::span<JSObject* const> changeableObjects, bool mayGiveUp);
     struct WhatStandsAbove {
         uint32_t holderOrWord;
         int32_t indexInStorageOfHolder { 0 };
@@ -264,17 +266,17 @@ private:
     uint32_t firstWordOfWideAnswersAt(uint32_t number) const { return static_cast<uint32_t>(m_answers.size() * wordsInAnswers - (number + 1) * wordsInWideAnswers); }
     WideSiteAnswers* wideAnswersOf(uint32_t place) const;
     WideSiteAnswers* ensureWideAnswersOf(uint32_t place);
-    void addFurtherAnswer(uint32_t place, const AnswerByStructure&, UniquedStringImpl*, std::span<JSObject* const> changeableObjects);
+    void addFurtherAnswer(uint32_t place, SiteUse, const AnswerByStructure&, UniquedStringImpl*, std::span<JSObject* const> changeableObjects);
     bool wasPutOut(uint32_t place, StructureID id) const { return m_visitorsPutOut.contains(static_cast<uint64_t>(place) << 32 | id.bits()); }
     void giveBackIfEmpty(uint32_t numberOfAnswers);
     void giveBackWideAnswersIfEmpty(uint32_t numberOfWideAnswers);
     bool tryDropWideAnswers(uint32_t place, WideSiteAnswers&);
     struct FrequentStructures;
-    enum class PresenceOfName : bool { IsMissing, IsPresent };
-    bool noteSampleOfTrial(uint32_t place, StructureID, PresenceOfName);
-    void finishTrial(uint32_t place, WideSiteAnswers hidden, const FrequentStructures&);
+    struct TrialOfFurtherAnswers;
+    void finishTrial(uint32_t place, TrialOfFurtherAnswers);
+    bool awaitsStructureOfSecondAnswer(uint32_t place, StructureID) const;
     bool isFrequentOrNotKnown(uint32_t place, StructureID, PresenceOfName, const WideSiteAnswers&);
-    bool beginTrialUnlessTried(uint32_t place, WideSiteAnswers&);
+    bool beginTrialUnlessTried(uint32_t place, SiteUse, WideSiteAnswers&);
 
     State& m_state;
     SiteCaches& m_states;
@@ -293,6 +295,7 @@ private:
         FrequentStructures mostFrequent();
 
         WideSiteAnswers hidden;
+        bool hidesSecondAnswer { false };
         Vector<std::pair<uint32_t, PresenceOfName>> samples { };
     };
     struct FrequentStructures {
@@ -301,6 +304,8 @@ private:
 
         std::array<uint32_t, WideSiteAnswers::numberOfFurtherAnswers> withName { };
         std::array<uint32_t, WideSiteAnswers::numberOfStructuresThatLackName> withoutName { };
+        uint32_t ofSecondAnswer { 0 };
+        uint8_t samplesOfSecondAnswer { 0 };
         uint8_t samplesServed { 0 };
         uint8_t samplesLeftToFill { samplesToFill };
         uint8_t samplesOfOthers { 0 };
