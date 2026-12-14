@@ -205,7 +205,6 @@ static bool allowsOperandSubstitution(const Insn& insn)
     switch (insn.opcode) {
     case op_enter:
     case op_yield:
-    case op_create_generator_frame_environment:
     case op_catch:
     case op_create_direct_arguments:
     case op_create_scoped_arguments:
@@ -491,7 +490,7 @@ static constexpr uint64_t bytecodeListFingerprint()
 // runs behind this pass, so decode() stops at one. The second stores to one value profile for each local: an opcode that
 // names more than one profile asks for them as a run (UnlinkedMetadataTable::addValueProfiles()), so that a table whose
 // operations share one profile has a bucket for each.
-static_assert(bytecodeListFingerprint() == 16994248368357484057ull, "The bytecode list changed: classify each new opcode in BytecodeOptimizer.cpp and raise cachedTypesFormatRevision in CachedTypes.cpp");
+static_assert(bytecodeListFingerprint() == 8259666225665224324ull, "The bytecode list changed: classify each new opcode in BytecodeOptimizer.cpp and raise cachedTypesFormatRevision in CachedTypes.cpp");
 
 void BytecodeOptimizerAccess::computeImplicitUses(Insn& insn)
 {

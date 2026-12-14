@@ -50,14 +50,6 @@ public:
         WebCore::VideoDecoder::HardwareAcceleration hardwareAcceleration { WebCore::VideoDecoder::HardwareAcceleration::No };
         bool isVP9 { false };
 
-        Description isolatedCopy() const
-        {
-            return {
-                .codec = codec.isolatedCopy(),
-                .hardwareAcceleration = hardwareAcceleration,
-                .isVP9 = isVP9
-            };
-        }
         Description isolatedCopy() &&
         {
             return {
@@ -81,7 +73,7 @@ private:
     const char* ImplementationName() const final;
 
     const Description m_description;
-    const Ref<WorkQueue> m_queue;
+    WebCore::VideoDecoder::HardwareAcceleration m_hardwareAcceleration;
     bool m_shouldCreateBackend { false };
     Ref<LibWebRTCVideoDecoderAdapterBackend> m_backend;
 };

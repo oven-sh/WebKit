@@ -26,6 +26,7 @@
 #pragma once
 
 #include <cmath>
+#include <expected>
 #include <optional>
 #include <type_traits>
 #include <wtf/CheckedArithmetic.h>
@@ -40,6 +41,7 @@
 
 namespace WGSL {
 
+struct ConstantValue;
 struct SourceSpan;
 struct Type;
 
@@ -66,9 +68,9 @@ struct half {
     half(const A& val)
         : value(static_cast<f16>(val)) { }
 
-    // Constructor from a ConstantResult.
+    // Constructor from a ConstantResult (std::expected<ConstantValue, String>).
     template <typename C,
-        std::enable_if_t<std::is_class_v<std::decay_t<C>>, bool> = true>
+        std::enable_if_t<std::is_same_v<std::decay_t<C>, std::expected<ConstantValue, String>>, bool> = true>
     half(const C& val)
         : value(val.value().getHalf().value) { }
 
@@ -87,7 +89,6 @@ struct half {
 // - a matrix
 // - a fixed-size array type
 // - a structure
-struct ConstantValue;
 
 struct ConstantArray {
     ConstantArray(size_t size)
@@ -284,6 +285,8 @@ public:
         return m_box->value;
     }
 
+    // Tagging by raw Type* address is safe because constant conversion only runs during
+    // staticCheck() outside any CompilationScope, so converted types outlive the Box.
     bool isConvertedTo(const Type* type) const { return m_box && type && m_box->convertedTypeAddress == reinterpret_cast<uintptr_t>(type); }
     void setConvertedType(const Type* type)
     {
@@ -328,6 +331,8 @@ private:
     RefPtr<Box> m_box;
 };
 static_assert(sizeof(OptionalConstantValue) == sizeof(void*));
+static_assert(!std::is_constructible_v<ConstantValue, const OptionalConstantValue&>);
+static_assert(!std::is_convertible_v<const OptionalConstantValue&, ConstantValue>);
 
 template<typename To, typename From>
 std::optional<To> convertInteger(From value)

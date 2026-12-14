@@ -43,7 +43,7 @@
 #include <wtf/SetForScope.h>
 #include <wtf/text/MakeString.h>
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 auto SectionParser::parseType() -> PartialResult
 {
@@ -1453,6 +1453,6 @@ auto SectionParser::parseCustom() -> PartialResult
     return { };
 }
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 #endif // ENABLE(WEBASSEMBLY)

@@ -31,7 +31,7 @@
 #include <wtf/IndexSet.h>
 #include <wtf/Vector.h>
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 class Procedure;
 class Variable;
@@ -47,6 +47,6 @@ JS_EXPORT_PRIVATE Variable* addVariableForDemotedValue(Procedure&, Value*);
 // whatever evil transformation you needed.
 JS_EXPORT_PRIVATE bool fixSSA(Procedure&);
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)

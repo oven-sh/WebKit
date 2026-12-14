@@ -306,7 +306,7 @@ static MacroAssemblerCodeRef<JITThunkPtrTag> generateCallbackThunk(const Signatu
         return { };
 
     patchBuffer.setIsThunk();
-    return FINALIZE_CODE_IF(Options::dumpDisassembly() || Options::dumpFFIDisassembly(), patchBuffer, JITThunkPtrTag, "FFICallbackThunk"_s, "FFI callback %s", signature.toString().ascii().data());
+    return FINALIZE_CODE_IF(Options::dumpDisassembly() || Options::dumpFFIDisassembly(), patchBuffer, JITThunkPtrTag, "FFICallbackThunk"_s, "FFI callback %s", makeLossyASCIICString(signature.toString()).data());
 }
 
 MacroAssemblerCodeRef<JITThunkPtrTag> generateCallbackThunk(VM&, JSFFICallback& callback)

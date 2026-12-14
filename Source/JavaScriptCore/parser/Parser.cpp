@@ -2590,8 +2590,6 @@ template <class TreeBuilder> typename TreeBuilder::FormalParameterList Parser<Le
     addParameter(m_vm.propertyNames->generatorValuePrivateName.impl());
     // @generatorResumeMode
     addParameter(m_vm.propertyNames->generatorResumeModePrivateName.impl());
-    // @generatorFrame
-    addParameter(m_vm.propertyNames->generatorFramePrivateName.impl());
 
     return parameters;
 }
@@ -3192,7 +3190,7 @@ template <class TreeBuilder> TreeClassExpression Parser<LexerType>::parseClass(T
         if (match(RESERVED_IF_STRICT) && m_token.m_data.ident == m_vm.propertyNames->staticKeyword.impl()) {
             SavePoint savePoint = createSavePoint(context);
             next();
-            if (match(OPENPAREN) || match(SEMICOLON) || match(EQUAL)) {
+            if (match(OPENPAREN) || match(SEMICOLON) || match(EQUAL) || match(CLOSEBRACE)) {
                 // Reparse "static()" as a method or "static" as a class field.
                 restoreSavePoint(context, savePoint);
             } else {
@@ -3230,8 +3228,8 @@ parseMethod:
             if (m_token.m_data.ident == m_vm.propertyNames->async.impl() && !m_token.m_data.escaped) [[unlikely]] {
                 if (!isGeneratorMethodParseMode(parseMode) && !isAsyncMethodParseMode(parseMode)) {
                     next();
-                    // We match SEMICOLON as a special case for a field called 'async' without initializer.
-                    if (match(OPENPAREN) || match(COLON) || match(SEMICOLON) || match(EQUAL) || m_lexer->hasLineTerminatorBeforeToken()) {
+                    // We match SEMICOLON and CLOSEBRACE as special cases for a field called 'async' without initializer.
+                    if (match(OPENPAREN) || match(COLON) || match(SEMICOLON) || match(EQUAL) || match(CLOSEBRACE) || m_lexer->hasLineTerminatorBeforeToken()) {
                         ident = m_vm.propertyNames->async.impl();
                         break;
                     }
@@ -3794,7 +3792,7 @@ template <class TreeBuilder> typename TreeBuilder::ImportSpecifier Parser<LexerT
     }
     }
 
-    semanticFailIfTrue(localNameToken.m_type == AWAIT, "Cannot use 'await' as an imported binding name");
+    semanticFailIfTrue(isPossiblyEscapedAwait(localNameToken), "Cannot use 'await' as an imported binding name");
     semanticFailIfTrue(localNameToken.m_type & KeywordTokenFlag, "Cannot use keyword as imported binding name");
     DeclarationResultMask declarationResult = declareVariable(localName, DeclarationType::ConstDeclaration, (specifierType == ImportSpecifierType::NamespaceImport) ? DeclarationImportType::ImportedNamespace : DeclarationImportType::Imported);
     if (declarationResult != DeclarationResult::Valid) {
@@ -5851,6 +5849,7 @@ template <class TreeBuilder> TreeExpression Parser<LexerType>::parseMemberExpres
             case BACKQUOTE: {
                 semanticFailIfTrue(optionalChainBase, "Cannot use tagged templates in an optional chain");
                 semanticFailIfTrue(baseIsSuper, "Cannot use super as tag for tagged templates");
+                m_parserState.nonTrivialExpressionCount++;
                 JSTextPosition expressionDivot = tokenStartPosition();
                 SetForScope nonLHSCountScope(m_parserState.nonLHSCount);
                 typename TreeBuilder::TemplateLiteral templateLiteral = parseTemplateLiteral(context, LexerType::RawStringsBuildMode::BuildRawStrings);

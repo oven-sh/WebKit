@@ -562,6 +562,7 @@ void NetworkConnectionToWebProcess::createSocketChannel(const ResourceRequest& r
     auto clientOrigin = WTF::move(untrustedClientOrigin).unsafeExtractWithoutValidation(IPC::UnvalidatedReason::NeedsReview);
 
     MESSAGE_CHECK(request.url().isValid());
+    MESSAGE_CHECK(request.url().protocolIs("ws"_s) || request.url().protocolIs("wss"_s));
     MESSAGE_CHECK(NetworkProcess::singleton().allowsFirstPartyForCookies(m_webProcessIdentifier, request.firstPartyForCookies()));
     if (!NetworkProcess::singleton().allowsWebPageProxyIdentifier(m_webProcessIdentifier, webPageProxyID)) {
         RELEASE_LOG_ERROR(IPC, "createSocketChannel: dropping request from process %" PRIu64 " for pageID not in allow-list", m_webProcessIdentifier.toUInt64());
@@ -1150,7 +1151,7 @@ auto NetworkConnectionToWebProcess::validateCookieAccess(ASCIILiteral messageNam
     return CookieAccess::Allow;
 }
 
-void NetworkConnectionToWebProcess::cookiesForDOM(const URL& firstParty, const SameSiteInfo& sameSiteInfo, const URL& url, FrameIdentifier frameID, IncludeSecureCookies includeSecureCookies, WebPageProxyIdentifier webPageProxyID, CompletionHandler<void(String cookieString, bool secureCookiesAccessed)>&& completionHandler)
+void NetworkConnectionToWebProcess::cookiesForDOM(const URL& firstParty, const SameSiteInfo& sameSiteInfo, const URL& url, FrameIdentifier frameID, IncludeSecureCookies includeSecureCookies, WebPageProxyIdentifier webPageProxyID, CompletionHandler<void(String&& cookieString, bool secureCookiesAccessed)>&& completionHandler)
 {
     auto access = validateCookieAccess("cookiesForDOM"_s, firstParty, url, &sameSiteInfo, webPageProxyID);
     MESSAGE_CHECK_COMPLETION(access != CookieAccess::Terminate, completionHandler({ }, false));
@@ -1418,9 +1419,9 @@ void NetworkConnectionToWebProcess::cookieEnabledStateMayHaveChanged()
     m_connection->send(Messages::NetworkProcessConnection::UpdateCachedCookiesEnabled(), 0);
 }
 
-bool NetworkConnectionToWebProcess::isFilePathAllowed(String path)
+bool NetworkConnectionToWebProcess::isFilePathAllowed(const String& inputPath)
 {
-    path = FileSystem::lexicallyNormal(path);
+    auto path = FileSystem::lexicallyNormal(inputPath);
     auto parentPath = FileSystem::parentPath(path);
     while (parentPath != path) {
         if (m_allowedFilePaths.contains(path))
@@ -1588,10 +1589,10 @@ CompletionHandlerCallingScope NetworkConnectionToWebProcess::retainBlobURLsWhile
     } };
 }
 
-void NetworkConnectionToWebProcess::blobType(const URL& url, CompletionHandler<void(String)>&& completionHandler)
+void NetworkConnectionToWebProcess::blobType(const URL& url, CompletionHandler<void(String&&)>&& completionHandler)
 {
     CheckedPtr session = networkSession();
-    completionHandler(session ? session->blobRegistry().blobType(url) : emptyString());
+    completionHandler(session ? session->blobRegistry().blobType(url) : String { emptyString() });
 }
 
 void NetworkConnectionToWebProcess::blobSize(const URL& url, CompletionHandler<void(uint64_t)>&& completionHandler)
@@ -2275,7 +2276,7 @@ void NetworkConnectionToWebProcess::prioritizeResourceLoads(const Vector<WebCore
         return;
 
     Vector<Ref<NetworkLoad>> loads;
-    for (auto identifier : loadIdentifiers) {
+    for (auto identifier : borrow(loadIdentifiers)) {
         RefPtr loader = m_networkResourceLoaders.get(identifier);
         if (!loader)
             continue;

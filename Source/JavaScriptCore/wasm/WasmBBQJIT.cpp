@@ -74,7 +74,7 @@
 #include <wtf/StdLibExtras.h>
 #include <wtf/text/MakeString.h>
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 namespace BBQJITImpl {
 
@@ -6358,6 +6358,6 @@ void BBQJIT::emitRestoreCalleeSaves()
     m_jit.emitRestoreCalleeSavesFor(&m_calleeSaves);
 }
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 #endif // ENABLE(WEBASSEMBLY_OMGJIT)

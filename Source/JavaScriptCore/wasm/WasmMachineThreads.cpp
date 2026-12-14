@@ -31,8 +31,7 @@
 #include "MachineStackMarker.h"
 #include <wtf/NeverDestroyed.h>
 
-namespace JSC { namespace Wasm {
-
+namespace JSC::Wasm {
 
 inline MachineThreads& wasmThreads()
 {
@@ -71,7 +70,6 @@ void barrierInstructionCacheOnAllThreads()
 #endif
 }
 
-    
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 #endif // ENABLE(WEBASSEMBLY)

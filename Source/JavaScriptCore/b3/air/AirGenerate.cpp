@@ -69,7 +69,7 @@
 #include <span>
 #include <wtf/IndexMap.h>
 
-namespace JSC { namespace B3 { namespace Air {
+namespace JSC::B3::Air {
 
 namespace {
 
@@ -583,6 +583,6 @@ void generate(Code& code, CCallHelpers& jit)
         code.m_generateAndAllocateRegisters->generate(jit);
 }
 
-} } } // namespace JSC::B3::Air
+} // namespace JSC::B3::Air
 
 #endif // ENABLE(B3_JIT)

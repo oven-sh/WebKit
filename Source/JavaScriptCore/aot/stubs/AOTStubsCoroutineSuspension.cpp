@@ -1123,7 +1123,7 @@ void emitRunGeneratorJobWhenSettled(StubAssembler& jit, InternalMicrotask task, 
     case GeneratorSuspension::AsyncAwait:
     case GeneratorSuspension::AsyncYield:
     case GeneratorSuspension::AsyncYieldAfterAwait:
-        jit.load64(Address(generator, JSAsyncGenerator::offsetOfInternalField(static_cast<unsigned>(JSAsyncGenerator::Field::Frame))), saved);
+        jit.load64(Address(generator, JSAsyncGenerator::offsetOfInternalField(static_cast<unsigned>(JSAsyncGenerator::Field::Next))), saved);
         return jit.branchIfNotCell(saved);
     }
     RELEASE_ASSERT_NOT_REACHED();
@@ -1138,7 +1138,6 @@ static void emitStoreSavedFrame(StubAssembler& jit, GeneratorSuspension form, GP
     case GeneratorSuspension::AsyncAwait:
     case GeneratorSuspension::AsyncYield:
     case GeneratorSuspension::AsyncYieldAfterAwait:
-        jit.store64(saved, Address(generator, JSAsyncGenerator::offsetOfInternalField(static_cast<unsigned>(JSAsyncGenerator::Field::Frame))));
         jit.store64(saved, Address(generator, JSAsyncGenerator::offsetOfInternalField(static_cast<unsigned>(JSAsyncGenerator::Field::Next))));
         return;
     }
@@ -1210,7 +1209,7 @@ void generateSuspendGenerator(StubAssembler& jit)
         emitBranchUnlessFrameMayContinue(jit, registers, mustSuspend);
         jit.move(value, awaited);
         emitLoadSettledValue(jit, registers, value, mustSuspend, mustSuspend);
-        jit.load64(Address(generator, JSAsyncGenerator::offsetOfInternalField(static_cast<unsigned>(JSAsyncGenerator::Field::Frame))), cursor);
+        jit.load64(Address(generator, JSAsyncGenerator::offsetOfInternalField(static_cast<unsigned>(JSAsyncGenerator::Field::Next))), cursor);
         jit.store8(TrustedImm32(SavedFrame::hasPassedAwaitOnStackFlag), Address(cursor, SavedFrame::offsetOfFlags()));
         emitReturnAwaitedValue(jit, siteWord);
         mustSuspend.link(&jit);
