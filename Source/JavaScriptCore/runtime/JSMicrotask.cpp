@@ -1247,10 +1247,12 @@ static void runModuleRegistryFetchSettled(JSGlobalObject* globalObject, VM& vm, 
         const bool mayBeMade = compiled && compiled->isFileYetToBeEvaluated();
 #endif
 #if USE(BUN_JSC_ADDITIONS)
-        JSPromise* makeModulePromise = entry->loader()->makeModule(globalObject, entry->key(), moduleData, entry->isRequestedAtSourcePhaseOnly());
-#else
-        JSPromise* makeModulePromise = entry->loader()->makeModule(globalObject, entry->key(), moduleData);
+        bool hasFailed = entry->loader()->failLoadWithoutModuleSource(globalObject, entry, moduleData, modulePromise);
+        RETURN_IF_EXCEPTION(scope, void());
+        if (hasFailed)
+            return;
 #endif
+        JSPromise* makeModulePromise = entry->loader()->makeModule(globalObject, entry->key(), moduleData);
         if (scope.exception()) {
             modulePromise->rejectWithCaughtException(vm, scope);
             return;

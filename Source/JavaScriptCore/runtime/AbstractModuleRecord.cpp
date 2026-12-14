@@ -1761,7 +1761,7 @@ JSObject* AbstractModuleRecord::moduleSource(JSGlobalObject* globalObject)
     if (auto* hostModuleSource = globalObject->globalObjectMethodTable()->moduleLoaderModuleSource) {
         VM& vm = globalObject->vm();
         auto scope = DECLARE_THROW_SCOPE(vm);
-        JSObject* source = hostModuleSource(globalObject, moduleLoader(), this);
+        JSObject* source = hostModuleSource(globalObject, moduleLoader(), moduleKey(), this);
         RETURN_IF_EXCEPTION(scope, nullptr);
         if (source)
             m_sourceEnvironment.set(vm, this, createSourceEnvironment(globalObject, this, source));

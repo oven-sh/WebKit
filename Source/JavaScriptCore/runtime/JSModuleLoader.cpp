@@ -908,6 +908,15 @@ JSPromise* JSModuleLoader::hostLoadImportedModule(JSGlobalObject* globalObject, 
     } else
         resolved = specifier;
 
+#if USE(BUN_JSC_ADDITIONS)
+    // A fetch that failed while only source phase imports asked for the module says nothing to a later request
+    // (failLoadWithoutModuleSource()), so this request fetches the module again, as loadModule() does.
+    if (mapEntry && mapEntry->isRequestedAtSourcePhaseOnly() && mapEntry->fetchError()) {
+        removeFailedFetchEntry(mapEntry);
+        mapEntry = nullptr;
+    }
+#endif
+
     if (mapEntry) {
 #if USE(BUN_JSC_ADDITIONS)
         ASSERT(mapEntry->status() != ModuleRegistryEntry::Status::New || (!mapEntry->record() && !mapEntry->loadPromise()));
@@ -970,27 +979,31 @@ JSPromise* JSModuleLoader::hostLoadImportedModule(JSGlobalObject* globalObject, 
                     // mode). Replay that step inline. The queued
                     // normal-microtask copy will see modulePromise already
                     // settled and bail in moduleRegistryFetchSettled's handler.
-#if ENABLE(AOT)
-                    SetForScope moduleBeingMadeInline(m_moduleBeingMadeInline, resolved.impl());
-#endif
-                    JSPromise* makePromise = makeModule(globalObject, resolved, fetchPromise->result(), mapEntry->isRequestedAtSourcePhaseOnly());
+                    bool hasFailed = failLoadWithoutModuleSource(globalObject, mapEntry, fetchPromise->result(), modulePromise);
                     RETURN_IF_EXCEPTION(scope, nullptr);
-                    if (makePromise->status() == JSPromise::Status::Fulfilled) {
+                    if (!hasFailed) {
 #if ENABLE(AOT)
-                        // makeModule() ran the module, and a nested load stored its own record in the entry.
-                        if (auto* compiled = mapEntry->record() ? dynamicDowncast<AOT::ModuleRecord>(makePromise->result()) : nullptr) {
-                            compiled->didReplaceRecordInRegistry();
-                            RETURN_IF_EXCEPTION(scope, nullptr);
-                        }
+                        SetForScope moduleBeingMadeInline(m_moduleBeingMadeInline, resolved.impl());
 #endif
-                        // Making the record of a CommonJS module runs the module. A synchronous load that the module starts may come back to this entry and settle it.
-                        if (modulePromise->status() == JSPromise::Status::Pending) {
-                            mapEntry->fetchComplete(globalObject, uncheckedDowncast<AbstractModuleRecord>(makePromise->result()));
-                            modulePromise->fulfillPromise(vm, makePromise->result());
-                        } else
-                            mapEntry->replaceRecord(globalObject, uncheckedDowncast<AbstractModuleRecord>(makePromise->result()));
-                    } else if (makePromise->status() == JSPromise::Status::Rejected && modulePromise->status() == JSPromise::Status::Pending)
-                        modulePromise->rejectPromise(vm, makePromise->result());
+                        JSPromise* makePromise = makeModule(globalObject, resolved, fetchPromise->result());
+                        RETURN_IF_EXCEPTION(scope, nullptr);
+                        if (makePromise->status() == JSPromise::Status::Fulfilled) {
+#if ENABLE(AOT)
+                            // makeModule() ran the module, and a nested load stored its own record in the entry.
+                            if (auto* compiled = mapEntry->record() ? dynamicDowncast<AOT::ModuleRecord>(makePromise->result()) : nullptr) {
+                                compiled->didReplaceRecordInRegistry();
+                                RETURN_IF_EXCEPTION(scope, nullptr);
+                            }
+#endif
+                            // Making the record of a CommonJS module runs the module. A synchronous load that the module starts may come back to this entry and settle it.
+                            if (modulePromise->status() == JSPromise::Status::Pending) {
+                                mapEntry->fetchComplete(globalObject, uncheckedDowncast<AbstractModuleRecord>(makePromise->result()));
+                                modulePromise->fulfillPromise(vm, makePromise->result());
+                            } else
+                                mapEntry->replaceRecord(globalObject, uncheckedDowncast<AbstractModuleRecord>(makePromise->result()));
+                        } else if (makePromise->status() == JSPromise::Status::Rejected && modulePromise->status() == JSPromise::Status::Pending)
+                            modulePromise->rejectPromise(vm, makePromise->result());
+                    }
                 }
                 // The reactions above were diverted to the sync queue but
                 // haven't *run* yet — they'll run when the caller's
@@ -1819,9 +1832,37 @@ extern "C" __attribute__((weak)) EncodedJSValue Bun__analyzeTranspiledModule(JSG
     promise->reject(vm, createError(globalObject, makeString("Bun__analyzeTranspiledModule is not implemented"_s)));
     return JSValue::encode(promise);
 }
+
+bool JSModuleLoader::failLoadWithoutModuleSource(JSGlobalObject* globalObject, ModuleRegistryEntry* entry, JSValue moduleData, JSPromise* modulePromise)
+{
+    auto* jsSourceCode = entry->isRequestedAtSourcePhaseOnly() ? dynamicDowncast<JSSourceCode>(moduleData) : nullptr;
+    if (!jsSourceCode)
+        return false;
+    // makeModule() runs the generator of such a source, and the generator of a CommonJS module runs the module.
+    SourceProvider* provider = jsSourceCode->sourceCode().provider();
+    if (provider->sourceType() != SourceProviderSourceType::Synthetic || provider->moduleHasHostSource() || provider->moduleHasLiveExports())
+        return false;
+    auto* hostModuleSource = globalObject->globalObjectMethodTable()->moduleLoaderModuleSource;
+    if (!hostModuleSource)
+        return false;
+
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    hostModuleSource(globalObject, this, entry->key(), nullptr);
+    Exception* exception = scope.exception();
+    if (!exception)
+        return false;
+    JSValue error = exception->value();
+    TRY_CLEAR_EXCEPTION(scope, true);
+    if (auto* errorInstance = dynamicDowncast<ErrorInstance>(error))
+        attachErrorInfo(globalObject, errorInstance, nullptr, entry->key(), entry->moduleType(), ModuleFailure::Kind::Instantiation);
+    entry->setFetchError(globalObject, error);
+    modulePromise->reject(vm, error);
+    return true;
+}
 #endif
 
-JSPromise* JSModuleLoader::makeModule(JSGlobalObject* globalObject, const Identifier& moduleKey, JSValue moduleData, bool isRequestedAtSourcePhaseOnly)
+JSPromise* JSModuleLoader::makeModule(JSGlobalObject* globalObject, const Identifier& moduleKey, JSValue moduleData)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -1903,12 +1944,7 @@ JSPromise* JSModuleLoader::makeModule(JSGlobalObject* globalObject, const Identi
     case SourceProviderSourceType::Synthetic: {
         SyntheticSourceProvider* syntheticSourceProvider = reinterpret_cast<SyntheticSourceProvider*>(sourceCode.provider());
         bool hasHostModuleSource = syntheticSourceProvider->moduleHasHostSource();
-        // A source phase import evaluates nothing, and a generator can run a module (a CommonJS module). So for a module
-        // that only source phase imports request, a generator waits as a deferred one does: it runs when something that
-        // imports the module for evaluation is linked. A module with a host module source is what the source phase is
-        // for, and a record with live exports cannot be made without its generator.
-        bool waitsForEvaluationPhase = isRequestedAtSourcePhaseOnly && !hasHostModuleSource && !hasLiveExports;
-        if (syntheticSourceProvider->isDeferred() || waitsForEvaluationPhase) {
+        if (syntheticSourceProvider->isDeferred()) {
             RELEASE_ASSERT(!hasLiveExports);
             auto* moduleRecord = SyntheticModuleRecord::createWithDeferredGenerator(globalObject, this, moduleKey, Ref { *syntheticSourceProvider });
             if (hasHostModuleSource)

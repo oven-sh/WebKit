@@ -179,9 +179,11 @@ public:
     // and JSC is responsible for turning it into a usable module. Otherwise, the host has already
     // turned it into a module, and JSC should take that as the module's default export value.
     // An AbstractModuleRecord is the module itself.
-    // Bun: see ModuleRegistryEntry::isRequestedAtSourcePhaseOnly().
-    JSPromise* makeModule(JSGlobalObject*, const Identifier& moduleKey, JSValue moduleData, bool isRequestedAtSourcePhaseOnly = false);
+    JSPromise* makeModule(JSGlobalObject*, const Identifier& moduleKey, JSValue moduleData);
 #if USE(BUN_JSC_ADDITIONS)
+    // Called before makeModule(). If only source phase imports ask for the module and the host has no module source for
+    // it, the load fails with the error of the host as a fetch fails, and no record is made. Returns true if it failed.
+    bool failLoadWithoutModuleSource(JSGlobalObject*, ModuleRegistryEntry*, JSValue moduleData, JSPromise* modulePromise);
     void fetchSynchronously(JSGlobalObject*, JSPromise* fetchPromise, const Identifier& key, const String& referrer, RefPtr<ScriptFetchParameters>&&, RefPtr<ScriptFetcher>&&);
 #endif
 

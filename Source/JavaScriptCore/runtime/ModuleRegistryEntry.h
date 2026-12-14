@@ -105,10 +105,8 @@ public:
     void replaceRecord(JSGlobalObject*, AbstractModuleRecord*);
     // loadPromise() is of a load that JSModuleLoader::loadModuleSync() ran.
     bool wasLoadStartedSynchronously() const { return m_wasLoadStartedSynchronously; }
-    // Every request of this module that came to the registry so far is a source phase import, which evaluates nothing.
-    // JSModuleLoader::makeModule() then leaves a module that the host runs to make its record (a CommonJS module) for
-    // the first other request. A later request that finds the record in [[LoadedModules]] of its importer does not come
-    // to the registry, so the flag can stay set once the record is made.
+    // Every request of this module that came to the registry so far is a source phase import. While that holds, the loader
+    // makes no record of a module that can have no module source (JSModuleLoader::failLoadWithoutModuleSource()).
     bool isRequestedAtSourcePhaseOnly() const { return m_isRequestedAtSourcePhaseOnly; }
     void setIsRequestedAtSourcePhaseOnly(bool value) { m_isRequestedAtSourcePhaseOnly = value; }
 #endif
