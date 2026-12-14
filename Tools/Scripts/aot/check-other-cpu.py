@@ -100,12 +100,12 @@ def flags_and_prefix_of(entry, defines):
     return tuple(kept + FLAGS_TO_ADD + ["-D" + define for define in defines]), tuple(prefix)
 
 
-def precompiled_prefix(folder, flags, prefix):
-    return os.path.join(folder, hashlib.sha1(repr((flags, prefix)).encode()).hexdigest()[:8] + ".pch")
+def precompiled_prefix(directory, flags, prefix, folder):
+    return os.path.join(folder, hashlib.sha1(repr((directory, flags, prefix)).encode()).hexdigest()[:8] + ".pch")
 
 
 def precompile(directory, flags, prefix, folder):
-    output = precompiled_prefix(folder, flags, prefix)
+    output = precompiled_prefix(directory, flags, prefix, folder)
     with open(output + ".h", "w") as file:
         file.writelines('#include "%s"\n' % os.path.join(directory, header) for header in prefix)
     result = subprocess.run([*flags, "-x", "c++-header", output + ".h", "-o", output], cwd=directory, capture_output=True, text=True)
@@ -113,9 +113,9 @@ def precompile(directory, flags, prefix, folder):
 
 
 def read(entry, folder, options, names):
-    output = os.path.join(folder, hashlib.sha1(entry["file"].encode()).hexdigest()[:8] + "-" + os.path.basename(entry["file"]) + ".o")
     flags, prefix = flags_and_prefix_of(entry, options.define)
-    include = ["-include-pch", precompiled_prefix(folder, flags, prefix)] if prefix else []
+    output = os.path.join(folder, hashlib.sha1(repr((entry["directory"], entry["output"], flags)).encode()).hexdigest()[:8] + "-" + os.path.basename(entry["file"]) + ".o")
+    include = ["-include-pch", precompiled_prefix(entry["directory"], flags, prefix, folder)] if prefix else []
     result = subprocess.run([*flags, *include, "-c", entry["file"], "-o", output], cwd=entry["directory"], capture_output=True, text=True)
     if result.returncode:
         return entry["file"], result.stderr, None
