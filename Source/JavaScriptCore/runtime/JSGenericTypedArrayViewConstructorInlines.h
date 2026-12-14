@@ -320,11 +320,36 @@ inline JSObject* operationConstructGenericTypedArrayViewWithOneArgumentImpl(JSGl
     RELEASE_AND_RETURN(scope, constructGenericTypedArrayViewWithArguments<ViewClass>(globalObject, structure, firstValue, 0,  length));
 }
 
+// The array's length is read once, where its iterator would read it at each step. So it must not change until the elements are read.
+template<typename ViewClass>
+NEVER_INLINE std::optional<EncodedJSValue> tryConstructGenericTypedArrayViewFromArrayWithThreads(JSGlobalObject* globalObject, CallFrame* callFrame)
+{
+    JSValue array = callFrame->argument(0);
+    if (!isJSArray(array))
+        return std::nullopt;
+
+    assumeThreadsEnabledIs<true>();
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    JSObject* newTarget = asObject(callFrame->newTarget());
+    Structure* structure = JSC_GET_DERIVED_STRUCTURE(vm, typedArrayStructureWithTypedArrayType<ViewClass::TypedArrayStorageType>, newTarget, callFrame->jsCallee());
+    RETURN_IF_EXCEPTION(scope, encodedJSValue());
+
+    SharedCellLocker locker { array.asCell() };
+    RELEASE_AND_RETURN(scope, JSValue::encode(constructGenericTypedArrayViewWithArguments<ViewClass>(globalObject, structure, array, 0, std::nullopt)));
+}
+
 // This is equivalent to https://tc39.es/ecma262/#sec-typedarray
 template<typename ViewClass>
 ALWAYS_INLINE EncodedJSValue constructGenericTypedArrayViewImpl(JSGlobalObject* globalObject, CallFrame* callFrame)
 {
     static_assert(ViewClass::TypedArrayStorageType != TypeDataView);
+
+    if (threadsEnabled()) [[unlikely]] {
+        if (auto result = tryConstructGenericTypedArrayViewFromArrayWithThreads<ViewClass>(globalObject, callFrame))
+            return *result;
+    }
 
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
