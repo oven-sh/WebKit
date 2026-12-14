@@ -436,11 +436,11 @@ static bool isSteppedAllRoundInCountersOfLoops(Walker& walker, const BodyIndex& 
     Vector<ValueID, 2> takenOnTrust;
     size_t numberOfStepsAskedInFrontBefore = stepsAskedInFront ? stepsAskedInFront->size() : 0;
     UsersOfNamesInCountersOfLoops usersLeft(users);
-    size_t numberOfStepsByOne = 0;
+    size_t numberOfSteps = 0;
     auto add = [&](ValueID name, bool standsBehindStep) {
-        if (names.size() >= mostNamesOfCounterOfLoop + std::min<size_t>(numberOfStepsByOne * 2, maxLoopCounterSteps))
+        if (names.size() >= mostNamesOfCounterOfLoop + std::min<size_t>(numberOfSteps * 2, maxLoopCounterSteps))
             return;
-        numberOfStepsByOne += !index.isParameter(name) && stepsByOneOfCountersOfLoops.contains(index.opcodeOf(name));
+        numberOfSteps += !index.isParameter(name) && (stepsByOneOfCountersOfLoops | stepsByNumberOfCountersOfLoops).contains(index.opcodeOf(name));
         names.append(name);
         usersLeft.takeUsersBehind(name);
         if (standsBehindStep)
@@ -3074,6 +3074,51 @@ static bool accessesViewUnderCounter(Walker& walker, const BodyIndex& index, con
     return false;
 }
 
+static bool isPositionInView(Walker& walker, const BodyIndex& index, const UsersOfValuesInCountersOfLoops& users, BlockID inputHead, const NamesOfCounterOfLoop& names, std::span<const HoistedSpeculation> guesses)
+{
+    static constexpr unsigned mostSteps = 4;
+    uint32_t firstValueOfLoop = index.block(inputHead).firstParameter().index();
+    auto accessUnder = [&](ValueID user) {
+        if (accessesUnderKeysInCountersOfLoops.contains(index.opcodeOf(user)))
+            return names.contains(index.value(user).propertyOperand()) ? user : ValueID();
+        ValueID name = user;
+        for (unsigned step = 0; step < mostSteps; ++step) {
+            if (!stepsByNumberOfCountersOfLoops.contains(index.opcodeOf(name)) && !opcodesThatStateTypes.contains(index.opcodeOf(name)))
+                return ValueID();
+            ValueID reader = index.onlyUsingValue(name);
+            if (!reader || index.isParameter(reader))
+                return ValueID();
+            if (accessesUnderKeysInCountersOfLoops.contains(index.opcodeOf(reader)))
+                return index.value(reader).propertyOperand() == name ? reader : ValueID();
+            name = reader;
+        }
+        return ValueID();
+    };
+    UsersOfNamesInCountersOfLoops usersLeft(users, names);
+    while (ValueID user = usersLeft.next()) {
+        ValueID access = index.isParameter(user) ? ValueID() : accessUnder(user);
+        ValueID object = access ? index.stripCasts(index.value(access).objectOperand()) : ValueID();
+        Reference view = object && object.index() < firstValueOfLoop ? walker.referenceOf(object) : Reference();
+        if (!view || !view.isValue())
+            continue;
+        auto guess = std::ranges::find(guesses, view, &HoistedSpeculation::value);
+        TypeID held = guess != guesses.end() && guess->tested ? guess->tested : walker.typeOf(view);
+        if (isViewOfNumbersReadInLine(walker, walker.types().withoutPrimitives(held, Primitive::UndefinedOrNull)))
+            return true;
+    }
+    return false;
+}
+
+static bool isOperandOfBitwiseOperator(const BodyIndex& index, const UsersOfValuesInCountersOfLoops& users, const NamesOfCounterOfLoop& names)
+{
+    UsersOfNamesInCountersOfLoops usersLeft(users, names);
+    while (ValueID user = usersLeft.next()) {
+        if (!index.isParameter(user) && allBitwiseOperators.contains(index.opcodeOf(user)))
+            return true;
+    }
+    return false;
+}
+
 static void guessAddendsOfCarriedSum(Walker& walker, const BodyIndex& index, BlockID inputHead, uint32_t position, NamesBeforeLoop& namesBeforeLoop, std::span<const Reference> entering, Vector<HoistedSpeculation, 4>& guesses)
 {
     uint32_t firstValueOfLoop = index.block(inputHead).firstParameter().index();
@@ -3321,6 +3366,11 @@ Vector<HoistedCounterCheck, 2> findHoistedCounterChecks(Walker& walker, BlockID 
             counters.append({ position, asked });
             continue;
         }
+        if (NamesOfCounterOfLoop names; isCheckedForNumber && isBoxOrDoubleThatMayBeInt32InCountersOfLoops(walker, enters) && isSteppedAllRoundInCountersOfLoops(walker, index, users(), inputHead, position, names, &preview) && isOperandOfBitwiseOperator(index, users(), names)) {
+            guesses[placeOfGuess].tested = TypeTable::int32;
+            counters.append({ position, TypeTable::int32, true });
+            continue;
+        }
         bool isTestedAlready = placeOfGuess != notFound || std::ranges::find(entering.first(position), enters) != entering.first(position).end();
         if (isTestedAlready)
             continue;
@@ -3360,6 +3410,15 @@ Vector<HoistedCounterCheck, 2> findHoistedCounterChecks(Walker& walker, BlockID 
                         if (!walker.types().at(walker.typeOf(enters)).isNumber() && isSteppedAllRoundInCountersOfLoops(walker, index, users(), inputHead, position, names, &preview, nullptr, false, true, false, true)) {
                             counters.append({ position, TypeTable::number });
                             walker.count(StatisticID::InvariantNumberGuardsHoisted);
+                            continue;
+                        }
+                        names.shrink(0);
+                        isSteppedAllRoundInCountersOfLoops(walker, index, users(), inputHead, position, names);
+                        bool mayComeRoundAsInt32 = inTurns && !isNeverType(inTurns) && (walker.types().at(inTurns).primitives & Primitive::Integer);
+                        if (holdsAccessesUnderKeys && mayComeRoundAsInt32 && isPositionInView(walker, index, users(), inputHead, names, guesses.span())) {
+                            counters.append({ position, TypeTable::int32, true });
+                            walker.count(StatisticID::CarriedIndexGuardsHoisted);
+                            guessBoundsInCountersOfLoops(walker, index, users(), inputHead, names, namesBeforeLoop, entering, guesses);
                         }
                         continue;
                     }

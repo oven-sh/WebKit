@@ -3846,6 +3846,11 @@ Representation Walker::formOfParameter(TypeID type, std::span<const Representati
     auto isIntegerForm = [](Representation argument) {
         return argument == Representation::Int32 || argument == Representation::Int64;
     };
+    auto isOptionalInteger = [](Representation argument) {
+        return argument == Representation::OptionalInt64;
+    };
+    if (form == Representation::OptionalInt64 && has(Mechanism::UnboxedNumbers) && isInLoop() && std::ranges::all_of(arguments, isOptionalInteger))
+        return form;
     if (form == Representation::OptionalInt64 && has(Mechanism::UnboxedNumbers) && std::ranges::any_of(arguments, isIntegerForm) && (std::ranges::contains(arguments, Representation::OptionalInt64) || !m_types.at(type).integers.isSubsetOf(Range::int32())))
         return form;
     if (numberRepresentations.contains(form) || optionalRepresentations.contains(form))

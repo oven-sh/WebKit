@@ -21441,9 +21441,12 @@ Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker& walker, 
         return !reads->value.isReadInEveryIteration && reads->value.readInSomeIterations == access.id();
     };
     Vector<HoistedSpeculation, 4> variableSpeculations;
-    bool holdsLoops = index.loop(loop).numberOfLoopsWithin > 1;
     HashSet<ValueID> holdersReadInEveryIteration;
     BackEdgeDominators backEdgeDominators(index, loop);
+    bool holdsLoops = index.loop(loop).numberOfLoopsWithin > 1;
+    auto onlySomeIterationsReach = [&](BlockID member) {
+        return holdsLoops && index.loopOf(member) == loop && !backEdgeDominators.contains(member);
+    };
     for (BlockID member : index.membersOf(loop)) {
         if (index.loopOf(member) != loop || !backEdgeDominators.contains(member))
             continue;
@@ -21461,8 +21464,7 @@ Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker& walker, 
             ValueID readOfVariable = value || field ? ValueID() : moduleVariableToSpeculateOn(access);
             if (!value && !field && !readOfVariable)
                 continue;
-            bool isAccessedInSomeIterations = index.loopOf(member) == loop && !backEdgeDominators.contains(member);
-            if (value && holdsLoops && isAccessedInSomeIterations && !holdersReadInEveryIteration.contains(valueBehindCastsOfLoopForGuesses(index, access.objectOperand(), firstValueOfLoop)))
+            if (value && onlySomeIterationsReach(member) && !holdersReadInEveryIteration.contains(valueBehindCastsOfLoopForGuesses(index, access.objectOperand(), firstValueOfLoop)))
                 continue;
             bool readsCharacters = readOfVariable && access.opcode() == Opcode::ElemGet && text.comparesElementsWithCharacters(walker, valueBehindCastsAndTestsForGuesses(index, access.objectOperand()));
             bool isLeftWithoutGuess = readOfVariable && access.opcode() == Opcode::ElemGet && !readsCharacters && (hasNonArrayPropertyUse(usesOfValues(walker, index), access.objectOperand()) || !isReadToSpeculateOn(access, index.value(readOfVariable).variable()));
@@ -21492,6 +21494,8 @@ Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker& walker, 
     }
 
     for (BlockID member : index.membersOf(loop)) {
+        if (onlySomeIterationsReach(member))
+            continue;
         for (BodyValue operation : index.block(member).values()) {
             bool isCall = operation.opcode() == Opcode::Call;
             if (!accessesOfCalleesAndReceivers.contains(operation.opcode()) || (!isCall && operation.isFreeName()))
