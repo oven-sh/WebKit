@@ -281,8 +281,16 @@ struct RowsOfProgramFacts {
     BitVector readUnderKeysOfCalls;
     Vector<BuiltinSpelledInProgramFacts> builtinsKeptOnlyWhenNamed;
     Vector<ModuleSpelledInProgramFacts> modulesOfLibrary;
+    using IndicesByPlaceInFilter = HashMap<unsigned, Vector<uint32_t, 2>, DefaultHash<unsigned>, WTF::UnsignedWithZeroKeyHashTraits<unsigned>>;
+    IndicesByPlaceInFilter builtinsByPlaceInFilter;
+    IndicesByPlaceInFilter modulesByPlaceInFilter;
+    static std::span<const uint32_t> indicesAtPlaceInFilter(const IndicesByPlaceInFilter& indices, unsigned place)
+    {
+        auto found = indices.find(place);
+        return found == indices.end() ? std::span<const uint32_t>() : found->value.span();
+    }
     BitVector filterOfWords;
-    mutable BytesSharedByThreads stringsWithoutWordOfFilter;
+    mutable BytesSharedByThreads stringsThatSpellNothing;
     Vector<const BuiltinCondition*, 8> conditionsOnLightForms;
     BitVector haveLightForms;
 
@@ -407,8 +415,10 @@ RowsOfProgramFacts::RowsOfProgramFacts(const BuiltinTable& builtins, const std::
         std::span<const uint8_t> text = builtins.textOf(entry.name);
         if (text.empty() || (entry.kind == BuiltinKind::Constructor && hangsOnPrototype))
             continue;
+        unsigned place = placeInFilterOfWordsInProgramFacts(text);
+        builtinsByPlaceInFilter.add(place, Vector<uint32_t, 2>()).iterator->value.append(builtinsKeptOnlyWhenNamed.size());
         builtinsKeptOnlyWhenNamed.append(BuiltinSpelledInProgramFacts { text, canonical, hangsOnPrototype });
-        filterOfWords.quickSet(placeInFilterOfWordsInProgramFacts(text));
+        filterOfWords.quickSet(place);
     }
 }
 
@@ -423,8 +433,10 @@ void RowsOfProgramFacts::listSpecifiersOfLibrary(const Program& program)
         });
         if (lastWord.empty() || lastWord.data() + lastWord.size() != specifier.data() + specifier.size())
             return;
+        unsigned place = placeInFilterOfWordsInProgramFacts(lastWord);
+        modulesByPlaceInFilter.add(place, Vector<uint32_t, 2>()).iterator->value.append(modulesOfLibrary.size());
         modulesOfLibrary.append(ModuleSpelledInProgramFacts { specifier, module });
-        filterOfWords.quickSet(placeInFilterOfWordsInProgramFacts(lastWord));
+        filterOfWords.quickSet(place);
     };
     for (uint32_t index = 0; index < program.modules.size(); ++index) {
         const Module& module = program.modules[index];
@@ -2515,28 +2527,35 @@ void BodyLookOfProgramFacts::noteWhatIsToldOfNumbers(const BodyValue& value)
 }
 void BodyLookOfProgramFacts::noteBuiltinsSpelledIn(StringID id, bool standsInData, const BodyValue& value)
 {
-    if (m_rows.stringsWithoutWordOfFilter.at(id.index()))
+    if (m_rows.stringsThatSpellNothing.at(id.index()))
         return;
     std::span<const uint8_t> text = m_program.string(id);
-    bool holdsWordOfFilter = false;
+    bool spellsNothing = true;
     forEachWordInProgramFacts(text, [&](std::span<const uint8_t> word) {
-        if (!m_rows.filterOfWords.quickGet(placeInFilterOfWordsInProgramFacts(word)))
+        unsigned place = placeInFilterOfWordsInProgramFacts(word);
+        if (!m_rows.filterOfWords.quickGet(place))
             return;
-        holdsWordOfFilter = true;
-        for (const ModuleSpelledInProgramFacts& spelled : m_rows.modulesOfLibrary) {
-            if (standsAsSpecifierInProgramFacts(text, word, spelled.specifier))
-                note(Finding::Kind::NamedModule, 1, spelled.module.index(), witnessAt(value));
+        for (uint32_t index : RowsOfProgramFacts::indicesAtPlaceInFilter(m_rows.modulesByPlaceInFilter, place)) {
+            const ModuleSpelledInProgramFacts& spelled = m_rows.modulesOfLibrary[index];
+            if (!standsAsSpecifierInProgramFacts(text, word, spelled.specifier))
+                continue;
+            spellsNothing = false;
+            note(Finding::Kind::NamedModule, 1, spelled.module.index(), witnessAt(value));
         }
         bool isKeyInList = standsInData && word.size() == text.size();
-        for (const BuiltinSpelledInProgramFacts& spelled : m_rows.builtinsKeptOnlyWhenNamed) {
-            if ((isKeyInList && !spelled.isMethod) || !std::ranges::equal(spelled.text, word) || m_builtinsSpelledInTexts.contains(spelled.builtin))
+        for (uint32_t index : RowsOfProgramFacts::indicesAtPlaceInFilter(m_rows.builtinsByPlaceInFilter, place)) {
+            const BuiltinSpelledInProgramFacts& spelled = m_rows.builtinsKeptOnlyWhenNamed[index];
+            if (!std::ranges::equal(spelled.text, word))
+                continue;
+            spellsNothing = false;
+            if ((isKeyInList && !spelled.isMethod) || m_builtinsSpelledInTexts.contains(spelled.builtin))
                 continue;
             m_builtinsSpelledInTexts.append(spelled.builtin);
             note(Finding::Kind::BuiltinSpelledInText, 0, spelled.builtin.index(), witnessAt(value));
         }
     });
-    if (!holdsWordOfFilter)
-        m_rows.stringsWithoutWordOfFilter.set(id.index(), 1);
+    if (spellsNothing)
+        m_rows.stringsThatSpellNothing.set(id.index(), 1);
 }
 
 void BodyLookOfProgramFacts::noteBuiltinsSpelledIn(const DataNode& node, const BodyValue& value)
@@ -3625,7 +3644,7 @@ void lookAtBodies(LooksAtBodies& looks, const Program& program, const ThinSummar
     RowsOfProgramFacts rows(program.builtins(), build.options().featuresRetainedByName);
     if (build.options().excludesFeaturesNamedAtRunTime())
         rows.listSpecifiersOfLibrary(program);
-    rows.stringsWithoutWordOfFilter = BytesSharedByThreads(program.strings.size());
+    rows.stringsThatSpellNothing = BytesSharedByThreads(program.strings.size());
     RefusedCode refused = codeRefusedInProgramFacts(program, build);
     auto numberOfFunctions = static_cast<unsigned>(program.functions.size());
 
