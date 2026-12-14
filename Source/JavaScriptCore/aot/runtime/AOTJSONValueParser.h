@@ -69,6 +69,11 @@ private:
 
     ParsedJSONValue parseValue(Cursor);
     LearnedString* parseString(Cursor quote);
+    LearnedString* parseNonLatin1String(Cursor quote);
+    LearnedString* parseStringWithEscapes(Cursor quote, Cursor firstSpecial);
+    LearnedString* parseLongString(Cursor quote, size_t length);
+    LearnedString* parseUnknownString(Cursor quote, size_t length, uint64_t hash);
+    JSString* tryMakeLatin1String(std::span<const uint8_t> text);
     LearnedString* unlearnedString(Cursor quote, const ParsedJSONString&);
     bool isLearnedString(const LearnedString&, Cursor value) const;
     ParsedJSONValue parseNumber(Cursor);

@@ -857,26 +857,70 @@ ALWAYS_INLINE void JSONValueParser::LearnedStrings::addShortString(uint64_t hash
     m_shortStrings.data()[placeOfShortString(hash)].set(string, ShortString::tagOf(hash));
 }
 
+NEVER_INLINE auto JSONValueParser::parseNonLatin1String(Cursor quote) -> LearnedString*
+{
+    if (auto cached = findCachedJSONString(m_words, m_vm, quote))
+        return unlearnedString(quote, *cached);
+    return unlearnedString(quote, makeUncachedJSONString(m_instance, m_vm, quote + 1));
+}
+
+NEVER_INLINE auto JSONValueParser::parseStringWithEscapes(Cursor quote, Cursor firstSpecial) -> LearnedString*
+{
+    return unlearnedString(quote, makeJSONStringWithEscapes(m_instance, m_vm, quote + 1, firstSpecial));
+}
+
+ALWAYS_INLINE JSString* JSONValueParser::tryMakeLatin1String(std::span<const uint8_t> text)
+{
+    constexpr bool isSourceText = true;
+    return m_cache.tryMakeJSString(m_vm, byteCast<Latin1Character>(text), isSourceText);
+}
+
+NEVER_INLINE auto JSONValueParser::parseLongString(Cursor quote, size_t length) -> LearnedString*
+{
+    Cursor start = quote + 1;
+    JSString* string = tryMakeLatin1String({ start, length });
+    return unlearnedString(quote, { string, string ? start + length + 1 : nullptr });
+}
+
+NEVER_INLINE auto JSONValueParser::parseUnknownString(Cursor quote, size_t length, uint64_t hash) -> LearnedString*
+{
+    Cursor start = quote + 1;
+    std::span text { start, length };
+    JSString* string;
+    if (length > 1 && length <= LearnedStrings::maxShortStringLength) {
+        uint64_t shortHash = LearnedStrings::hashOfShortString(hash);
+        string = m_learnedStrings.findShortString(shortHash, text);
+        if (!string) {
+            string = jsShortString(m_vm, StringImpl::create(byteCast<Latin1Character>(text)));
+            m_learnedStrings.addShortString(shortHash, string);
+        }
+    } else
+        string = tryMakeLatin1String(text);
+    if (!m_learnedStrings.wasSeen(hash))
+        return unlearnedString(quote, { string, string ? start + length + 1 : nullptr });
+    if (!string) [[unlikely]]
+        return nullptr;
+    LearnedString& learned = m_learnedStrings.at(hash);
+    m_learnedStrings.set(learned, quote, length + 2, string);
+    learned.quote = quote;
+    learned.sourceNumber = m_sourceNumber;
+    return &learned;
+}
+
 NEVER_INLINE auto JSONValueParser::parseString(Cursor quote) -> LearnedString*
 {
-    if (m_words.sourceEncoding != JSONSourceEncoding::Latin1) [[unlikely]] {
-        if (auto cached = findCachedJSONString(m_words, m_vm, quote))
-            return unlearnedString(quote, *cached);
-        return unlearnedString(quote, makeUncachedJSONString(m_instance, m_vm, quote + 1));
-    }
+    if (m_words.sourceEncoding != JSONSourceEncoding::Latin1) [[unlikely]]
+        return parseNonLatin1String(quote);
     Cursor start = quote + 1;
     Cursor end = findEndOfPlainJSONCharacters(start, m_sourceEnd);
     if (end >= m_sourceEnd) [[unlikely]]
         return nullptr;
     if (*end != '"') [[unlikely]]
-        return unlearnedString(quote, makeJSONStringWithEscapes(m_instance, m_vm, start, end));
+        return parseStringWithEscapes(quote, end);
     size_t length = end - start;
+    if (length > LearnedStrings::maxLength) [[unlikely]]
+        return parseLongString(quote, length);
     std::span text { start, length };
-    constexpr bool isSourceText = true;
-    if (length > LearnedStrings::maxLength) [[unlikely]] {
-        JSString* string = m_cache.tryMakeJSString(m_vm, byteCast<Latin1Character>(text), isSourceText);
-        return unlearnedString(quote, { string, string ? end + 1 : nullptr });
-    }
     uint64_t hash = LearnedStrings::hashOf(LearnedString::Key::of(text));
     LearnedString& learned = m_learnedStrings.at(hash);
     bool isKnown = [&] {
@@ -887,23 +931,8 @@ NEVER_INLINE auto JSONValueParser::parseString(Cursor quote) -> LearnedString*
         StringImpl* impl = learned.string->tryGetValueImpl();
         return impl && impl->is8Bit() && equal(impl->span8().data(), byteCast<Latin1Character>(text));
     }();
-    if (!isKnown) {
-        JSString* string;
-        if (length > 1 && length <= LearnedStrings::maxShortStringLength) {
-            uint64_t shortHash = LearnedStrings::hashOfShortString(hash);
-            string = m_learnedStrings.findShortString(shortHash, text);
-            if (!string) {
-                string = jsNontrivialString(m_vm, String { StringImpl::create(byteCast<Latin1Character>(text)) });
-                m_learnedStrings.addShortString(shortHash, string);
-            }
-        } else
-            string = m_cache.tryMakeJSString(m_vm, byteCast<Latin1Character>(text), isSourceText);
-        if (!m_learnedStrings.wasSeen(hash))
-            return unlearnedString(quote, { string, string ? end + 1 : nullptr });
-        if (!string) [[unlikely]]
-            return nullptr;
-        m_learnedStrings.set(learned, quote, length + 2, string);
-    }
+    if (!isKnown)
+        return parseUnknownString(quote, length, hash);
     learned.quote = quote;
     learned.sourceNumber = m_sourceNumber;
     return &learned;
