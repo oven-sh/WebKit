@@ -760,7 +760,8 @@ bool Object::tryDefineAbsentProperty(VM& vm, const FieldData* field, PropertyNam
     if (isNotExtensible())
         return false;
     if (field) {
-        if (field->isPrivate() || findFieldProperty(vm, *this, *field))
+        bool mayLieOutsideSlot = orderWord() & orderWordHasFieldOutsideSlot || hasPendingStars(*this);
+        if (field->isPrivate() || (mayLieOutsideSlot ? !!findFieldProperty(vm, *this, *field) : isInSlot(*field)))
             return false;
         createField(vm, *this, *field, { valueOrAccessor, attributes });
         return true;
@@ -923,7 +924,7 @@ Object::ExtraPropertyFound Object::findExtraProperty(VM& vm, PropertyName name) 
 
 Object::LeavingProperty Object::findConfigurableFieldOutsideSlot(VM& vm, const FieldData& field) const
 {
-    if (hasPendingStars(*this))
+    if (!(orderWord() & orderWordHasFieldOutsideSlot) || hasPendingStars(*this))
         return { };
     FieldProperty current = findFieldProperty(vm, *this, field);
     if (current.isInSlot || current.attributes & (PropertyAttribute::DontDelete | PropertyAttribute::CustomAccessorOrValue))

@@ -9441,6 +9441,19 @@ static void openGuessWithTest(Walker& walker, Reference value, const TestOfGuess
             return walker.plan().slots().findField(walker.program(), member, name) || walker.facts().layoutsByNames().hasAll(member, singleElementSpan(name));
         });
     };
+    auto readsNameLaidOverMember = [&] {
+        BodyValue read = index.value(ValueID(first));
+        if (read.opcode() != Opcode::PropGet || !chosen.layouts || !walker.facts().linked().keysOfMembers[static_cast<size_t>(ClassSide::Prototype)].get(read.key().index()))
+            return false;
+        PropertyKeyID name = read.key();
+        return std::ranges::any_of(walker.types().listOf(chosen.layouts), [&](LayoutID member) {
+            const Layout& layout = walker.program().at(member);
+            if (layout.kind != LayoutKind::Instance)
+                return false;
+            std::optional<FieldIndex> field = walker.plan().slots().findField(walker.program(), member, name);
+            return (field && *field >= layout.fields.size()) || std::ranges::binary_search(walker.facts().held().namesStoredBesideFieldsOf(member), name, { }, &LinkedNameBesideFields::key);
+        });
+    };
     auto callsMethodOfOtherPrototype = [&] {
         if (!walker.isInLoop() || !isMethodCalleeRead(index, index.value(ValueID(first))))
             return false;
@@ -9493,7 +9506,7 @@ static void openGuessWithTest(Walker& walker, Reference value, const TestOfGuess
             bool isRecordOfWhichNothingIsKnown = !chosen.failingSideKeepsSites && walker.code().at(closedBlock).frequency == BlockFrequency::Rare && walker.isInLoop() && testsForRecordWhereNothingIsKnown();
             if (isRecordOfWhichNothingIsKnown)
                 walker.count(StatisticID::RecordFallbacksKeepingSiteCaches);
-            if (chosen.failingSideKeepsSites || isRecordOfWhichNothingIsKnown || (walker.code().at(closedBlock).frequency == BlockFrequency::Rare && callsMethodOfOtherPrototype()) || (walker.isInLoop() && readsNameThatNoTestedLayoutAnswers()))
+            if (chosen.failingSideKeepsSites || isRecordOfWhichNothingIsKnown || (walker.code().at(closedBlock).frequency == BlockFrequency::Rare && callsMethodOfOtherPrototype()) || (walker.isInLoop() && (readsNameThatNoTestedLayoutAnswers() || readsNameLaidOverMember())))
                 walker.code().markRareBlockThatKeepsSites(closedBlock);
         }
         BlockID failed = unfinished ? walker.addBlock(BlockFrequency::Rare) : closedBlock;
