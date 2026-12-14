@@ -728,6 +728,7 @@ public:
 
     void writeWhatMakesNoType();
     void writeWhatMakesTypes(TypeArena&);
+    void expectReceiversOfMethodsOnOtherPrototypes(TypeArena&);
     void findFunctionsThatRunAtMostOnce();
     void appendExclusiveCallees(FunctionID caller, std::span<const LinkedCall> callsOfCaller, std::span<const uint32_t> numberOfCallsThatEnter, Vector<FunctionID>& callees) const;
     FunctionID onlyForwardedCallee(FunctionID caller, const SummaryCall&, const LinkFlow::CalleesOfCall&, std::span<const uint32_t> numberOfCallsThatEnter) const;
@@ -4400,6 +4401,35 @@ ALWAYS_INLINE void WriterOfLink::writeParameters(FunctionID id, const LinkedFunc
     }
 }
 
+/// `Object.assign(Subject.prototype, Mixin.prototype)`: the methods of Mixin run on instances of Subject, too.
+void WriterOfLink::expectReceiversOfMethodsOnOtherPrototypes(TypeArena& types)
+{
+    auto isBelow = [&](LayoutID layout, std::span<const LayoutID> above) {
+        for (LayoutID current = layout; current; current = m_program.at(current).base) {
+            if (std::ranges::contains(above, current))
+                return true;
+        }
+        return false;
+    };
+    for (const LinkedNameOnPrototype& name : m_tables.namesOnPrototypes) {
+        FunctionID method = name.function ? name.function : name.expected;
+        if (!method || m_program.at(name.layout).kind != LayoutKind::Instance)
+            continue;
+        std::optional<unsigned> place = m_program.at(method).thisParameterIndex();
+        const DeclaredType* declared = place ? m_program.at(method).declaredEntryParameter(*place) : nullptr;
+        const LinkedFunction& linked = m_tables.functions[method.index()];
+        if (!declared || !declared->isExpected() || *place >= linked.numberOfParameters)
+            continue;
+        LinkedParameter& receiver = m_tables.parameters[linked.firstParameter + *place];
+        if (!receiver.written || holdsOnlyPrimitives(receiver.written))
+            continue;
+        const Type& written = types.at(receiver.written);
+        if (written.primitives || !written.hasOnlyLayouts() || written.hasOnlyClosures() || isBelow(name.layout, membersOf(types, written)))
+            continue;
+        receiver.written = types.unionOf(receiver.written, types.forLayout(name.layout));
+    }
+}
+
 void WriterOfLink::indexFunctionsThatAreHeld()
 {
     struct Holders {
@@ -5950,6 +5980,7 @@ LinkTables link(std::unique_ptr<LinkFlow>&& flowAtStart, TurnsOfReadings* turns)
                 TypeArena types(program.types, ArenaKeeps::InProgram);
                 writer.writeWhatMakesTypes(types);
                 writeLayoutsAndCells(flow, types);
+                writer.expectReceiversOfMethodsOnOtherPrototypes(types);
                 writeTablesOfUnions(flow, expected);
             }
             writer.writeReferrers();
@@ -6033,6 +6064,7 @@ static void writeTablesOfProvingReading(Program& program, Mechanisms mechanisms,
             },
         });
         writeLayoutsAndCells(flow, types);
+        writer.expectReceiversOfMethodsOnOtherPrototypes(types);
         writeTablesOfUnions(flow, tables);
     }
     endTurnOfProvingReading();
