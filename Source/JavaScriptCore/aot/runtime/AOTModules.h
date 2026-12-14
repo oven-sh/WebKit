@@ -2489,6 +2489,8 @@ private:
         JSValue capturedValue;
         JSObject* liveSource { nullptr };
     };
+    enum class NameBehindStars : uint8_t { HasOneFile, HasMore };
+    HashMap<RefPtr<UniquedStringImpl>, NameBehindStars, IdentifierRepHash> namesOfFilesBehindStars(ModuleID);
     Vector<DynamicExport> collectStarExports(ModuleID, Environment* instance);
 
     StoredModuleStatus storedStatus(ModuleID) const;

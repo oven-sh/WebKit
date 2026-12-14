@@ -288,7 +288,7 @@ enum RuntimeCounterID {
     ObjectsGivenIntegrityLevel ObjectPrototypesChanged ClassGuardBitsInvalidated MethodTablePagesMadeWritable ClassesVisitedForGuardInvalidation UnobservedMembersDefined ClassDefinitionsRepeated
     FieldMovePlansCreated AssignmentPlansCreated PropertyListsCreated CopiesCollectedByName CopiesByOrdinaryLookups CopiesNotRepeated SlowPropertyAdditionsReplayed AbsenceFiltersFilled AccessorDefinitionsReplayed AccessorsShared
     CompiledStructuresCreated InstanceTemplatesCached DynamicSubclassInstances StructuresPassingStores CreateThisSlowPaths
-    StarsRecorded StarsCarriedOutLate
+    StarsRecorded StarsCarriedOutLate NamesOfOneFileBehindStars
     InheritedValuesDefined
     FieldsDescribed
     CompiledModulesWalkedByLoader FilesComparedWithDisk
