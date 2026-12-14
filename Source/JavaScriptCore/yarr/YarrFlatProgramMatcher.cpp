@@ -657,10 +657,34 @@ struct CaptureKeyedMemoTable {
     static constexpr unsigned maxProbes = 8;
     static constexpr size_t initialSlotCount = 1024;
 
-    CaptureKeyedMemoTable(unsigned boundCount, size_t maxSlotCount)
+    CaptureKeyedMemoTable(unsigned boundCount, size_t maxSlotCount, unsigned length)
         : boundCount(boundCount)
         , maxSlotCount(maxSlotCount)
+        , lookupsPerPeriod(std::max<uint64_t>(4096, 4 * static_cast<uint64_t>(length)))
+        , lookupsLeft(lookupsPerPeriod)
     {
+    }
+
+    // In \b(\w+)\b(?:\s\w+)*?\s\1\b every attempt has captured another word, so no search is made twice, and the table costs more than the search. While it finds nothing in as many lookups as the subject has
+    // characters, four times over, it is left alone for a while. Searches that are made again and again come back to the same places sooner than that, and the table stays.
+    static constexpr unsigned periodsLeftAlone = 16;
+
+    ALWAYS_INLINE bool isLeftAlone()
+    {
+        if (!lookupsToLeaveOut) [[likely]]
+            return false;
+        --lookupsToLeaveOut;
+        return true;
+    }
+
+    ALWAYS_INLINE void didLookUp(bool hasFound)
+    {
+        hasFoundInPeriod |= hasFound;
+        if (--lookupsLeft) [[likely]]
+            return;
+        lookupsLeft = lookupsPerPeriod;
+        if (!std::exchange(hasFoundInPeriod, false))
+            lookupsToLeaveOut = periodsLeftAlone * lookupsPerPeriod;
     }
 
     size_t slotSize() const { return 2 + boundCount; }
@@ -728,6 +752,10 @@ struct CaptureKeyedMemoTable {
     size_t maxSlotCount; // A power of two, as count is.
     size_t count { 0 };
     size_t used { 0 };
+    const uint64_t lookupsPerPeriod;
+    uint64_t lookupsLeft;
+    uint64_t lookupsToLeaveOut { 0 };
+    bool hasFoundInPeriod { false };
 };
 
 static NEVER_INLINE uint32_t* findCaptureKeyedSlot(const FlatProgram& program, CaptureKeyedMemoTable& slots, size_t index, const unsigned* output, unsigned liveCaptureBounds, bool shouldInsert)
@@ -1185,8 +1213,13 @@ struct Machine {
         size_t index = memoIndex(row, at);
         if constexpr (isFull) {
             if (unsigned liveCaptureBounds = program.aroundMemoRow[row].liveCaptureBounds) {
-                uint32_t* slot = findCaptureKeyedSlot(program, memoTableParts->captureKeyedTable, index, output, liveCaptureBounds, false);
-                return slot ? slot[1] : 0;
+                auto& table = memoTableParts->captureKeyedTable;
+                if (table.isLeftAlone())
+                    return 0;
+                uint32_t* slot = findCaptureKeyedSlot(program, table, index, output, liveCaptureBounds, false);
+                uint32_t entry = slot ? slot[1] : 0;
+                table.didLookUp(entry);
+                return entry;
             }
         }
         return memo[index];
@@ -1198,7 +1231,7 @@ struct Machine {
         if constexpr (isFull) {
             if (unsigned liveCaptureBounds = program.aroundMemoRow[row].liveCaptureBounds) {
                 // Whoever enters 0 has just found nothing.
-                if (value)
+                if (value && !memoTableParts->captureKeyedTable.lookupsToLeaveOut)
                     findCaptureKeyedSlot(program, memoTableParts->captureKeyedTable, index, output, liveCaptureBounds, true)[1] = value;
                 return;
             }
@@ -2684,7 +2717,7 @@ static NEVER_INLINE JSRegExpResult matchRemembering(const FlatProgram& program, 
     bool hasRoom = program.memoRows && entries <= maxEntries;
     // Indexes have to fit in 32 bits.
     constexpr uint64_t maxCaptureStartsPerPosition = 64;
-    CaptureKeyedMemoTable slots(2 * program.referencedGroups.size(), std::bit_floor(std::min(program.captureKeyedMemoRows * places * std::min(places, maxCaptureStartsPerPosition), (maxEntries - std::min(entries, maxEntries)) / program.captureKeyedSlotSize())));
+    CaptureKeyedMemoTable slots(2 * program.referencedGroups.size(), std::bit_floor(std::min(program.captureKeyedMemoRows * places * std::min(places, maxCaptureStartsPerPosition), (maxEntries - std::min(entries, maxEntries)) / program.captureKeyedSlotSize())), length);
     if (program.captureKeyedMemoRows)
         hasRoom = hasRoom && slots.maxSlotCount && program.memoRows * places < std::numeric_limits<uint32_t>::max() && slots.tryResize(std::min(slots.maxSlotCount, CaptureKeyedMemoTable::initialSlotCount));
     // The full machine treats a null pointer as no table.
