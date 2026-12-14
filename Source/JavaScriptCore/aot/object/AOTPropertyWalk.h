@@ -65,6 +65,7 @@ JS_EXPORT_PRIVATE bool wouldHaveArrayStorage(JSObject* compiledObject);
 JS_EXPORT_PRIVATE bool convertsToOrdinaryObject(const ClassInfo* from, const ClassInfo* to);
 JS_EXPORT_PRIVATE Result forEachOwnProperty(VM&, JSObject*, Filter, const ScopedLambda<IterationStatus(const OwnProperty&)>&, Elements = Elements::NeedGenericPath);
 Result forEachOwnDescriptor(VM&, JSObject*, const ScopedLambda<IterationStatus(const OwnProperty&)>&);
+bool tryReadOwnDescriptors(VM&, JSObject* compiledObject, const ScopedLambda<void(const OwnProperty&)>&);
 JS_EXPORT_PRIVATE Result forEachOwnPropertyAsCreated(VM&, JSObject*, const ScopedLambda<IterationStatus(const OwnProperty&)>&, Elements = Elements::NeedGenericPath, Preparations = Preparations::NeedGenericPath);
 JS_EXPORT_PRIVATE Result forEachOwnPropertyAsCreatedAfterPreparing(JSGlobalObject*, JSObject*, const ScopedLambda<IterationStatus(const OwnProperty&)>&, Elements = Elements::NeedGenericPath);
 struct GetterWalkHooks {

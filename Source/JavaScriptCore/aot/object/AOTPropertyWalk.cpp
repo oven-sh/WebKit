@@ -345,6 +345,42 @@ Result forEachOwnDescriptor(VM& vm, JSObject* object, const Visitor& visitor)
     return Result::Completed;
 }
 
+bool tryReadOwnDescriptors(VM& vm, JSObject* object, const ScopedLambda<void(const OwnProperty&)>& visitor)
+{
+    Object* source = compiledObjectOrNull(object);
+    ASSERT(source);
+    auto visit = [&](const OwnProperty& property) {
+        visitor(property);
+        return IterationStatus::Continue;
+    };
+    if (tryVisitListedFields(object, true, visit)) [[likely]]
+        return true;
+    if (source->hasExtraProperties()) {
+        Result result = forEachOwnPropertyInline(vm, source, Filter::StringsAndSymbols, visit);
+        if (result == Result::NeedsGenericPath)
+            result = forEachOwnDescriptor(vm, source, visit);
+        return result == Result::Completed;
+    }
+
+    State& state = source->state();
+    RuntimeLayoutTable& layouts = state.objects->layouts;
+    const LayoutData& layout = source->layout();
+    std::span<const FieldData> fields = layout.fields();
+    auto visitKeys = [&](bool symbols) {
+        source->forEachFieldInKeyOrder(state, [&](uint16_t index) {
+            const FieldData& field = fields[index];
+            if (field.isPrivate() || !(symbols ? layouts.hasSymbolKey(field) : layouts.hasStringKey(field)))
+                return;
+            if (FieldProperty property = findFieldProperty(vm, *source, field))
+                visitor(OwnProperty { layouts.nameOf(vm, field), property.valueOrAccessor, property.attributes });
+        });
+    };
+    visitKeys(false);
+    if (layout.hasFieldsWithSymbolKeys)
+        visitKeys(true);
+    return true;
+}
+
 Result forEachOwnPropertyAsCreated(VM& vm, JSObject* object, const Visitor& visitor, Elements elements, Preparations preparations)
 {
     Object* typed = compiledObjectOrNull(object);

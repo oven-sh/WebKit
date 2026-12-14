@@ -40,6 +40,7 @@
 #include "ObjectInitializationScope.h"
 #include "ObjectPrototype.h"
 #include "ObjectPrototypeInlines.h"
+#include <algorithm>
 #include <array>
 
 namespace JSC { namespace AOT {
@@ -799,39 +800,11 @@ struct PropertiesInSlots {
 
 } // anonymous namespace
 
-static bool tryReadBySlots(VM& vm, JSObject* cell, PropertiesInSlots& properties)
+static bool tryReadBySlots(VM& vm, JSObject* source, PropertiesInSlots& properties)
 {
-    Object* source = compiledObjectOrNull(cell);
-    if (!source)
-        return false;
-    const LayoutData& layout = source->layout();
-    if (source->hasExtraProperties()) {
-        auto append = [&](const PropertyWalk::OwnProperty& property) {
-            properties.append(property.name, property.value, property.attributes);
-            return IterationStatus::Continue;
-        };
-        auto result = PropertyWalk::forEachOwnPropertyInline(vm, source, PropertyWalk::Filter::StringsAndSymbols, append);
-        if (result == PropertyWalk::Result::NeedsGenericPath)
-            result = PropertyWalk::forEachOwnDescriptor(vm, source, append);
-        return result == PropertyWalk::Result::Completed;
-    }
-
-    State& state = source->state();
-    RuntimeLayoutTable& layouts = state.objects->layouts;
-    std::span<const FieldData> fields = layout.fields();
-    auto readKeys = [&](bool symbols) {
-        source->forEachFieldInKeyOrder(state, [&](uint16_t index) {
-            const FieldData& field = fields[index];
-            if (field.isPrivate() || !(symbols ? layouts.hasSymbolKey(field) : layouts.hasStringKey(field)))
-                return;
-            if (FieldProperty property = findFieldProperty(vm, *source, field))
-                properties.append(layouts.nameOf(vm, field), property.valueOrAccessor, property.attributes);
-        });
-    };
-    readKeys(false);
-    if (layout.hasFieldsWithSymbolKeys)
-        readKeys(true);
-    return true;
+    return compiledObjectOrNull(source) && PropertyWalk::tryReadOwnDescriptors(vm, source, [&](const PropertyWalk::OwnProperty& property) {
+        properties.append(property.name, property.value, property.attributes);
+    });
 }
 
 static void askAgainWhatWasReadBySlots(JSGlobalObject* globalObject, JSObject* source, const PropertiesInSlots& properties)
@@ -1007,6 +980,23 @@ extern "C" JS_EXPORT_PRIVATE JSC::EncodedJSValue SYSV_ABI AOT__definePropertiesF
         if (vm.aotState().verifiesFastPathAnswers) [[unlikely]] {
             AOT::askAgainWhatWasReadBySlots(globalObject, source, properties);
             RETURN_IF_EXCEPTION(scope, { });
+        }
+        bool canAdd = takesEveryNewProperty(target) && std::ranges::none_of(properties.names, [&](UniquedStringImpl* name) {
+            return parseIndex(*name) || AOT::isPreparedBeforeLookups(vm, name);
+        }) && std::ranges::none_of(properties.attributes, [](unsigned attributes) {
+            return !!(attributes & PropertyAttribute::CustomAccessorOrValue);
+        });
+        if (canAdd && properties.arePlain) {
+            target->putOwnDataPropertyBatching(vm, properties.names.mutableSpan().data(), properties.valuesOrAccessors.data(), properties.names.size());
+            return JSValue::encode(target);
+        }
+        if (canAdd) {
+            for (size_t index = 0; index < properties.names.size(); ++index) {
+                PropertyDescriptor descriptor;
+                descriptor.setDescriptor(properties.valuesOrAccessors.at(index), properties.attributes[index]);
+                addNewProperty(globalObject, target, properties.names[index], descriptor);
+            }
+            return JSValue::encode(target);
         }
         AOT::Object* compiledTarget = definer.compiledTargetThatRefusesNothing();
         if (compiledTarget && properties.arePlain && !compiledTarget->hasFlagsInOrderWord() && compiledTarget->tryDefineFields(vm, properties.names.span(), { properties.valuesOrAccessors.data(), properties.valuesOrAccessors.size() }))
