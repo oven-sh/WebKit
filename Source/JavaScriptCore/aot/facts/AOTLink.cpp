@@ -3509,7 +3509,21 @@ void WriterOfLink::writeResultsOfReadsByKey()
         RELEASE_ASSERT_NOT_REACHED();
     };
     PropertyKeyID keyOfIterators = m_program.keyOf(m_program.builtins().nameOf(WellKnownSymbol::Iterator));
-    auto findListDestructuredAt = [&](FunctionID function, const ThinSummary& summary, ValueID step, uint32_t& place) -> SiteID {
+    using CallsThatOpen = HashMap<uint32_t, uint32_t, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>>;
+    static constexpr uint32_t severalCalls = UINT32_MAX;
+    auto listCallsThatOpen = [&](const ThinSummary& summary) {
+        CallsThatOpen calls;
+        for (uint32_t number = 0; number < summary.calls.size(); ++number) {
+            const SummaryCall& call = summary.calls[number];
+            if (!call.isMadeByProtocol || !call.site || call.callee != SummaryCall::Callee::Name || call.key != keyOfIterators || call.receiver == noSummaryNode)
+                continue;
+            auto added = calls.add(call.site.index(), number);
+            if (!added.isNewEntry)
+                added.iterator->value = severalCalls;
+        }
+        return calls;
+    };
+    auto findListDestructuredAt = [&](FunctionID function, const ThinSummary& summary, std::optional<CallsThatOpen>& callsThatOpen, ValueID step, uint32_t& place) -> SiteID {
         const BodyIndex* index = m_program.admitsReplacedBuiltins || writesWhatIsExpected() ? nullptr : bodiesLookedAt(m_flow.looks).find(function);
         if (!index || index->isParameter(step) || index->opcodeOf(step) != Opcode::IteratorResume)
             return { };
@@ -3523,17 +3537,14 @@ void WriterOfLink::writeResultsOfReadsByKey()
         place = *resumed.stepIndex();
         if (place >= opened.elementCount().value_or(0))
             return { };
-        SiteID list;
-        for (const SummaryCall& call : summary.calls) {
-            if (!call.isMadeByProtocol || call.site != open || call.callee != SummaryCall::Callee::Name || call.key != keyOfIterators || call.receiver == noSummaryNode)
-                continue;
-            const LinkType& type = m_flow.typeAt(m_flow.nodeOf(function, call.receiver));
-            bool isUnchangedList = holdsOnlyPlainInstances(type) && m_flow.classOf(type.site) == BuiltinClasses::Array && holdsNothingUnder(type, SlotOfContents::isChanged());
-            if (list || !isUnchangedList || place >= m_flow.numberOfPlacesWrittenOf(type.site))
-                return { };
-            list = type.site;
-        }
-        return list;
+        if (!callsThatOpen)
+            callsThatOpen = listCallsThatOpen(summary);
+        auto call = callsThatOpen->find(open.index());
+        if (call == callsThatOpen->end() || call->value == severalCalls)
+            return { };
+        const LinkType& type = m_flow.typeAt(m_flow.nodeOf(function, summary.calls[call->value].receiver));
+        bool isUnchangedList = holdsOnlyPlainInstances(type) && m_flow.classOf(type.site) == BuiltinClasses::Array && holdsNothingUnder(type, SlotOfContents::isChanged());
+        return isUnchangedList && place < m_flow.numberOfPlacesWrittenOf(type.site) ? type.site : SiteID();
     };
     Vector<Read> found = collectInParallel<Read>(loops(), m_numberOfFunctions, [&](unsigned index, Vector<Read>& readsOfChunk) {
         if (!m_flow.reached.get(index))
@@ -3569,6 +3580,7 @@ void WriterOfLink::writeResultsOfReadsByKey()
                 return false;
             return !isSiteOfCall(access.site);
         };
+        std::optional<CallsThatOpen> callsThatOpen;
         for (const SummaryAccess& access : summary.accesses) {
             if (access.settlesStepOfIteration && access.site && access.value != noSummaryNode && access.whatHoldsNothing() != noSummaryNode && !textsMayBeOpened) {
                 readsOfChunk.append(Read { function, access.site, m_flow.nodeOf(function, access.value), m_flow.nodeOf(function, access.whatHoldsNothing()) });
@@ -3583,7 +3595,7 @@ void WriterOfLink::writeResultsOfReadsByKey()
             if (!access.key && mayBeFilledUnderUnknownNames(m_flow.typeAt(m_flow.nodeOf(function, access.subject))))
                 continue;
             uint32_t place = 0;
-            SiteID list = access.key && isStepValueRead(access) ? findListDestructuredAt(function, summary, access.site, place) : SiteID();
+            SiteID list = access.key && isStepValueRead(access) ? findListDestructuredAt(function, summary, callsThatOpen, access.site, place) : SiteID();
             readsOfChunk.append(Read { function, access.site, m_flow.nodeOf(function, access.value), FlowNodeID(), false, list, place });
         }
         if (!listsClaims) [[likely]]
