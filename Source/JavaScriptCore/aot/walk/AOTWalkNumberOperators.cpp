@@ -601,7 +601,7 @@ static bool isRawIterationNumber(Walker& walker, Reference number)
 
 bool takesBitsOfBoxedPrimitive(Walker&, Opcode, Reference operand);
 
-static bool convertOperandsOfBitOperatorOnce(Walker& walker, Opcode opcode, Origin origin, std::span<Reference> operands, const std::array<bool, 2>& areTakenByOperatorAlone)
+static bool convertOperandsOfBitOperatorOnce(Walker& walker, Opcode opcode, Origin origin, std::span<Reference> operands, const std::array<bool, 2>& areTakenByOperatorAlone, const std::array<bool, 2>& areTakenBySeveralOperators)
 {
     TypeArena& types = walker.types();
     for (Reference operand : operands) {
@@ -618,8 +618,13 @@ static bool convertOperandsOfBitOperatorOnce(Walker& walker, Opcode opcode, Orig
         bool isMasked = opcode == Opcode::BitAnd && isMaskOfLowestBitsOfInt32(types.at(walker.typeOf(operands[1 - operandIndex])));
         if (isMasked && (!walker.isInLoop() || (areTakenByOperatorAlone[operandIndex] && isRawIterationNumber(walker, number))))
             continue;
-        if (opcode != Opcode::BitNot && !type.isNumber() && walker.representationOf(number) == Representation::JSValue && type.hasOnlyPrimitives(Primitive::NumberLike))
+        if (opcode != Opcode::BitNot && !type.isNumber() && walker.representationOf(number) == Representation::JSValue && type.hasOnlyPrimitives(Primitive::NumberLike)) {
+            if (!areTakenBySeveralOperators[operandIndex])
+                continue;
+            operands[operandIndex] = buildOperatorInNumberForms(walker, Opcode::BitOr, number, integerInNumberForms(walker, 0), origin);
+            hasConverted = true;
             continue;
+        }
         hasConverted = true;
         if (takesBitsOfBoxedPrimitive(walker, Opcode::BitOr, number)) {
             operands[operandIndex] = buildOperatorInNumberForms(walker, Opcode::BitOr, number, integerInNumberForms(walker, 0), origin);
@@ -767,9 +772,12 @@ static bool buildBitOperator(Walker& walker, const BodyValue& value, OperandsInN
     std::array<Reference, 2> taken { operands[0].reference, operands[1].reference };
     std::span<Reference> takenByOperator = std::span(taken).first(numberOfOperands);
     std::array<bool, 2> areTakenByOperatorAlone { };
-    for (uint32_t operandIndex = 0; operandIndex < numberOfOperands; ++operandIndex)
+    std::array<bool, 2> areTakenBySeveralOperators { };
+    for (uint32_t operandIndex = 0; operandIndex < numberOfOperands; ++operandIndex) {
         areTakenByOperatorAlone[operandIndex] = walker.currentBodyIndex().onlyUsingValue(operands[operandIndex].written) == value.id();
-    takesOtherOperands |= convertOperandsOfBitOperatorOnce(walker, opcode, origin, takenByOperator, areTakenByOperatorAlone);
+        areTakenBySeveralOperators[operandIndex] = isFieldReadForSeveralBitOperators(walker, operands[operandIndex].written);
+    }
+    takesOtherOperands |= convertOperandsOfBitOperatorOnce(walker, opcode, origin, takenByOperator, areTakenByOperatorAlone, areTakenBySeveralOperators);
     if (!takesOtherOperands)
         return false;
     return buildOnOperandsInNumberOperators(walker, value, takenByOperator);

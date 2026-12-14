@@ -52,6 +52,7 @@ uint32_t limitOfStretchOfNumbers(const Walker&, const BodyBlock&);
 bool isConvertedToNumber(Walker&, const BodyValue& read, ValueID& askedInFront);
 bool bindNumberOfNullish(Walker&, const BodyValue& read, Reference found, Origin);
 bool isTakenByBitOperator(Walker&, ValueID);
+bool isFieldReadForSeveralBitOperators(Walker&, ValueID);
 bool bindBitsOfPrimitive(Walker&, const BodyValue& read, Reference found, std::optional<Draft>&& readAgain, Origin);
 bool walkNumberPathAfterRead(Walker&, NumberReadBeforeArms&&);
 NumberReadBeforeArms readAtSite(Walker&, const BodyValue& read, bool asksNewestAnswer = false);

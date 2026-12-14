@@ -960,6 +960,7 @@ struct BodySpeculationCache final : KeptWithBodyIndex {
     Vector<uint32_t> rootsMadeInTurnsThatLoopsReckonWith;
     Vector<uint32_t> rootsThatOperatorsOutsideLoopsReckonWith;
     Vector<uint64_t> namesThatLoopsReckonWith;
+    Vector<uint64_t> namesTakenByBitOperatorsTwice;
     Vector<uint32_t> rootsFromInFrontThatLoopsMakeWholeNumbersOf;
     static constexpr uint32_t arrayMadeHere = UINT32_MAX - 1;
     Vector<uint64_t> layoutsPutIntoListsMadeHere;
@@ -1362,12 +1363,18 @@ static void collectValueUsesOfBody(Walker& walker, const BodyIndex& index, BodyS
             asksElementOfReadInLoop |= !index.isParameter(ValueID(*holder)) && readsOfPlaces.contains(index.opcodeOf(ValueID(*holder)));
         }
     };
-    auto reckonWith = [&](ValueID operand) {
+    auto nameReadFor = [&](ValueID operand) -> std::optional<uint64_t> {
         ValueID read = operand ? ValueID(roots[operand.index()]) : ValueID();
         if (!read || index.isParameter(read) || index.opcodeOf(read) != Opcode::PropGet)
-            return;
-        if (auto access = index.value(read).as<Opcode::PropGet>(); !access.isFreeName())
-            kept.namesThatLoopsReckonWith.append(static_cast<uint64_t>(roots[access.objectOperand().index()]) << 32 | access.key().index());
+            return std::nullopt;
+        auto access = index.value(read).as<Opcode::PropGet>();
+        if (access.isFreeName())
+            return std::nullopt;
+        return static_cast<uint64_t>(roots[access.objectOperand().index()]) << 32 | access.key().index();
+    };
+    auto reckonWith = [&](ValueID operand) {
+        if (std::optional<uint64_t> name = nameReadFor(operand))
+            kept.namesThatLoopsReckonWith.append(*name);
     };
     static constexpr OpcodeSet makersOfLists { Opcode::NewArray, Opcode::Data };
     auto isArrayMadeHere = [&](ValueID value) {
@@ -1583,6 +1590,12 @@ static void collectValueUsesOfBody(Walker& walker, const BodyIndex& index, BodyS
                     });
                 }
                 bool standsInLoop = hasLoops && index.loopOf(BlockID(number));
+                if (takesBits && standsInLoop && allBitwiseOperators.contains(opcode)) {
+                    operation.forEachOperand([&](ValueID operand, uint32_t) {
+                        if (std::optional<uint64_t> name = nameReadFor(operand))
+                            kept.namesTakenByBitOperatorsTwice.append(*name);
+                    });
+                }
                 if (takesBits && standsInLoop && !allBitwiseOperators.contains(opcode) && (opcode == Opcode::Add || numberProducingOperators.contains(opcode))) {
                     operation.forEachOperand([&](ValueID operand, uint32_t) {
                         reckonWith(operand);
@@ -1659,6 +1672,14 @@ static void collectValueUsesOfBody(Walker& walker, const BodyIndex& index, BodyS
         std::ranges::sort(kept.loopsWithElementComparisons);
         std::ranges::sort(kept.loopsMovingElements);
         sortWithoutRepeats(kept.namesThatLoopsReckonWith);
+        std::ranges::sort(kept.namesTakenByBitOperatorsTwice);
+        Vector<uint64_t> takenTwice;
+        for (size_t place = 1; place < kept.namesTakenByBitOperatorsTwice.size(); ++place) {
+            if (uint64_t name = kept.namesTakenByBitOperatorsTwice[place]; name == kept.namesTakenByBitOperatorsTwice[place - 1])
+                takenTwice.append(name);
+        }
+        sortWithoutRepeats(takenTwice);
+        kept.namesTakenByBitOperatorsTwice = WTF::move(takenTwice);
         collectInnerLoopsTakingElements(walker, index, kept.innerLoopsTakingElements);
     }
     bool someRootIsReckonedWith = !kept.rootsFromInFrontThatLoopsReckonWith.isEmpty() || !kept.rootsMadeInTurnsThatLoopsReckonWith.isEmpty() || !kept.rootsFromInFrontThatLoopsMakeWholeNumbersOf.isEmpty() || !kept.rootsReckonedWithAtWrittenPlacesInLoops.isEmpty() || !kept.rootsThatOperatorsOutsideLoopsReckonWith.isEmpty();
@@ -7416,6 +7437,17 @@ static bool bitsAreAllThatIsTaken(Walker& walker, ValueID value)
         return true;
     const BodySpeculationCache& kept = usesOfValues(walker, index);
     return kept.rootsOfValuesWithMarks.isEmpty() || !std::ranges::binary_search(kept.namesThatLoopsReckonWith, static_cast<uint64_t>(kept.rootOf(read.objectOperand().index())) << 32 | read.key().index());
+}
+
+bool isFieldReadForSeveralBitOperators(Walker& walker, ValueID value)
+{
+    const BodyIndex& index = walker.currentBodyIndex();
+    value = index.stripCasts(value);
+    if (!walker.isInLoop() || index.isParameter(value) || index.opcodeOf(value) != Opcode::PropGet)
+        return false;
+    auto read = index.value(value).as<Opcode::PropGet>();
+    const BodySpeculationCache& kept = usesOfValues(walker, index);
+    return !read.isFreeName() && !kept.rootsOfValuesWithMarks.isEmpty() && std::ranges::binary_search(kept.namesTakenByBitOperatorsTwice, static_cast<uint64_t>(kept.rootOf(read.objectOperand().index())) << 32 | read.key().index());
 }
 
 static bool requestsBitsAlone(Walker& walker, const BodyValue& operation, ValueID operand, const TestOfGuess& chosen)
