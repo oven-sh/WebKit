@@ -30,6 +30,7 @@
 #include "InternalFieldTuple.h"
 #include "JSCast.h"
 #include "JSGlobalObject.h"
+#include "JSPromise.h"
 #include <wtf/ForbidHeapAllocation.h>
 #include <wtf/Noncopyable.h>
 
@@ -78,19 +79,15 @@ public:
 
     ALWAYS_INLINE ~AsyncContextSwapScope()
     {
-        restoreEarly();
+        if (m_asyncContextData)
+            m_asyncContextData->putInternalField(m_vm, 0, m_restoreAsyncContext);
     }
 
-    // Restore the previous async context before the scope's natural end. Later
-    // destruction becomes a no-op. Use this when the tail of a case must run
-    // with the caller's context restored (e.g. resolving a promise whose
-    // resolution may itself capture the current async context).
-    ALWAYS_INLINE void restoreEarly()
+    // For after a job that may have replaced what the scope entered (enterWith()).
+    ALWAYS_INLINE void reenter(JSValue asyncContext)
     {
-        if (m_asyncContextData) {
-            m_asyncContextData->putInternalField(m_vm, 0, m_restoreAsyncContext);
-            m_asyncContextData = nullptr;
-        }
+        if (m_asyncContextData)
+            m_asyncContextData->putInternalField(m_vm, 0, asyncContext ? asyncContext : jsUndefined());
     }
 
     static ALWAYS_INLINE bool isContextTuple(JSValue contextArg)
@@ -121,6 +118,12 @@ public:
             return jsUndefined();
         ASSERT(globalObject->m_asyncContextData);
         return globalObject->m_asyncContextData->getInternalField(0);
+    }
+
+    static ALWAYS_INLINE void keepCurrentIn(VM& vm, JSGlobalObject* globalObject, JSPromise* promise)
+    {
+        if (vm.isAsyncContextTrackingEnabled() && promise->canKeepAsyncContext())
+            promise->keepAsyncContext(vm, current(vm, globalObject));
     }
 
     // Pair userContext with asyncContext in an InternalFieldTuple

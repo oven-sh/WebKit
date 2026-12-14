@@ -29,6 +29,7 @@
 #include "AOTBuiltinModules.h"
 #include "AOTSavedFrame.h"
 #include "AggregateError.h"
+#include "AsyncContextSwapScope.h"
 #include "BuiltinNames.h"
 #include "CachedCall.h"
 #include "GetterSetter.h"
@@ -460,6 +461,9 @@ JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncRace, (JSGlobalObject* globalObje
         RELEASE_AND_RETURN(scope, JSValue::encode(promiseRaceSlow(globalObject, callFrame, thisValue)));
 
     auto* promise = JSPromise::create(vm, globalObject->promiseStructure());
+#if USE(BUN_JSC_ADDITIONS)
+    AsyncContextSwapScope::keepCurrentIn(vm, globalObject, promise);
+#endif
 
     auto callReject = [&]() -> void {
         Exception* exception = scope.exception();
@@ -657,6 +661,9 @@ static ALWAYS_INLINE EncodedJSValue promiseAll(JSGlobalObject* globalObject, Cal
         RELEASE_AND_RETURN(scope, JSValue::encode(promiseAllSlow<mode>(globalObject, callFrame, thisValue)));
 
     auto* promise = JSPromise::create(vm, globalObject->promiseStructure());
+#if USE(BUN_JSC_ADDITIONS)
+    AsyncContextSwapScope::keepCurrentIn(vm, globalObject, promise);
+#endif
 
     auto callReject = [&]() -> void {
         Exception* exception = scope.exception();
@@ -810,6 +817,9 @@ static JSPromise* promiseAllOfElementsFast(JSGlobalObject* globalObject, VM& vm,
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     auto* promise = JSPromise::create(vm, globalObject->promiseStructure());
+#if USE(BUN_JSC_ADDITIONS)
+    AsyncContextSwapScope::keepCurrentIn(vm, globalObject, promise);
+#endif
 
     auto callReject = [&]() -> void {
         Exception* exception = scope.exception();
@@ -1588,6 +1598,9 @@ JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncAny, (JSGlobalObject* globalObjec
         RELEASE_AND_RETURN(scope, JSValue::encode(promiseAnySlow(globalObject, callFrame, thisValue)));
 
     auto* promise = JSPromise::create(vm, globalObject->promiseStructure());
+#if USE(BUN_JSC_ADDITIONS)
+    AsyncContextSwapScope::keepCurrentIn(vm, globalObject, promise);
+#endif
 
     auto callReject = [&]() -> void {
         Exception* exception = scope.exception();
