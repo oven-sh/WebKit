@@ -2096,9 +2096,6 @@ void Modules::recaptureFilesNotStoredByLoads(ModuleID root)
             forgetImportersWalkedForFiles();
     });
 
-    auto otherThreadMayHaveNamespace = [&](ModuleID target) {
-        return !m_ofOtherThreads.isEmpty() && namespaceIfCreated(m_table.facadeOf(target).value_or(target), ModulePhase::Evaluation);
-    };
     for (size_t index = 0; m_filesMadeAndNotStored && index < files.size(); ++index) {
         ModuleID target = files[index];
         bool isMadeAndNotStored = false;
@@ -2106,9 +2103,9 @@ void Modules::recaptureFilesNotStoredByLoads(ModuleID root)
             ModuleRecord* record = recordIfExists(made);
             isMadeAndNotStored |= record && record->takeIsMadeAndNotStored();
         }
-        if (!isMadeAndNotStored || otherThreadMayHaveNamespace(target))
+        if (!isMadeAndNotStored)
             continue;
-        takeExportsAnew(target);
+        takeExportsAnew(target, NamespaceOfOtherThread::IsKept);
         RETURN_IF_EXCEPTION(scope, void());
     }
     for (EagerLoad* load = ofThread().innermostEagerLoad; load; load = load->outer) {
@@ -2121,20 +2118,28 @@ void Modules::recaptureFilesNotStoredByLoads(ModuleID root)
             bool isNotStored = load->filesNotStored.removeFirstMatching([&](const EagerLoad::FileNotStored& candidate) {
                 return candidate.file == file;
             });
-            if (!isNotStored || otherThreadMayHaveNamespace(target))
+            if (!isNotStored)
                 continue;
-            takeExportsAnew(target);
+            takeExportsAnew(target, NamespaceOfOtherThread::IsKept);
             RETURN_IF_EXCEPTION(scope, void());
         }
     }
 }
 
-void Modules::takeExportsAnew(ModuleID moduleOrFacade)
+void Modules::takeExportsAnew(ModuleID moduleOrFacade, NamespaceOfOtherThread namespaceOfOtherThread)
 {
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
+    auto hasNamespaceToKeep = [&] {
+        return namespaceOfOtherThread == NamespaceOfOtherThread::IsKept && !m_ofOtherThreads.isEmpty() && namespaceIfCreated(m_table.facadeOf(moduleOrFacade).value_or(moduleOrFacade), ModulePhase::Evaluation);
+    };
+    if (hasNamespaceToKeep())
+        return;
     if (data(moduleOrFacade).isFacade() && !isMocked(fileOf(moduleOrFacade))) {
         rerunBodyOfFacade(moduleOrFacade);
         RETURN_IF_EXCEPTION(scope, void());
+        // The body runs without the modules' lock.
+        if (hasNamespaceToKeep())
+            return;
     }
     RELEASE_AND_RETURN(scope, recaptureExports(moduleOrFacade));
 }
