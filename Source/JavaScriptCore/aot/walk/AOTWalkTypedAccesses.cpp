@@ -3950,6 +3950,16 @@ static FunctionID findMethodReadBehindLooksForTypedAccess(const Walker& walker, 
         }
         return method;
     }
+    // Unless GetAssignedMember has the closure, the look reads it by name and counts on running no code. Another thread can define a getter behind its tests.
+    if (method && isSharedOperation(walker, read.id()) && !closureTableHoldsMethodForTypedAccess(walker, method)) {
+        LayoutID classLayout = declaredLayoutOf(walker.program(), receivers.members[0]);
+        auto isOfThatClass = [&](LayoutID member) { return declaredLayoutOf(walker.program(), member) == classLayout; };
+        if (!findChosenAssignedMethod(walker, classLayout, key) || !std::ranges::all_of(receivers.members, isOfThatClass)) {
+            if (whyNone)
+                *whyNone = "no field: a method above a shared object"_s;
+            return { };
+        }
+    }
     BodyValue user = walker.currentBodyIndex().value(walker.currentBodyIndex().onlyUsingValue(read.id()));
     if (method && user.opcode() == Opcode::CallList && !listSpreadBehindArgumentsIsRestListOf(const_cast<Walker&>(walker), user, method) && !hasKnownSpreadElements(const_cast<Walker&>(walker), user, read.id())) {
         if (whyNone)
