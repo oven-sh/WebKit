@@ -29,8 +29,8 @@ public:
     MarkedBlockCage& cage() LIFETIME_BOUND { return m_cage; }
 
 #if BUSE(HARDENED_MALLOC)
-    RetiredBlocks& retiredBlocksOfIsoSubspaces() LIFETIME_BOUND { return m_retiredBlocksOfIsoSubspaces; }
-    void releaseRetiredMemory();
+    RetiredMemory& retiredBlocksOfIsoSubspaces() LIFETIME_BOUND { return m_retiredBlocksOfIsoSubspaces; }
+    void releaseRetiredMemory(MarkedSpace&);
 #endif
 
 private:
@@ -38,7 +38,7 @@ private:
 
     MarkedBlockCage m_cage;
 #if BUSE(HARDENED_MALLOC)
-    RetiredBlocks m_retiredBlocksOfIsoSubspaces;
+    RetiredMemory m_retiredBlocksOfIsoSubspaces { MarkedBlock::blockSize };
 #endif
     std::unique_ptr<ResidentBlocks> m_residentBlocks;
     unsigned m_numberOfBlocksToFillRequested { 0 };
