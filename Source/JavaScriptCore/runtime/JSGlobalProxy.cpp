@@ -61,6 +61,7 @@ void JSGlobalProxy::setTarget(VM& vm, JSGlobalObject* globalObject)
 bool JSGlobalProxy::getOwnPropertySlot(JSObject* object, JSGlobalObject* globalObject, PropertyName propertyName, PropertySlot& slot)
 {
     JSGlobalProxy* thisObject = uncheckedDowncast<JSGlobalProxy>(object);
+    slot.setCameThroughGlobalProxy();
     return thisObject->target()->methodTable()->getOwnPropertySlot(thisObject->target(), globalObject, propertyName, slot);
 }
 
@@ -73,6 +74,7 @@ bool JSGlobalProxy::getOwnPropertySlotByIndex(JSObject* object, JSGlobalObject* 
 bool JSGlobalProxy::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
 {
     JSGlobalProxy* thisObject = uncheckedDowncast<JSGlobalProxy>(cell);
+    slot.setCameThroughGlobalProxy();
     return thisObject->target()->methodTable()->put(thisObject->target(), globalObject, propertyName, value, slot);
 }
 

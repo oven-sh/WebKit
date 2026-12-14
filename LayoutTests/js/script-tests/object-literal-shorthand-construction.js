@@ -112,8 +112,8 @@ shouldBeTrue("!!Object.getOwnPropertyDescriptor({set 42(value){}}, '42').set");
 // __proto__ shorthand should not modify the prototype.
 shouldThrow("this.__proto__ = []");
 shouldBeFalse("({__proto__: this.__proto__}) instanceof Array");
-shouldThrow("__proto__ = []", '"TypeError: Object.prototype.__proto__ called on null or undefined"');
-shouldThrow("({__proto__: __proto__}) instanceof Array", '"TypeError: undefined is not an object (evaluating \'__proto__\')"');
+shouldThrow("__proto__ = []", '"TypeError: Cannot set prototype of immutable prototype object"'); // Bun: the setter gets globalThis from a variable access. Upstream gives it undefined: "TypeError: Object.prototype.__proto__ called on null or undefined".
+shouldBeFalse("({__proto__: __proto__}) instanceof Array"); // Bun: the getter gets globalThis too. Upstream: "TypeError: undefined is not an object (evaluating '__proto__')".
 
 // Keywords - Syntax Errors
 debug("SyntaxErrors");

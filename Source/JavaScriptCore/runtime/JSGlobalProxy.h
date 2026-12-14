@@ -93,6 +93,13 @@ private:
     WriteBarrier<JSGlobalObject> m_target;
 };
 
+// Bun: whether the globalThis of a global object is the proxy of that global object. It is null while
+// JSGlobalObject::init() runs, and an embedder can set another object.
+ALWAYS_INLINE bool isProxyOfGlobalObject(JSObject* globalThis, JSGlobalObject* globalObject)
+{
+    return globalThis && globalThis->type() == GlobalProxyType && static_cast<void*>(uncheckedDowncast<JSGlobalProxy>(globalThis)->target()) == static_cast<void*>(globalObject);
+}
+
 // Defined here rather than in JSCJSValue.h because it needs JSGlobalProxy to be complete.
 ALWAYS_INLINE bool isThisValueAltered(const PutPropertySlot& slot, JSObject* baseObject)
 {
