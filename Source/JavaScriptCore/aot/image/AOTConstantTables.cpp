@@ -34,6 +34,15 @@ static void nameStringOfConstantTables(const Typed::Program& program, NamesOfTab
     names.stringsWithOtherUsesThanShowing.set(index);
 }
 
+static void forEachTextOfEngineNamesInImage(const Invocable<void(std::span<const uint8_t>)> auto& functor)
+{
+    forEachTextOfEngineNames([&](std::span<const uint8_t> text) {
+        bool isZeroByte = text.size() == 1 && !text[0];
+        if (!isZeroByte)
+            functor(text);
+    });
+}
+
 void nameWhatConstantTablesName(const TableInputs& inputs, const GatheredMentions& mentions, NamesOfTables& names)
 {
     const Typed::Program& program = inputs.program;
@@ -48,7 +57,7 @@ void nameWhatConstantTablesName(const TableInputs& inputs, const GatheredMention
         nameStringOfConstantTables(program, names, opened.name);
     for (size_t digits : mentions.byID(NumberSpace::BigInt).isMentioned)
         nameStringOfConstantTables(program, names, StringID(digits));
-    forEachTextOfEngineNames([&](std::span<const uint8_t> text) {
+    forEachTextOfEngineNamesInImage([&](std::span<const uint8_t> text) {
         if (StringID string = program.strings.find(text))
             names.textsNamedAsKeys.set(string.index());
     });
@@ -56,10 +65,8 @@ void nameWhatConstantTablesName(const TableInputs& inputs, const GatheredMention
 
 void internTextsOfEngineNames(Typed::Program& program)
 {
-    forEachTextOfEngineNames([&](std::span<const uint8_t> text) {
-        bool isZeroByte = text.size() == 1 && !text[0];
-        if (!isZeroByte)
-            program.strings.intern(text);
+    forEachTextOfEngineNamesInImage([&](std::span<const uint8_t> text) {
+        program.strings.intern(text);
     });
 }
 
