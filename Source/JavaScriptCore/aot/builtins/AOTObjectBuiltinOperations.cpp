@@ -792,6 +792,14 @@ struct PropertiesInSlots {
         arePlain &= !attributesOfProperty;
     }
 
+    void clear()
+    {
+        names.shrink(0);
+        attributes.shrink(0);
+        valuesOrAccessors.clear();
+        arePlain = true;
+    }
+
     Vector<UniquedStringImpl*, 24> names;
     Vector<unsigned, 24> attributes;
     MarkedArgumentBuffer valuesOrAccessors;
@@ -800,9 +808,36 @@ struct PropertiesInSlots {
 
 } // anonymous namespace
 
+static bool tryReadByStructure(VM& vm, JSObject* source, PropertiesInSlots& properties)
+{
+    Structure* structure = source->structure();
+    if (source->type() != FinalObjectType || hasIndexedProperties(source->indexingType()) || source->hasNonReifiedStaticProperties() || structure->mayHaveImmutableProperties())
+        return false;
+    bool hasSymbol = false;
+    bool hasCustomProperty = false;
+    auto read = [&](bool readsSymbols) {
+        structure->forEachProperty(vm, [&](const PropertyTableEntry& entry) -> bool {
+            PropertyName name(entry.key());
+            hasSymbol |= name.isSymbol();
+            hasCustomProperty |= !!(entry.attributes() & PropertyAttribute::CustomAccessorOrValue);
+            if (name.isSymbol() == readsSymbols && !name.isPrivateName())
+                properties.append(entry.key(), source->getDirect(entry.offset()), entry.attributes());
+            return true;
+        });
+    };
+    read(false);
+    if (hasSymbol)
+        read(true);
+    if (hasCustomProperty)
+        properties.clear();
+    return !hasCustomProperty;
+}
+
 static bool tryReadBySlots(VM& vm, JSObject* source, PropertiesInSlots& properties)
 {
-    return compiledObjectOrNull(source) && PropertyWalk::tryReadOwnDescriptors(vm, source, [&](const PropertyWalk::OwnProperty& property) {
+    if (!compiledObjectOrNull(source))
+        return tryReadByStructure(vm, source, properties);
+    return PropertyWalk::tryReadOwnDescriptors(vm, source, [&](const PropertyWalk::OwnProperty& property) {
         properties.append(property.name, property.value, property.attributes);
     });
 }
@@ -977,7 +1012,7 @@ extern "C" JS_EXPORT_PRIVATE JSC::EncodedJSValue SYSV_ABI AOT__definePropertiesF
 
     AOT::PropertiesInSlots properties;
     if (AOT::tryReadBySlots(vm, source, properties)) {
-        if (vm.aotState().verifiesFastPathAnswers) [[unlikely]] {
+        if (vm.aotState().verifiesFastPathAnswers && AOT::compiledObjectOrNull(source)) [[unlikely]] {
             AOT::askAgainWhatWasReadBySlots(globalObject, source, properties);
             RETURN_IF_EXCEPTION(scope, { });
         }
