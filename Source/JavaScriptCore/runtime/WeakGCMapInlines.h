@@ -104,7 +104,7 @@ template<typename KeyArg, typename ValueArg, typename HashArg, typename KeyTrait
 template<typename Func>
 inline void WeakGCMap<KeyArg, ValueArg, HashArg, KeyTraitsArg>::forEach(Func func)
 {
-    ASSERT(m_vm.heap.isDeferred());
+    ASSERT(vmOfCurrentThread(m_vm).heap.isDeferred());
     for (auto& entry : m_map) {
         if (entry.value) {
             if (func(entry.value) == IterationStatus::Done)
