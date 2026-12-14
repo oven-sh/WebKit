@@ -155,7 +155,7 @@ export const operandRoles = [
 ] as const;
 export type OperandRole = (typeof operandRoles)[number];
 
-export const pristineAspects = ["Storage", "Names", "AsCreated", "Dense", "InheritedNamesKept", "Prototype", "CellAlone"] as const;
+export const pristineAspects = ["Storage", "Names", "AsCreated", "Dense", "InheritedNamesKept", "Prototype", "CellAlone", "LengthAlone"] as const;
 export type PristineAspect = (typeof pristineAspects)[number];
 
 export const contentsSlots = ["Element", "Key", "Value"] as const;

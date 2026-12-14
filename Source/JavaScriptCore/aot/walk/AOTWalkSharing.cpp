@@ -2230,6 +2230,15 @@ bool otherThreadsMayFailRepeatedTest(Walker& walker, ValueID id)
     return scope->keepsShapeOfSharedList() || scope->hasMadeSharedTest(object, { test.opcode }, id.index());
 }
 
+bool readsLengthOfSharedView(Walker& walker, Reference view)
+{
+    ValueID operation = currentSharedOperation(walker);
+    if (!operation || heapsOfSharedViews(walker) || !isOnlyViewsForSharedAccess(walker, walker.typeOf(view)) || isUnpublishedForSharedAccess(walker, view))
+        return false;
+    BodyValue read = walker.currentBodyIndex().value(operation);
+    return read.opcode() == Opcode::PropGet && read.key() == walker.program().keyOf(BuiltinNames::length);
+}
+
 bool isSharedOperandOfUnsharedOperation(Walker& walker, Reference object)
 {
     SharedAccessScope* scope = SharedAccessScope::current(walker);

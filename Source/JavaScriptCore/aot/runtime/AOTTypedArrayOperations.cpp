@@ -28,6 +28,7 @@
 #include "JSCInlines.h"
 #include "JSGenericTypedArrayViewInlines.h"
 #include "JSGenericTypedArrayViewPrototypeFunctions.h"
+#include "JSTypedArrayViewPrototype.h"
 #include "JSTypedArrays.h"
 #include "ObjectConstructor.h"
 #include "StructureCache.h"
@@ -279,6 +280,21 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTRefreshViewMirror, uint64_t, (uint
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTTypedArrayLength, uint64_t, (JSCell* view))
 {
     return cellArgument<JSArrayBufferView>(view, Entry::operationAOTTypedArrayLength)->length();
+}
+
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTViewFindsBuiltinLength, size_t, (JSCell* cell))
+{
+    JSObject* holder = cellArgument<JSArrayBufferView>(cell, Entry::operationAOTViewFindsBuiltinLength);
+    UniquedStringImpl* length = holder->vm().propertyNames->length.impl();
+    while (!holder->inherits<JSTypedArrayViewPrototype>()) {
+        Structure* structure = holder->structure();
+        if (structure->isCompiledStructure() || isValidOffset(structure->getConcurrently(length)))
+            return false;
+        holder = structure->storedPrototypeObject(holder);
+        if (!holder || holder->structure()->typeInfo().overridesGetOwnPropertySlot())
+            return false;
+    }
+    return true;
 }
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTTypedArrayPut, void, (Instance* instance, JSCell* cell, uint64_t index, double number))
