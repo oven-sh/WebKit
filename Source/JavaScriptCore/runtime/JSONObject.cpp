@@ -323,9 +323,10 @@ String Stringifier::stringify(JSGlobalObject& globalObject, JSValue value, JSVal
         object->putDirect(vm, vm.propertyNames->emptyIdentifier, value);
     }
 
-    constexpr unsigned capacityOfShortResult = 256;
+    constexpr unsigned capacityOfShortList = 256;
     StringBuilder result(OverflowPolicy::RecordOverflow);
-    result.reserveCapacity(capacityOfShortResult);
+    if (value.isObject() && asObject(value)->type() == ArrayType)
+        result.reserveCapacity(capacityOfShortList);
     Holder root(Holder::RootHolder, object);
     auto stringifyResult = stringifier.appendStringifiedValue(result, value, root, emptyPropertyName);
     RETURN_IF_EXCEPTION(scope, { });
