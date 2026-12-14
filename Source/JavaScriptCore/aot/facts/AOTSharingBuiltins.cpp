@@ -366,9 +366,9 @@ void RowFollower::describeIfRefused(const BuiltinParameter& parameter) const
     flow.watch(given, [self = *this, &flow, &parameter, refused, step, world](Object object) {
         const ObjectData& data = self.m_flow.at(object);
         bool isAccepted = parameter.accepted && !self.m_flow.builtins.at(parameter.accepted).isAnything() && self.match(self.m_flow.builtins.at(parameter.accepted), object) == Match::Yes;
-        if (!data.isPrimitive() && data.kind != ObjectKind::Builtin && !isAccepted)
+        if (!data.isPrimitive() && !isAccepted)
             self.m_flow.add(refused, object);
-        bool isBuiltinFunction = data.kind == ObjectKind::Builtin && std::ranges::contains(std::array { BuiltinKind::Constructor, BuiltinKind::Function, BuiltinKind::Method }, flow.builtins.at(data.builtin).kind);
+        bool isBuiltinFunction = data.kind == ObjectKind::Builtin && std::ranges::contains(std::array { BuiltinKind::Constructor, BuiltinKind::Function, BuiltinKind::Method, BuiltinKind::Accessor }, flow.builtins.at(data.builtin).kind);
         if (data.mayBePrintedWhole() && !isBuiltinFunction && !isAccepted)
             flow.whenFilled(flow.lossOfConstructorOf(object), [=, &flow] { flow.escape(step, flow.nodeOf(object), world); });
     });
@@ -458,7 +458,9 @@ void RowFollower::apply(const BuiltinOverload& overload) const
         Node accepted = flow.newNode(step);
         flow.follows(node, accepted);
         flow.watch(node, [self = *this, &parameter, accepted](Object object) {
-            bool isHolder = parameter.operand.isReceiver() && self.m_flow.at(object).kind == ObjectKind::Builtin;
+            const BuiltinTable& builtins = self.m_flow.builtins;
+            BuiltinID holder = builtins.at(self.m_builtin).holder;
+            bool isHolder = parameter.operand.isReceiver() && holder && builtins.at(holder).kind != BuiltinKind::Prototype && self.m_flow.at(object).builtin == builtins.canonicalID(holder);
             if (!isHolder && (!parameter.accepted || parameter.conversion != BuiltinConversion::None || self.match(self.m_flow.builtins.at(parameter.accepted), object) != Match::No))
                 self.m_flow.add(accepted, object);
         });
@@ -746,7 +748,19 @@ Node Flow::newListLike(Step step, Node list, bool isView, bool asksSpecies)
         flow(newInstance(step, BuiltinClasses::Array), result);
     if (!asksSpecies)
         return result;
-    Node constructors = get(step, list, keyOf(BuiltinNames::constructor), Depth::WithoutBuiltinMembers);
+    Node constructors = join(step, { get(step, list, keyOf(BuiltinNames::constructor), Depth::WithoutBuiltinMembers) });
+    // It may inherit from the prototype of another built-in class.
+    lookUp(step, list, keyOf(BuiltinNames::constructor), Depth::Chain, { }, [=, this](Object found, Object object) {
+        if (!at(found).builtin || !(isView ? at(object).isView : at(object).is(BuiltinClasses::Array)))
+            return;
+        BuiltinClassID made = builtins.at(at(found).builtin).instanceClass;
+        if (at(found).isAccessor())
+            flow(get(step, nodeOf(object), BuiltinNames::constructor), constructors);
+        else if (isView && made && builtins.typedArrayClassOf(made))
+            add(result, allocateInstance(step, made));
+        else if (at(found).builtin != Builtins::Array)
+            add(constructors, found);
+    });
     whenFilled(constructors, [=, this] {
         Node species = get(step, constructors, BuiltinNames::speciesSymbol);
         call(species, { step, { }, { }, join(step, { m_number, load(step, list, Slot::Buffer, AccessKind::Hold) }), species, result });
@@ -1220,9 +1234,7 @@ Node Flow::describe(Step step, Node base, Key key, Depth depth)
             flow(load(step, nodeOf(found), Slot::Target, AccessKind::Hold), functions);
         else if (at(found).builtin == Builtins::ObjectPrototype__proto__) {
             // Any call under a computed name may find __lookupGetter__, so this is common.
-            Object function = allocate(step, ObjectKind::BoundFunction, Builtins::FunctionPrototype, tag);
-            at(function).builtin = at(found).builtin;
-            add(functions, function);
+            add(functions, accessorsOfProto());
         } else {
             Object world = isUnknownProperty(found) ? worldOf(step, found) : unknownObject;
             didReadUnknown(world, key);
@@ -1343,8 +1355,10 @@ bool Flow::callReflectionBuiltin(BuiltinID id, BuiltinCallMode mode, const Call&
     case Builtins::ReflectPreventExtensions.position():
         convert(step, second);
         touch(step, first, AccessKind::Reshape);
-        if (id == Builtins::ReflectDeleteProperty)
+        if (id == Builtins::ReflectDeleteProperty) {
             didDeleteFrom(first);
+            forEachKey(step, second, [this, first](Key key) { didDelete(first, key); });
+        }
         return answerTarget();
     case Builtins::ObjectHasOwn.position():
     case Builtins::ObjectIsExtensible.position():

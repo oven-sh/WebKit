@@ -190,6 +190,7 @@ public:
 
     BitVector constantBuiltinMembers;
     BitVector builtinMembersLockedAtStartUp;
+    BitVector builtinMembersThatSharingMayLock;
     Vector<BuiltinLeftOpen> builtinMembersLeftOpen;
     Vector<BuiltinID> builtinMembersThatTestsReplace;
     BitVector builtinHoldersWithOpenMembers;
@@ -310,6 +311,7 @@ public:
 
     BuiltinLocationState builtinLocation(BuiltinID member) const { return member && m_tables.constantBuiltinMembers.get(member.index()) ? BuiltinLocationState::Constant : BuiltinLocationState::Unknown; }
     const BitVector& builtinMembersLockedAtStartUp() const LIFETIME_BOUND { return m_tables.builtinMembersLockedAtStartUp; }
+    bool sharingMayLock(BuiltinID member) const { return m_tables.builtinMembersThatSharingMayLock.get(member.index()); }
     std::span<const BuiltinLeftOpen> builtinMembersLeftOpen() const LIFETIME_BOUND { return m_tables.builtinMembersLeftOpen.span(); }
     std::span<const BuiltinID> builtinMembersThatTestsReplace() const LIFETIME_BOUND { return m_tables.builtinMembersThatTestsReplace.span(); }
     bool hasOpenMember(BuiltinID canonicalHolder) const { return m_tables.builtinHoldersWithOpenMembers.get(canonicalHolder.index()); }

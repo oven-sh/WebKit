@@ -331,6 +331,7 @@ public:
     bool hooksStackTraces() { return !objectsOf(m_hooksStackTraces).empty(); }
     bool isOfLibrary(FunctionID) const;
     bool isConstantMember(Object, Key);
+    BitVector membersToLock(); // Once it is solved.
     bool isOwnLength(Object, Key);
     // For one that is Exposed to local code.
     bool mayBeWrittenAsUnknown(Object);
@@ -438,6 +439,7 @@ private:
     // Objects.
     Object newObject(ObjectKind, Activation maker = { });
     Object objectOf(BuiltinID, ObjectKind = ObjectKind::Builtin);
+    Object accessorsOfProto();
     Object objectOf(VariableID);
     Object allocate(Step, ObjectKind, BuiltinID prototype = { }, uint32_t tag = 0);
     Object allocateInstance(Step, BuiltinClassID, uint32_t tag = 0);
@@ -462,6 +464,7 @@ private:
     Node givenConstructorOf(Object);
     Node lossOfConstructorOf(Object);
     void mayLoseConstructor(Object);
+    void didDelete(Node base, Key);
     void didDeleteFrom(Node);
     void setPrototype(Step, Node base, Node prototype);
     Node foundIn(Object, Key, Depth);
@@ -477,6 +480,8 @@ private:
     void didRaiseReach(Object, Reach, Object world);
     void leakContents(Object, const Place&, Object world);
     bool isSeenWritten(BuiltinID) const;
+    Node seenWritesTo(Object, Key);
+    Node staysOpen(BuiltinID);
     void mayBeInheritedByUnknown(BuiltinID);
     void didLeakBuiltin(BuiltinID);
     void didSpell(Key);
@@ -675,6 +680,8 @@ private:
     Object m_writesToUnknown; // Has unknownProperty under the keys that the program writes on the Unknown object.
     Object m_writesToPrototypes; // Has unknownProperty under the keys that unknown code may write on Exposed and built-in objects.
     Object m_writesOfLibrary; // The same for the keys that unknown code may write on what it is handed.
+    Object m_accessorsOfProto;
+    Object m_deletedFrom; // Has, under a key, the built-in and unknown objects that the program may delete it from.
     Object m_takenFromUnknown; // Has something under the keys that the program reads of the Unknown object, and not just for a call.
     Object m_aboveUnknown; // Goes with each prototype or constructor that is read of the Unknown object, to tell if unknown code gets one.
     Object m_maybeAboveUnknown; // Likewise with what is read of it under a computed name.
@@ -690,6 +697,7 @@ private:
     Node m_threadsChangeErrorsOfEngine; // Or read what is added to them when they are printed.
     Node m_mayFindThreadUnseen;
     Node m_showsCurrentThread;
+    MapOfWords<Node> m_membersThatMayStayOpen; // By index.
     Node m_threadsRunAnywhere;
     Node m_runsLocalCode;
     Node m_hooksLibrary; // Local code may run unknown code.

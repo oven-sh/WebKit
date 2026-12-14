@@ -54,6 +54,7 @@ struct SharingTables {
     Vector<Sharing> kinds;
     std::optional<Vector<FunctionID>> onlyEntriesOfThreads;
     bool mustHideCurrentThread { false };
+    BitVector membersToLock;
     bool mayChangeStorageOfSharedViews { true };
     Vector<Wire::SharingRemarkRecord> remarks;
     bool namesRestrict { false };
@@ -1632,6 +1633,7 @@ void Classifier::fill(SharingTables& tables)
     tables.mayChangeStorageOfSharedViews = m_mayChangeStorage;
     tables.onlyEntriesOfThreads = m_flow.onlyEntriesOfThreads();
     tables.mustHideCurrentThread = m_flow.mustHideCurrentThread();
+    tables.membersToLock = m_flow.membersToLock();
     tables.tellsLibraryApart = m_flow.tellsLibraryApart();
     tables.functions.grow(m_program.functions.size());
     fillChecksOfThread(tables);
@@ -2001,6 +2003,11 @@ bool SharingFacts::sharesEverything() const
 const Vector<FunctionID>* SharingFacts::onlyEntriesOfThreads() const
 {
     return m_tables && m_tables->onlyEntriesOfThreads ? &*m_tables->onlyEntriesOfThreads : nullptr;
+}
+
+BitVector SharingFacts::membersToLock() const
+{
+    return m_tables ? m_tables->membersToLock : BitVector();
 }
 
 bool SharingFacts::mustHideCurrentThread() const

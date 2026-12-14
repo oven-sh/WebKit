@@ -12,6 +12,7 @@
 #include "AOTBuiltinIDs.h"
 #include "AOTBuiltinMembers.h"
 #include "AOTBuiltinTable.h"
+#include "AOTBuiltinTableBindings.h"
 #include "AOTCompileOptions.h"
 #include "AOTDiagnostics.h"
 #include "AOTEffectsDeclared.h"
@@ -4125,6 +4126,7 @@ public:
     void settle();
 
     bool canLockAtStartUp(BuiltinID member) const;
+    bool canLockForSharing(BuiltinID member) const;
     bool programReadsPrototypes() const { return m_programReadsPrototypes; }
     bool isLost(BuiltinID canonical) const { return m_isLost.quickGet(canonical.index()); }
     bool isStoredUnderThroughUnseen(PropertyKeyID) const;
@@ -4399,6 +4401,25 @@ bool WritesOnBuiltinsInProgramFacts::canLockAtStartUp(BuiltinID member) const
     if (entry.scope != BuiltinScope::Realm || (!m_builtins.isUnder(member, Builtins::GlobalThis) && !m_source.isLockLeftToProgram(member)))
         return false;
     return m_builtins.findOwnMember(entry.holder, entry.name) == member;
+}
+
+bool WritesOnBuiltinsInProgramFacts::canLockForSharing(BuiltinID member) const
+{
+    const Builtin& entry = m_builtins.at(member);
+    if (!entry.holder || !entry.name || entry.holder == Builtins::GlobalThis || m_source.admitsReplacedBuiltins)
+        return false;
+    // Such as a timer's. The realm reports when it makes that prototype.
+    auto isMethodOfHiddenClass = [&] {
+        return entry.kind == BuiltinKind::Method && entry.mutability == BuiltinMutability::ConstantUnlessWritten && entry.scope == BuiltinScope::Realm && m_builtins.findOwnMember(entry.holder, entry.name) == member
+            && std::ranges::any_of(BuiltinBindings::classesOfHost(), [&](auto& binding) { return binding.namesInstanceStructure && m_builtins.at(binding.builtinClass).prototype == entry.holder; });
+    };
+    if (member != Builtins::ThreadCurrent && !canLockAtStartUp(member) && !isMethodOfHiddenClass())
+        return false;
+    // The sharing analysis follows what the program lets go of and stores, but not what the library stores on the host's objects.
+    ReasonBuiltinStaysOpen reason = reasonToLeaveOpen(member);
+    if (reason == ReasonBuiltinStaysOpen::IsSpelledThroughUnseen || reason == ReasonBuiltinStaysOpen::IsWrittenThroughLostBuiltins)
+        return entry.origin == BuiltinOrigin::Engine;
+    return reason == ReasonBuiltinStaysOpen::None || reason == ReasonBuiltinStaysOpen::HolderIsLetGoByProgram;
 }
 
 bool WritesOnBuiltinsInProgramFacts::isReadOffUnseen(BuiltinName name) const
@@ -6331,6 +6352,8 @@ void BuilderOfProgramFacts::lockMembersThatNobodyWrites()
         bool isTakenByLink = takenByLink.get(index);
         bool isUsed = isTakenByLink || m_isNamedByOperation.quickGet(index) || m_isFoundByName.quickGet(index) || m_builtins.at(member).kind == BuiltinKind::Constant;
         isUsed |= unseenCodeUsesObjectsOfLanguage && m_builtins.at(member).origin == BuiltinOrigin::Engine;
+        if (m_source.usesThreads && m_writes.canLockForSharing(member))
+            m_tables.builtinMembersThatSharingMayLock.set(index);
         if (!isUsed || !m_writes.canLockAtStartUp(member)) {
             if (ReasonBuiltinStaysOpen reason = m_source.isLockLeftToProgram(member) ? m_writes.reasonToLeaveOpen(member) : ReasonBuiltinStaysOpen::None; reason != ReasonBuiltinStaysOpen::None)
                 m_tables.builtinMembersLeftOpen.append(BuiltinLeftOpen { member, reason });
