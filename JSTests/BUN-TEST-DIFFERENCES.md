@@ -1,10 +1,10 @@
 # Where this fork's tests differ from upstream's, and why
 
-`JSTests/`, `LayoutTests/js` and the PerformanceTests collections are upstream's tests. This fork changes 136 of them and
+`JSTests/`, `LayoutTests/js` and the PerformanceTests collections are upstream's tests. This fork changes 137 of them and
 three runner scripts. Every change is listed here by the reason for it, so that after an upstream sync a failing test can
 be sorted into one of three piles:
 
-1. **The fork behaves differently on purpose.** Update the expectation. Sections A1–A13 list every such behavior, how to
+1. **The fork behaves differently on purpose.** Update the expectation. Sections A1–A14 list every such behavior, how to
    recognize it in a failure, and the fork code that causes it. If a failure matches one of these and the fork code is
    still there, the test is the thing to change.
 2. **The test cannot pass in a mode or build we run.** Skip it in that mode only, with the reason. Section B.
@@ -192,6 +192,15 @@ Rules for an edit to an upstream test:
   it no longer holds what it was written for: upstream's synchronous compile waits for the thread that the pool promises
   the Wasm class, and here the caller compiles the module. The pool's minimums are upstream's code and have no test here.
 
+### A14. A `var arguments` beside parameter expressions is a variable of its own
+
+- Fork code: the loop over `varDeclarations()` in the constructor of `BytecodeGenerator` for a function. Upstream makes one
+  variable of it and of the `arguments` that the parameters' scope has.
+- Why: the language has two, and the second starts with the value of the first one.
+- How to recognize it: a function that is made in a parameter's default value and reads `arguments` still sees the arguments
+  object after the body has assigned to its `var arguments`.
+- Files (1): `stress/arrow-functions-as-default-parameter-values.js` (one assertion).
+
 ---
 
 ## B. The test cannot pass in a mode or build we run: narrowed, not changed
@@ -265,6 +274,8 @@ Not upstream's: a sync neither brings nor changes them. Most are named `stress/b
 | file | what it holds the engine to |
 |---|---|
 | `stress/bun-async-context-propagation.js` | the embedder's async-context slot is captured when a job is scheduled and current while it runs |
+| `stress/generator-arguments-eval-and-var.js` | `arguments` in a generator or async function is the one of its wrapper, also where only `eval()` asks for it and where the body has a `var arguments` |
+| `stress/var-arguments-beside-parameter-expressions.js` | a `var arguments` beside parameter expressions is a variable of its own that starts as the arguments object (A14) |
 | `wasm/stress/marking-helper-leaves-collection-of-sleeping-agent.js` | a marking helper with nothing to do gives its thread back to the pool of helper threads when its collection has waited `gcHelpersLeaveDelayMS` for a mutator to poll (`SlotVisitor::drainFromShared`): an agent sleeps in `Atomics.wait()` with a collection under way, once with the conn and once behind its collector thread, the pool then runs no helper and is asked for none, a collection of the main heap has helpers, and a module is compiled by more than one thread of the pool. It fails with `--gcHelpersLeaveWhenConductorIsAway=0` |
 | `stress/marking-helper-comes-back-to-its-collection.js` | a helper that left is asked for again where its collection has work (`Collector::recallHelpers`): with `--gcHelpersLeaveDelayMS=0`, a synchronous collection takes more tasks of the pool than it has helpers |
 | `stress/marking-helper-stays-in-its-collection-with-the-leave-off.js` | with `--gcHelpersLeaveWhenConductorIsAway=0` a helper has upstream's lifetime: no task of a helper ends without work, and no collection takes more tasks of the pool than it has helpers |

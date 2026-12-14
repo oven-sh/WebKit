@@ -1328,6 +1328,8 @@ private:
         return scope;
     }
 
+    bool declaresArgumentsVariable(Scope* scope) { return scope->declaredVariables().contains(m_vm.propertyNames->arguments.impl()); }
+
     // Walk to the closest scope that has its own `arguments` binding (or the top-level
     // scope). Arrow functions and lexical scopes are transparent for `arguments`.
     Scope* closestScopeOwningArguments()
