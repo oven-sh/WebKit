@@ -2961,6 +2961,8 @@ void Walker::verifyRememberedTest(Draft&& test)
         return;
     uint32_t numberOfRecordsInFront = m_code.numberOfValues();
     Origin origin = test.origin();
+    if (hasThreads() && test.opcode == Opcode::IsPristine && readsLengthOfSharedView(*this, test.valueOperand()))
+        test.setAspects(test.aspects() | PristineAspects::LengthAlone);
     Reference holds = buildTestOfCheck(WTF::move(test));
     if (holds && holds.isValue() && !isUnreachable())
         buildCheckOfProof(holds, TypeArena::fromPrimitives(Primitive::True), TypeTable::boolean, ProofSource::RememberedFact, origin);

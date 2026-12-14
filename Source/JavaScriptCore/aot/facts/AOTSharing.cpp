@@ -1635,7 +1635,7 @@ void Classifier::fillChecksOfThread(SharingTables& tables)
 
 void Classifier::fill(SharingTables& tables)
 {
-    tables.mayChangeStorageOfSharedViews = m_mayChangeStorage;
+    tables.mayChangeStorageOfSharedViews = m_mayChangeStorage && !hasFlag(tables.injectedFaults, Wire::FaultInjection::AssumeSharedViewsKeepLength);
     tables.onlyEntriesOfThreads = m_flow.onlyEntriesOfThreads();
     tables.mustHideCurrentThread = m_flow.mustHideCurrentThread();
     tables.membersToLock = m_flow.membersToLock();

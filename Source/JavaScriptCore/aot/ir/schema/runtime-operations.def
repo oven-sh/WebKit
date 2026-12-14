@@ -96,6 +96,7 @@ runtime NewTypedArray : JSCell* (uint32_t type, double length) ; reads(all) writ
 runtime CopyByteLiteral : JSCell* (const uint8_t* bytes, uint32_t size, uint32_t isBuffer) ; reads(all) writes(AllocatorState, RuntimeState) throws collects
 runtime TypedArrayPut : void (JSCell* view, uint64_t position, double value) ; reads(all) writes(TypedArrayElements)
 runtime TypedArrayLength : uint64_t (JSCell* view) ; reads(all) ; leaf
+runtime ViewFindsBuiltinLength : size_t (JSCell* view) ; reads(all) ; leaf
 runtime RefreshViewMirror : uint64_t (uint64_t variable, void* instance) ; reads(all) writes(TypedArrayStorage) ; leaf
 runtime PrefetchElements : uint64_t (JSCell* array, uint64_t position, uint32_t request, void* instance) ; reads(ArrayStorage, RuntimeState) writes(RuntimeState) ; leaf
 runtime ThrowIfTypedArrayIsDetached : void (JSCell* view) ; reads(all) throws

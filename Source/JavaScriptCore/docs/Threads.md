@@ -944,7 +944,8 @@ operations are optimized as in a program without threads, and so are shared ones
 - **Proof checks** do not read a shared place a second time, and in a program with threads they ask no guard of a class again. Any thread can end
   one, even by a store to an instance that only it has. Nor do they repeat the tests that an operation, a run of stores or a burst has made of a shared object,
   or ask for the shape of a shared array at an element or its length (`otherThreadsMayFailRepeatedTest()`). They ask for no shape in front of a burst,
-  and for none of a shared argument of a built-in whose call is not shared. Any other fact that an operation has kept of an operand is checked.
+  and for none of a shared argument of a built-in whose call is not shared. Of the names of a shared view, a read of its length asks only whether
+  `length` is still the built-in one (`readsLengthOfSharedView()`). Any other fact that an operation has kept of an operand is checked.
   The table of a lookup in a loop is checked unless the lookup loads it anew, as it does a striped one.
 - **Link and Plan.** What holds of every store, or of an object until it first escapes, holds with threads. What rests on nothing else running in between does
   not, and the ledger does not see it. So what is shared has no stable field, mirror, deferred definition, scalarized parameter or list freed by a

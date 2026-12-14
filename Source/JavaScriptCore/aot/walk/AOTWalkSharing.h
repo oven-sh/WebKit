@@ -96,6 +96,8 @@ bool isSharedValue(const Walker&, ValueID input);
 bool wasBuiltForCurrentOperation(Walker&, Reference);
 // What a proof check must not ask again, since the access counts as having come before the change that it would find.
 bool otherThreadsMayFailRepeatedTest(Walker&, ValueID test);
+// Such a read keeps an earlier test of the view's names, of which only `length` still holds: see mayChangeStorageOfSharedViews().
+bool readsLengthOfSharedView(Walker&, Reference view);
 OptionSet<CellFact> factsFromSharedTestsOfCurrentOperation(Walker&, Reference object);
 // The operation looks at nothing of it that another thread changes, so what was once known of it has not been forgotten.
 bool isSharedOperandOfUnsharedOperation(Walker&, Reference);
