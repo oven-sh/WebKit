@@ -229,6 +229,7 @@ public:
     };
     void fill(uint32_t place, SiteUse, const AnswerByStructure&, UniquedStringImpl*, std::span<JSObject* const> changeableObjects, bool stubFollowsFurtherAnswers = false);
     void moveUpFurtherAnswer(uint32_t place, SiteUse, StructureID);
+    bool tryMakeRoomForShape(uint32_t place, uint32_t shapeWord, StructureID);
     void fillByShape(uint32_t place, SiteUse, SiteAnswers::Answer, std::optional<SiteAnswers::Answer> sameByStructure = std::nullopt);
     bool holdsAnotherStructure(uint32_t place, SiteUse, StructureID) const;
     void addStructureThatLacksName(uint32_t place, StructureID, UniquedStringImpl*, std::span<JSObject* const> changeableObjects, bool mayGiveUp);

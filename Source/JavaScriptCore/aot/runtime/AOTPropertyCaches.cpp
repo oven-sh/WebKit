@@ -2775,6 +2775,31 @@ void AnswersAtSites::fill(uint32_t place, SiteUse use, const AnswerByStructure& 
         m_state.chainDependents->add(changeableObjects, { uid, place, m_ownerID });
 }
 
+bool AnswersAtSites::tryMakeRoomForShape(uint32_t place, uint32_t shapeWord, StructureID id)
+{
+    WideSiteAnswers* wide = wideAnswersOf(place);
+    if (!wide || !wide->answers.second.isByStructure())
+        return false;
+    auto& structures = wide->structuresOfFurtherAnswers;
+    StructureID second = wide->answers.second.structureID();
+    if (second == id || std::ranges::contains(structures, 0u) || std::ranges::contains(structures, id.bits()))
+        return false;
+    auto isOfShape = [&](StructureID structureID) {
+        const CompiledStructure* compiled = compiledObjectStructureOrNull(WTF::opaque(structureID.decode()));
+        return compiled && shapeWordOf(compiled->layout().shape) == shapeWord;
+    };
+    bool didMakeRoom = isOfShape(second);
+    if (didMakeRoom)
+        wide->answers.second = { };
+    for (uint32_t& bits : structures) {
+        if (isOfShape(std::bit_cast<StructureID>(bits))) {
+            bits = 0;
+            didMakeRoom = true;
+        }
+    }
+    return didMakeRoom;
+}
+
 void AnswersAtSites::fillByShape(uint32_t place, SiteUse use, SiteAnswers::Answer answer, std::optional<SiteAnswers::Answer> sameByStructure)
 {
     RELEASE_ASSERT(answer.isByShape());
@@ -3626,12 +3651,15 @@ void PropertyCaches::fillSiteAnswers(uint32_t place, JSCell* base, uint32_t iden
     if (compiledObjectStructureOrNull(structure)) {
         auto* object = uncheckedDowncast<Object>(base);
         const FieldData* field = object->fieldNamed(m_state, name.uid);
+        bool mayBeFoundByShape = isRead(use) && !object->bearsMark();
         bool isLeftOut = field && isRead(use) && !object->isInSlot(*field) && (!(object->orderWord() & orderWordHasFieldOutsideSlot) || structureSaysFieldIsAbsent(*structure, name));
         if (isLeftOut && fillAboveFieldLeftOut(place, use, *object, name))
             return;
         if (std::optional<uint32_t> offset = field ? offsetOfPlainValueInCell(*field) : std::nullopt; offset && (object->isInSlot(*field) || isLeftOut)) {
             const SiteAnswers* answers = m_answersAtSites.answersOf(place);
             bool hasRoomOnlyByStructure = answers && answers->holdsShape() && answers->first.key != object->shapeWord() && (!answers->second.key || isRoad(use, answers->second) || stubFollowsFurtherAnswers);
+            if (hasRoomOnlyByStructure && mayBeFoundByShape)
+                hasRoomOnlyByStructure = !m_answersAtSites.tryMakeRoomForShape(place, object->shapeWord(), id);
             if (isRead(use) && !hasRoomOnlyByStructure && !object->bearsMark()) {
                 m_answersAtSites.fillByShape(place, use, SiteAnswers::byShape(object->shapeWord(), *offset), stubJumpsToArmOfAnswer ? SiteAnswers::tryByStructure(use, id, SiteAnswers::Form::OwnFieldInCell, *offset) : std::nullopt);
                 return;
@@ -3645,6 +3673,8 @@ void PropertyCaches::fillSiteAnswers(uint32_t place, JSCell* base, uint32_t iden
         if (std::optional<SiteAnswers::Answer> answer = field && isRead(use) ? answerForTypedSlotInCell(*object, *field) : std::nullopt; answer && (object->isInSlot(*field) || isLeftOut)) {
             const SiteAnswers* answers = m_answersAtSites.answersOf(place);
             bool hasRoomOnlyByStructure = answers && answers->holdsShape() && answers->first.key != answer->key && (!answers->second.key || isRoad(use, answers->second) || stubFollowsFurtherAnswers);
+            if (hasRoomOnlyByStructure && mayBeFoundByShape)
+                hasRoomOnlyByStructure = !m_answersAtSites.tryMakeRoomForShape(place, object->shapeWord(), id);
             std::optional<SiteAnswers::Form> form = hasRoomOnlyByStructure || object->bearsMark() ? SiteAnswers::formByStructureOfSlotInCell(field->slot.representation()) : std::nullopt;
             if (std::optional<SiteAnswers::Answer> byStructure = form ? SiteAnswers::tryByStructure(use, id, *form, field->slot.offset) : std::nullopt) {
                 m_answersAtSites.fill(place, use, { *byStructure }, name.uid, { });
@@ -3661,6 +3691,8 @@ void PropertyCaches::fillSiteAnswers(uint32_t place, JSCell* base, uint32_t iden
         if (std::optional<SiteAnswers::Answer> answer = field && isRead(use) && !object->bearsMark() ? answerForPlainValueInExtension(*object, *field) : std::nullopt; answer && (object->isInSlot(*field) || isLeftOut)) {
             const SiteAnswers* answers = m_answersAtSites.answersOf(place);
             bool hasRoomOnlyByStructure = answers && answers->holdsShape() && answers->first.key != answer->key && stubFollowsFurtherAnswers;
+            if (hasRoomOnlyByStructure && mayBeFoundByShape)
+                hasRoomOnlyByStructure = !m_answersAtSites.tryMakeRoomForShape(place, object->shapeWord(), id);
             if (std::optional<SiteAnswers::Answer> byStructure = hasRoomOnlyByStructure ? SiteAnswers::tryByStructure(use, id, SiteAnswers::Form::OwnFieldInExtension, answer->operand) : std::nullopt) {
                 m_answersAtSites.fill(place, use, { *byStructure }, name.uid, { }, stubFollowsFurtherAnswers);
                 return;
