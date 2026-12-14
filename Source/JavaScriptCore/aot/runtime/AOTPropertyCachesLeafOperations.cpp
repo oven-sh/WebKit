@@ -483,6 +483,21 @@ static JSValue readSparseElement(JSObject* object, uint32_t index)
     return entry->get();
 }
 
+static bool isPlainObjectWithoutElement(JSGlobalObject* globalObject, JSObject* object, JSObject* holder, uint32_t index)
+{
+    if (holder) {
+        if (holder->type() != FinalObjectType || holder->structure()->typeInfo().interceptsGetOwnPropertySlotByIndexEvenWhenLengthIsNotZero() || holder->canGetIndexQuickly(index))
+            return false;
+        if (hasAnyArrayStorage(holder->indexingType())) {
+            SparseArrayValueMap* map = holder->butterfly()->arrayStorage()->m_sparseMap.get();
+            if (map && map->contains(index))
+                return false;
+        }
+    }
+    JSValue prototype = object->getPrototypeDirect();
+    return prototype.isNull() || (prototype == globalObject->objectPrototype() && globalObject->objectPrototypeChainIsSane());
+}
+
 template<typename CharacterType>
 static NEVER_INLINE UniquedStringImpl* findNameEqualToLongRope(Instance* instance, const JSRopeString* rope)
 {
@@ -618,6 +633,8 @@ static StructuralRead readByKey(Instance* instance, JSCell* base, JSCell* key, L
         JSValue value = holder ? holder->tryGetIndexQuickly(name.index) : JSValue();
         if (!value && holder)
             value = readSparseElement(holder, name.index);
+        if (!value && isPlainObjectWithoutElement(instance->globalObject, object, holder, name.index))
+            return { jsUndefined(), LeafPresence::Absent };
         if (!value && object->type() == ArrayType && !hasAnyArrayStorage(object->indexingType()) && object->structure()->hasPristineElements())
             return { jsUndefined(), LeafPresence::Absent };
         return { value, value ? LeafPresence::Own : LeafPresence::TakeSlowPath };
