@@ -43,6 +43,13 @@ void emitBeginSection(CCallHelpers& jit, GPRReg cell)
     jit.storePtr(cell, AOT_OWNERSHIP_WORD(section));
 }
 
+void emitBeginSection(CCallHelpers& jit, GPRReg cell, GPRReg secondCell, GPRReg scratch)
+{
+    jit.storePtr(secondCell, AOT_OWNERSHIP_WORD(secondCellOfSection));
+    jit.addPtr(TrustedImm32(sectionHasSecondCell), cell, scratch);
+    emitBeginSection(jit, scratch);
+}
+
 void emitEndSection(CCallHelpers& jit)
 {
     jit.store64(TrustedImm32(0), AOT_OWNERSHIP_WORD(section));
