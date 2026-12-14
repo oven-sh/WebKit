@@ -76,6 +76,12 @@ void IncrementalSweeper::doSweep(VM& vm, ApproximateTime deadline, SweepTrigger 
 
     vm.heap.clearConcurrentRetainedDataIfPossible();
 
+#if BUSE(HARDENED_MALLOC)
+    RetiredPages& retiredPages = vm.heap.objectSpace().retiredPages();
+    if (trigger == SweepTrigger::Timer)
+        retiredPages.releaseUnused(deadline);
+#endif
+
     while (sweepNextBlock(vm, trigger)) {
         if (ApproximateTime::now() < deadline)
             continue;
@@ -89,6 +95,12 @@ void IncrementalSweeper::doSweep(VM& vm, ApproximateTime deadline, SweepTrigger 
     if (trigger == SweepTrigger::OpportunisticTask)
         m_lastOpportunisticTaskDidFinishSweeping = true;
 
+#if BUSE(HARDENED_MALLOC)
+    if (!retiredPages.isEmpty()) {
+        scheduleTimer();
+        return;
+    }
+#endif
     cancelTimer();
 }
 

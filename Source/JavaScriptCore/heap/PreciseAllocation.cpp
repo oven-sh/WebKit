@@ -98,7 +98,7 @@ PreciseAllocation* PreciseAllocation::tryCreate(JSC::Heap& heap, size_t size, Su
 #if BUSE(HARDENED_MALLOC)
     if (memoryStaysWithCellKind(heap, *subspace)) {
         adjustedAlignmentAllocationSize = RetiredLargeCells::roundUp(adjustedAlignmentAllocationSize);
-        space = subspace->retiredLargeCells().tryTake(adjustedAlignmentAllocationSize);
+        space = subspace->retiredLargeCells().tryTake(heap.objectSpace(), adjustedAlignmentAllocationSize);
     }
 #endif
     // We must use tryAllocateMemory instead of tryAllocateAlignedMemory since we want to use "realloc" feature.
@@ -318,7 +318,7 @@ void PreciseAllocation::destroy()
     if (memoryStaysWithCellKind(heap, *subspace) && !isLowerTierPrecise() && !heap.isShuttingDown() && !MarkedBlockCage::isInSharedReserve(basePointer)) {
         size_t size = RetiredLargeCells::roundUp(headerSize() + m_cellSize + halfAlignment + cacheLineAdjustment);
         this->~PreciseAllocation();
-        subspace->retiredLargeCells().add(basePointer, size);
+        subspace->retiredLargeCells().add(heap.objectSpace(), basePointer, size);
         return;
     }
 #endif

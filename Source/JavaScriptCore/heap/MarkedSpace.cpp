@@ -233,7 +233,8 @@ void MarkedSpace::releaseRetiredMemory()
         return IterationStatus::Continue;
     });
     if (heap().cagedAllocator)
-        heap().cagedAllocator->releaseRetiredMemory();
+        heap().cagedAllocator->releaseRetiredMemory(*this);
+    ASSERT(m_retiredPages.isEmpty());
 }
 #endif
 
@@ -304,6 +305,10 @@ bool MarkedSpace::tryMakeRoomForPreciseAllocation()
 
 void MarkedSpace::sweepPreciseAllocations()
 {
+#if BUSE(HARDENED_MALLOC)
+    // The cycle that has ended had no use for these. What retires below is what the next one allocates from, so it stays however much it is.
+    m_retiredPages.releaseSurplus();
+#endif
     RELEASE_ASSERT(m_preciseAllocationsNurseryOffset == m_preciseAllocations.size());
     unsigned srcIndex = m_preciseAllocationsNurseryOffsetForSweep;
     unsigned dstIndex = srcIndex;
