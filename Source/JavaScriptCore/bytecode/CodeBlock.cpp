@@ -2735,7 +2735,7 @@ void CodeBlock::shrinkToFit(const ConcurrentJSLocker&, ShrinkMode shrinkMode)
 
 void CodeBlock::linkIncomingCall(JSCell* caller, CallLinkInfoBase* incoming)
 {
-    // With threads a function never gets other code.
+    // With threads a function gets other code only when all of its callers do (VM::deleteAllCodeToGenerateItAgain()).
     if (threadsEnabled()) [[unlikely]]
         return;
     if (caller)

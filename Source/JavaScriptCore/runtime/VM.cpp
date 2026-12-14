@@ -1511,7 +1511,7 @@ void VM::deleteAllRegExpCode()
 
 void VM::deleteAllCode(DeleteAllCodeEffort effort)
 {
-    if (threadsEnabled())
+    if (threadsEnabled() && !m_isDeletingAllCodeToGenerateItAgain)
         return;
     whenIdle([=, this] () {
         if (keepsUnlinkedCode())
@@ -1530,6 +1530,9 @@ void VM::deleteAllCode(DeleteAllCodeEffort effort)
 void VM::deleteAllCodeToGenerateItAgain(DeleteAllCodeEffort effort)
 {
     whenIdle([=, this] () {
+        // Other threads may be running it, and the VMs of those that have ended still point to it.
+        if (m_group && m_group->hasThreads()) [[unlikely]]
+            return;
         SetForScope generatingAgain(m_isDeletingAllCodeToGenerateItAgain, true);
         deleteAllCode(effort); // runs now: the VM is idle
     });
