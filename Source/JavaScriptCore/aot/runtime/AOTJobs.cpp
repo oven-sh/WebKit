@@ -282,8 +282,12 @@ static NEVER_INLINE void resumeRemainingWaiters(Instance& instance)
     JSGlobalObject* globalObject = instance.globalObject;
     CoroutineWords& coroutines = instance.coroutines;
     while (JSCell* waiter = std::exchange(coroutines.waiterToResume, nullptr)) {
-        if (vm.hasPendingTerminationException()) [[unlikely]]
-            break;
+        if (vm.traps().maybeNeedHandling()) [[unlikely]] {
+            if (threadsEnabled())
+                MicrotaskQueue::pollBetweenJobs(vm);
+            if (vm.hasPendingTerminationException())
+                break;
+        }
         auto* saved = uncheckedDowncast<SavedFrame>(waiter);
         AsyncContextSwapScope asyncContextScope(vm, globalObject, JSValue::decode(coroutines.waiterAsyncContext));
         saved->setIsEnteredByJobLoop(true);

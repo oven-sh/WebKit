@@ -256,6 +256,7 @@ public:
 
     // For VMTraps. False if the thread has to try again at its next poll.
     bool stopAtPoll(VM&);
+    static bool isAskedToStop(const VMGroupMember& member) { return member.m_state.loadRelaxed() & wantedBits; }
 
     // For VM.
     void didConstruct(VM&);

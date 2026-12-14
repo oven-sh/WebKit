@@ -38,6 +38,7 @@
 #include "MicrotaskQueueInlines.h"
 #include "ScriptProfilingScope.h"
 #include "SlotVisitorInlines.h"
+#include "ThreadCarrier.h"
 #include <wtf/TZoneMallocInlines.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -209,6 +210,25 @@ static NEVER_INLINE void runThroughDispatcher(MarkedMicrotaskDeque& queue, Marke
     }
 }
 
+void MicrotaskQueue::pollBetweenJobs(VM& vm, MayTerminate mayTerminate)
+{
+    VMGroupMember& member = *vm.groupMember();
+    VMTraps::BitField events = 0;
+    // The trap of a preemption stays for the next poll of script.
+    if (!ThreadCarrier::wantsPreemption(vm) || VMGroup::isAskedToStop(member))
+        events |= VMTraps::NeedSafepoint;
+    // Not the time limit of one script, for which the jobs of others would be dropped.
+    if (mayTerminate == MayTerminate::Yes && member.isTerminated.load(std::memory_order_acquire))
+        events |= VMTraps::NeedTermination;
+
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+    if (!vm.traps().needHandling(events) || scope.exception())
+        return;
+    SuspendLocksScope suspendLocks;
+    vm.traps().handleTraps(events);
+    scope.assertNoExceptionExceptTermination();
+}
+
 template<bool useCallOnEachMicrotask>
 ALWAYS_INLINE std::pair<JSGlobalObject*, bool> MicrotaskQueue::drainImpl(JSGlobalObject* currentGlobalObject, VM& vm, TopExceptionScope& catchScope)
 {
@@ -218,7 +238,17 @@ ALWAYS_INLINE std::pair<JSGlobalObject*, bool> MicrotaskQueue::drainImpl(JSGloba
     MicrotaskCallCache microtaskCallCache { MicrotaskCallCache::Owner::JobLoop };
 
     while (!m_queue.isEmpty()) {
-        vm.didReachSynchronizationPoint();
+        if (threadsEnabled()) [[unlikely]] {
+            vm.didReachSynchronizationPoint();
+            // Without a global object there is no entry scope yet.
+            if (vm.traps().maybeNeedHandling() && currentGlobalObject) [[unlikely]] {
+                pollBetweenJobs(vm);
+                if (vm.hasPendingTerminationException())
+                    clear();
+                if (m_queue.isEmpty())
+                    break;
+            }
+        }
         auto& front = m_queue.front();
 
         if (!front.isJSMicrotaskDispatcher()) [[likely]] {

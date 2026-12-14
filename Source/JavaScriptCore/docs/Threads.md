@@ -853,7 +853,11 @@ So a cage that one kind has filled has room for that kind on any thread afterwar
 
 Compiled code stops for other threads in loops, where it enters a function, and (for a collection only) in allocations. It does
 not at the poll behind an operation or at a late frame setup, of which the optimizer knows nothing. A function that may be part of a
-recursion therefore tests the stack at its entry (`emitSafepointAtEntry()`).
+recursion therefore tests the stack at its entry (`emitSafepointAtEntry()`). Nor does it stop where it resumes a function. The stub that goes
+from job to job returns behind such a function when a trap is pending, and the loops in C++ stop (`MicrotaskQueue::pollBetweenJobs()`).
+So does a checkpoint without jobs, for the tasks of the host. They do not preempt: the job behind a long native call is often the one that
+releases a lock, or memory, or a result. A stop still waits for the returns of a deep recursion, for a run of jobs without handlers
+in that stub, and for a `FinalizationRegistry` with a native callback.
 
 On ARM64, C++ and the interpreter fence when they have made a cell. Compiled code fences in front of a shared operation that may
 store one, and where it calls or returns to other code, so cells that stay with their thread cost nothing.
