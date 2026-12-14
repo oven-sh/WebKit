@@ -4165,12 +4165,14 @@ void reserveRoomOfListsThatLoopFills(Walker& walker, BlockID inputHead, std::spa
         return input.index() < firstValueOfLoop && isProvenArray(walker, walker.referenceOf(input)) ? input : ValueID();
     };
     const BuiltinTable& table = walker.program().builtins();
+    const bool meetsThreads = loopAccessesSharedState(walker, inputHead);
     auto listWhosePushIsRead = [&](ValueID value) -> ValueID {
         if (index.isParameter(value) || index.opcodeOf(value) != Opcode::PropGet || index.value(value).isFreeName())
             return { };
         ValueID input = index.stripCasts(index.value(value).objectOperand());
         Reference list = input.index() < firstValueOfLoop ? walker.referenceOf(input) : Reference();
-        if (!isProvenArray(walker, list))
+        // Another thread may have given a published list a `push` of its own since the state saw it pristine.
+        if (!isProvenArray(walker, list) || (meetsThreads && !isFreshPristineArray(walker, list)))
             return { };
         BuiltinID member = findConstantMemberReadOff(walker, list, index.value(value).key());
         return member && table.canonicalID(member) == table.canonicalID(Builtins::ArrayPrototypePush) ? input : ValueID();
@@ -4178,7 +4180,6 @@ void reserveRoomOfListsThatLoopFills(Walker& walker, BlockID inputHead, std::spa
     constexpr uint16_t plainPrimitives = Primitive::Number | Primitive::AnyString | Primitive::Boolean | Primitive::Undefined | Primitive::Null;
     static constexpr OpcodeSet plainConstants { Opcode::Integer, Opcode::Double, Opcode::String, Opcode::Boolean, Opcode::Undefined, Opcode::Null };
     Vector<std::pair<ValueID, Reference>, 2> namesAskedInFront;
-    const bool meetsThreads = loopAccessesSharedState(walker, inputHead);
     auto readInFront = [&](ValueID read) -> Reference {
         if (meetsThreads && isSharedOperation(walker, read))
             return { };
