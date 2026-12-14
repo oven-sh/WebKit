@@ -145,17 +145,21 @@ static constexpr unsigned firstGrowthPlanFor(CompactTable::Width value)
     return static_cast<unsigned>(value) / static_cast<unsigned>(CompactTable::Width::Narrow) * CompactTable::growthPlansPerValueWidth;
 }
 
-auto CompactTable::makeGrowthPlans(Width key) -> GrowthPlans
+auto CompactTable::makeGrowthPlans() -> GrowthPlans
 {
-    static_assert(growthPlanValueWidths.size() * growthPlansPerValueWidth == std::tuple_size_v<GrowthPlans>);
+    static_assert(growthPlanValueWidths.size() * growthPlansPerValueWidth == growthPlansPerKeyWidth);
     GrowthPlans result { };
-    for (Width width : growthPlanValueWidths) {
-        for (uint32_t column = 0; column < growthPlansPerValueWidth; ++column) {
-            uint32_t capacity = capacityFor(capacityAfterGrowth(column * 2, column * 2), key, width);
-            uint64_t indexBits = indexBitsFor(capacity);
-            uint64_t sizeStep = MarkedSpace::sizeClassToIndex(allocationSize(capacity, key, width));
-            RELEASE_ASSERT(capacity <= maxCapacityWithShortSlots && sizeStep < 1u << (64 - sizeStepShiftOfGrowthPlan) && allocationSize(capacity, key, width) <= MarkedSpace::largeCutoff);
-            result[firstGrowthPlanFor(width) + column] = capacity | indexBits << 32 | static_cast<uint64_t>(keysShiftFor(indexBits, capacity)) << 40 | static_cast<uint64_t>(width) << 48 | sizeStep << sizeStepShiftOfGrowthPlan;
+    for (Width key : { Width::Narrow, Width::Wide }) {
+        for (Width width : growthPlanValueWidths) {
+            for (uint32_t column = 0; column < growthPlansPerValueWidth; ++column) {
+                uint32_t capacity = capacityFor(capacityAfterGrowth(column * 2, column * 2), key, width);
+                uint64_t indexBits = indexBitsFor(capacity);
+                uint64_t keysShiftAndFlags = keysShiftFor(indexBits, capacity) | (key == Width::Wide ? keysAreWide : 0);
+                uint64_t sizeStep = MarkedSpace::sizeClassToIndex(allocationSize(capacity, key, width));
+                RELEASE_ASSERT(capacity <= maxCapacityWithShortSlots && sizeStep < 1u << (64 - sizeStepShiftOfGrowthPlan) && allocationSize(capacity, key, width) <= MarkedSpace::largeCutoff);
+                unsigned firstOfKeyWidth = key == Width::Wide ? growthPlansPerKeyWidth : 0;
+                result[firstOfKeyWidth + firstGrowthPlanFor(width) + column] = capacity | indexBits << 32 | keysShiftAndFlags << 40 | static_cast<uint64_t>(width) << 48 | sizeStep << sizeStepShiftOfGrowthPlan;
+            }
         }
     }
     return result;
@@ -163,13 +167,7 @@ auto CompactTable::makeGrowthPlans(Width key) -> GrowthPlans
 
 const uint64_t* CompactTable::growthPlans()
 {
-    static const GrowthPlans plans = makeGrowthPlans(Width::Narrow);
-    return plans.data();
-}
-
-const uint64_t* CompactTable::growthPlansOfWideKeys()
-{
-    static const GrowthPlans plans = makeGrowthPlans(Width::Wide);
+    static const GrowthPlans plans = makeGrowthPlans();
     return plans.data();
 }
 
@@ -683,7 +681,7 @@ CompactTable* CompactTable::copyWithAbsentKey(VM& vm, JSValue key, unsigned hash
     Width keyWidth = this->keyWidth();
     Width valueWidth = m_valueWidth;
     bool hasWideKeys = keyWidth == Width::Wide;
-    uint64_t plan = (hasWideKeys ? growthPlansOfWideKeys() : growthPlans())[firstGrowthPlanFor(valueWidth) + count / 2];
+    uint64_t plan = growthPlansFor(keyWidth)[firstGrowthPlanFor(valueWidth) + count / 2];
     uint32_t capacity = static_cast<uint32_t>(plan);
     unsigned indexBits = static_cast<uint8_t>(plan >> 32);
     uint8_t keysShift = keysShiftFor(indexBits, capacity);

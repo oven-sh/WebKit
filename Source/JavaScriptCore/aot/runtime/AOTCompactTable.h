@@ -83,6 +83,7 @@ public:
     static_assert(2u << keysShiftWithTags == maxCapacityWithTags);
     static constexpr uint32_t maxCountWithGrowthPlan = 64;
     static constexpr unsigned growthPlansPerValueWidth = maxCountWithGrowthPlan / 2;
+    static constexpr unsigned growthPlansPerKeyWidth = 3 * growthPlansPerValueWidth;
     static constexpr unsigned sizeStepShiftOfGrowthPlan = 56;
     static constexpr unsigned hashBits = 24;
     static constexpr unsigned hashMask = (1u << hashBits) - 1;
@@ -161,9 +162,9 @@ public:
     static void reserveForAdditions(JSGlobalObject*, JSObject* owner, uint64_t remaining, uint64_t finished, uint64_t sizeAtEntry);
     static void ensureInitialTableAllocators(VM&);
     JS_EXPORT_PRIVATE static const uint64_t* growthPlans();
-    static const uint64_t* growthPlansOfWideKeys();
-    using GrowthPlans = std::array<uint64_t, 3 * growthPlansPerValueWidth>;
-    static GrowthPlans makeGrowthPlans(Width key);
+    static const uint64_t* growthPlansFor(Width key) { return growthPlans() + (key == Width::Wide ? growthPlansPerKeyWidth : 0); }
+    using GrowthPlans = std::array<uint64_t, 2 * growthPlansPerKeyWidth>;
+    static GrowthPlans makeGrowthPlans();
     static JSSet* tryCreateSetOfStrings(JSGlobalObject*, std::span<const WriteBarrier<Unknown>> values);
     static JSSet* tryCreateSetOfNumbers(JSGlobalObject*, JSArray*);
     static JSSet* tryCreateSetOfIdentities(JSGlobalObject*, std::span<const WriteBarrier<Unknown>> values);
