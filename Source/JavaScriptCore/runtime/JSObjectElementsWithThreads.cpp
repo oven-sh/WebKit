@@ -99,13 +99,27 @@ void JSObject::willMoveElements()
 bool JSObject::tryPrepareToMoveHeaderWithThreads(VM& vm)
 {
     Structure* structure = this->structure();
-    if (!structure->outOfLineCapacity() || structure->isUncacheableDictionary())
+    if (!structure->outOfLineCapacity())
         return true;
 
     constexpr unsigned lengthAtWhichLookupsCostLessThanMovingElements = 1024;
-    if (butterfly()->publicLength() < lengthAtWhichLookupsCostLessThanMovingElements || structure->mayBePrototype() || structure->isCompiledStructure())
+    bool needsConversion = !structure->isUncacheableDictionary();
+    if (needsConversion && (butterfly()->publicLength() < lengthAtWhichLookupsCostLessThanMovingElements || structure->isCompiledStructure()))
         return false;
-    convertToUncacheableDictionary(vm);
+
+    // Compiled code does not look at the holder again after it has loaded an inherited value or that of a private name.
+    if (structure->mayBePrototype())
+        return false;
+    bool hasPrivateName = false;
+    structure->forEachProperty(vm, [&](const PropertyTableEntry& entry) {
+        hasPrivateName = PropertyName(entry.key()).isPrivateName();
+        return !hasPrivateName;
+    });
+    if (hasPrivateName)
+        return false;
+
+    if (needsConversion)
+        convertToUncacheableDictionary(vm);
     return true;
 }
 
