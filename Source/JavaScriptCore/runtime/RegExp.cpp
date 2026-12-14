@@ -318,8 +318,8 @@ size_t RegExp::estimatedSize(JSCell* cell, VM& vm)
     if (auto* jitCode = thisObject->m_regExpJITCode.get())
         regexDataSize += jitCode->size();
 #endif
-    if (thisObject->m_rareData && thisObject->m_rareData->m_linearMatcher)
-        regexDataSize += thisObject->m_rareData->m_linearMatcher->estimatedSizeInBytes();
+    if (auto* matcher = thisObject->linearMatcher())
+        regexDataSize += matcher->estimatedSizeInBytes();
     regexDataSize += thisObject->m_ovector.byteSize();
     if (thisObject->m_firstCharacterBitmap.get())
         regexDataSize += sizeof(WTF::BitSet<256>);
@@ -547,15 +547,18 @@ bool RegExp::takeCodeFromImage(VM& vm)
     return true;
 }
 
-int RegExp::matchWithImageCode(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, int* offsetVector)
+int RegExp::matchWithImageCode(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, int* offsetVector, int64_t allowance)
 {
     ASSERT(m_state == ImageCode);
     if (startOffset > s.length())
         return -1;
 
     auto execute = [&](auto subject) -> int {
-        Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
-        return m_regExpJITCode->execute(subject, startOffset, offsetVector, &regExpContext).start;
+        Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread, allowance);
+        MatchResult bounds = m_regExpJITCode->execute(subject, startOffset, offsetVector, &regExpContext);
+        if (bounds.start == static_cast<size_t>(Yarr::JSRegExpResult::ErrorHitLimit)) [[unlikely]]
+            unsafeMakeSpan(offsetVector, 2)[1] = bounds.end;
+        return bounds.start;
     };
 
     // To narrow a subject costs its length, and the match may be decided after one unit.
@@ -598,7 +601,7 @@ int RegExp::matchWithImageCode(JSGlobalObject* nullOrGlobalObject, VM& vm, Strin
         countInterpretedMatch(vm);
     }
     Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
-    return Yarr::interpret(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector));
+    return Yarr::interpret(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector), allowance);
 }
 
 bool RegExp::collectMatchesOfOneSetOrRun(VM& vm, StringView subject, Vector<unsigned, 128>& matches)
@@ -646,16 +649,30 @@ bool RegExp::compileWithJIT(VM* vm, Yarr::YarrPattern& pattern, Yarr::CharSize c
 }
 #endif
 
+Yarr::LinearMatcher* RegExp::linearMatcher() const
+{
+#if ENABLE(YARR_JIT)
+    return m_regExpJITCode ? m_regExpJITCode->linearMatcher().get() : nullptr;
+#else
+    return m_linearMatcher.get();
+#endif
+}
+
+void RegExp::setLinearMatcher(std::unique_ptr<Yarr::LinearMatcher>&& matcher)
+{
+#if ENABLE(YARR_JIT)
+    if (matcher || m_regExpJITCode)
+        ensureRegExpJITCode().linearMatcher() = WTF::move(matcher);
+#else
+    m_linearMatcher = WTF::move(matcher);
+#endif
+}
+
 Yarr::LinearMatcher& RegExp::ensureLinearMatcher()
 {
-    if (!m_rareData) {
-        auto rareData = makeUnique<RareData>();
-        WTF::storeStoreFence();
-        m_rareData = WTF::move(rareData);
-    }
-    if (!m_rareData->m_linearMatcher)
-        m_rareData->m_linearMatcher = makeUnique<Yarr::LinearMatcher>(m_patternString.length());
-    return *m_rareData->m_linearMatcher;
+    if (!linearMatcher())
+        setLinearMatcher(makeUnique<Yarr::LinearMatcher>(m_patternString.length()));
+    return *linearMatcher();
 }
 
 bool RegExp::compileToLinearCode(const Yarr::YarrPattern& pattern)
@@ -671,7 +688,7 @@ NEVER_INLINE MatchResult RegExp::matchWithLinearCode(VM& vm, StringView s, unsig
 {
     JSC_REMOVABLE_DEFINITION(RegExp, &RegExp::matchWithLinearCode);
     Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
-    return m_rareData->m_linearMatcher->match(s, startOffset, offsetVector);
+    return linearMatcher()->match(s, startOffset, offsetVector);
 }
 
 // Over budget, the result is JSRegExpResult::ErrorHitLimit and how far it got.
@@ -695,15 +712,21 @@ MatchResult RegExp::matchByBacktracking(JSGlobalObject* nullOrGlobalObject, VM& 
     }
 #endif
 
-    // An allowance stands for time, and the interpreter's steps take longer.
-    constexpr int64_t costOfInterpretedStep = 4;
-    if (allowance != Yarr::unlimitedSteps)
-        allowance /= costOfInterpretedStep;
-
     Vector<int, 32> nonReturnedOvector(offsetVector ? 0 : offsetVectorSize());
     auto offsets = offsetVector ? unsafeMakeSpan(offsetVector, offsetVectorSize()) : nonReturnedOvector.mutableSpan();
-    int start = Yarr::interpret(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsets.data()), allowance);
-    return start == -1 ? MatchResult::failed() : MatchResult(start, offsets[1]);
+    auto resultOf = [&](int start) {
+        return start == -1 ? MatchResult::failed() : MatchResult(start, offsets[1]);
+    };
+#if ENABLE(AOT)
+    if (m_state == ImageCode)
+        return resultOf(matchWithImageCode(nullOrGlobalObject, vm, s, startOffset, offsets.data(), allowance));
+#endif
+
+    // An allowance stands for time, and the steps of the bytecode take longer.
+    constexpr int64_t costOfBytecodeStep = 4;
+    if (allowance != Yarr::unlimitedSteps && !m_regExpBytecode->m_flatProgram)
+        allowance /= costOfBytecodeStep;
+    return resultOf(Yarr::interpret(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsets.data()), allowance));
 }
 
 // Either engine can be the slower one by any factor, so they take turns. The linear one gets as many steps as
@@ -720,8 +743,13 @@ NEVER_INLINE MatchResult RegExp::matchWithBothEngines(JSGlobalObject* nullOrGlob
     while (true) {
         bool isLastTurn = furthestOffset == Yarr::offsetNoMatch;
         int64_t credit = isLastTurn ? creditOfLastTurn : allowance + (static_cast<int64_t>(furthestOffset - startOffset) << Options::regExpBacktrackingStepsPerCharacterLog2());
-        Status status = ensureLinearMatcher().prepare(m_patternString, m_flags, credit);
+        // The code of an image has its budget whatever the option says.
+        Status status = Options::useRegExpLinearFallback() ? ensureLinearMatcher().prepare(m_patternString, m_flags, credit) : Status::Unsupported;
         if (status == Status::Ready) {
+#if ENABLE(AOT)
+            if (m_state == ImageCode)
+                AOT::countEvent(vm, AOT::RuntimeCounterID::RegExpLongSearchesInterpreted);
+#endif
             MatchResult result = matchWithLinearCode(vm, s, startOffset, offsetVector);
             vm.regExpCache()->didGrowLinearMatcher(this);
             if (result.start != overBudget)
@@ -968,8 +996,7 @@ NEVER_INLINE void RegExp::deleteCode()
         m_regExpJITCode->clear(locker);
 #endif
     m_regExpBytecode = nullptr;
-    if (m_rareData)
-        m_rareData->m_linearMatcher = nullptr;
+    setLinearMatcher(nullptr);
 }
 
 #if ENABLE(YARR_JIT)

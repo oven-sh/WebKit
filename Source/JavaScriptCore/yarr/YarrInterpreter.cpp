@@ -2442,7 +2442,7 @@ public:
 
     unsigned interpret(int64_t backtrackingAllowance)
     {
-        if (!pattern->m_needsBacktrackingBudget || backtrackingAllowance == unlimitedSteps)
+        if (backtrackingAllowance == unlimitedSteps)
             return interpret();
 
         m_remainingSteps = backtrackingAllowance;
@@ -3478,15 +3478,10 @@ void ByteTermDumper::dumpDisjunction(ByteDisjunction* disjunction, unsigned nest
     m_lineIndent = savedLineIndent;
 }
 
-NEVER_INLINE std::unique_ptr<BytecodePattern> byteCompile(YarrPattern& pattern, BumpPointerAllocator* allocator, ErrorCode& errorCode, ConcurrentJSLock* lock, const String& source)
+static std::unique_ptr<BytecodePattern> compileToBytecodeOrFlatProgram(YarrPattern& pattern, BumpPointerAllocator* allocator, ErrorCode& errorCode, ConcurrentJSLock* lock, const String& source)
 {
-    JSC_REMOVABLE_DEFINITION(RegExp, byteCompile);
-    if (pattern.m_analysis != PatternAnalysis::Performed) {
-        auto bytecode = ByteCompiler(pattern).compile(allocator, lock, errorCode);
-        if (bytecode)
-            bytecode->m_needsBacktrackingBudget = needsBacktrackingBudget(pattern);
-        return bytecode;
-    }
+    if (pattern.m_analysis != PatternAnalysis::Performed)
+        return ByteCompiler(pattern).compile(allocator, lock, errorCode);
 
     RequiredTexts requiredTexts = findRequiredTexts(pattern);
     std::optional<RequiredText> textOfEveryMatch = findTextOfEveryMatch(pattern);
@@ -3542,35 +3537,51 @@ NEVER_INLINE std::unique_ptr<BytecodePattern> byteCompile(YarrPattern& pattern, 
     return bytecode;
 }
 
-static unsigned interpretBytecode(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, JSRegExpResult& result, unsigned& remainingTurns, bool triesEveryPlace = false)
+NEVER_INLINE std::unique_ptr<BytecodePattern> byteCompile(YarrPattern& pattern, BumpPointerAllocator* allocator, ErrorCode& errorCode, ConcurrentJSLock* lock, const String& source)
+{
+    JSC_REMOVABLE_DEFINITION(RegExp, byteCompile);
+    auto bytecode = compileToBytecodeOrFlatProgram(pattern, allocator, errorCode, lock, source);
+    if (!bytecode || !Options::useRegExpLinearFallback())
+        return bytecode;
+    // The bytecode goes back into the runs that the analysis has made possessive, so the shape of an analyzed pattern says too little about it.
+    if (bytecode->m_flatProgramDecline)
+        bytecode->m_needsBacktrackingBudget = !pattern.m_containsBackreferences;
+    else
+        bytecode->m_needsBacktrackingBudget = needsBacktrackingBudget(pattern, { .repeatsOnceThroughAlternatives = !!bytecode->m_flatProgram });
+    if (bytecode->m_needsBacktrackingBudget && bytecode->m_flatProgram)
+        bytecode->m_flatProgram->firstAllowance = Options::regExpBacktrackingAllowance();
+    return bytecode;
+}
+
+static unsigned interpretBytecode(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, JSRegExpResult& result, unsigned& remainingTurns, bool triesEveryPlace = false, int64_t allowance = unlimitedSteps)
 {
     if (input.is8Bit()) {
         Interpreter<Latin1Character> interpreter(bytecode, output, input.span8(), start, triesEveryPlace);
-        unsigned matchStart = interpreter.interpret();
+        unsigned matchStart = interpreter.interpret(allowance);
         result = interpreter.result();
         remainingTurns = interpreter.remainingTurns();
         return matchStart;
     }
     Interpreter<char16_t> interpreter(bytecode, output, input.span16(), start, triesEveryPlace);
-    unsigned matchStart = interpreter.interpret();
+    unsigned matchStart = interpreter.interpret(allowance);
     result = interpreter.result();
     remainingTurns = interpreter.remainingTurns();
     return matchStart;
 }
 
 // Not for where time matters: there the second match is made in interpretBehindFlatProgram().
-static JSRegExpResult matchFlatProgramWithSurrogates(const FlatProgram& program, StringView input, unsigned start, unsigned* output, FlatMatchPolicy policy = FlatMatchPolicy::HandsOverEarly)
+static JSRegExpResult matchFlatProgramWithSurrogates(const FlatProgram& program, StringView input, unsigned start, unsigned* output, FlatMatchPolicy policy = FlatMatchPolicy::HandsOverEarly, int64_t allowance = unlimitedSteps)
 {
     unsigned remainingTurns = program.remainingTurns;
-    JSRegExpResult result = matchFlatProgram(program, input, start, output, policy);
+    JSRegExpResult result = matchFlatProgram(program, input, start, output, policy, allowance);
     if (result != JSRegExpResult::JITCodeFailure)
         return result;
     program.remainingTurns = remainingTurns;
-    return matchFlatProgramBehindSurrogate(program, input, start, output, policy);
+    return matchFlatProgramBehindSurrogate(program, input, start, output, policy, allowance);
 }
 
 // Answers nothing where the pattern has no such program, or the program has given up before the turns ran out.
-static std::optional<JSRegExpResult> matchCountingTurns(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, unsigned& remainingTurns)
+static std::optional<JSRegExpResult> matchCountingTurns(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, unsigned& remainingTurns, int64_t allowance = unlimitedSteps)
 {
     ConcurrentJSLocker locker(bytecode->m_lock);
     if (!bytecode->m_hasAskedForFlatProgramThatCountsTurns) {
@@ -3593,7 +3604,7 @@ static std::optional<JSRegExpResult> matchCountingTurns(BytecodePattern* bytecod
     if (!program)
         return std::nullopt;
     program->remainingTurns = matchLimit;
-    JSRegExpResult result = matchFlatProgramWithSurrogates(*program, input, start, output);
+    JSRegExpResult result = matchFlatProgramWithSurrogates(*program, input, start, output, FlatMatchPolicy::HandsOverEarly, allowance);
     remainingTurns = program->remainingTurns;
     if (result == JSRegExpResult::ErrorNoMemory || result == JSRegExpResult::JITCodeFailure || (result == JSRegExpResult::ErrorHitLimit && remainingTurns))
         return std::nullopt;
@@ -3603,7 +3614,7 @@ static std::optional<JSRegExpResult> matchCountingTurns(BytecodePattern* bytecod
 static bool hasGivenUp(JSRegExpResult);
 
 // Answers nothing where the pattern has no such program, or it has given up too.
-static std::optional<JSRegExpResult> matchDroppingFrames(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output)
+static std::optional<JSRegExpResult> matchDroppingFrames(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, int64_t allowance = unlimitedSteps)
 {
     FlatProgram* program { nullptr };
     {
@@ -3623,7 +3634,7 @@ static std::optional<JSRegExpResult> matchDroppingFrames(BytecodePattern* byteco
     }
     if (!program)
         return std::nullopt;
-    JSRegExpResult result = matchFlatProgramWithSurrogates(*program, input, start, output);
+    JSRegExpResult result = matchFlatProgramWithSurrogates(*program, input, start, output, FlatMatchPolicy::HandsOverEarly, allowance);
     if (hasGivenUp(result))
         return std::nullopt;
     return result;
@@ -3679,21 +3690,32 @@ static bool hasGivenUp(JSRegExpResult flatResult)
     return flatResult == JSRegExpResult::ErrorNoMemory || flatResult == JSRegExpResult::ErrorHitLimit || flatResult == JSRegExpResult::JITCodeFailure;
 }
 
-static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecode, const FlatProgram& program, StringView input, unsigned start, unsigned* output, JSRegExpResult flatResult)
+static ALWAYS_INLINE unsigned asInterpreterResult(JSRegExpResult result, const unsigned* output)
+{
+    if (result == JSRegExpResult::Match)
+        return output[0];
+    return result == JSRegExpResult::ErrorOverBudget ? static_cast<unsigned>(JSRegExpResult::ErrorHitLimit) : offsetNoMatch;
+}
+
+static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecode, const FlatProgram& program, StringView input, unsigned start, unsigned* output, JSRegExpResult flatResult, int64_t allowance)
 {
     if (flatResult == JSRegExpResult::JITCodeFailure) {
-        flatResult = matchFlatProgramBehindSurrogate(program, input, start, output);
+        flatResult = matchFlatProgramBehindSurrogate(program, input, start, output, FlatMatchPolicy::HandsOverEarly, allowance);
         if (!hasGivenUp(flatResult))
-            return flatResult == JSRegExpResult::Match ? output[0] : offsetNoMatch;
+            return asInterpreterResult(flatResult, output);
     }
     if (flatResult == JSRegExpResult::ErrorHitLimit) {
         unsigned remainingTurns { 0 };
-        if (auto result = matchCountingTurns(bytecode, input, start, output, remainingTurns))
-            return *result == JSRegExpResult::Match ? output[0] : offsetNoMatch;
+        if (auto result = matchCountingTurns(bytecode, input, start, output, remainingTurns, allowance)) {
+            if (*result != JSRegExpResult::ErrorHitLimit || allowance == unlimitedSteps)
+                return asInterpreterResult(*result, output);
+            output[1] = offsetNoMatch;
+            return static_cast<unsigned>(JSRegExpResult::ErrorHitLimit);
+        }
     }
     if (flatResult == JSRegExpResult::ErrorNoMemory) {
-        if (auto result = matchDroppingFrames(bytecode, input, start, output))
-            return *result == JSRegExpResult::Match ? output[0] : offsetNoMatch;
+        if (auto result = matchDroppingFrames(bytecode, input, start, output, allowance))
+            return asInterpreterResult(*result, output);
     }
     if (!bytecode->m_body) {
         if (!bytecode->m_bytecodeBehindFlatProgram) {
@@ -3712,19 +3734,18 @@ static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecod
     }
     JSRegExpResult result { JSRegExpResult::NoMatch };
     unsigned remainingTurns { 0 };
-    return interpretBytecode(bytecode, input, start, output, result, remainingTurns, program.jitCountsTurns);
+    return interpretBytecode(bytecode, input, start, output, result, remainingTurns, program.jitCountsTurns, allowance);
 }
 
-static NEVER_INLINE unsigned interpretFlatProgram(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output)
+static NEVER_INLINE unsigned interpretFlatProgram(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, int64_t allowance)
 {
-    JSRegExpResult flatResult = matchFlatProgram(*bytecode->m_flatProgram, input, start, output);
-    if (bytecode->m_body) [[unlikely]]
+    JSRegExpResult flatResult = matchFlatProgram(*bytecode->m_flatProgram, input, start, output, FlatMatchPolicy::HandsOverEarly, allowance);
+    // The checks have no budget, so they are not made again with each larger allowance.
+    if (bytecode->m_body && (allowance == bytecode->m_flatProgram->firstAllowance || flatResult != JSRegExpResult::ErrorOverBudget)) [[unlikely]]
         validateFlatProgram(bytecode, *bytecode->m_flatProgram, input, start, flatResult, output);
-    if (flatResult == JSRegExpResult::Match)
-        return output[0];
     if (hasGivenUp(flatResult)) [[unlikely]]
-        return interpretBehindFlatProgram(bytecode, *bytecode->m_flatProgram, input, start, output, flatResult);
-    return offsetNoMatch;
+        return interpretBehindFlatProgram(bytecode, *bytecode->m_flatProgram, input, start, output, flatResult, allowance);
+    return asInterpreterResult(flatResult, output);
 }
 
 // The bytecode's answer without the attempts that the texts rule out, and with them.
@@ -3766,10 +3787,12 @@ NEVER_INLINE unsigned interpret(BytecodePattern* bytecode, StringView input, uns
 {
     JSC_REMOVABLE_DEFINITION(RegExp, interpret);
     SuperSamplerScope superSamplerScope(false);
-    if (Options::validateRegExpFlatProgram()) [[unlikely]]
+    if (Options::validateRegExpFlatProgram() && (backtrackingAllowance == Options::regExpBacktrackingAllowance() || backtrackingAllowance == unlimitedSteps)) [[unlikely]]
         validateRequiredTexts(bytecode, input, start);
+    if (!bytecode->m_needsBacktrackingBudget)
+        backtrackingAllowance = unlimitedSteps;
     if (bytecode->m_flatProgram) [[unlikely]]
-        return interpretFlatProgram(bytecode, input, start, output);
+        return interpretFlatProgram(bytecode, input, start, output, backtrackingAllowance);
     if (input.is8Bit())
         return Interpreter<Latin1Character>(bytecode, output, input.span8(), start).interpret(backtrackingAllowance);
     return Interpreter<char16_t>(bytecode, output, input.span16(), start).interpret(backtrackingAllowance);

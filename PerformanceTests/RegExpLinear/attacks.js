@@ -4,26 +4,29 @@
 let seed = 1;
 const coinFlips = n => Array.from({ length: n }, () => (seed = Math.imul(seed, 1103515245) + 12345 >>> 0) >>> 31 ? "a" : "b").join("");
 
-// The pattern, the subject, and how many matches it has.
+// The pattern, the subject, and how many matches it has. Compiled programs reject a subject that lacks a text
+// that every match holds, so the subjects end with that text.
 const attacks = {
     "nested": [/^(a+)+$/, n => "a".repeat(n) + "!", 0],
     "nested-then-match": [/^(?:(a+)+b|a*!)/, n => "a".repeat(n) + "!", 1],
-    "empty-iterations": [/(a*)*b/, n => "a".repeat(n), 0],
+    "empty-iterations": [/(a*)*b/, n => "a".repeat(n) + "!b", 1],
     "words": [/^(\w+\s?)*$/, n => "word ".repeat(n / 5) + "!", 0],
-    "optionals": [new RegExp("a?".repeat(40) + "a{40}b"), n => "a".repeat(n), 0],
-    "counted": [/(.*){1,32000}[bc]/, n => "a".repeat(n), 0],
+    "optionals": [new RegExp("a?".repeat(40) + "a{40}b"), n => "a".repeat(n) + "!b", 0],
+    "counted": [/(.*){1,32000}[bc]\b/, n => "a".repeat(n) + "ba", 0],
     "trailing-spaces": [/\s+$/, n => " ".repeat(n) + "!", 0],
-    "dot-stars": [/.*.*=.*;/, n => "x".repeat(n), 0],
+    "trim": [/^\s+|\s+$/, n => "!" + " ".repeat(n) + "!", 0],
+    "link": [/\[([^\]]*)\]\(([^)]*)\)x/, n => "[](".repeat(n / 3) + "))x", 0],
+    "dot-stars": [/.*.*=.*;/, n => ";" + "=".repeat(n) + "\n;", 0],
     "lazy": [/<!--[\s\S]*?-->/, n => "<!--".repeat(n / 4), 0],
     "last-line": [/.*a.*$/, n => "a".repeat(n) + "\n", 0],
     "lookahead": [/(?=.*?x)(?=.*y)/, n => "a".repeat(n) + "x", 0],
     "lookbehind": [/(?<=x(a+)+)a/, n => "a".repeat(n), 0],
     "unicode": [/^(\p{L}+\s?)+$/u, n => "あ\u{20bb7}".repeat(n / 3) + "!", 0],
     "many-small-matches": [/(a+)+b|!/g, n => ("a".repeat(19) + "!").repeat(n / 20), n => n / 20],
-    "state-explosion": [/(?:a|b|ab)*a[ab]{20}c/, coinFlips, 0],
+    "state-explosion": [/(?:a|b|ab)*a[ab]{20}c/, n => coinFlips(n) + "b".repeat(21) + "c", 0],
     "state-explosion-mild": [/a[ab]{20}[ab]{0,90}\b[ab]/, coinFlips, 0],
-    "unprotected/huge-nfa": [/(?:a+){5000}b/, n => "a".repeat(n), 0],
-    "unprotected/backreference": [/(a+)\1b/, n => "a".repeat(n), 0],
+    "unprotected/huge-nfa": [/(?:a+){5000}b\b/, n => "a".repeat(n) + "ba", 0],
+    "unprotected/backreference": [/(a+)\1b\b/, n => "a".repeat(n) + "ba", 0],
     "unprotected/all-matches": [/a*b|a/g, n => "a".repeat(n), n => n],
 };
 

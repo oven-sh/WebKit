@@ -49,7 +49,7 @@ namespace JSC { namespace Yarr {
 namespace {
 
 // Next: continue at op + 1. Jumped: op is already the next op to run.
-enum class Step : uint8_t { Next, Jumped, Failed, Matched, NoMatch, HitLimit, NeedsFrames, AtEnclosure };
+enum class Step : uint8_t { Next, Jumped, Failed, Matched, NoMatch, HitLimit, OverBudget, NeedsFrames, AtEnclosure };
 
 template<typename CharType>
 static ALWAYS_INLINE bool textMatches(const CharType* input, const Latin1Character* expected, unsigned count, unsigned available)
@@ -845,8 +845,10 @@ struct Enclosure {
             end = expressionEnd;
             while (end != input.size() && !isNewline(end))
                 ++end;
-            if ((op.argument & FlatProgram::enclosureEndsLine) && end != input.size() && !isMultiline)
+            if ((op.argument & FlatProgram::enclosureEndsLine) && end != input.size() && !isMultiline) {
+                charge(end - begin, end);
                 return false;
+            }
         }
         output[0] = begin;
         output[1] = end;
@@ -988,9 +990,25 @@ struct Enclosure {
 
     unsigned startOffset() const { return startSearch.startOffset; }
 
+    // The backtracking budget: see LinearEngine.md. A run only pays. The machine stops where it next goes back or around a loop.
+    ALWAYS_INLINE bool charge(unsigned count, unsigned position)
+    {
+        budget -= count;
+        if (budget >= 0) [[likely]]
+            return true;
+        if (position > furthestPosition) {
+            budget += static_cast<int64_t>(position - furthestPosition) << Options::regExpBacktrackingStepsPerCharacterLog2();
+            furthestPosition = position;
+        }
+        return budget >= 0;
+    }
+
     StartSearch startSearch;
     const unsigned length;
     const unsigned steps;
+    const int64_t allowance;
+    int64_t budget { allowance };
+    unsigned furthestPosition { startSearch.startOffset };
     unsigned noNewlineBefore { startSearch.startOffset };
     struct Nothing { };
     NO_UNIQUE_ADDRESS std::conditional_t<sizeof(CharType) == 1, Nothing, bool> hasMetSurrogate { }; // See FlatProgram::decodesSurrogatePairs.
@@ -1003,7 +1021,7 @@ struct MemoTableParts {
 };
 
 template<typename CharType, bool isFull> static JSRegExpResult matchBehindLimit(const FlatProgram&, const CharType* input, const Enclosure<CharType>&, unsigned* output);
-template<typename CharType, bool isFull> static JSRegExpResult matchByPolicy(const FlatProgram&, std::span<const CharType> input, unsigned start, unsigned* output, FlatMatchPolicy);
+template<typename CharType, bool isFull> static JSRegExpResult matchByPolicy(const FlatProgram&, std::span<const CharType> input, unsigned start, unsigned* output, FlatMatchPolicy, int64_t allowance);
 
 // remembers: keeps the table of failed searches. See FlatMatchPolicy.
 // isFull: can do what few programs need: see FlatProgram::needsFullMachine. It keeps the table where it is given one. The others are kept free of that, since whatever is added to run() costs them registers.
@@ -1082,6 +1100,9 @@ struct Machine {
                 if (isFull && !memo)
                     return matchBehindLimit<CharType, true>(program, input, enclosure, output);
                 return JSRegExpResult::ErrorHitLimit;
+            case Step::OverBudget:
+                output[1] = enclosure.furthestPosition;
+                return JSRegExpResult::ErrorOverBudget;
             case Step::NeedsFrames:
                 if (!growFrames(frameStorage))
                     return JSRegExpResult::ErrorNoMemory;
@@ -1092,6 +1113,16 @@ struct Machine {
             }
             RELEASE_ASSERT_NOT_REACHED();
         }
+    }
+
+    ALWAYS_INLINE bool chargeStep() { return enclosure.charge(1, position); }
+    ALWAYS_INLINE void chargeForUnitsSince(unsigned begin) { enclosure.charge(position - begin, position); }
+
+    // A greedy run has paid for giving its units back when it took them, unless it was a known run.
+    ALWAYS_INLINE void chargeForGivingBack(unsigned count)
+    {
+        if (remembers && memo)
+            enclosure.charge(count, position);
     }
 
     ALWAYS_INLINE bool leaveMainLoop()
@@ -1514,6 +1545,7 @@ struct Machine {
                 position = std::min(knownRunEnd, end);
                 position -= isInsidePair(position);
             }
+            unsigned firstRead = position;
             // The loop stands here once and is no function of its own: one that is called takes the machine's address. See FrameStorage.
             while (position < end) {
                 unsigned width = widthOfMember(set, position, end);
@@ -1521,6 +1553,7 @@ struct Machine {
                     break;
                 position += width;
             }
+            chargeForUnitsSince(firstRead);
             if (!knowsRuns)
                 return;
             if (isInKnownRun)
@@ -1533,17 +1566,20 @@ struct Machine {
         } else {
             constexpr unsigned leastLengthToKnow = 32;
             const CharacterSetBits& set = characterSets[op->set];
+            unsigned begin = position;
             if constexpr (!remembers) {
                 while (position < end && contains(set, input[position]))
                     ++position;
+                chargeForUnitsSince(begin);
                 return;
             }
-            unsigned begin = position;
             bool isInKnownRun = op->set == knownRunSet && begin - knownRunBegin <= knownRunEnd - knownRunBegin;
             if (isInKnownRun)
                 position = std::min(knownRunEnd, end);
+            unsigned firstRead = position;
             while (position < end && contains(set, input[position]))
                 ++position;
+            chargeForUnitsSince(firstRead);
             if (isInKnownRun)
                 knownRunEnd = std::max(knownRunEnd, position);
             else if (position - begin >= leastLengthToKnow) {
@@ -1599,6 +1635,7 @@ struct Machine {
                     break;
                 position += width;
             }
+            chargeForUnitsSince(behindLeast);
         }
         return behindLeast;
     }
@@ -1652,6 +1689,7 @@ struct Machine {
             FlatFrame& frame = top[-1];
             unsigned row = memoRowOf(from);
             for (;; position -= widthBefore(position)) {
+                chargeStep();
                 if (!knowsFollowingCharacters || (position == length ? firstSets[from->firstSet].atEnd : contains(firstSets[from->firstSet], input[position]))) {
                     if (!turnsAroundHaveTakenSomething(from->memoRow)) {
                         frame.extra = dependsOnWhereTurnBegan;
@@ -1676,6 +1714,7 @@ struct Machine {
             FlatFrame& frame = top[-1];
             unsigned row = memoRowOf(from);
             for (;; --position) {
+                chargeStep();
                 if (!knowsFollowingCharacters || (position == length ? firstSets[from->firstSet].atEnd : contains(firstSets[from->firstSet], input[position]))) {
                     if (!turnsAroundHaveTakenSomething(from->memoRow)) {
                         frame.extra = dependsOnWhereTurnBegan;
@@ -1739,6 +1778,7 @@ struct Machine {
             FlatFrame& frame = top[-1];
             unsigned row = memoRowOf(from);
             for (;;) {
+                chargeStep();
                 if (!knowsFollowingCharacters || position == length || contains(firstSets[from->firstSet], input[position])) {
                     if (!turnsAroundHaveTakenSomething(from->memoRow)) {
                         frame.extra = dependsOnWhereTurnBegan;
@@ -1766,6 +1806,7 @@ struct Machine {
             FlatFrame& frame = top[-1];
             unsigned row = memoRowOf(from);
             for (;;) {
+                chargeStep();
                 if (!knowsFollowingCharacters || position == length || contains(firstSets[from->firstSet], input[position])) {
                     if (!turnsAroundHaveTakenSomething(from->memoRow)) {
                         frame.extra = dependsOnWhereTurnBegan;
@@ -1828,8 +1869,10 @@ struct Machine {
         if (isMemoized(op)) [[unlikely]]
             return beginMemoizedGreedyRun<true>(*least);
         const FirstSetBits& following = firstSets[op->firstSet];
+        unsigned end = position;
         while (position > *least && !(position == length ? following.atEnd : contains(following, input[position])))
             --position;
+        chargeForGivingBack(end - position);
         if (position > *least)
             push(position, *least, 0);
         return Step::Next;
@@ -1859,6 +1902,14 @@ struct Machine {
     }
 
     ALWAYS_INLINE Step runLazyRunBeforeKnownCharacters()
+    {
+        unsigned begin = position;
+        Step step = beginLazyRunBeforeKnownCharacters();
+        chargeForUnitsSince(begin);
+        return step;
+    }
+
+    ALWAYS_INLINE Step beginLazyRunBeforeKnownCharacters()
     {
         if constexpr (isFull) {
             if (!tryReserveFrames(1))
@@ -2177,6 +2228,8 @@ struct Machine {
     {
         if (!--remainingSteps) [[unlikely]]
             return Step::HitLimit;
+        if (!chargeStep()) [[unlikely]]
+            return Step::OverBudget;
         return jumpTo(op->target);
     }
 
@@ -2343,6 +2396,7 @@ struct Machine {
         position = frame->position - 1;
         while (position > frame->limit && !contains(firstSets[from->firstSet], input[position]))
             --position;
+        chargeForGivingBack(frame->position - position);
         frame->position = position;
         if (position == frame->limit)
             --top;
@@ -2351,6 +2405,14 @@ struct Machine {
     }
 
     ALWAYS_INLINE Step resumeLazyRunBeforeKnownCharacters()
+    {
+        unsigned begin = top[-1].position;
+        Step step = extendLazyRunBeforeKnownCharacters();
+        chargeForUnitsSince(begin);
+        return step;
+    }
+
+    ALWAYS_INLINE Step extendLazyRunBeforeKnownCharacters()
     {
         if constexpr (isFull) {
             FlatFrame* frame = top - 1;
@@ -2534,6 +2596,8 @@ struct Machine {
             if (top == bottom) {
                 if (program.triesOnlyOnce || matchStart >= length)
                     return Step::NoMatch;
+                if (enclosure.budget < 0 && !chargeStep()) [[unlikely]]
+                    return Step::OverBudget;
                 ++matchStart;
                 if constexpr (isFull)
                     resetCaptures(program, output, op - ops);
@@ -2549,6 +2613,8 @@ struct Machine {
             }
             if (!--remainingSteps) [[unlikely]]
                 return Step::HitLimit;
+            if (!chargeStep()) [[unlikely]]
+                return Step::OverBudget;
             Step step = resumeTopFrame();
             if (step != Step::Failed)
                 return step;
@@ -2593,23 +2659,28 @@ static NEVER_INLINE JSRegExpResult runFullMachine(const FlatProgram& program, co
     return Machine<CharType, true, true>(program, std::span { input, enclosure.length }, enclosure.startOffset(), output, enclosure, memo, memoTableParts).run();
 }
 
-template<typename CharType, bool isFull = false>
-static NEVER_INLINE JSRegExpResult matchForgetting(const FlatProgram& program, const CharType* input, unsigned length, unsigned start, unsigned* output, unsigned steps, bool skipsStarts = true)
+static ALWAYS_INLINE bool givesUpWithJIT(const FlatProgram& program, int64_t allowance)
 {
-    Enclosure<CharType> enclosure { { start, { }, { }, skipsStarts }, length, steps };
+    return program.jitCountsTurns && allowance == unlimitedSteps;
+}
+
+template<typename CharType, bool isFull = false>
+static NEVER_INLINE JSRegExpResult matchForgetting(const FlatProgram& program, const CharType* input, unsigned length, unsigned start, unsigned* output, unsigned steps, int64_t allowance, bool skipsStarts = true)
+{
+    Enclosure<CharType> enclosure { { start, { }, { }, skipsStarts }, length, steps, allowance };
     JSRegExpResult result;
     if constexpr (isFull)
         result = runFullMachine(program, input, enclosure, output, nullptr, nullptr);
     else
         result = enclosure.resultUnlessGivenUp(program, Machine<CharType, false>(program, std::span { input, length }, start, output, enclosure).run());
     // The JIT makes an attempt at every position, and can run out of iterations at one that the required strings or the preceding unit rule out. Giving up has the same result as no match, so the search is repeated only for a match after such a position.
-    if (result == JSRegExpResult::Match && output[0] != start && skipsStarts && program.jitCountsTurns && (!program.requiredTexts.isEmpty() || program.precedingUnits)) [[unlikely]]
-        return matchForgetting<CharType, isFull>(program, input, length, start, output, steps, false);
+    if (result == JSRegExpResult::Match && output[0] != start && skipsStarts && givesUpWithJIT(program, enclosure.allowance) && (!program.requiredTexts.isEmpty() || program.precedingUnits)) [[unlikely]]
+        return matchForgetting<CharType, isFull>(program, input, length, start, output, steps, allowance, false);
     return result;
 }
 
 template<typename CharType, bool isFull = false>
-static NEVER_INLINE JSRegExpResult matchRemembering(const FlatProgram& program, const CharType* input, unsigned length, unsigned start, unsigned* output)
+static NEVER_INLINE JSRegExpResult matchRemembering(const FlatProgram& program, const CharType* input, unsigned length, unsigned start, unsigned* output, int64_t allowance)
 {
     ASSERT(isFull || !program.captureKeyedMemoRows);
     constexpr uint64_t maxEntries = 32 * MB / sizeof(uint32_t);
@@ -2629,13 +2700,16 @@ static NEVER_INLINE JSRegExpResult matchRemembering(const FlatProgram& program, 
     // The full machine treats a null pointer as no table.
     Vector<uint32_t> memo;
     if (!hasRoom || !memo.tryGrow(std::max<uint64_t>(entries, 1))) {
+        // Without a table the search may well last until the JIT gives up, which only the program that counts turns can tell.
+        if (allowance != unlimitedSteps && program.jitCountsTurns && !program.countsTurns)
+            return JSRegExpResult::ErrorHitLimit;
         // The machine that keeps no table and is not the full one begins every attempt at the first op.
         if (program.laterAttemptsBeginAt)
-            return matchForgetting<CharType, true>(program, input, length, start, output, matchLimit);
-        return matchForgetting<CharType, isFull>(program, input, length, start, output, matchLimit);
+            return matchForgetting<CharType, true>(program, input, length, start, output, matchLimit, allowance);
+        return matchForgetting<CharType, isFull>(program, input, length, start, output, matchLimit, allowance);
     }
     zeroSpan(memo.mutableSpan());
-    Enclosure<CharType> enclosure { { start }, length, matchLimit };
+    Enclosure<CharType> enclosure { { start }, length, matchLimit, allowance };
     MemoTableParts memoTableParts { slots, tracksRunSuffixes };
     if constexpr (isFull)
         return runFullMachine(program, input, enclosure, output, memo.mutableSpan().data(), &memoTableParts);
@@ -2644,7 +2718,7 @@ static NEVER_INLINE JSRegExpResult matchRemembering(const FlatProgram& program, 
 }
 
 template<typename CharType>
-static JSRegExpResult matchIfSubjectHoldsText(const FlatProgram& program, std::span<const CharType> input, unsigned start, unsigned* output)
+static JSRegExpResult matchIfSubjectHoldsText(const FlatProgram& program, std::span<const CharType> input, unsigned start, unsigned* output, int64_t allowance)
 {
     if (!holdsRequiredText(*program.textOfEveryMatch, input, start)) {
         if (!program.textOfEveryMatch->allowsEmptyMatchAtEnd)
@@ -2652,36 +2726,36 @@ static JSRegExpResult matchIfSubjectHoldsText(const FlatProgram& program, std::s
         start = input.size();
     }
     uint64_t steps = program.stepsPerCharacterBehindLookForText ? program.stepsPerCharacterBehindLookForText * (static_cast<uint64_t>(input.size()) + 32) : matchLimit;
-    return matchForgetting(program, input.data(), input.size(), start, output, static_cast<unsigned>(std::min<uint64_t>(matchLimit, steps)));
+    return matchForgetting(program, input.data(), input.size(), start, output, static_cast<unsigned>(std::min<uint64_t>(matchLimit, steps)), allowance);
 }
 
 template<typename CharType, bool isFull>
 static NEVER_INLINE JSRegExpResult matchBehindLimit(const FlatProgram& program, const CharType* input, const Enclosure<CharType>& enclosure, unsigned* output)
 {
     if (enclosure.steps == FlatProgram::stepsBeforeLookingForText)
-        return matchIfSubjectHoldsText(program, std::span { input, enclosure.length }, enclosure.startOffset(), output);
-    if (enclosure.steps == matchLimit || program.jitCountsTurns)
+        return matchIfSubjectHoldsText(program, std::span { input, enclosure.length }, enclosure.startOffset(), output, enclosure.allowance);
+    if (enclosure.steps == matchLimit || givesUpWithJIT(program, enclosure.allowance))
         return JSRegExpResult::ErrorHitLimit;
     if (program.programThatFindsEndsOfRuns)
-        return matchByPolicy<CharType, true>(*program.programThatFindsEndsOfRuns, std::span { input, enclosure.length }, enclosure.startOffset(), output, FlatMatchPolicy::HandsOverEarly);
+        return matchByPolicy<CharType, true>(*program.programThatFindsEndsOfRuns, std::span { input, enclosure.length }, enclosure.startOffset(), output, FlatMatchPolicy::HandsOverEarly, enclosure.allowance);
     if (isFull || program.captureKeyedMemoRows)
-        return matchRemembering<CharType, true>(program, input, enclosure.length, enclosure.startOffset(), output);
-    return matchRemembering(program, input, enclosure.length, enclosure.startOffset(), output);
+        return matchRemembering<CharType, true>(program, input, enclosure.length, enclosure.startOffset(), output, enclosure.allowance);
+    return matchRemembering(program, input, enclosure.length, enclosure.startOffset(), output, enclosure.allowance);
 }
 
 template<typename CharType, bool isFull>
-static JSRegExpResult matchByPolicy(const FlatProgram& program, std::span<const CharType> input, unsigned start, unsigned* output, FlatMatchPolicy policy)
+static JSRegExpResult matchByPolicy(const FlatProgram& program, std::span<const CharType> input, unsigned start, unsigned* output, FlatMatchPolicy policy, int64_t allowance)
 {
     unsigned length = input.size();
     unsigned stepsPerCharacter = isFull ? program.stepsPerCharacterBeforeStoppingOnFullMachine : program.stepsPerCharacterBeforeStopping;
     if (policy == FlatMatchPolicy::HandsOverEarly && stepsPerCharacter)
-        return matchForgetting<CharType, isFull>(program, input.data(), length, start, output, static_cast<unsigned>(std::min<uint64_t>(matchLimit, stepsPerCharacter * (static_cast<uint64_t>(length) + 32))));
+        return matchForgetting<CharType, isFull>(program, input.data(), length, start, output, static_cast<unsigned>(std::min<uint64_t>(matchLimit, stepsPerCharacter * (static_cast<uint64_t>(length) + 32))), allowance);
     if (program.countsTurns || policy == FlatMatchPolicy::RemembersFromStart) {
         if (isFull || program.captureKeyedMemoRows)
-            return matchRemembering<CharType, true>(program, input.data(), length, start, output);
-        return matchRemembering(program, input.data(), length, start, output);
+            return matchRemembering<CharType, true>(program, input.data(), length, start, output, allowance);
+        return matchRemembering(program, input.data(), length, start, output, allowance);
     }
-    return matchForgetting<CharType, isFull>(program, input.data(), length, start, output, matchLimit);
+    return matchForgetting<CharType, isFull>(program, input.data(), length, start, output, matchLimit, allowance);
 }
 
 template<typename CharType>
@@ -2794,7 +2868,7 @@ static bool firstStepTakes(const FlatProgram& program, CharType unit, unsigned s
 
 // Whatever is not the common case.
 template<typename CharType>
-static NEVER_INLINE JSRegExpResult matchOutOfLine(const FlatProgram& program, std::span<const CharType> input, unsigned start, unsigned* output, FlatMatchPolicy policy)
+static NEVER_INLINE JSRegExpResult matchOutOfLine(const FlatProgram& program, std::span<const CharType> input, unsigned start, unsigned* output, FlatMatchPolicy policy, int64_t allowance)
 {
     if (program.wholeTexts && policy == FlatMatchPolicy::HandsOverEarly)
         return matchWholeTexts(*program.wholeTexts, input, start, output);
@@ -2804,32 +2878,32 @@ static NEVER_INLINE JSRegExpResult matchOutOfLine(const FlatProgram& program, st
         return matchOneSetOrRun(program, input, start, output, search);
     }
     if (program.needsFullMachine)
-        return matchByPolicy<CharType, true>(program, input, start, output, policy);
+        return matchByPolicy<CharType, true>(program, input, start, output, policy, allowance);
     if (program.textOfEveryMatch && policy == FlatMatchPolicy::HandsOverEarly) {
         size_t lengthLeft = input.size() - start;
         if (lengthLeft >= FlatProgram::leastLengthLookedThroughFirst && lengthLeft <= FlatProgram::greatestLengthLookedThroughFirst && firstStepTakes(program, input[start], start))
-            return matchIfSubjectHoldsText(program, input, start, output);
-        return matchForgetting(program, input.data(), input.size(), start, output, FlatProgram::stepsBeforeLookingForText);
+            return matchIfSubjectHoldsText(program, input, start, output, allowance);
+        return matchForgetting(program, input.data(), input.size(), start, output, FlatProgram::stepsBeforeLookingForText, allowance);
     }
-    return matchByPolicy<CharType, false>(program, input, start, output, policy);
+    return matchByPolicy<CharType, false>(program, input, start, output, policy, allowance);
 }
 
 template<typename CharType>
-static ALWAYS_INLINE JSRegExpResult match(const FlatProgram& program, std::span<const CharType> input, unsigned start, unsigned* output, FlatMatchPolicy policy)
+static ALWAYS_INLINE JSRegExpResult match(const FlatProgram& program, std::span<const CharType> input, unsigned start, unsigned* output, FlatMatchPolicy policy, int64_t allowance)
 {
     unsigned length = input.size();
     if (policy == FlatMatchPolicy::HandsOverEarly && program.stepsPerCharacterBeforeStopping) [[likely]]
-        return matchForgetting(program, input.data(), length, start, output, static_cast<unsigned>(std::min<uint64_t>(matchLimit, program.stepsPerCharacterBeforeStopping * (static_cast<uint64_t>(length) + 32))));
+        return matchForgetting(program, input.data(), length, start, output, static_cast<unsigned>(std::min<uint64_t>(matchLimit, program.stepsPerCharacterBeforeStopping * (static_cast<uint64_t>(length) + 32))), allowance);
     if (policy != FlatMatchPolicy::HandsOverEarly || program.isEnteredOutOfLine)
-        return matchOutOfLine(program, input, start, output, policy);
-    return matchForgetting(program, input.data(), length, start, output, matchLimit);
+        return matchOutOfLine(program, input, start, output, policy, allowance);
+    return matchForgetting(program, input.data(), length, start, output, matchLimit, allowance);
 }
 
 } // anonymous namespace
 
-JSRegExpResult matchFlatProgram(const FlatProgram& program, std::span<const Latin1Character> input, unsigned start, unsigned* output, FlatMatchPolicy policy)
+JSRegExpResult matchFlatProgram(const FlatProgram& program, std::span<const Latin1Character> input, unsigned start, unsigned* output, FlatMatchPolicy policy, int64_t allowance)
 {
-    return match(program, input, start, output, policy);
+    return match(program, input, start, output, policy, allowance);
 }
 
 // A match that meets a surrogate is made twice: see FlatProgram::decodesSurrogatePairs. `"<\u{1d236}/env>".replace(pattern, ..)`: in a short text the first match is all for nothing,
@@ -2855,14 +2929,14 @@ static ALWAYS_INLINE bool isShortAndHoldsSurrogate(std::span<const char16_t> inp
     return SIMD::isNonZero(SIMD::bitOr(surrogatesIn(units), surrogatesIn(units + available - stride)));
 }
 
-JSRegExpResult matchFlatProgram(const FlatProgram& program, StringView input, unsigned start, unsigned* output, FlatMatchPolicy policy)
+JSRegExpResult matchFlatProgram(const FlatProgram& program, StringView input, unsigned start, unsigned* output, FlatMatchPolicy policy, int64_t allowance)
 {
     SuperSamplerScope superSamplerScope(false);
     if (input.is8Bit())
-        return match(program, input.span8(), start, output, policy);
+        return match(program, input.span8(), start, output, policy, allowance);
     if (program.decodesSurrogatePairs && isShortAndHoldsSurrogate(input.span16(), start))
-        return matchByPolicy<char16_t, true>(program, input.span16(), start, output, policy);
-    return match(program, input.span16(), start, output, policy);
+        return matchByPolicy<char16_t, true>(program, input.span16(), start, output, policy, allowance);
+    return match(program, input.span16(), start, output, policy, allowance);
 }
 
 template<typename CharType>
@@ -2882,9 +2956,9 @@ bool collectMatchesOfOneSetOrRun(const FlatProgram& program, StringView input, V
     return input.is8Bit() ? collectOneSetOrRun(program, input.span8(), matches) : collectOneSetOrRun(program, input.span16(), matches);
 }
 
-JSRegExpResult matchFlatProgramBehindSurrogate(const FlatProgram& program, StringView input, unsigned start, unsigned* output, FlatMatchPolicy policy)
+JSRegExpResult matchFlatProgramBehindSurrogate(const FlatProgram& program, StringView input, unsigned start, unsigned* output, FlatMatchPolicy policy, int64_t allowance)
 {
-    return matchByPolicy<char16_t, true>(program, input.span16(), start, output, policy);
+    return matchByPolicy<char16_t, true>(program, input.span16(), start, output, policy, allowance);
 }
 
 void validateFlatProgramResult(const FlatProgram& program, StringView input, unsigned start, RegExpMatchOutcome flat, RegExpMatchOutcome interpreter)

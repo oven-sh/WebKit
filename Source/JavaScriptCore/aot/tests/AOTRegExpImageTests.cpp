@@ -66,7 +66,7 @@ public:
         m_lock.reset();
     }
 
-    MatchResult match(Yarr::YarrCodeBlock&, std::span<int> output, StringView subject);
+    MatchResult match(Yarr::YarrCodeBlock&, std::span<int> output, StringView subject, int64_t allowance = Yarr::unlimitedSteps);
     Vector<int> execute(Yarr::YarrCodeBlock&, unsigned outputSize, StringView subject);
     void checkAnswers(const LaidOutRegExps& laidOut, const ImageTests::ExecutableCopy& code, std::span<const String> subjects) { checkAnswers(laidOut, code.start(), subjects); }
     void checkAnswers(const LaidOutRegExps&, const uint8_t* code, std::span<const String> subjects);
@@ -228,9 +228,9 @@ private:
     std::unique_ptr<Yarr::BytecodePattern> m_bytecode;
 };
 
-MatchResult Matcher::match(Yarr::YarrCodeBlock& codeBlock, std::span<int> output, StringView subject)
+MatchResult Matcher::match(Yarr::YarrCodeBlock& codeBlock, std::span<int> output, StringView subject, int64_t allowance)
 {
-    Yarr::MatchingContextHolder context(*m_vm, nullptr, Yarr::MatchFrom::CompilerThread);
+    Yarr::MatchingContextHolder context(*m_vm, nullptr, Yarr::MatchFrom::CompilerThread, allowance);
     return subject.is8Bit() ? codeBlock.execute(subject.span8(), 0, output.data(), &context) : codeBlock.execute(subject.span16(), 0, output.data(), &context);
 }
 
@@ -677,6 +677,29 @@ static void testRoutineCallAcrossLargeBody()
 #endif
 }
 
+static void testCodeStopsOverBacktrackingBudget()
+{
+    LaidOutRegExps laidOut = layOut({ Source { "(?:xx|y)x*[cd]"_s, { } } });
+    ImageTests::ExecutableCopy code = load(laidOut.section);
+    Yarr::YarrCodeBlock codeBlock(nullptr);
+    codeBlock.setCodeFromImage(code.start() + laidOut.section.entries[0][0], code.start() + laidOut.section.entries[0][1]);
+
+    Matcher matcher;
+    std::array<int, 2> output { };
+    constexpr size_t numberOfX = 1000;
+    auto answerWith = [&](ASCIILiteral end, int64_t allowance) {
+        Vector<Latin1Character> subject(FillWith { }, numberOfX, 'x');
+        subject.append(end.span8());
+        return matcher.match(codeBlock, output, StringView(subject.span()), allowance);
+    };
+    // A run that is read once has earned its steps.
+    AOT_TEST_CHECK(!answerWith("c"_s, Yarr::backtrackingAllowanceInImage).start);
+    MatchResult overBudget = answerWith("yc"_s, Yarr::backtrackingAllowanceInImage);
+    AOT_TEST_CHECK(overBudget.start == static_cast<size_t>(Yarr::JSRegExpResult::ErrorHitLimit));
+    AOT_TEST_CHECK(overBudget.end >= numberOfX && overBudget.end <= numberOfX + 2);
+    AOT_TEST_CHECK(answerWith("yc"_s, Yarr::unlimitedSteps).start == numberOfX);
+}
+
 static void testLongSubjectAllowsMatchLimitTurns()
 {
     Source source { "^(x+)+y"_s, { } };
@@ -778,6 +801,7 @@ std::span<const NativeTest> regExpImageTests()
         { "regexp-image/entry-without-code-gives-match-up"_s, testEntryWithoutCodeGivesMatchUp },
         { "regexp-image/users-far-apart-share-unit"_s, testUsersFarApartShareUnit },
         { "regexp-image/routine-is-called-across-large-body"_s, testRoutineCallAcrossLargeBody },
+        { "regexp-image/code-stops-over-backtracking-budget"_s, testCodeStopsOverBacktrackingBudget },
         { "regexp-image/long-subject-allows-match-limit-turns"_s, testLongSubjectAllowsMatchLimitTurns },
         { "regexp-image/equal-tables-are-one-symbol"_s, testEqualTablesAreOneSymbol },
         { "regexp-image/pointer-immediate-declines"_s, testPointerImmediateDeclines },

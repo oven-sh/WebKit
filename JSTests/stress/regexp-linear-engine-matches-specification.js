@@ -2,6 +2,8 @@
 //@ run("compiled", "--forceRegExpLinearEngine=1", "--thresholdForRegExpLinearJIT=60", "--verifyRegExpJITReads=1")
 //@ run("no-cache", "--forceRegExpLinearEngine=1", "--regExpLinearCacheSize=0")
 //@ run("early-fallback", "--regExpBacktrackingAllowance=0", "--regExpBacktrackingStepsPerCharacterLog2=0")
+//@ run("image", "--useRegExpImageMode=1", "--regExpBacktrackingAllowance=-100000")
+//@ run("flat-program", "--useRegExpImageMode=1", "--useRegExpJIT=0", "--regExpBacktrackingAllowance=-100000")
 
 load("./resources/regexp-differential.js", "caller relative");
 

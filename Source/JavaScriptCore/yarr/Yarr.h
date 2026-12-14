@@ -63,6 +63,9 @@ static constexpr unsigned matchLimit = 100000000;
 
 // A number of steps of backtracking that is never reached, with room to add to it. See LinearEngine.md.
 static constexpr int64_t unlimitedSteps = 1LL << 60;
+// What an image has in place of the options of these names. It does not depend on the options of the process that builds it.
+static constexpr int32_t backtrackingAllowanceInImage = 256;
+static constexpr unsigned backtrackingStepsPerCharacterLog2InImage = 3;
 
 enum class MatchFrom { VMThread, CompilerThread };
 
@@ -74,6 +77,7 @@ enum class JSRegExpResult {
     ErrorHitLimit = -3,
     ErrorNoMemory = -4,
     ErrorInternal = -5,
+    ErrorOverBudget = -6, // Of a flat program, where ErrorHitLimit means its own limit. How far it got is in output[1].
 };
 
 enum class CharSize : uint8_t {

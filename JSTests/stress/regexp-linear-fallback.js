@@ -1,6 +1,9 @@
 //@ runDefault
 //@ run("no-regexp-jit", "--useRegExpJIT=0")
 //@ run("forced", "--forceRegExpLinearEngine=1")
+//@ run("image", "--useRegExpImageMode=1")
+//@ run("image-hands-over-first", "--useRegExpImageMode=1", "--regExpBacktrackingAllowance=500000")
+//@ run("flat-program", "--useRegExpImageMode=1", "--useRegExpJIT=0")
 
 // Backtracking alone either reaches Yarr::matchLimit on these and reports no match, or does not finish.
 

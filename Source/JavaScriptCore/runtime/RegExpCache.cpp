@@ -186,15 +186,20 @@ void RegExpCache::addToStrongCache(RegExp* regExp)
 void RegExpCache::didGrowLinearMatcher(RegExp* regExp)
 {
     constexpr size_t maxSmallMatcherSize = 128 * KB;
-    if (regExp->m_rareData->m_linearMatcher->estimatedSizeInBytes() <= maxSmallMatcherSize || std::ranges::contains(m_ownersOfLargeLinearMatchers, regExp))
+    if (regExp->linearMatcher()->estimatedSizeInBytes() <= maxSmallMatcherSize || std::ranges::contains(m_ownersOfLargeLinearMatchers, regExp))
         return;
     RegExp* oldest = std::exchange(m_ownersOfLargeLinearMatchers[m_nextOwnerOfLargeLinearMatcher++ % m_ownersOfLargeLinearMatchers.size()], regExp);
     if (oldest && oldest->m_state != RegExp::LinearCode)
-        oldest->m_rareData->m_linearMatcher = nullptr;
+        oldest->setLinearMatcher(nullptr);
 }
 
 void RegExpCache::deleteAllCode()
 {
+    // A literal of an image is not in the weak cache.
+    for (RegExp* owner : m_ownersOfLargeLinearMatchers) {
+        if (owner && owner->m_state != RegExp::LinearCode)
+            owner->setLinearMatcher(nullptr);
+    }
     m_ownersOfLargeLinearMatchers.fill(nullptr);
     m_strongCache.fill(nullptr);
     m_nextEntryInStrongCache = 0;

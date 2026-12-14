@@ -300,6 +300,8 @@ public:
     Latin1Character onlyStartCharacter { 0 };
     // The first character of every match, if there is only one. Unlike onlyStartCharacter it can be wide, and the table may be deeper than one place.
     std::optional<char32_t> onlyStart;
+    // The backtracking budget that a match begins with. See LinearEngine.md.
+    int64_t firstAllowance { unlimitedSteps };
     unsigned numSubpatterns { 0 };
     unsigned numRegisters { 0 };
     unsigned framesOfRegisters { 0 }; // The registers lie below the frames, in as many frames' room.
@@ -421,6 +423,7 @@ enum class FlatProgramForm : uint8_t { Fast, CountsTurns, FindsEndsOfRuns, Drops
 // A program that counts turns keeps the table from the start: it takes the turns of a search that it leaves out off matchLimit, and so gives up exactly where it would without the table.
 // A fast program of a pattern whose turns the JIT does not count starts over with the table. Any other fast program gives up, since with the table its steps would say nothing about the JIT's turns:
 // HandsOverEarly. RemembersFromStart is for the checking mode.
+// Under a backtracking budget the JIT does not give up either, so every fast program starts over with the table.
 enum class FlatMatchPolicy : uint8_t { HandsOverEarly, RemembersFromStart };
 
 enum class FlatProgramDecline : uint8_t {
@@ -449,12 +452,12 @@ bool jitCountsTurnsOf(const PatternTerm&, KnownBacktrackableContent&);
 void removeUnneededLogging(FlatProgram&);
 // For ops that run with nothing to undo: each becomes the form that pushes no undo frame.
 void removeLogging(std::span<FlatOp>);
-JSRegExpResult matchFlatProgram(const FlatProgram&, StringView input, unsigned start, unsigned* output, FlatMatchPolicy = FlatMatchPolicy::HandsOverEarly);
-JS_EXPORT_PRIVATE JSRegExpResult matchFlatProgram(const FlatProgram&, std::span<const Latin1Character> input, unsigned start, unsigned* output, FlatMatchPolicy = FlatMatchPolicy::HandsOverEarly);
+JSRegExpResult matchFlatProgram(const FlatProgram&, StringView input, unsigned start, unsigned* output, FlatMatchPolicy = FlatMatchPolicy::HandsOverEarly, int64_t allowance = unlimitedSteps);
+JS_EXPORT_PRIVATE JSRegExpResult matchFlatProgram(const FlatProgram&, std::span<const Latin1Character> input, unsigned start, unsigned* output, FlatMatchPolicy = FlatMatchPolicy::HandsOverEarly, int64_t allowance = unlimitedSteps);
 // Of a program with isOneSetOrRun: the start and end of every match, as a global search finds them. False: out of memory.
 bool collectMatchesOfOneSetOrRun(const FlatProgram&, StringView input, Vector<unsigned, 128>& matches);
 // For a match that matchFlatProgram() has given up with JSRegExpResult::JITCodeFailure: see FlatProgram::decodesSurrogatePairs.
-JSRegExpResult matchFlatProgramBehindSurrogate(const FlatProgram&, StringView input, unsigned start, unsigned* output, FlatMatchPolicy = FlatMatchPolicy::HandsOverEarly);
+JSRegExpResult matchFlatProgramBehindSurrogate(const FlatProgram&, StringView input, unsigned start, unsigned* output, FlatMatchPolicy = FlatMatchPolicy::HandsOverEarly, int64_t allowance = unlimitedSteps);
 void validateFlatProgramResult(const FlatProgram&, StringView input, unsigned start, RegExpMatchOutcome flatProgramOutcome, RegExpMatchOutcome interpreterOutcome);
 ASCIILiteral description(FlatProgramDecline);
 

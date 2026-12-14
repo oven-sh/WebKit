@@ -198,7 +198,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
     // Runs a global search for a pattern that is one character class, or a repetition of one, in a single pass. Returns false if the caller has to search match by match.
     bool collectMatchesOfOneSetOrRun(VM&, StringView, Vector<unsigned, 128>& matches);
     bool hasImageCodeFor(bool subjectIs8Bit) const { return m_state == ImageCode && (subjectIs8Bit || m_regExpJITCode->has16BitCode()); }
-    // Returns the start of the match, -1, or Yarr::JSRegExpResult::JITCodeFailure, in which case the caller falls back to match().
+    // Returns the start of the match, -1, or a lesser Yarr::JSRegExpResult, in which case the caller falls back to match().
     template<typename CharacterType>
     int executeImageCode(std::span<const CharacterType> subject, unsigned start, Yarr::MatchingContextHolder& context) { return m_regExpJITCode->execute(subject, start, m_ovector.mutableSpan().data(), &context).start; }
 #endif
@@ -280,7 +280,8 @@ private:
 #if ENABLE(AOT)
     void finishCreationFromImage(VM&, const AOT::ImageRegExp&);
     bool takeCodeFromImage(VM&);
-    int matchWithImageCode(JSGlobalObject* nullOrGlobalObject, VM&, StringView, unsigned startOffset, int* offsetVector);
+    // Over budget it answers as Yarr::interpret() does.
+    int matchWithImageCode(JSGlobalObject* nullOrGlobalObject, VM&, StringView, unsigned startOffset, int* offsetVector, int64_t allowance = Options::regExpBacktrackingAllowance());
     static void countInterpretedMatch(VM&);
     void countBytecodeCompilation(VM&, BytecodeIsFor) const;
     void crashIfLiteralIsInterpreted() const;
@@ -313,7 +314,9 @@ private:
     MatchResult matchByBacktracking(JSGlobalObject* nullOrGlobalObject, VM&, StringView, unsigned startOffset, int* offsetVector, int64_t allowance);
 
     void throwCompilationError(JSGlobalObject* nullOrGlobalObject, VM&);
+    Yarr::LinearMatcher* linearMatcher() const;
     Yarr::LinearMatcher& ensureLinearMatcher();
+    void setLinearMatcher(std::unique_ptr<Yarr::LinearMatcher>&&);
     bool compileToLinearCode(const Yarr::YarrPattern&);
 
     static uint8_t currentUseEpoch(VM&);
@@ -330,7 +333,7 @@ private:
 
     struct RareData {
         WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(RareData);
-        unsigned m_numDuplicateNamedCaptureGroups { 0 };
+        unsigned m_numDuplicateNamedCaptureGroups;
         FixedVector<AtomString> m_captureGroupNames;
 
         // This first element of the RHS vector is the subpatternId in the non-duplicate case.
@@ -344,7 +347,6 @@ private:
         WriteBarrierStructureID m_cachedGroupsStructureID;
 #endif
         std::unique_ptr<const Yarr::CharacterSetWithRanges> m_specificCharacterClass;
-        std::unique_ptr<Yarr::LinearMatcher> m_linearMatcher;
     };
 
     String m_patternString;
@@ -365,6 +367,8 @@ private:
     std::unique_ptr<Yarr::BytecodePattern> m_regExpBytecode;
 #if ENABLE(YARR_JIT)
     std::unique_ptr<Yarr::YarrCodeBlock> m_regExpJITCode;
+#else
+    std::unique_ptr<Yarr::LinearMatcher> m_linearMatcher;
 #endif
     std::unique_ptr<RareData> m_rareData;
     FixedVector<int> m_ovector;

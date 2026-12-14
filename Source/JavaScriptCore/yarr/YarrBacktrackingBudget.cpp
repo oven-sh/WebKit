@@ -6,7 +6,6 @@
 #include "config.h"
 #include "YarrBacktrackingBudget.h"
 
-#include "Options.h"
 #include "YarrPattern.h"
 
 namespace JSC { namespace Yarr {
@@ -35,6 +34,11 @@ struct Cost {
 
 class CostEstimator {
 public:
+    explicit CostEstimator(const PatternTerm* runReadOnce)
+        : m_runReadOnce(runReadOnce)
+    {
+    }
+
     bool isLinear(const PatternAlternative& alternative, bool isTriedOnce)
     {
         constexpr unsigned maxStepsPerTerm = 16;
@@ -67,6 +71,8 @@ private:
         constexpr unsigned maxDepth = 16;
         constexpr unsigned maxIterations = 8;
 
+        if (&term == m_runReadOnce)
+            return { };
         unsigned max = term.quantityMaxCount;
         if (isRun(term)) {
             Bound lengths = max == quantifyInfinite ? linear : Bound { max + 1.0 };
@@ -93,17 +99,27 @@ private:
         return cost;
     }
 
+    const PatternTerm* m_runReadOnce;
     size_t m_termCount { 0 };
 };
 
 } // anonymous namespace
 
-bool needsBacktrackingBudget(const YarrPattern& pattern)
+bool needsBacktrackingBudget(const YarrPattern& pattern, const SearchStrategy& strategy)
 {
-    if (!Options::useRegExpLinearFallback() || pattern.m_containsBackreferences)
+    if (pattern.m_containsBackreferences)
         return false;
-    return !std::ranges::all_of(pattern.m_body->m_alternatives, [&](auto& alternative) {
-        return CostEstimator().isLinear(*alternative, pattern.sticky() || alternative->onceThrough());
+    auto& alternatives = pattern.m_body->m_alternatives;
+    auto isTriedOnce = [&](const PatternAlternative& alternative) {
+        if (pattern.sticky() || alternatives.last()->onceThrough())
+            return true;
+        if (!strategy.repeatsOnceThroughAlternatives)
+            return alternative.m_onceThrough;
+        auto& terms = alternative.m_terms;
+        return !terms.isEmpty() && terms[0].type == PatternTerm::Type::AssertionBOL && !terms[0].multiline();
+    };
+    return !std::ranges::all_of(alternatives, [&](auto& alternative) {
+        return CostEstimator(strategy.runReadOnce).isLinear(*alternative, isTriedOnce(*alternative));
     });
 }
 

@@ -2949,10 +2949,11 @@ class YarrGenerator final : public YarrJITInfo {
     }
 
 #endif
-    // The backtracking budget (see LinearEngine.md) has two slots at the top of the frame. Code for an image has none.
+    // The backtracking budget (see LinearEngine.md) has two slots at the top of the frame.
     static constexpr unsigned budgetSizeInBytes = 2 * sizeof(int64_t);
     MacroAssembler::Address remainingStepsAddress() { return frameAddress().withOffset(m_callFrameSizeInBytes - budgetSizeInBytes); }
     MacroAssembler::Address furthestIndexAddress() { return remainingStepsAddress().withOffset(sizeof(int64_t)); }
+    MacroAssembler::Address overdraftNumberAddress() { return furthestIndexAddress().withOffset(sizeof(uint32_t)); }
     // An inlined test earns the steps for its whole subject at the start, and has this use for the second slot.
     MacroAssembler::Address savedRegT1Address() { return furthestIndexAddress(); }
 
@@ -2987,10 +2988,35 @@ class YarrGenerator final : public YarrJITInfo {
         chargeSteps(m_regs.regT1);
     }
 
-#if !defined(YARR_FOR_IMAGE)
+#if defined(YARR_FOR_IMAGE)
+    // Around a greedy run that keeps no count. A lookahead pays for the one that ends it.
+    bool paysByIndex(const PatternTerm& run) const { return m_hasBudget && paysInAdvance(run) && !run.m_isNeverBacktrackedInto; }
+
+    void beginRunWithoutCount(const PatternTerm& run)
+    {
+        if (paysByIndex(run))
+            m_jit.move(m_regs.index, m_regs.regT1);
+    }
+
+    void endRunWithoutCount(const PatternTerm& run)
+    {
+        if (!paysByIndex(run))
+            return;
+        m_jit.sub32(m_regs.index, m_regs.regT1, m_regs.regT1);
+        chargeSteps(m_regs.regT1);
+    }
+
+    static unsigned stepsPerCharacterLog2() { return backtrackingStepsPerCharacterLog2InImage; }
+    bool needsBudget() const { return needsBacktrackingBudget(m_pattern, { .runReadOnce = m_runReadOnce }); }
+#else
+    static unsigned stepsPerCharacterLog2() { return Options::regExpBacktrackingStepsPerCharacterLog2(); }
+    bool needsBudget() const { return Options::useRegExpLinearFallback() && needsBacktrackingBudget(m_pattern); }
+    static bool handsLongSearchesOver() { return false; }
+#endif
+
     void allocateBudget()
     {
-        m_hasBudget = m_callFrameSizeInBytes && needsBacktrackingBudget(m_pattern);
+        m_hasBudget = m_pattern.m_body->m_callFrameSize && needsBudget();
         if (m_hasBudget)
             m_callFrameSizeInBytes += budgetSizeInBytes;
     }
@@ -3002,7 +3028,7 @@ class YarrGenerator final : public YarrJITInfo {
         MacroAssembler::Label begin = m_jit.label();
         if (m_executionMode == ExecutionMode::InlineTest) {
             m_jit.zeroExtend32ToWord(m_regs.length, m_regs.regT0);
-            m_jit.lshift64(MacroAssembler::TrustedImm32(Options::regExpBacktrackingStepsPerCharacterLog2()), m_regs.regT0);
+            m_jit.lshift64(MacroAssembler::TrustedImm32(stepsPerCharacterLog2()), m_regs.regT0);
             m_jit.add64(MacroAssembler::TrustedImm32(Options::regExpBacktrackingAllowance()), m_regs.regT0);
             m_jit.store64(m_regs.regT1, savedRegT1Address());
         } else {
@@ -3027,29 +3053,41 @@ class YarrGenerator final : public YarrJITInfo {
             return;
         }
 
+        // Several places share the code that earns steps, and leave their number for the way back.
+        constexpr size_t maxOverdraftsSharingCode = 16;
         MacroAssembler::JumpList exhausted;
-        for (auto& overdraft : m_overdrafts) {
-            overdraft.from.link(&m_jit);
+        for (size_t first = 0; first < m_overdrafts.size(); first += maxOverdraftsSharingCode) {
+            auto overdrafts = m_overdrafts.subspan(first, std::min(maxOverdraftsSharingCode, m_overdrafts.size() - first));
+            MacroAssembler::JumpList earn;
+            for (size_t i = overdrafts.size(); i--;) {
+                overdrafts[i].from.link(&m_jit);
+                if (overdrafts.size() > 1)
+                    m_jit.store8(MacroAssembler::TrustedImm32(i), overdraftNumberAddress());
+                if (i)
+                    earn.append(m_jit.jump());
+            }
+            earn.link(&m_jit);
             m_jit.store64(m_regs.regT0, remainingStepsAddress());
             m_jit.load32(furthestIndexAddress(), m_regs.regT0);
             exhausted.append(m_jit.branch32(MacroAssembler::BelowOrEqual, m_regs.index, m_regs.regT0));
             m_jit.store32(m_regs.index, furthestIndexAddress());
             m_jit.sub32(m_regs.index, m_regs.regT0, m_regs.regT0);
-            m_jit.lshift64(MacroAssembler::TrustedImm32(Options::regExpBacktrackingStepsPerCharacterLog2()), m_regs.regT0);
+            m_jit.lshift64(MacroAssembler::TrustedImm32(stepsPerCharacterLog2()), m_regs.regT0);
             m_jit.add64(remainingStepsAddress(), m_regs.regT0);
-            m_jit.branchTest64(MacroAssembler::PositiveOrZero, m_regs.regT0).linkTo(overdraft.resume, &m_jit);
-            exhausted.append(m_jit.jump());
+            exhausted.append(m_jit.branchTest64(MacroAssembler::Signed, m_regs.regT0));
+            for (size_t i = 1; i < overdrafts.size(); ++i)
+                m_jit.branch8(MacroAssembler::Equal, overdraftNumberAddress(), MacroAssembler::TrustedImm32(i)).linkTo(overdrafts[i].resume, &m_jit);
+            m_jit.jump(overdrafts[0].resume);
         }
-        if (!m_hitMatchLimit.empty()) {
+        if (!m_hitMatchLimit.empty() && !handsLongSearchesOver()) {
             std::exchange(m_hitMatchLimit, { }).link(&m_jit);
             m_jit.store32(MacroAssembler::TrustedImm32(offsetNoMatch), furthestIndexAddress());
         }
         exhausted.link(&m_jit);
         m_jit.load32(furthestIndexAddress(), m_regs.returnRegister2);
-        m_jit.move(MacroAssembler::TrustedImmPtr((void*)static_cast<size_t>(JSRegExpResult::ErrorHitLimit)), m_regs.returnRegister);
+        m_jit.move(MacroAssembler::TrustedImm64(static_cast<int64_t>(JSRegExpResult::ErrorHitLimit)), m_regs.returnRegister);
         generateReturn();
     }
-#endif
 
     void generateJITFailReturn()
     {
@@ -5077,6 +5115,7 @@ class YarrGenerator final : public YarrJITInfo {
                 saveIndexReachedAt(op, term->frameLocation + BackTrackInfoPatternCharacter::beginIndex());
             if (isLatin1(ch) || m_charSize != CharSize::Char8) {
                 MacroAssembler::JumpList endsRun;
+                beginRunWithoutCount(*term);
                 MacroAssembler::Label nextCharacter(&m_jit);
                 endsRun.append(atEndOfInput());
                 endsRun.append(jumpIfCharNotEquals(ch, op.m_checkedOffset - term->inputPosition, character, term->ignoreCase()));
@@ -5084,6 +5123,7 @@ class YarrGenerator final : public YarrJITInfo {
                 if (term->quantityMaxCount == quantifyInfinite)
                     m_jit.jump(nextCharacter);
                 endsRun.link(&m_jit);
+                endRunWithoutCount(*term);
             }
             if (goesBackByIndex(op))
                 storeToFrame(m_regs.index, term->frameLocation + BackTrackInfoPatternCharacter::matchAmountIndex());
@@ -5847,6 +5887,7 @@ class YarrGenerator final : public YarrJITInfo {
                 saveIndexReachedAt(op, term->frameLocation + BackTrackInfoCharacterClass::beginIndex());
             MacroAssembler::JumpList endsRun;
             MacroAssembler::JumpList endsRunAfterOneUnit;
+            beginRunWithoutCount(*term);
             MacroAssembler::Label nextCharacter(&m_jit);
             bool checksInputInRoutine = tableForMatchingByRoutine(*term);
             if (!checksInputInRoutine)
@@ -5867,6 +5908,7 @@ class YarrGenerator final : public YarrJITInfo {
                 m_jit.sub32(MacroAssembler::TrustedImm32(1), m_regs.index);
             }
             endsRun.link(&m_jit);
+            endRunWithoutCount(*term);
             if (goesBackByIndex(op))
                 storeToFrame(m_regs.index, term->frameLocation + BackTrackInfoCharacterClass::matchAmountIndex());
             defineReentryLabel(op);
@@ -12094,6 +12136,9 @@ class YarrGenerator final : public YarrJITInfo {
                 if (isGreedy && !op.m_claims.isInNonBacktrackingAlternative && (needsNoMatchCount(op) || (op.m_term->possessive() && !savesStartIndexInsteadOfCount(op))))
                     break;
                 op.m_skipsStartsBehindFailedRun = true;
+                // A lookahead that has matched is left without its run having failed.
+                if (!isInLookahead)
+                    m_runReadOnce = op.m_term;
                 break;
             }
             head = m_ops[head].m_nextOp - 1;
@@ -13271,6 +13316,7 @@ public:
         planRequiredTextSearches();
 #endif
         planForFailedRuns();
+        allocateBudget();
 #endif
 
         if (Options::dumpDisassembly() || Options::dumpRegExpDisassembly()) [[unlikely]]
@@ -13329,9 +13375,7 @@ public:
             stackOk.link(&m_jit);
             m_jit.move(m_regs.regT0, MacroAssembler::stackPointerRegister);
         }
-#if !defined(YARR_FOR_IMAGE)
         generateBudgetInitialization();
-#endif
 
 #if ENABLE(YARR_JIT_UNICODE_EXPRESSIONS)
         if (m_decodeSurrogatePairs)
@@ -13439,14 +13483,13 @@ public:
             return true;
         }());
 
-        generateOverdrafts();
-
 #else
         if (m_failureReason)
             return false;
 
         m_codeSize = MacroAssembler::differenceBetween(startOfMainCode, m_jit.label());
 #endif
+        generateOverdrafts();
         generateJITFailReturn();
 #if defined(YARR_FOR_IMAGE)
         generateTurnsOfLongSubject();
@@ -13926,6 +13969,7 @@ private:
     static constexpr int32_t turnsBeforeHandingOver = 65537;
     static constexpr int32_t greatestLengthWithFewerTurnsThanMatchLimit = (matchLimit - turnsBeforeHandingOver) / 9;
     bool m_handsLongSearchesOver { false };
+    const PatternTerm* m_runReadOnce { nullptr };
     MacroAssembler::Jump m_subjectIsLong;
     MacroAssembler::Label m_hasTurnsOfSubject;
     Vector<std::unique_ptr<CachedClassTable>> m_classTables;

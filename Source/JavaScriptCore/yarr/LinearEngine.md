@@ -40,13 +40,30 @@ a match to begin, skip 16 characters at a time. At a transition that was not com
 So a pattern whose DFA explodes, but which backtracks little, is still answered by backtracking. No subject changes the engine on
 which later matches begin. Only 16 `RegExp`s of a VM keep a matcher of more than 128 KB.
 
-A new way to repeat work in `YarrJIT.cpp` needs a `chargeSteps()`, and a line in `JSTests/stress/regexp-linear-fallback.js`.
+A new way to repeat work in `YarrJIT.cpp` or `YarrFlatProgramMatcher.cpp` has to be charged for, and needs a line in
+`JSTests/stress/regexp-linear-fallback.js`.
+
+## Compiled programs
+
+They have the same budget and take the same turns. They have no JIT, so automata are interpreted. Nothing of an automaton is in the
+image: it is made from the source of the pattern when a match first needs it.
+
+- **Code in an image** counts as the JIT's does. A stub that gets any result below -1 leaves the match to its operation, which
+  makes it again through `RegExp::match()`.
+- **A flat program** counts in `Enclosure::charge()`. Once its turn is long enough it starts over with its table of failed searches,
+  which often answers first where a DFA explodes. Code in an image gets there by handing a long search over.
+- An image does not depend on the options of the process that builds it. With `useRegExpLinearFallback` off its code still counts,
+  and a match that is over budget is made again without one. `forceRegExpLinearEngine` does not reach it.
+- Which patterns need a budget depends on how the engine searches. One that searches in another way than the JIT has to say so in
+  `SearchStrategy`.
+
+In `jsc`, `--useRegExpImageMode=1` runs code as for an image, and with `--useRegExpJIT=0` it runs flat programs. It also
+turns to flat programs after 64 MB of code, so a fuzzer needs a new process every few thousand patterns.
 
 ## What it does not protect
 
 - Patterns with backreferences, of more than 2^18 instructions, or beyond the limits of `LinearCompiler`. They run as before.
-- Code in an image and flat programs, which is what compiled programs run. They still give up at `Yarr::matchLimit`.
-  So does `Yarr::RegularExpression`.
+- `Yarr::RegularExpression`, which still gives up at `Yarr::matchLimit`.
 - The sum over many matches. `/a*b|a/g` reads to the end of `aaa...` for each match, which is quadratic in either engine.
   So is trying a sticky pattern at every position.
 - Huge NFAs. A character can cost the size of the unrolled pattern, as in `/(?:a+){5000}b/`. When backtracking reaches

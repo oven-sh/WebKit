@@ -412,7 +412,8 @@ static ALWAYS_INLINE int64_t answerOfFlatProgram(Yarr::JSRegExpResult result, co
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTRegExpMatchFlatProgram8, int64_t, (void* program, const Latin1Character* characters, uint32_t length, uint32_t* output, void* instance))
 {
     countEvent(*static_cast<Instance*>(instance)->vm, RuntimeCounterID::RegExpMatchesInterpreted);
-    return answerOfFlatProgram(Yarr::matchFlatProgram(*static_cast<const Yarr::FlatProgram*>(program), std::span { characters, length }, 0, output), output);
+    const auto& flatProgram = *static_cast<const Yarr::FlatProgram*>(program);
+    return answerOfFlatProgram(Yarr::matchFlatProgram(flatProgram, std::span { characters, length }, 0, output, Yarr::FlatMatchPolicy::HandsOverEarly, flatProgram.firstAllowance), output);
 }
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTRegExpMatchFlatProgram16, int64_t, (void* program, const char16_t* characters, uint32_t length, uint32_t* output, void* instance))
@@ -422,9 +423,9 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTRegExpMatchFlatProgram16, int64_t,
     StringView subject(std::span { characters, length });
     unsigned start = 0;
     while (true) {
-        Yarr::JSRegExpResult result = Yarr::matchFlatProgram(flatProgram, subject, start, output);
+        Yarr::JSRegExpResult result = Yarr::matchFlatProgram(flatProgram, subject, start, output, Yarr::FlatMatchPolicy::HandsOverEarly, flatProgram.firstAllowance);
         if (result == Yarr::JSRegExpResult::JITCodeFailure) [[unlikely]]
-            result = Yarr::matchFlatProgramBehindSurrogate(flatProgram, subject, start, output);
+            result = Yarr::matchFlatProgramBehindSurrogate(flatProgram, subject, start, output, Yarr::FlatMatchPolicy::HandsOverEarly, flatProgram.firstAllowance);
         if (result != Yarr::JSRegExpResult::Match || !flatProgram.isInUnicodeMode || !RegExp::splitsSurrogatePair(subject, output[0])) [[likely]]
             return answerOfFlatProgram(result, output);
         start = output[0] + 1;

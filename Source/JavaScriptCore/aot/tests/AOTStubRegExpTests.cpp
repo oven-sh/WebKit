@@ -29,6 +29,7 @@
 #include "RegExpObject.h"
 #include "YarrFlags.h"
 #include "YarrJIT.h"
+#include "YarrMatchingContextHolder.h"
 #include <array>
 #include <bit>
 #include <memory>
@@ -83,8 +84,9 @@ struct MatchingCodeScript {
 
 MatchingCodeScript* scriptOfMatchingCode;
 
-UGPRPair SYSV_ABI runMatchingCodeScript(const void*, uint64_t start, uint64_t length, int* output, void*)
+UGPRPair SYSV_ABI runMatchingCodeScript(const void*, uint64_t start, uint64_t length, int* output, Yarr::MatchingContextHolder* context)
 {
+    AOT_TEST_CHECK(context->backtrackingAllowance() == Yarr::backtrackingAllowanceInImage);
     MatchingCodeScript& script = *scriptOfMatchingCode;
     ++script.numberOfCalls;
     script.start = start;

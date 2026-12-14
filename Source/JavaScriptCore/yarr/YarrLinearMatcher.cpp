@@ -7,6 +7,7 @@
 #include "YarrLinearMatcher.h"
 
 #include "Options.h"
+#include "YarrJIT.h"
 #include <wtf/DataLog.h>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -15,6 +16,15 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 namespace JSC { namespace Yarr {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(LinearMatcher);
+
+#if ENABLE(YARR_JIT)
+YarrCodeBlock::YarrCodeBlock(RegExp* regExp)
+    : m_regExp(regExp)
+{
+}
+
+YarrCodeBlock::~YarrCodeBlock() = default;
+#endif
 
 static constexpr unsigned maxLinearInstructions = 1 << 18;
 

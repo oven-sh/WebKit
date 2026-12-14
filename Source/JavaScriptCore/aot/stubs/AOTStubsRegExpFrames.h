@@ -105,6 +105,7 @@ inline void storeMatchingContext(StubAssembler& jit, GPRReg scratch)
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(stackMirror) + StackManager::Mirror::offsetOfSoftStackLimit()), scratch);
     jit.storePtr(scratch, Address(sp, Yarr::MatchingContextHolder::offsetOfStackLimit()));
     jit.store64(TrustedImm32(0), Address(sp, Yarr::MatchingContextHolder::offsetOfFreeList()));
+    jit.store64(TrustedImm32(Yarr::backtrackingAllowanceInImage), Address(sp, Yarr::MatchingContextHolder::offsetOfBacktrackingAllowance()));
 }
 
 inline void loadMatchOutput(StubAssembler& jit, GPRReg output)
