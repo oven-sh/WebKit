@@ -563,10 +563,10 @@ An object, an array, a collection, an iterator over one, a promise or a coroutin
 
 - **Sections.** The thread stores the cell in a word of its `Instance`, with no fence, compares the header with another word there, does its work and
   clears the first word. A tagged cell is not black, so that one comparison stands for the tag, the lock, the shape and the write barrier.
-  A section has no poll, waits for nothing, and ends where an operation is called.
+  A section has no poll, waits for nothing, and ends where an operation is called. `concat()` and `push(...list)` use two cells, and name each before they test it.
 - **Readers** that take no lock change no tag, and test it only to list keys. They do not see a section, so it stores a value before the length, the order word or the
   structure that tells of it, and moves nothing. Conversions to and from doubles, `shift()`, `splice()` and deletions of properties still set the held bit.
-- **Lockers** first take the tag off, fence the other threads, and wait until no section names the cell. So code that holds a lock needs to know
+- **Lockers** first take the tag off, fence the other threads, and wait until they have seen each of them once outside a section that names the cell. So code that holds a lock needs to know
   nothing of tags. A lock bit is set only by a compare-and-swap of the four bytes that include the tag, or by the owner in a section.
   A waiter that is handed the lock takes an owner's tag off then. A shared tag is gone before its last section is, and until then only the held bit tells.
 - **Watchpoints** are data, since nothing can be compiled again: the words that headers are compared with. Each VM has one for its own cells, and

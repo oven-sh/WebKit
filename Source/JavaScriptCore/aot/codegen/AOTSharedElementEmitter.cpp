@@ -195,8 +195,7 @@ void SharedElementEmitter::asOwner(CellPointer cell, Ownership::Owned kind, LBas
     inSectionOfOwner(kind, cells.span(), givesUp, [hasSecond = !!alsoOwned](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
         if (!hasSecond)
             return;
-        jit.addPtr(CCallHelpers::TrustedImm32(Ownership::sectionUsesOtherCells), params[1].gpr(), params[0].gpr());
-        Ownership::emitBeginSection(jit, params[0].gpr());
+        Ownership::emitBeginSection(jit, params[1].gpr(), params[2].gpr(), params[0].gpr());
         failed.append(Ownership::branchUnlessOwned(jit, Ownership::Owned::Cell, params[2].gpr(), params[0].gpr()));
     });
     {

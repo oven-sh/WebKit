@@ -385,6 +385,8 @@ struct OwnershipWords {
     const void* quietOwners;
     // By the low byte of the shape word. Set with the other threads stopped, and for good. See AOTSharedFields.h.
     std::array<uint8_t, 256> fieldsLeaveSlotsUnderLock;
+    // Stale unless the section has Ownership::sectionHasSecondCell.
+    JSCell* secondCellOfSection;
 };
 
 struct Instance : InstanceHeader {

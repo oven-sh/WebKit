@@ -1261,8 +1261,7 @@ static void emitArrayConcat(StubAssembler& jit, GPRReg scratch, JumpList& callsH
             Ownership::askForTag(jit, array, jit.reuseScratch(StubRegister::A2), scratch, Ownership::Use::Read);
             hasTag.link(&jit);
         }
-        jit.addPtr(TrustedImm32(Ownership::sectionUsesOtherCells), thisGPR, scratch);
-        Ownership::emitBeginSection(jit, scratch);
+        Ownership::emitBeginSection(jit, thisGPR, argument, scratch);
         for (GPRReg array : { thisGPR, argument })
             isOneElement.append(Ownership::branchUnlessOwned(jit, Ownership::Owned::ReadableCell, array, scratch));
     }
