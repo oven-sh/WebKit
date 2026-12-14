@@ -2619,10 +2619,11 @@ static JSArray* trySplitAtPlainText(JSGlobalObject* globalObject, VM& vm, JSStri
     StringImpl* separatorImpl = separator->tryGetValueImpl();
     if (!separatorImpl || !separatorImpl->length() || !limit || !string->is8Bit() || globalObject->isHavingABadTime())
         return nullptr;
+    bool canBeCached = limit == std::numeric_limits<uint32_t>::max() && StringSplitCache::canBeKey(separatorImpl);
     bool subjectIsLiteral = false;
     bool entersCache = false;
+    bool isRepeatedText = false;
     if (StringImpl* impl = string->tryGetValueImpl(); StringSplitCache::canBeKey(impl)) {
-        bool canBeCached = limit == std::numeric_limits<uint32_t>::max() && StringSplitCache::canBeKey(separatorImpl);
         if (auto* cache = canBeCached ? vm.stringSplitCache() : nullptr) {
             if (auto* butterfly = cache->getForKeys(impl, separatorImpl)) {
                 StringSplitCache::noteHitOfImageString();
@@ -2637,6 +2638,13 @@ static JSArray* trySplitAtPlainText(JSGlobalObject* globalObject, VM& vm, JSStri
         if (impl->isAtom() && !entersCache)
             return nullptr;
         subjectIsLiteral = canBeCached;
+    } else if (canBeCached && StringSplitCache::canBeRepeatedText(impl) && StringSplitCache::wasSplitRecently(*impl)) {
+        auto* cache = vm.stringSplitCache();
+        if (auto* butterfly = cache ? cache->getForKeys(impl, separatorImpl) : nullptr) {
+            StringSplitCache::noteHitOfImageString();
+            return JSArray::createWithButterfly(vm, nullptr, globalObject->originalArrayStructureForIndexingType(CopyOnWriteArrayWithContiguous), butterfly->toButterfly());
+        }
+        isRepeatedText = StringSplitCache::hasRoomForImageString();
     }
 
     Vector<unsigned, 16> ends;
@@ -2687,6 +2695,19 @@ static JSArray* trySplitAtPlainText(JSGlobalObject* globalObject, VM& vm, JSStri
         auto* rope = uncheckedDowncast<JSRopeString>(string);
         base = rope->substringBase();
         start = rope->substringOffset();
+    }
+    if (isRepeatedText) {
+        auto* butterfly = JSCellButterfly::tryCreate(vm, vm.cellButterflyStructure(CopyOnWriteArrayWithContiguous), ends.size());
+        if (!butterfly) [[unlikely]] {
+            throwOutOfMemoryError(globalObject, scope);
+            return nullptr;
+        }
+        for (unsigned i = 0; i < ends.size(); ++i) {
+            butterfly->setIndex(vm, i, jsSubstringOfResolved(vm, string, start, ends[i] - start));
+            start = ends[i] + separatorLength;
+        }
+        vm.ensureStringSplitCache().setForString(string->tryGetValueImpl(), separatorImpl, butterfly);
+        return JSArray::createWithButterfly(vm, nullptr, globalObject->originalArrayStructureForIndexingType(CopyOnWriteArrayWithContiguous), butterfly->toButterfly());
     }
     Structure* structure = globalObject->originalArrayStructureForIndexingType(ArrayWithContiguous);
     JSArray* result;

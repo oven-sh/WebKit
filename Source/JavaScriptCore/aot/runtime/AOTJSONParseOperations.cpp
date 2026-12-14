@@ -893,7 +893,8 @@ NEVER_INLINE auto JSONValueParser::parseUnknownString(Cursor quote, size_t lengt
         if (!string) {
             string = jsShortString(m_vm, StringImpl::create(byteCast<Latin1Character>(text)));
             m_learnedStrings.addShortString(shortHash, string);
-        }
+        } else
+            string->toAtomString(m_globalObject);
     } else
         string = tryMakeLatin1String(text);
     if (!m_learnedStrings.wasSeen(hash))
