@@ -652,7 +652,7 @@ private:
     template<SlotKind> uint32_t fillWithNumbers(std::span<const EncodedJSValue>);
     template<SlotKind> uint32_t fillWithIdentities(uintptr_t cageBase, std::span<const WriteBarrier<Unknown>>);
     void append(VM&, JSValue key, unsigned hash, JSValue value);
-    void resolveSubstringKey(JSRopeString*) const;
+    ALWAYS_INLINE bool resolveSubstringAndTryAdd(VM&, JSRopeString* key, JSValue);
     template<SlotKind> ALWAYS_INLINE bool addNumber(VM&, JSValue normalizedNumber, JSValue);
     CompactTable* tryCopyWithWidths(JSGlobalObject*, Width key, Width value, std::optional<uint32_t> capacity = std::nullopt) const;
     std::optional<unsigned> hashIfAbsent(JSValue normalizedKey) const;

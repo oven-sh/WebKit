@@ -915,23 +915,48 @@ static ALWAYS_INLINE bool tryShareCharactersOfEqual(JSRopeString* piece, StringI
     return true;
 }
 
-ALWAYS_INLINE_INTO_OTHER_FILES void CompactTable::resolveSubstringKey(JSRopeString* key) const
+ALWAYS_INLINE bool CompactTable::resolveSubstringAndTryAdd(VM& vm, JSRopeString* key, JSValue value)
 {
     StringImpl& base = *key->substringBase()->tryGetValueImpl();
     unsigned offset = key->substringOffset();
     unsigned length = key->length();
-    auto resolve = [&]<typename CharacterType>(std::span<const CharacterType> characters) ALWAYS_INLINE_LAMBDA {
+    static constexpr unsigned maxLengthOfCopiedKey = 12;
+    bool holdsEntry = narrowColumnHolds(key) && (m_valueWidth != Width::Narrow || narrowColumnHolds(value));
+    auto resolveAndAdd = [&]<typename CharacterType>(std::span<const CharacterType> characters) ALWAYS_INLINE_LAMBDA {
         unsigned hash = StringHasher::computeHashAndMaskTop8Bits(characters);
-        if (Lookup lookup = tryFindCharactersQuickly(characters, hash); lookup.result == QuickLookup::Found) {
-            if (tryShareCharactersOfEqual(key, *asString(uncheckedKeyAt(lookup.entry))->tryGetValueImpl()))
-                return;
+        Lookup lookup = tryFindCharactersQuickly(characters, hash);
+        if (lookup.result == QuickLookup::Found && tryShareCharactersOfEqual(key, *asString(uncheckedKeyAt(lookup.entry))->tryGetValueImpl())) {
+            if (!holdsEntry)
+                return false;
+            setValueInline(lookup.entry, value);
+            vm.writeBarrier(this);
+            return true;
         }
-        key->resolveBySharing(length == base.length() ? base : StringImpl::createSubstringSharingImpl(base, offset, length, hash).get());
+        RefPtr<StringImpl> copy;
+        if constexpr (std::is_same_v<CharacterType, Latin1Character>) {
+            if (length && length < base.length() && length <= maxLengthOfCopiedKey)
+                copy = StringImpl::tryCreate(characters, hash);
+        }
+        if (copy)
+            key->resolveTo(vm, copy.releaseNonNull());
+        else if (length == base.length()) {
+            base.hash();
+            key->resolveBySharing(base);
+        } else
+            key->resolveBySharing(StringImpl::createSubstringSharingImpl(base, offset, length, hash).get());
+        if (lookup.result != QuickLookup::Absent || !holdsEntry || m_used == m_capacity)
+            return false;
+        uint32_t entry = m_used;
+        at<uint32_t>(offsetOfKeys())[entry] = MarkedBlockCage::encode(cageBaseOf(this), key);
+        setValueInline(entry, value);
+        addToIndex(entry, hash);
+        WTF::storeStoreFence();
+        m_used = entry + 1;
+        ++m_alive;
+        vm.writeBarrier(this);
+        return true;
     };
-    if (base.is8Bit())
-        resolve(base.span8().subspan(offset, length));
-    else
-        resolve(base.span16().subspan(offset, length));
+    return base.is8Bit() ? resolveAndAdd(base.span8().subspan(offset, length)) : resolveAndAdd(base.span16().subspan(offset, length));
 }
 
 static NEVER_INLINE bool tryAddNumber(CompactTable* table, VM& vm, JSValue key, JSValue value)
@@ -950,9 +975,10 @@ bool CompactTable::add(JSGlobalObject* globalObject, JSObject* owner, JSValue ke
         RETURN_IF_EXCEPTION(scope, false);
     }
     if (key.isString() && asString(key)->isRope()) {
-        if (asString(key)->isSubstring())
-            table->resolveSubstringKey(uncheckedDowncast<JSRopeString>(asString(key)));
-        else if (Instance* instance = Instance::of(globalObject); !instance || !tryResolveLongText(*instance, asString(key))) {
+        if (asString(key)->isSubstring()) {
+            if (table->resolveSubstringAndTryAdd(vm, uncheckedDowncast<JSRopeString>(asString(key)), value))
+                return true;
+        } else if (Instance* instance = Instance::of(globalObject); !instance || !tryResolveLongText(*instance, asString(key))) {
             asString(key)->value(globalObject);
             RETURN_IF_EXCEPTION(scope, false);
         }
@@ -2230,11 +2256,21 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTFindCharacters16InMap, int64_t, (J
     return findCharactersInMap(map, characters, length);
 }
 
+template<typename Collection>
+static ALWAYS_INLINE void addToCollection(JSGlobalObject* globalObject, Collection* collection, JSValue key, JSValue value)
+{
+    if (key.isString() && asString(key)->isRope() && collection->hasCompactStorage()) {
+        CompactTable::add(globalObject, collection, key, value);
+        return;
+    }
+    collection->add(globalObject, key, value);
+}
+
 JSC_DEFINE_JIT_OPERATION(operationAOTMapSet, EncodedJSValue, (Instance* instance, JSCell* map, EncodedJSValue lookupKey, EncodedJSValue value))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTMapSet);
     instance->allocation.compactTableGrowthPlans = CompactTable::growthPlans();
-    uncheckedDowncast<JSMap>(map)->set(globalObject, JSValue::decode(lookupKey), JSValue::decode(value));
+    addToCollection(globalObject, uncheckedDowncast<JSMap>(map), JSValue::decode(lookupKey), JSValue::decode(value));
     OPERATION_RETURN(scope, JSValue::encode(map));
 }
 
@@ -2242,7 +2278,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTSetAdd, EncodedJSValue, (Instance* instance
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTSetAdd);
     instance->allocation.compactTableGrowthPlans = CompactTable::growthPlans();
-    uncheckedDowncast<JSSet>(set)->add(globalObject, JSValue::decode(lookupKey));
+    addToCollection(globalObject, uncheckedDowncast<JSSet>(set), JSValue::decode(lookupKey), { });
     OPERATION_RETURN(scope, JSValue::encode(set));
 }
 
