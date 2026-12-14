@@ -59,7 +59,6 @@
 #import <wtf/WeakObjCPtr.h>
 #import <wtf/WeakPtr.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
-#import <wtf/spi/cf/CFBundleSPI.h>
 #import <wtf/spi/darwin/SandboxSPI.h>
 
 #if PLATFORM(IOS_FAMILY)
@@ -260,7 +259,7 @@ RetainPtr<NSString> applicationVisibleNameFromOrigin(const WebCore::SecurityOrig
 RetainPtr<NSString> applicationVisibleName()
 {
     RetainPtr appBundle = [NSBundle mainBundle];
-    if (RetainPtr displayName = dynamic_objc_cast<NSString>(appBundle.get().infoDictionary[bridge_cast(_kCFBundleDisplayNameKey)]))
+    if (RetainPtr displayName = dynamic_objc_cast<NSString>(appBundle.get().infoDictionary[@"CFBundleDisplayName"]))
         return displayName;
     return dynamic_objc_cast<NSString>(appBundle.get().infoDictionary[bridge_cast(kCFBundleNameKey)]);
 }
@@ -404,7 +403,7 @@ void alertForPermission(WebPageProxy& page, PermissionPromptRequest&& request, C
     auto completionBlock = makeBlockPtr(WTF::move(completionHandler));
 
 #if PLATFORM(MAC)
-    RetainPtr alert = adoptNS([NSAlert new]);
+    SUPPRESS_RETAINPTR_CTOR_ADOPT RetainPtr alert = adoptNS([NSAlert new]);
     [alert setMessageText:alertTitle.get()];
     if (RetainPtr informativeText = promptInformativeText(request))
         [alert setInformativeText:informativeText.get()];

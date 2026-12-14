@@ -40,9 +40,16 @@ class HTMLOptGroupElement;
 class HTMLOptionElement;
 class HTMLSelectElement;
 
+namespace Paint {
+class FormControlHitTester;
+class FormControlPainter;
+}
+
 class RenderListBox final : public RenderBlockFlow, public ScrollableArea {
     WTF_MAKE_TZONE_ALLOCATED(RenderListBox);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderListBox);
+    friend class Paint::FormControlHitTester;
+    friend class Paint::FormControlPainter;
 public:
     RenderListBox(HTMLSelectElement&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~RenderListBox();
@@ -81,6 +88,8 @@ public:
     NODELETE bool isScrollableOrRubberbandable() final;
 
 private:
+    static constexpr int optionsSpacingInlineStart = 2;
+
     bool isVisibleToHitTesting() const final;
 
     void willBeDestroyed() override;
@@ -91,10 +100,7 @@ private:
 
     void updateFromElement() override;
     bool hasControlClip() const override { return true; }
-    void paintObject(PaintInfo&, const LayoutPoint&) override;
     LayoutRect controlClipRect(const LayoutPoint&) const override;
-
-    bool isPointInOverflowControl(HitTestResult&, const LayoutPoint& locationInContainer, const LayoutPoint& accumulatedOffset) override;
 
     bool logicalScroll(ScrollLogicalDirection, ScrollGranularity, unsigned stepCount = 1, Element** stopElement = nullptr) override;
 
@@ -123,8 +129,6 @@ private:
 
     int logicalScrollTop() const;
     void setLogicalScrollTop(int);
-
-    bool nodeAtPoint(const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction) override;
 
     // ScrollableArea interface.
     bool hasSteppedScrolling() const final { return true; }
@@ -169,8 +173,6 @@ private:
 
     void scrollToPosition(int positionIndex);
 
-    using PaintFunction = Function<void(PaintInfo&, const LayoutPoint&, int listItemIndex)>;
-    void paintItem(PaintInfo&, const LayoutPoint&, NOESCAPE const PaintFunction&);
 
     void setHasScrollbar(ScrollbarOrientation);
     Ref<Scrollbar> createScrollbar(ScrollbarOrientation);
@@ -196,9 +198,6 @@ private:
 
     LayoutRect rectForScrollbar(const Scrollbar&) const;
 
-    void paintScrollbar(PaintInfo&, const LayoutPoint&, Scrollbar&);
-    void paintItemForeground(PaintInfo&, const LayoutPoint&, int listIndex);
-    void paintItemBackground(PaintInfo&, const LayoutPoint&, int listIndex);
     void scrollToRevealSelection();
 
     NODELETE ScrollbarOrientation scrollbarOrientationForWritingMode() const;

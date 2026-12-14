@@ -338,7 +338,6 @@ void JIT::privateCompileMainPass()
         DEFINE_SLOW_OP(new_promise)
         DEFINE_SLOW_OP(create_generator)
         DEFINE_SLOW_OP(create_async_generator)
-        DEFINE_SLOW_OP(new_generator)
         DEFINE_SLOW_OP(new_async_function_generator)
 
         DEFINE_OP(op_add)
@@ -559,9 +558,10 @@ void JIT::privateCompileMainPass()
 
 void JIT::privateCompileLinkPass()
 {
+    Borrow labels = m_labels;
     unsigned jmpTableCount = m_jmpTable.size();
     for (unsigned i = 0; i < jmpTableCount; ++i)
-        m_jmpTable[i].from.linkTo(m_labels[m_jmpTable[i].toBytecodeOffset], this);
+        m_jmpTable[i].from.linkTo(labels[m_jmpTable[i].toBytecodeOffset], this);
     m_jmpTable.clear();
 }
 
@@ -845,6 +845,14 @@ RefPtr<BaselineJITCode> JIT::compileAndLinkWithoutFinalizing(JITCompilationEffor
         break;
     }
 
+    if (size_t predictedCodeSize = m_plan.predictedCodeSize()) {
+        m_assembler.buffer().reserveCapacity(predictedCodeSize);
+#if ENABLE(BRANCH_COMPACTION)
+        static constexpr size_t codeBytesPerJumpToLink = 28;
+        m_assembler.reserveJumpsToLink(predictedCodeSize / codeBytesPerJumpToLink);
+#endif
+    }
+
     if (m_unlinkedCodeBlock->numberOfUnlinkedSwitchJumpTables() || m_unlinkedCodeBlock->numberOfUnlinkedStringSwitchJumpTables()) {
         if (m_unlinkedCodeBlock->numberOfUnlinkedSwitchJumpTables())
             m_switchJumpTables = FixedVector<SimpleJumpTable>(m_unlinkedCodeBlock->numberOfUnlinkedSwitchJumpTables());
@@ -1058,9 +1066,9 @@ RefPtr<BaselineJITCode> JIT::link(LinkBuffer& patchBuffer)
     }
 
     JITCodeMapBuilder jitCodeMapBuilder;
-    for (unsigned bytecodeOffset = 0; bytecodeOffset < m_labels.size(); ++bytecodeOffset) {
-        if (m_labels[bytecodeOffset].isSet())
-            jitCodeMapBuilder.append(BytecodeIndex(bytecodeOffset), patchBuffer.locationOf<JSEntryPtrTag>(m_labels[bytecodeOffset]));
+    for (const auto& instruction : m_unlinkedCodeBlock->instructions()) {
+        unsigned bytecodeOffset = instruction.offset();
+        jitCodeMapBuilder.append(BytecodeIndex(bytecodeOffset), patchBuffer.locationOf<JSEntryPtrTag>(m_labels[bytecodeOffset]));
     }
 
     if (Options::dumpDisassembly() || Options::dumpBaselineDisassembly()) [[unlikely]] {
@@ -1082,20 +1090,14 @@ RefPtr<BaselineJITCode> JIT::link(LinkBuffer& patchBuffer)
     if (Options::useSourceCodeDump() && m_profiledCodeBlock) [[unlikely]] {
         auto debugInfo = makeUnique<SourceCodeDumpDebugInfo>(m_profiledCodeBlock->inferredName());
         if (RefPtr provider = m_profiledCodeBlock->ownerExecutable()->source().provider()) {
-            void* codeStart = patchBuffer.entrypoint<DisassemblyPtrTag>().untaggedPtr();
             auto reload = m_resultReloads.begin();
-            for (unsigned bytecodeOffset = 0; bytecodeOffset < m_labels.size(); ++bytecodeOffset) {
-                if (!m_labels[bytecodeOffset].isSet())
-                    continue;
-                BytecodeIndex bytecodeIndex(bytecodeOffset);
-                if (bytecodeIndex.offset() >= m_profiledCodeBlock->instructionsSize())
-                    continue;
-                Label mainPathStart = m_labels[bytecodeOffset];
-                if (reload != m_resultReloads.end() && reload->bytecodeIndex == bytecodeIndex)
-                    mainPathStart = (reload++)->bytecodeStart;
+            for (const auto& instruction : m_unlinkedCodeBlock->instructions()) {
+                BytecodeIndex bytecodeIndex(instruction.offset());
+                const Label& mainPathStart = (reload != m_resultReloads.end() && reload->bytecodeIndex == bytecodeIndex)
+                    ? (reload++)->bytecodeStart
+                    : m_labels[bytecodeIndex.offset()];
                 LineColumn lineColumn = m_profiledCodeBlock->lineColumnForBytecodeIndexConcurrently(bytecodeIndex);
-                auto location = patchBuffer.locationOf<DisassemblyPtrTag>(mainPathStart);
-                uint32_t codeOffset = static_cast<uint32_t>(location.dataLocation<uintptr_t>() - reinterpret_cast<uintptr_t>(codeStart));
+                uint32_t codeOffset = patchBuffer.offsetOf(mainPathStart);
                 debugInfo->codeEntries.append({ codeOffset, lineColumn, Ref { *provider } });
             }
             patchBuffer.setSourceCodeDumpDebugInfo(WTF::move(debugInfo));
@@ -1169,6 +1171,24 @@ void JIT::doMainThreadPreparationBeforeCompile(VM& vm)
     // This ensures that we have the most up to date type information when performing typecheck optimizations for op_profile_type.
     if (vm.typeProfiler())
         vm.typeProfilerLog()->processLogEntries(vm, "Preparing for JIT compilation."_s);
+}
+
+size_t JIT::predictedCodeSizeToReserve(CodeBlock* codeBlock)
+{
+    // Small code blocks fit in the thread's cached assembler buffer, and growing it costs little.
+    static constexpr size_t minimumBytecodeSize = 64 * KB;
+    static constexpr double defaultCodeBytesPerBytecodeByte = 8;
+    static constexpr double maximumCodeSize = 256 * MB;
+
+    size_t bytecodeSize = codeBlock->instructionsSize();
+    if (bytecodeSize < minimumBytecodeSize)
+        return 0;
+    auto& stats = *codeBlock->vm().machineCodeBytesPerBytecodeWordForBaselineJIT;
+    double codeBytesPerBytecodeByte = stats ? stats.mean() + stats.standardDeviation() : defaultCodeBytesPerBytecodeByte;
+    double predicted = codeBytesPerBytecodeByte * bytecodeSize;
+    if (!(predicted > 0))
+        return 0;
+    return static_cast<size_t>(std::min(predicted, maximumCodeSize));
 }
 
 unsigned JIT::frameRegisterCountFor(UnlinkedCodeBlock* codeBlock)

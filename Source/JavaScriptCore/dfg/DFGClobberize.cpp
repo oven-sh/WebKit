@@ -30,7 +30,7 @@
 
 #include "ButterflyInlines.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 bool doesWrites(Graph& graph, Node* node)
 {
@@ -84,7 +84,7 @@ bool clobbersTopForValidation(Graph& graph, Node* node)
     return result;
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)
 

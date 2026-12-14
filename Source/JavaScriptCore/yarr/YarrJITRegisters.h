@@ -32,9 +32,7 @@
 #include "FPRInfo.h"
 #include "GPRInfo.h"
 
-namespace JSC {
-
-namespace Yarr {
+namespace JSC::Yarr {
 
 enum class YarrRegisters { DefaultRegisters, AllocatedRegisters };
 
@@ -214,6 +212,6 @@ public:
 #endif
 
 
-} } // namespace JSC::Yarr
+} // namespace JSC::Yarr
 
 #endif

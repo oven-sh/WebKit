@@ -178,7 +178,7 @@ void generateStepAsyncGenerator(StubAssembler& jit)
             jit.jump().linkTo(entersBody, &jit);
         });
         locked.failures().append(jit.branch32(CCallHelpers::NotEqual, fieldOf(iterator, AsyncGeneratorField::ResumeMode), TrustedImm32(static_cast<int32_t>(ResumeModeOfRequest::Empty))));
-        jit.load64(fieldOf(iterator, AsyncGeneratorField::Frame), saved);
+        jit.load64(fieldOf(iterator, AsyncGeneratorField::Next), saved);
         locked.failures().append(jit.branchIfNotCell(saved));
         jit.load32(Address(saved, JSCell::structureIDOffset()), word);
         locked.failures().append(jit.branch32(CCallHelpers::NotEqual, word, Address(instanceGPR, AOT_INSTANCE_OFFSET(coroutines.savedFrameHeader))));
@@ -278,7 +278,7 @@ static void emitNoteAwaitPassedOnStack(StubAssembler& jit, GPRReg consumer, GPRR
 {
     Jump isAsyncFunction = jit.branchTest32(CCallHelpers::Zero, consumer, TrustedImm32(consumerIsAsyncGenerator));
     jit.load64(Address(fp, StepFrame::offsetOfDriver), scratch);
-    jit.load64(fieldOf(scratch, AsyncGeneratorField::Frame), scratch);
+    jit.load64(fieldOf(scratch, AsyncGeneratorField::Next), scratch);
     jit.store8(TrustedImm32(SavedFrame::hasPassedAwaitOnStackFlag), Address(scratch, SavedFrame::offsetOfFlags()));
     isAsyncFunction.link(&jit);
 }
@@ -335,7 +335,7 @@ void generateRunAsyncGeneratorStep(StubAssembler& jit)
     Label notesContextOfAwait = jit.label();
     jit.load64(Address(fp, StepFrame::offsetOfDriver), word);
     Jump isFrameOfFunction = jit.branchTest32(CCallHelpers::Zero, consumer, TrustedImm32(consumerIsAsyncGenerator));
-    jit.load64(fieldOf(word, AsyncGeneratorField::Frame), word);
+    jit.load64(fieldOf(word, AsyncGeneratorField::Next), word);
     isFrameOfFunction.link(&jit);
     jit.load8(Address(word, SavedFrame::offsetOfFlags()), other);
     jit.or32(TrustedImm32(SavedFrame::goesOnInContextOfItsAwaitFlag), other);
@@ -436,7 +436,7 @@ void generateRunAsyncGeneratorStep(StubAssembler& jit)
 static void emitLoadFrameOfAwaitingGenerator(StubAssembler& jit, GPRReg generator, GPRReg frame, GPRReg scratch, JumpList& otherwise)
 {
     otherwise.append(jit.branch32(CCallHelpers::NotEqual, fieldOf(generator, AsyncGeneratorField::State), TrustedImm32(stateOf(JSAsyncGenerator::AsyncGeneratorSuspendReason::Await))));
-    jit.load64(fieldOf(generator, AsyncGeneratorField::Frame), frame);
+    jit.load64(fieldOf(generator, AsyncGeneratorField::Next), frame);
     otherwise.append(jit.branchIfNotCell(frame));
     jit.load32(Address(frame, JSCell::structureIDOffset()), scratch);
     otherwise.append(jit.branch32(CCallHelpers::NotEqual, scratch, Address(instanceGPR, AOT_INSTANCE_OFFSET(coroutines.savedFrameHeader))));
@@ -703,6 +703,10 @@ void generateNewAsyncGenerator(StubAssembler& jit)
         else
             jit.store64(TrustedImm64(JSValue::encode(initialValues[index])), field);
     }
+    // A compiled async generator keeps its locals in its saved frame, so it has no frame slot. The
+    // collector reads the count of them from the word behind the fields.
+    static_assert(JSAsyncGenerator::offsetOfNumberOfFrameSlots() + sizeof(uint64_t) == sizeof(JSAsyncGenerator));
+    jit.store64(TrustedImm32(0), Address(generator, JSAsyncGenerator::offsetOfNumberOfFrameSlots()));
     fenceAfterAllocation(jit);
     jit.returnToCaller();
 

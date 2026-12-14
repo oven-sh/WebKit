@@ -195,7 +195,7 @@ inline bool ComputedStyleBase::isAffectedBySmartImageResizer() const
 }
 #endif
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 inline AppleColorFilterOverride ComputedStyleBase::appleColorFilterOverride() const
 {
     return static_cast<AppleColorFilterOverride>(m_inheritedRareData->appleColorFilterOverride);
@@ -204,7 +204,17 @@ inline AppleColorFilterOverride ComputedStyleBase::appleColorFilterOverride() co
 
 inline bool ComputedStyleBase::isForceHidden() const
 {
-    return m_inheritedRareData->isForceHidden;
+    return isForceHiddenByPositionVisibility() || isHiddenByVisibilityAdjustment();
+}
+
+inline bool ComputedStyleBase::isForceHiddenByPositionVisibility() const
+{
+    return m_inheritedRareData->isForceHiddenByPositionVisibility;
+}
+
+inline bool ComputedStyleBase::isHiddenByVisibilityAdjustment() const
+{
+    return m_inheritedRareData->isHiddenByVisibilityAdjustment;
 }
 
 inline bool ComputedStyleBase::hasDisplayAffectedByAnimations() const

@@ -42,7 +42,7 @@
 #include <wtf/ForbidHeapAllocation.h>
 #include <wtf/text/MakeString.h>
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 class ConstExprInterpreter {
     WTF_FORBID_HEAP_ALLOCATION;
@@ -926,6 +926,6 @@ std::expected<uint64_t, String> evaluateExtendedConstExpr(const ModuleInformatio
     return interpreter.run(constantExpression.bytes.span(), constantExpression.maxStackHeight);
 }
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 #endif // ENABLE(WEBASSEMBLY)

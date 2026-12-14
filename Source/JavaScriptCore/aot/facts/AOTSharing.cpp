@@ -1277,7 +1277,7 @@ void Classifier::findRaces()
         if (data.reach == Reach::Followed && !isBuiltin)
             continue;
         if (isPublished(object)) {
-            bool writes = data.reach == Reach::Escaped || (isBuiltin && threadsRunUnknownCode());
+            bool writes = data.reach == Reach::Escaped || (isBuiltin ? threadsRunUnknownCode() : data.kind != ObjectKind::Variable && m_flow.mayBeWrittenAsUnknown(object));
             note(object, { }, threadsRunUnknownCode(), { writes, false });
         }
         // Then every store to the Unknown object is shared, and the main thread's reads race with nothing.
@@ -1857,6 +1857,7 @@ static bool analyze(const Facts& facts, Wire::SharingSwitch switches, bool expla
     return std::ranges::any_of(attempts, [&](Limits limits) {
         if (limits.coarseCode == CoarseCode::None && size > largestFollowedInFull)
             return false;
+        limits.assumesNothingAdded = hasFlag(switches, Wire::SharingSwitch::AssumeNothingAdded);
         SharingTables second = tables;
         Attempt attempt = analyze(facts, limits, explains, tables);
         limits.tellsLibraryApart = true;

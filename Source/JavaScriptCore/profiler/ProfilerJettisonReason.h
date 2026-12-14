@@ -25,7 +25,7 @@
 
 #pragma once
 
-namespace JSC { namespace Profiler {
+namespace JSC::Profiler {
 
 enum JettisonReason {
     NotJettisoned,
@@ -36,6 +36,7 @@ enum JettisonReason {
     JettisonDueToBaselineLoopReoptimizationTriggerOnOSREntryFail,
     JettisonDueToOSRExit,
     JettisonDueToUnprofiledWatchpoint,
+    JettisonDueToSingletonInvalidation,
     JettisonDueToOldAge,
     JettisonDueToVMTraps
 };
@@ -48,6 +49,7 @@ inline bool isSpeculationFailure(JettisonReason reason)
     case JettisonDueToBaselineLoopReoptimizationTrigger:
     case JettisonDueToBaselineLoopReoptimizationTriggerOnOSREntryFail:
         return true;
+    case JettisonDueToSingletonInvalidation:
     case JettisonDueToWeakReference:
     case JettisonDueToDebuggerBreakpoint:
     case JettisonDueToDebuggerStepping:
@@ -59,7 +61,7 @@ inline bool isSpeculationFailure(JettisonReason reason)
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-} } // namespace JSC::Profiler
+} // namespace JSC::Profiler
 
 namespace WTF {
 

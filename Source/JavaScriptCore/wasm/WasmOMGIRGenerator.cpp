@@ -40,10 +40,11 @@
 #include "B3CCallValue.h"
 #include "B3Const128Value.h"
 #include "B3ConstPtrValue.h"
-#include "B3EstimateStaticExecutionCounts.h"
+#include "B3Dominators.h"
 #include "B3FixSSA.h"
 #include "B3Generate.h"
 #include "B3InsertionSet.h"
+#include "B3NaturalLoops.h"
 #include "B3RelocatableValue.h"
 #include "B3SIMDValue.h"
 #include "B3StackmapGenerationParams.h"
@@ -98,6 +99,7 @@
 #include <limits>
 #include <wtf/CheckedArithmetic.h>
 #include <wtf/FastMalloc.h>
+#include <wtf/IndexSet.h>
 #include <wtf/LEBDecoder.h>
 #include <wtf/RecursableLambda.h>
 #include <wtf/StdLibExtras.h>
@@ -118,7 +120,7 @@ void dumpProcedure(void* ptr)
     proc->dump(WTF::dataFile());
 }
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 using namespace B3;
 
@@ -927,6 +929,8 @@ public:
     Value* framePointer();
     void insertEntrySwitch();
     void insertConstants();
+    void estimateBlockFrequencies();
+    void recordCallInCurrentBlock(unsigned callProfileIndex);
 
     B3::Type toB3ResultType(const RTT*);
     B3::Type resultTypeWithGlobal(const RTT&);
@@ -1247,6 +1251,10 @@ private:
     bool m_hasLoop { false };
     Box<CCallHelpers::JumpList> m_stackOverflows;
     bool m_makesTailCalls { false };
+    IndexSet<BasicBlock*> m_coldCallBlocks;
+    IndexSet<BasicBlock*> m_blocksWithCalls;
+    // Bun: the headers of the state machines that a branch enters at one of their cases (targetBlockForBranch()).
+    IndexSet<BasicBlock*> m_threadedLoopHeaders;
 
     // This tracks the maximum stack offset for a tail call, to be used in the stack overflow check.
     Checked<int32_t> m_tailCallStackOffsetFromFP { 0 };
@@ -2158,6 +2166,58 @@ void OMGIRGenerator::insertEntrySwitch()
         m_currentBlock->appendSuccessor(FrequentedBlock(block));
 }
 
+// An earlier call in the same block can throw out of it, so only the first call's count tells how
+// often the block runs.
+void OMGIRGenerator::recordCallInCurrentBlock(unsigned callProfileIndex)
+{
+    if (m_inlineRoot->m_blocksWithCalls.add(m_currentBlock) && m_inlining->isColdCallSite(callProfileIndex))
+        m_inlineRoot->m_coldCallBlocks.add(m_currentBlock);
+}
+
+// Each block's frequency comes from its loop depth, and the branch edges into cold call blocks are made
+// rare. The blocks a cold block dominates run only when it does, and at most once each time unless they
+// contain a loop, so a cold block that dominates a loop header is left alone: one-time setup followed
+// by the hot loop keeps the loop's frequency. A branch also keeps at least one non-rare successor.
+void OMGIRGenerator::estimateBlockFrequencies()
+{
+    auto& loops = m_proc.naturalLoops();
+
+    // Entering at an inner loop makes the enclosing loops irreducible, and NaturalLoops misses them.
+    bool markColdCallBlocks = !m_coldCallBlocks.isEmpty() && m_compilationMode != CompilationMode::OMGForOSREntryMode;
+    if (markColdCallBlocks) {
+        auto& dominators = m_proc.dominators();
+        IndexSet<BasicBlock*> loopDominators;
+        auto leaveDominatorsAlone = [&](BasicBlock* header) {
+            for (BasicBlock* block = header; block && loopDominators.add(block); block = dominators.idom(block))
+                m_coldCallBlocks.remove(block);
+        };
+        for (unsigned i = 0; i < loops.numLoops(); ++i)
+            leaveDominatorsAlone(loops.loop(i).header());
+        // Bun: a state machine whose branches all go straight to their cases has cycles that no block of them
+        // dominates, so NaturalLoops finds no loop there. What dominates its header is set-up for it all the same.
+        for (BasicBlock* header : m_threadedLoopHeaders.values(m_proc))
+            leaveDominatorsAlone(header);
+        markColdCallBlocks = !m_coldCallBlocks.isEmpty();
+    }
+
+    for (BasicBlock* block : m_proc) {
+        constexpr double base = 10.0;
+        block->setFrequency(pow(base, loops.loopDepth(block)));
+
+        if (!markColdCallBlocks || block->numSuccessors() < 2)
+            continue;
+        bool hasNormalSuccessor = std::ranges::any_of(block->successors(), [&](const FrequentedBlock& successor) {
+            return !successor.isRare() && !m_coldCallBlocks.contains(successor.block());
+        });
+        if (!hasNormalSuccessor)
+            continue;
+        for (FrequentedBlock& successor : block->successors()) {
+            if (m_coldCallBlocks.contains(successor.block()))
+                successor.frequency() = FrequencyClass::Rare;
+        }
+    }
+}
+
 void OMGIRGenerator::insertConstants()
 {
     m_constantInsertionValues.execute(m_proc.at(0));
@@ -2686,6 +2746,7 @@ auto OMGIRGenerator::emitIndirectCall(Value* calleeInstance, Value* calleeCode, 
     emitCheckThreadOfCallee(calleeInstance);
     const bool isTailCallRootCaller = callType == CallType::TailCall && !m_inlineParent;
 
+    m_inlineRoot->m_blocksWithCalls.add(m_currentBlock);
     m_makesCalls = true;
     if (callType == CallType::TailCall)
         m_makesTailCalls = true;
@@ -6418,6 +6479,7 @@ BasicBlock* OMGIRGenerator::targetBlockForBranch(ControlData& data)
         uint32_t selected = store->child(0)->asInt32();
         if (auto* code = m_context.codeForImage)
             ++code->threadedJumps;
+        m_inlineRoot->m_threadedLoopHeaders.add(data.special);
         return data.special->successorBlock(std::min<uint32_t>(selected, dispatch->numCaseValues()));
     }
     return data.targetBlockForBranch();
@@ -7440,8 +7502,9 @@ auto OMGIRGenerator::emitDirectCall(unsigned callProfileIndex, FunctionSpaceInde
     ASSERT(signature.argumentCount() == args.size());
     WASM_DECLINE_FOR_IMAGE_IF(callType == CallType::TailCall);
 
+    recordCallInCurrentBlock(callProfileIndex);
+
     const auto& callingConvention = wasmCallingConvention();
-    Checked<int32_t> tailCallStackOffsetFromFP;
     CallInformation wasmCalleeInfo = callingConvention.callInformationFor(signature, CallRole::Caller);
     CallInformation wasmCalleeInfoAsCallee = callingConvention.callInformationFor(signature, CallRole::Callee);
     Checked<int32_t> calleeStackSize = WTF::roundUpToMultipleOf<stackAlignmentBytes()>(wasmCalleeInfo.headerAndArgumentStackSizeInBytes);
@@ -7479,7 +7542,7 @@ auto OMGIRGenerator::emitDirectCall(unsigned callProfileIndex, FunctionSpaceInde
             // scratch that avoids the inputs.
             if (isTailCallRootCaller && m_mode == MemoryMode::Signaling)
                 patchpoint->numGPScratchRegisters = 1;
-            patchpoint->setGenerator([this, patchArgsIndex, handle, isTailCallRootCaller, tailCallStackOffsetFromFP, prepareForCall, signature = Ref<const RTT>(signature), wasmCalleeInfo, callerStackSize = static_cast<int32_t>(WTF::roundUpToMultipleOf<stackAlignmentBytes()>(wasmCallerInfoAsCallee.headerAndArgumentStackSizeInBytes)), mode = m_mode](CCallHelpers& jit, const B3::StackmapGenerationParams& params) {
+            patchpoint->setGenerator([this, patchArgsIndex, handle, isTailCallRootCaller, prepareForCall, signature = Ref<const RTT>(signature), wasmCalleeInfo, callerStackSize = static_cast<int32_t>(WTF::roundUpToMultipleOf<stackAlignmentBytes()>(wasmCallerInfoAsCallee.headerAndArgumentStackSizeInBytes)), mode = m_mode](CCallHelpers& jit, const B3::StackmapGenerationParams& params) {
                 AllowMacroScratchRegisterUsage allowScratch(jit);
                 if (isTailCallRootCaller) {
                     int32_t topSource = -static_cast<int32_t>(params.code().frameSize());
@@ -7546,7 +7609,7 @@ auto OMGIRGenerator::emitDirectCall(unsigned callProfileIndex, FunctionSpaceInde
     bool omitsArgument = calleeIsResumable && entry == ImageEntry::DirectWithZero;
 
     auto emitUnlinkedWasmToWasmCall = [&, this](PatchpointValue* patchpoint, RefPtr<PatchpointExceptionHandle> handle, RefPtr<B3::StackmapGenerator> prepareForCall) -> void {
-        patchpoint->setGenerator([this, handle, unlinkedWasmToWasmCalls, functionIndexSpace, entry, isTailCallRootCaller, tailCallStackOffsetFromFP, prepareForCall, signature = Ref<const RTT>(signature), wasmCalleeInfo](CCallHelpers& jit, const B3::StackmapGenerationParams& params) {
+        patchpoint->setGenerator([this, handle, unlinkedWasmToWasmCalls, functionIndexSpace, entry, isTailCallRootCaller, prepareForCall, signature = Ref<const RTT>(signature), wasmCalleeInfo](CCallHelpers& jit, const B3::StackmapGenerationParams& params) {
             AllowMacroScratchRegisterUsage allowScratch(jit);
             if (prepareForCall)
                 prepareForCall->run(jit, params);
@@ -7683,7 +7746,7 @@ auto OMGIRGenerator::tryInliningPolymorphicCalls(unsigned callProfileIndex, Valu
 auto OMGIRGenerator::addCallIndirect(unsigned callProfileIndex, unsigned tableIndex, const RTT& signature, ArgumentList& args, ResultList& results, CallType callType) -> PartialResult
 {
     emitPoll();
-    UNUSED_PARAM(callProfileIndex);
+    recordCallInCurrentBlock(callProfileIndex);
     Value* calleeIndex = get(args.takeLast());
     const bool isTailCallRootCaller = callType == CallType::TailCall && !m_inlineParent;
     const bool isTailCallInlineCaller = callType == CallType::TailCall && m_inlineParent;
@@ -7878,7 +7941,7 @@ auto OMGIRGenerator::addCallRef(unsigned callProfileIndex, const RTT& signature,
 {
     emitPoll();
     WASM_DECLINE_FOR_IMAGE_IF(true);
-    UNUSED_PARAM(callProfileIndex);
+    recordCallInCurrentBlock(callProfileIndex);
     TypedExpression calleeArg = args.takeLast();
     Value* callee = get(calleeArg);
     TRACE_VALUE(Wasm::Types::Void, callee, "call_ref: ", signature);
@@ -8110,7 +8173,7 @@ std::expected<std::unique_ptr<InternalFunction>, String> parseAndCompileOMG(Comp
     if (ASSERT_ENABLED)
         validate(procedure, "After parsing:\n"_s);
 
-    estimateStaticExecutionCounts(procedure);
+    irGenerator.estimateBlockFrequencies();
 
     dataLogIf(WasmOMGIRGeneratorInternal::verbose, "Pre SSA: ", procedure);
     fixSSA(procedure);
@@ -8629,7 +8692,7 @@ auto OMGIRGenerator::addI64TruncUF32(ExpressionType argVar, ExpressionType& resu
     return { };
 }
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 #include "WasmOMGIRGeneratorInlines.h"
 

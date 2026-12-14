@@ -853,7 +853,11 @@ So a cage that one kind has filled has room for that kind on any thread afterwar
 
 Compiled code stops for other threads in loops, where it enters a function, and (for a collection only) in allocations. It does
 not at the poll behind an operation or at a late frame setup, of which the optimizer knows nothing. A function that may be part of a
-recursion therefore tests the stack at its entry (`emitSafepointAtEntry()`).
+recursion therefore tests the stack at its entry (`emitSafepointAtEntry()`). Nor does it stop where it resumes a function. The stub that goes
+from job to job returns behind such a function when a trap is pending, and the loops in C++ stop (`MicrotaskQueue::pollBetweenJobs()`).
+So does a checkpoint without jobs, for the tasks of the host. They do not preempt: the job behind a long native call is often the one that
+releases a lock, or memory, or a result. A stop still waits for the returns of a deep recursion, for a run of jobs without handlers
+in that stub, and for a `FinalizationRegistry` with a native callback.
 
 On ARM64, C++ and the interpreter fence when they have made a cell. Compiled code fences in front of a shared operation that may
 store one, and where it calls or returns to other code, so cells that stay with their thread cost nothing.
@@ -1043,6 +1047,8 @@ All that an escaped object leads to has escaped, its prototypes, their methods a
 Unknown code is taken to have every built-in object. What the program stores on one escapes, and a lookup that reaches one may find an unknown accessor under any key that the lock leaves open. So `JSON.parse(text).id` runs unknown code, since the value may be an array. So does the use of a member that stays open. The executable locks every other member that a lookup finds (`staysOpen()`). An error escapes when its stack is made, for a hook that unknown code may have set.
 
 A program that can load an addon or run unseen code is not analyzed, and no other may call `getProtectedObjects()` of `bun:jsc`. That includes one that calls `process.emit()`, imports a computed name or evaluates text, so what this section says of such programs holds only under `--aot-testing=AssumeNoAddon`, which `CheckSharingAtRunTime` implies. An addon that is loaded out of sight is unknown code like the library.
+
+A lookup that may find what unknown code has added makes much of a small program shared, which would hide a mistake in any other rule from its test. So the tests also run with `--aot-testing=AssumeNothingAdded`, which takes unknown code to store on no built-in and no prototype. That is unsound.
 
 An error that nothing handles is read, with all that it leads to, on the thread that prints it, and its getters run there. A `name` or `message` that the library has put on its built-in prototype is missed, and code there fails the main-thread check. If there may be a listener, a promise that may be rejected escapes.
 

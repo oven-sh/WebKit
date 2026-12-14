@@ -28,6 +28,7 @@
 #include "JSCJSValue.h"
 #include "Microtask.h"
 #include "SlotVisitorMacros.h"
+#include "ThreadsEnabled.h"
 #include <wtf/CompactPointerTuple.h>
 #include <wtf/Compiler.h>
 #include <wtf/Deque.h>
@@ -321,6 +322,10 @@ public:
 
     template<bool useCallOnEachMicrotask>
     inline void performMicrotaskCheckpoint(VM&, NOESCAPE const Invocable<void(JSGlobalObject*, JSGlobalObject*)> auto& globalObjectSwitchCallback);
+
+    enum class MayTerminate : bool { No, Yes };
+    // With threads. A job need not poll: its handler can be native, and compiled code does not where it resumes a function.
+    JSC_THREADS_CALL static void pollBetweenJobs(VM&, MayTerminate = MayTerminate::Yes);
 
     bool hasMicrotasksForFullyActiveDocument() const
     {

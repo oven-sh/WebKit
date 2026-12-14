@@ -219,7 +219,8 @@ public:
     PREFERRED_TYPE(bool) unsigned effectivelyTransparent : 1;
     PREFERRED_TYPE(bool) unsigned effectiveWrapInsideAvoid : 1; // This box or an ancestor has wrap-inside: avoid.
     PREFERRED_TYPE(bool) unsigned isInSubtreeWithBlendMode : 1;
-    PREFERRED_TYPE(bool) unsigned isForceHidden : 1;
+    PREFERRED_TYPE(bool) unsigned isForceHiddenByPositionVisibility : 1;
+    PREFERRED_TYPE(bool) unsigned isHiddenByVisibilityAdjustment : 1;
     PREFERRED_TYPE(ContentVisibility) unsigned usedContentVisibility : 2;
     PREFERRED_TYPE(bool) unsigned autoRevealsWhenFound : 1;
     PREFERRED_TYPE(bool) unsigned insideDefaultButton : 1;
@@ -228,7 +229,7 @@ public:
 #if ENABLE(SMART_IMAGE_RESIZER)
     PREFERRED_TYPE(bool) unsigned isAffectedBySmartImageResizer : 1;
 #endif
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     PREFERRED_TYPE(AppleColorFilterOverride) unsigned appleColorFilterOverride : 2;
 #endif
 #if HAVE(CORE_MATERIAL)

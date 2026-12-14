@@ -68,8 +68,7 @@ IGNORE_WARNINGS_BEGIN("frame-address")
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC {
-namespace Wasm {
+namespace JSC::Wasm {
 
 namespace WasmOperationsInternal {
 static constexpr bool verbose = false;
@@ -1825,7 +1824,6 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationWasmRefCast, EncodedJSValue, (JSWebAs
     return reference;
 }
 
-}
 } // namespace JSC::Wasm
 
 IGNORE_WARNINGS_END

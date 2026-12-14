@@ -742,7 +742,10 @@ void Flow::addBuiltinMember(BuiltinID member, Node found)
         add(found, objectOf(member, ObjectKind::BuiltinAccessor));
 
     // An error need not have a message or a cause of its own.
-    if ((isOwn && entry.name != BuiltinNames::message && entry.name != BuiltinNames::cause) || isLockedInPlace(facts, member))
+    bool mayBeInherited = !m_limits.assumesNothingAdded && (entry.name == BuiltinNames::message || entry.name == BuiltinNames::cause);
+    if ((isOwn && !mayBeInherited) || isLockedInPlace(facts, member))
+        return;
+    if (m_limits.assumesNothingAdded && entry.mutability == BuiltinMutability::ChangesOnItsOwn && !isObjectKind(entry.kind) && member != Builtins::ThreadCurrent && !isSeenWritten(member))
         return;
     whenFilled(staysOpen(member), [this, found] { add(found, unknownProperty); });
 }
@@ -790,7 +793,7 @@ void Flow::addWritesToPrototypes(Object object, Key key, Node found)
     // The Unknown object may be any built-in, and unknown code may add to any.
     if (at(object).kind == ObjectKind::Builtin) {
         addWrites(m_writesToUnknown);
-        if (key.kind() != Key::Kind::Private && !(builtinNameOf(key) && builtins.findOwnMember(at(object).builtin, builtinNameOf(key))))
+        if (!m_limits.assumesNothingAdded && key.kind() != Key::Kind::Private && !(builtinNameOf(key) && builtins.findOwnMember(at(object).builtin, builtinNameOf(key))))
             add(found, unknownProperty);
     }
     if (at(object).kind == ObjectKind::Plain)
@@ -1031,7 +1034,7 @@ void Flow::raiseReach(Object object, Reach reach)
     if (data.kind == ObjectKind::Builtin && reach == Reach::Escaped)
         didLeakBuiltin(data.builtin);
     // Unknown code can hand out, and store on, whatever its operands lead to, be it by a prototype or a constructor.
-    if (data.kind != ObjectKind::Variable)
+    if (m_limits.assumesNothingAdded ? data.kind == ObjectKind::Instance : data.kind != ObjectKind::Variable)
         reach = Reach::Escaped;
     if (data.kind < ObjectKind::Variable || data.reach >= reach)
         return;
@@ -1104,7 +1107,10 @@ void Flow::leakContents(Object object, const Place& place, Object world)
                 watch(storedIn(content, Slot::Target), [=, this](Object getter) {
                     if (at(getter).function && !program.at(at(getter).function).thisParameterIndex())
                         return;
-                    raiseLocalReach(object, Reach::Escaped);
+                    if (isLocal)
+                        raiseLocalReach(object, Reach::Escaped);
+                    else
+                        add(m_escaped, object);
                 });
             }
         });
@@ -1337,7 +1343,7 @@ void Flow::access(const AccessData& data)
                 return key.isTextWildcard() || std::ranges::any_of(std::array { "stack"_s, "line"_s, "column"_s, "sourceURL"_s, "originalLine"_s, "originalColumn"_s }, [&](ASCIILiteral name) { return key == keyNamed(name); });
             };
             // Unknown code may have set a hook under a name that the program does not spell.
-            if (!isPrinted && (!key || isAddedLate()))
+            if (!m_limits.assumesNothingAdded && !isPrinted && (!key || isAddedLate()))
                 escape(step, nodeOf(object));
             if (sideOf(step) == Side::Thread && nodeOf(object) == errorOfEngine(step) && (kind != AccessKind::Read || isAddedLate()))
                 add(m_threadsChangeErrorsOfEngine, unknownObject);

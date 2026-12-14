@@ -461,6 +461,7 @@ void RowFollower::apply(const BuiltinOverload& overload) const
             const BuiltinTable& builtins = self.m_flow.builtins;
             BuiltinID holder = builtins.at(self.m_builtin).holder;
             bool isHolder = parameter.operand.isReceiver() && holder && builtins.at(holder).kind != BuiltinKind::Prototype && self.m_flow.at(object).builtin == builtins.canonicalID(holder);
+            isHolder |= self.m_flow.m_limits.assumesNothingAdded && parameter.operand.isReceiver() && self.m_flow.at(object).hasMembersOfHost();
             if (!isHolder && (!parameter.accepted || parameter.conversion != BuiltinConversion::None || self.match(self.m_flow.builtins.at(parameter.accepted), object) != Match::No))
                 self.m_flow.add(accepted, object);
         });

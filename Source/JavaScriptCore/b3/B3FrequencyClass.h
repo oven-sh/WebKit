@@ -27,7 +27,7 @@
 
 #if ENABLE(B3_JIT)
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 enum class FrequencyClass : uint8_t {
     // We don't have any hypothesis about the frequency of this control flow construct. This is
@@ -61,7 +61,7 @@ constexpr bool isRarerThan(FrequencyClass a, FrequencyClass b) { return rarityOf
 constexpr FrequencyClass maxFrequency(FrequencyClass a, FrequencyClass b) { return isRarerThan(a, b) ? b : a; }
 constexpr FrequencyClass rarerOf(FrequencyClass a, FrequencyClass b) { return isRarerThan(a, b) ? a : b; }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 namespace WTF {
 

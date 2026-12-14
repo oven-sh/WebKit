@@ -71,15 +71,17 @@ class Relevance(RelevanceRule):
         return Relevance(include=self.include + list(include), exclude=self.exclude)
 
 
-# Ports, as far as relevance goes. Apple platforms share too much code to be told apart by path.
-APPLE = 'apple'
+# Ports, as far as relevance goes. IOS is the whole iOS family.
+MAC = 'mac'
+IOS = 'ios'
 GTK = 'gtk'
 WPE = 'wpe'
 WIN = 'win'
 PLAYSTATION = 'playstation'
 
-ALL_PORTS = frozenset({APPLE, GTK, WPE, WIN, PLAYSTATION})
-NON_APPLE_PORTS = ALL_PORTS - {APPLE}
+APPLE_PORTS = frozenset({MAC, IOS})
+ALL_PORTS = APPLE_PORTS | {GTK, WPE, WIN, PLAYSTATION}
+NON_APPLE_PORTS = ALL_PORTS - APPLE_PORTS
 
 # Directory names only say which ports build a file under these roots. Elsewhere, like in
 # LayoutTests/ or JSTests/, a directory called mac/ or gtk/ may hold tests or data for every port.
@@ -104,27 +106,33 @@ ALL_PORTS_PATHS = (
 # posix/, unix/ and generic/ aren't listed: they hold portable code that Apple, Windows or PlayStation
 # also build.
 DIRECTORY_PORTS = {
-    **{name: frozenset({APPLE}) for name in (b'mac', b'ios', b'cocoa', b'Cocoa')},
+    **{name: APPLE_PORTS for name in (
+        b'mac', b'ios', b'cocoa', b'Cocoa', b'watchos', b'visionos', b'darwin', b'cf', b'cg', b'ca', b'cv', b'coretext',
+        b'coreimage', b'avfoundation', b'commoncrypto',
+    )},
     **{name: NON_APPLE_PORTS for name in (
         b'gtk', b'wpe', b'WPEPlatform', b'glib', b'gstreamer', b'soup', b'atspi', b'linux', b'wayland', b'gbm',
         b'drm', b'manette', b'x11', b'skia', b'texmap', b'coordinated', b'CoordinatedGraphics', b'nicosia', b'cairo',
-        b'adwaita', b'curl', b'libwpe',
+        b'adwaita', b'curl', b'libwpe', b'openssl', b'gcrypt', b'tasn1', b'vulkan', b'holepunch', b'hyphen',
+        b'enchant', b'spiel', b'xdg', b'geoclue', b'openxr', b'libsysprof-capture', b'jhbuild',
     )},
     b'win': frozenset({WIN}),
     b'playstation': frozenset({PLAYSTATION}),
 }
 
-# LayoutTests/platform/<name> is only read by the ports whose baseline search path includes it.
-# Anything not listed here, like wk2, is read by several port families.
+# LayoutTests/platform/<name> is only read by the ports whose baseline search path includes it, and the mac and
+# iOS ports don't read each other's. Anything not listed here, like wk2, is read by several port families.
 LAYOUT_TESTS_PLATFORM_PORTS = [
-    (re.compile(rb'^(mac|ios|ipad|iphone|visionos|watchos|tvos)(-|$)'), frozenset({APPLE})),
+    (re.compile(rb'^mac(-|$)'), frozenset({MAC})),
+    (re.compile(rb'^(ios|ipad|iphone|visionos|watchos|tvos)(-|$)'), frozenset({IOS})),
     (re.compile(rb'^(gtk\d*|wpe|glib)(-|$)'), NON_APPLE_PORTS),
     (re.compile(rb'^win(-|$)'), frozenset({WIN})),
 ]
 
 # The port of each EWS queue, from the queue's platform in config-template.yaml.
 PLATFORM_PORTS = [
-    (re.compile(r'^(mac|ios|watchos|tvos|visionos)(-|$)'), APPLE),
+    (re.compile(r'^mac(-|$)'), MAC),
+    (re.compile(r'^(ios|watchos|tvos|visionos)(-|$)'), IOS),
     (re.compile(r'^gtk$'), GTK),
     (re.compile(r'^wpe$'), WPE),
     (re.compile(r'^win$'), WIN),
@@ -293,15 +301,14 @@ BINDINGS_TESTS = Relevance(include=[
     re.compile(rb'Tools', re.IGNORECASE),
 ])
 
+# Services-EWS runs the build.webkit.org and EWS unit tests and checkconfig, the built-product-archive tests and the
+# resultsdbpy tests. resultsdbpy imports webkitflaskpy and webkitscmpy, and webkitscmpy imports webkitbugspy.
+# ews-app has no step here, but the build queues skip it (NO_BUILD_INPUTS), so a change to it still gets a Services-EWS run.
 SERVICES = Relevance(include=[
-    re.compile(rb'Tools/CISupport/build-webkit-org', re.IGNORECASE),
-    re.compile(rb'Tools/CISupport/ews-build', re.IGNORECASE),
-    re.compile(rb'Tools/CISupport/Shared', re.IGNORECASE),
-    re.compile(rb'Tools/Scripts/libraries/resultsdbpy', re.IGNORECASE),
-    re.compile(rb'Tools/Scripts/libraries/webkitcorepy', re.IGNORECASE),
-    re.compile(rb'Tools/Scripts/libraries/webkitscmpy', re.IGNORECASE),
-    re.compile(rb'Tools/Scripts/webkitpy/autoinstalled', re.IGNORECASE),
-    re.compile(rb'Tools/Scripts/webkitpy/__init__.py', re.IGNORECASE),
+    re.compile(rb'^Tools/CISupport/(build-webkit-org(-webserver)?|ews-build(-webserver)?|ews-app|Shared)/', re.IGNORECASE),
+    re.compile(rb'^Tools/CISupport/(run-tests|buildbot-cmd|ensure-free-disk-space|built-product-archive|built_product_archive_unittest\.py)$', re.IGNORECASE),
+    re.compile(rb'^Tools/Scripts/libraries/(resultsdbpy|webkitbugspy|webkitcorepy|webkitflaskpy|webkitscmpy)/', re.IGNORECASE),
+    re.compile(rb'^Tools/Scripts/webkitpy/(autoinstalled/|__init__\.py$)', re.IGNORECASE),
 ])
 
 JSC = Relevance(include=[
@@ -315,6 +322,22 @@ JSC = Relevance(include=[
     re.compile(rb'Tools/.*jsc.*', re.IGNORECASE),
     re.compile(rb'Tools/Scripts/build-webkit', re.IGNORECASE),
     re.compile(rb'Tools/Scripts/webkitdirs.pm', re.IGNORECASE),
+    # What build-jsc configures and builds: the CMake projects, the Xcode configuration, unifdef, and its Perl modules.
+    # Source/CMakeLists.txt adds Source/WebGPU unconditionally, and Tools/ is added whenever it exists.
+    re.compile(rb'^(Source/|Tools/)?CMakeLists\.txt$', re.IGNORECASE),
+    re.compile(rb'^Source/WebGPU/CMakeLists\.txt$', re.IGNORECASE),
+    re.compile(rb'^Configurations/', re.IGNORECASE),
+    re.compile(rb'^Source/ThirdParty/unifdef/', re.IGNORECASE),
+    re.compile(rb'^Tools/Scripts/webkitperl/(BuildSubproject|FeatureList)\.pm$', re.IGNORECASE),
+    re.compile(rb'^Tools/Scripts/VCSUtils\.pm$', re.IGNORECASE),
+    # What run-javascriptcore-tests runs outside of JSTests/ and LayoutTests/js/: the regex tests in jsc-layout-tests.yaml
+    # (compared against the -expected.txt next to their script-tests directory), the imported WebAssembly tests in wasm.yaml
+    # (run with the imported testharness.js) and the benchmark suites.
+    re.compile(rb'^LayoutTests/fast/regex/(script-tests/|[^/]+-expected\.txt$)', re.IGNORECASE),
+    re.compile(rb'^LayoutTests/resources/standalone-(pre|post)\.js$', re.IGNORECASE),
+    re.compile(rb'^LayoutTests/imported/w3c/web-platform-tests/(wasm/|resources/testharness\.js$)', re.IGNORECASE),
+    re.compile(rb'^PerformanceTests/(SunSpider|JetStream2?|ARES-6)/', re.IGNORECASE),
+    re.compile(rb'^Tools/Scripts/display-profiler-output$', re.IGNORECASE),
 ])
 
 WK1_TESTS = Relevance(include=[
@@ -338,20 +361,41 @@ WEBKITPY_TESTS = Relevance(include=[
     re.compile(rb'Tools/Scripts/webkit-sysprof', re.IGNORECASE),
     re.compile(rb'Source/WebKit/Scripts', re.IGNORECASE),
     re.compile(rb'metadata/contributors.json', re.IGNORECASE),
+    re.compile(rb'^Tools/Scripts/test-webkitpy$', re.IGNORECASE),
+    re.compile(rb'^Tools/Scripts/swift/', re.IGNORECASE),  # webkitpy/test/main.py registers it as a test tree
+    re.compile(rb'^Tools/Scripts/hooks/', re.IGNORECASE),  # prepare_commit_msg_unittest.py renders prepare-commit-msg
 ])
 
+# Safer CPP runs `make analyze` on WebKit.xcworkspace, which builds these projects, and compares what the
+# analyzer finds in them with their SaferCPPExpectations.
+SAFER_CPP_PROJECTS = rb'(?:bmalloc|JavaScriptCore|WebCore|WebGPU|WebKit|WebKitLegacy|WTF)'
+
+# Files in those projects that the workspace never compiles or turns into sources: documentation, images, fonts
+# and media, the extras that PDF.js is only copied with, and the parts of bmalloc that only the CMake build or
+# libpas's own Xcode project use. The .js, .css and .json files next to them stay, since some generate sources.
+#
+# Placed right after `^Source/`, the negative lookahead `(?!...)` fails the match if the rest of the path starts
+# with an excluded directory or ends with an excluded extension; otherwise matching continues at the same position
+# with `SAFER_CPP_PROJECTS`.
+SAFER_CPP_NON_INPUTS = rb'(?!WebCore/Modules/pdfjs-extras/|bmalloc/(?:libpas/(?:src/test|libpas\.xcodeproj)|mimalloc)/|.*\.(?:md|png|jpe?g|gif|svg|icns|ico|tiff?|woff2?|ttf|otf|mp4|m4a|webm|ogg|wav|pdf)$)'
+
 SAFER_CPP = Relevance(include=[
-    re.compile(rb'Source/WebCore', re.IGNORECASE),
-    re.compile(rb'Source/WebDriver', re.IGNORECASE),
-    re.compile(rb'Source/WebGPU', re.IGNORECASE),
-    re.compile(rb'Source/WebInspectorUI', re.IGNORECASE),
-    re.compile(rb'Source/WebKit', re.IGNORECASE),
-    re.compile(rb'Source/WebKitLegacy', re.IGNORECASE),
-    re.compile(rb'Source/WTF', re.IGNORECASE),
-    re.compile(rb'Source/JavaScriptCore', re.IGNORECASE),
+    re.compile(rb'^Source/' + SAFER_CPP_NON_INPUTS + SAFER_CPP_PROJECTS + rb'/', re.IGNORECASE),
+    # WebInspectorUI only compiles WebInspectorUI.cpp, the rest of it is scripts, styles and images.
+    # WebDriver has no Xcode project, so none of it is built.
+    re.compile(rb'^Source/WebInspectorUI/(?:WebInspectorUI\.(?:cpp|h)$|WebInspectorUI\.xcodeproj/|Configurations/)', re.IGNORECASE),
+    # Version.xcconfig only sets bundle versions and linker flags, which can't change what the analyzer finds.
+    re.compile(rb'^Configurations/(?!Version\.xcconfig$)', re.IGNORECASE),
+    # The makefiles and the workspace's schemes decide what `make analyze` builds.
+    re.compile(rb'^Makefile(?:\.shared)?$', re.IGNORECASE),
+    re.compile(rb'^WebKit\.xcworkspace/', re.IGNORECASE),
     re.compile(rb'Tools/Scripts/build-and-analyze', re.IGNORECASE),
+    re.compile(rb'Tools/Scripts/set-webkit-configuration', re.IGNORECASE),
     re.compile(rb'Tools/Scripts/generate-dirty-files', re.IGNORECASE),
     re.compile(rb'Tools/Scripts/compare-static-analysis-results', re.IGNORECASE),
+    re.compile(rb'Tools/Scripts/generate-static-analysis-archive', re.IGNORECASE),
+    # The packages those scripts import.
+    re.compile(rb'^Tools/Scripts/webkitpy/(?:safer_cpp|static_analysis)/', re.IGNORECASE),
     re.compile(rb'Tools/CISupport/Shared/download-and-install-build-tools', re.IGNORECASE),
     re.compile(rb'Tools/CISupport/safer-cpp-swift-version', re.IGNORECASE),
 ])
@@ -362,6 +406,11 @@ WEBDRIVER_TESTS = Relevance(include=[
     re.compile(rb'Source/WebKit/UIProcess/Automation/', re.IGNORECASE),
     re.compile(rb'Source/WebKit/WebProcess/Automation/', re.IGNORECASE),
     re.compile(rb'Source/WebKit/Shared/Automation/', re.IGNORECASE),
+    # Automation code outside those directories: the Cocoa API that MiniBrowser drives, the clients behind
+    # it, and the script that turns the atoms into sources.
+    re.compile(rb'^Source/WebKit/(.*/)?[^/]*automation[^/]*$', re.IGNORECASE),
+    # The protocol generator writes the Automation and WebDriver BiDi dispatchers and protocol objects.
+    re.compile(rb'^Source/JavaScriptCore/inspector/scripts/(codegen/|generate-inspector-protocol-bindings\.py$)', re.IGNORECASE),
     re.compile(rb'Source/WebCore/automation/', re.IGNORECASE),
     re.compile(rb'Source/WebCore/Modules/webdriver/', re.IGNORECASE),
     re.compile(rb'Tools/MiniBrowser/mac/', re.IGNORECASE),

@@ -32,6 +32,7 @@
 #include "FloatPoint.h"
 #include "FloatPoint3D.h"
 #include "FloatSize.h"
+#include "PlaceholderFrameIdentifier.h"
 #include "PlatformLayerIdentifier.h"
 #include "TransformationMatrix.h"
 #include <wtf/Deque.h>
@@ -186,10 +187,10 @@ public:
     void discardVideoContentsBuffer();
 #if !USE(TEXTURE_MAPPER)
     // This can be used from any thread.
-    void setOffscreenCanvasContentsBuffer(std::unique_ptr<CoordinatedPlatformLayerBuffer>&&);
+    void setOffscreenCanvasContentsBuffer(std::unique_ptr<CoordinatedPlatformLayerBuffer>&&, PlaceholderFrameIdentifier, const std::optional<IntRect>& dirtyRect);
     void discardOffscreenCanvasContentsBuffer();
     // This must be used on the main thread, in the layer flush that brings the geometry for the last frame.
-    void commitOffscreenCanvasFrameSize();
+    void commitOffscreenCanvasBufferSize();
 #endif
 #if ENABLE(VIDEO) && USE(GSTREAMER_GL)
     void replaceCurrentContentsBufferWithCopy();
@@ -280,6 +281,9 @@ private:
 #else
     const FloatSize& sizeOnMainThread() const WTF_IGNORES_THREAD_SAFETY_ANALYSIS { assertIsMainThread(); return m_size; }
 
+    bool isScrollingPositionNewer(uint64_t layerSequence) const WTF_REQUIRES_LOCK(m_scrollingPosition.lock);
+    bool isScrollingBoundsOriginNewer(uint64_t layerSequence) const WTF_REQUIRES_LOCK(m_scrollingPosition.lock);
+
     void flushCompositingStateProperties(const OptionSet<CompositionReason>&);
     void flushCompositingStateScrollbarContents(const OptionSet<CompositionReason>&);
     void flushCompositingStateVideoContents(const OptionSet<CompositionReason>&);
@@ -323,7 +327,7 @@ private:
         Mask,
         MasksToBounds,
 #if !USE(TEXTURE_MAPPER)
-        OffscreenCanvasFrameSize,
+        OffscreenCanvasBufferSize,
 #endif
         Opacity,
         Position,
@@ -346,7 +350,9 @@ private:
 
         EnumSet<Change> changes;
         FloatPoint position;
+        uint64_t positionScrollingSequence { 0 };
         FloatPoint boundsOrigin;
+        uint64_t boundsOriginScrollingSequence { 0 };
         FloatPoint3D anchorPoint { 0.5f, 0.5f, 0 };
         FloatSize size;
         TransformationMatrix transform;
@@ -368,9 +374,7 @@ private:
         FloatSize contentsTilePhase;
         RefPtr<CoordinatedImageBackingStore> imageBackingStore;
         std::unique_ptr<CoordinatedPlatformLayerBuffer> contentsBuffer;
-#if !USE(TEXTURE_MAPPER)
-        IntSize offscreenCanvasFrameSize;
-#endif
+        IntSize offscreenCanvasBufferSize;
         bool hasBackingStore { false };
         RefPtr<CoordinatedAnimatedBackingStoreClient> animatedBackingStoreClient;
         std::optional<CoordinatedBackingStoreProxy::Update> tilesUpdate;
@@ -455,6 +459,7 @@ private:
     std::optional<Damage> m_damage WTF_GUARDED_BY_CAPABILITY(mainThread);
     bool m_damagePropagationEnabled { false };
     std::shared_ptr<Damage> m_damageInGlobalCoordinateSpace;
+    IntSize m_offscreenCanvasBufferSize WTF_GUARDED_BY_CAPABILITY(mainThread);
 #endif
 
     mutable Lock m_lock;
@@ -537,20 +542,29 @@ private:
         std::optional<FloatPoint> committedBoundsOrigin WTF_GUARDED_BY_LOCK(lock);
         std::optional<FloatPoint> currentBoundsOrigin WTF_GUARDED_BY_LOCK(lock);
         bool didNotifyPositionChange WTF_GUARDED_BY_LOCK(lock) { false };
+
+#if !USE(TEXTURE_MAPPER)
+        uint64_t sequence WTF_GUARDED_BY_LOCK(lock) { 0 };
+        uint64_t currentPositionSequence WTF_GUARDED_BY_LOCK(lock) { 0 };
+        uint64_t layerPositionSequence WTF_GUARDED_BY_LOCK(lock) { 0 };
+        uint64_t currentBoundsOriginSequence WTF_GUARDED_BY_LOCK(lock) { 0 };
+        uint64_t layerBoundsOriginSequence WTF_GUARDED_BY_LOCK(lock) { 0 };
+#endif
     } m_scrollingPosition;
 
 #if !USE(TEXTURE_MAPPER)
     Lock m_committedRenderingUpdatesLock;
     Deque<RenderingUpdateProperties> m_committedRenderingUpdates WTF_GUARDED_BY_LOCK(m_committedRenderingUpdatesLock);
 
-    IntSize m_offscreenCanvasFrameSize WTF_GUARDED_BY_CAPABILITY(mainThread);
     // Frames that an OffscreenCanvas commits on its own thread.
     struct {
         Lock lock;
         std::optional<std::unique_ptr<CoordinatedPlatformLayerBuffer>> buffer WTF_GUARDED_BY_LOCK(lock);
-        // The size of the last frame, and the one in the rendering update that the compositor applied last.
-        IntSize lastFrameSize WTF_GUARDED_BY_LOCK(lock);
-        IntSize frameSize WTF_GUARDED_BY_LOCK(lock);
+        std::optional<IntRect> dirtyRect WTF_GUARDED_BY_LOCK(lock);
+        PlaceholderFrameIdentifier lastFrameID WTF_GUARDED_BY_LOCK(lock);
+        // The size of the last buffer, and the one committed in the rendering update that the compositor applied last.
+        IntSize lastBufferSize WTF_GUARDED_BY_LOCK(lock);
+        IntSize committedBufferSize WTF_GUARDED_BY_LOCK(lock);
     } m_offscreenCanvasContents;
 #endif
 };
