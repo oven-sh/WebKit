@@ -35,6 +35,7 @@
 #include "CyclicModuleRecord.h"
 #include "Error.h"
 #include "ExceptionHelpers.h"
+#include "GlobalObjectMethodTable.h"
 #include "JSCInlines.h"
 #include "JSInternalFieldObjectImplInlines.h"
 #include "JSMapInlines.h"
@@ -1730,11 +1731,44 @@ JSModuleNamespaceObject* AbstractModuleRecord::getModuleNamespace(JSGlobalObject
     return moduleNamespaceObject;
 }
 
-JSObject* AbstractModuleRecord::moduleSource()
+// The environment of materializeSourceEnvironment() has one variable, the binding "*source*".
+static constexpr unsigned sourceBindingOffset = 0;
+
+static JSModuleEnvironment* createSourceEnvironment(JSGlobalObject* globalObject, AbstractModuleRecord* moduleRecord, JSObject* source)
+{
+    VM& vm = globalObject->vm();
+    SymbolTable* symbolTable = SymbolTable::create(vm);
+    auto offset = symbolTable->takeNextScopeOffset(NoLockingNecessary);
+    ASSERT(offset.offset() == sourceBindingOffset);
+    symbolTable->add(NoLockingNecessary, vm.propertyNames->starSourcePrivateName.impl(), SymbolTableEntry(VarOffset(offset)));
+
+    auto* environment = JSModuleEnvironment::create(vm, globalObject, nullptr, symbolTable, jsTDZValue(), moduleRecord);
+    environment->variableAt(offset).set(vm, environment, source);
+    return environment;
+}
+
+JSObject* AbstractModuleRecord::moduleSource(JSGlobalObject* globalObject)
 {
 #if ENABLE(WEBASSEMBLY)
     if (auto* wasmModuleRecord = dynamicDowncast<WebAssemblyModuleRecord>(this))
         return wasmModuleRecord->moduleSource();
+#endif
+#if USE(BUN_JSC_ADDITIONS)
+    // The host makes the module source of any other record. The binding "*source*" keeps what the host gave, so the host
+    // makes it once. Until then each source phase import asks again, and gets what the host throws.
+    if (m_sourceEnvironment)
+        return m_sourceEnvironment->variableAt(ScopeOffset(sourceBindingOffset)).get().getObject();
+    if (auto* hostModuleSource = globalObject->globalObjectMethodTable()->moduleLoaderModuleSource) {
+        VM& vm = globalObject->vm();
+        auto scope = DECLARE_THROW_SCOPE(vm);
+        JSObject* source = hostModuleSource(globalObject, moduleLoader(), this);
+        RETURN_IF_EXCEPTION(scope, nullptr);
+        if (source)
+            m_sourceEnvironment.set(vm, this, createSourceEnvironment(globalObject, this, source));
+        return source;
+    }
+#else
+    UNUSED_PARAM(globalObject);
 #endif
     return nullptr;
 }
@@ -1744,17 +1778,17 @@ void AbstractModuleRecord::materializeSourceEnvironment(JSGlobalObject* globalOb
     if (m_sourceEnvironment)
         return;
 
-    JSObject* source = moduleSource();
-    ASSERT(source);
-
     VM& vm = globalObject->vm();
-    SymbolTable* symbolTable = SymbolTable::create(vm);
-    auto offset = symbolTable->takeNextScopeOffset(NoLockingNecessary);
-    symbolTable->add(NoLockingNecessary, vm.propertyNames->starSourcePrivateName.impl(), SymbolTableEntry(VarOffset(offset)));
-
-    auto* environment = JSModuleEnvironment::create(vm, globalObject, nullptr, symbolTable, jsTDZValue(), this);
-    environment->variableAt(offset).set(vm, environment, source);
-    m_sourceEnvironment.set(vm, this, environment);
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    JSObject* source = moduleSource(globalObject);
+    RETURN_IF_EXCEPTION(scope, void());
+    ASSERT(source);
+#if USE(BUN_JSC_ADDITIONS)
+    // moduleSource() made the environment for a module source of the host.
+    if (m_sourceEnvironment)
+        return;
+#endif
+    m_sourceEnvironment.set(vm, this, createSourceEnvironment(globalObject, this, source));
 }
 
 JSModuleEnvironment* AbstractModuleRecord::environmentForBinding(const Identifier& localName)

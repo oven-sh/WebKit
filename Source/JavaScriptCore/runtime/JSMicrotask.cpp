@@ -1246,7 +1246,11 @@ static void runModuleRegistryFetchSettled(JSGlobalObject* globalObject, VM& vm, 
         }
         const bool mayBeMade = compiled && compiled->isFileYetToBeEvaluated();
 #endif
+#if USE(BUN_JSC_ADDITIONS)
+        JSPromise* makeModulePromise = entry->loader()->makeModule(globalObject, entry->key(), moduleData, entry->isRequestedAtSourcePhaseOnly());
+#else
         JSPromise* makeModulePromise = entry->loader()->makeModule(globalObject, entry->key(), moduleData);
+#endif
         if (scope.exception()) {
             modulePromise->rejectWithCaughtException(vm, scope);
             return;
@@ -1492,6 +1496,10 @@ static void runModuleLoadTopSettled(JSGlobalObject* globalObject, VM& vm, Intern
         ScriptFetcher* scriptFetcher = context->scriptFetcher();
 
 #if USE(BUN_JSC_ADDITIONS)
+        // See ModuleRegistryEntry::isRequestedAtSourcePhaseOnly(). An entry that is there already was made for another request.
+        if (context->moduleRequest().m_phase == ModulePhase::Source && !context->loader()->getRegisteredMayBeNull(specifier, type))
+            context->loader()->ensureRegistered(globalObject, specifier, type)->setIsRequestedAtSourcePhaseOnly(true);
+
         // ModuleRegistryEntry::provideModule(): the entry already holds its record, nothing to provide.
 #if ENABLE(AOT)
         // No registry entry holds the record that the fetch hook returns for a compiled module yet. Without one the module would be fetched again.
@@ -2010,12 +2018,18 @@ static void runImportModuleSource(JSGlobalObject* globalObject, VM& vm, Internal
         return;
     }
 
+    auto scope = DECLARE_THROW_SCOPE(vm);
     auto* module = downcast<AbstractModuleRecord>(argument1);
-    JSObject* moduleSource = module->moduleSource();
+    JSObject* moduleSource = module->moduleSource(globalObject);
+    if (scope.exception()) [[unlikely]] {
+        resultPromise->rejectWithCaughtException(vm, scope);
+        return;
+    }
     if (!moduleSource) {
         resultPromise->reject(vm, createSyntaxError(globalObject, makeString("Module '"_s, StringView(module->moduleKey().impl()), "' does not have a source representation."_s)));
         return;
     }
+    scope.release();
     resultPromise->resolve(globalObject, vm, moduleSource);
 }
 

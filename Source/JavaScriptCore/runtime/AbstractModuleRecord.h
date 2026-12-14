@@ -321,7 +321,9 @@ public:
     JS_EXPORT_PRIVATE JSObject* moduleNamespaceObject(JSGlobalObject*, ModulePhase = ModulePhase::Evaluation);
 
     // Returns nullptr if the module does not have a source representation.
-    JSObject* moduleSource();
+    // Bun: a record that is not a WebAssembly module gets its module source from the host
+    // (GlobalObjectMethodTable::moduleLoaderModuleSource), which can throw.
+    JSObject* moduleSource(JSGlobalObject*);
 
     // A module that is imported only at the source phase is not linked, so it does not have a module environment.
     // This creates the place where the binding "*source*" of a Resolution lives. It is called when a module that has
@@ -390,6 +392,11 @@ public:
     bool isCompiledOriginal() const { return m_isCompiledOriginal; }
     void setIsCompiledOriginal(VM&, JSObject* source);
     bool hasExportsSource() const { return m_hasLiveExports || m_isCompiledOriginal; }
+    // The host said, with the source it gave the loader (SourceProvider::moduleHasHostSource), that it can make a module
+    // source object for this module. GlobalObjectMethodTable::moduleLoaderModuleSource makes it when a source phase
+    // import first asks, so a module that nothing imports at the source phase pays nothing.
+    bool hasHostModuleSource() const { return m_hasHostModuleSource; }
+    void setHasHostModuleSource() { m_hasHostModuleSource = true; }
     const Identifier& bindingName(const ExportEntry& entry) const { return m_isCompiledOriginal ? entry.exportName : entry.localName; }
     // Null until the embedder sets it. Reading an export before that throws a TDZ error.
     JSObject* liveExportsSource() const { return m_liveExportsSource.get(); }
@@ -525,6 +532,7 @@ protected:
     bool m_prelinkedEntriesMaterialized { false };
     bool m_hasLiveExports { false };
     bool m_isCompiledOriginal { false };
+    bool m_hasHostModuleSource { false };
     WriteBarrier<JSObject> m_liveExportsSource;
     uint32_t m_prelinkedIndex { 0 };
     RefPtr<PrelinkedModuleGraph> m_prelinked;

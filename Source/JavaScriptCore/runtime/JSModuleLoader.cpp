@@ -413,6 +413,10 @@ JSPromise* JSModuleLoader::loadModule(JSGlobalObject* globalObject, const Identi
 #endif
 
     if (ModuleRegistryEntry* entry = getRegisteredMayBeNull(specifier, type)) {
+#if USE(BUN_JSC_ADDITIONS)
+        if (phase != ModulePhase::Source)
+            entry->setIsRequestedAtSourcePhaseOnly(false);
+#endif
         if (entry->fetchError())
             removeFailedFetchEntry(entry);
         else {
@@ -907,6 +911,8 @@ JSPromise* JSModuleLoader::hostLoadImportedModule(JSGlobalObject* globalObject, 
     if (mapEntry) {
 #if USE(BUN_JSC_ADDITIONS)
         ASSERT(mapEntry->status() != ModuleRegistryEntry::Status::New || (!mapEntry->record() && !mapEntry->loadPromise()));
+        if (moduleRequest.m_phase != ModulePhase::Source)
+            mapEntry->setIsRequestedAtSourcePhaseOnly(false);
 #else
         ASSERT(mapEntry->status() != ModuleRegistryEntry::Status::New);
 #endif
@@ -967,7 +973,7 @@ JSPromise* JSModuleLoader::hostLoadImportedModule(JSGlobalObject* globalObject, 
 #if ENABLE(AOT)
                     SetForScope moduleBeingMadeInline(m_moduleBeingMadeInline, resolved.impl());
 #endif
-                    JSPromise* makePromise = makeModule(globalObject, resolved, fetchPromise->result());
+                    JSPromise* makePromise = makeModule(globalObject, resolved, fetchPromise->result(), mapEntry->isRequestedAtSourcePhaseOnly());
                     RETURN_IF_EXCEPTION(scope, nullptr);
                     if (makePromise->status() == JSPromise::Status::Fulfilled) {
 #if ENABLE(AOT)
@@ -1031,6 +1037,9 @@ JSPromise* JSModuleLoader::hostLoadImportedModule(JSGlobalObject* globalObject, 
             return AOT::ModuleRecord::deferRequest(globalObject, *file, ModuleLoadingContext::create(vm, this, ModuleLoadingContext::Step::Finish, referrer, moduleRequest, payload, nullptr, scriptFetcher), useImportMap);
 #endif
         mapEntry = ModuleRegistryEntry::create(vm, this, resolved, type, scriptFetcher);
+#if USE(BUN_JSC_ADDITIONS)
+        mapEntry->setIsRequestedAtSourcePhaseOnly(moduleRequest.m_phase == ModulePhase::Source);
+#endif
         Locker locker { cellLock() };
         m_moduleMap.add(moduleMapKey, WriteBarrier<ModuleRegistryEntry>(vm, this, mapEntry));
         didAddModuleMapEntry(type);
@@ -1812,7 +1821,7 @@ extern "C" __attribute__((weak)) EncodedJSValue Bun__analyzeTranspiledModule(JSG
 }
 #endif
 
-JSPromise* JSModuleLoader::makeModule(JSGlobalObject* globalObject, const Identifier& moduleKey, JSValue moduleData)
+JSPromise* JSModuleLoader::makeModule(JSGlobalObject* globalObject, const Identifier& moduleKey, JSValue moduleData, bool isRequestedAtSourcePhaseOnly)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -1893,9 +1902,17 @@ JSPromise* JSModuleLoader::makeModule(JSGlobalObject* globalObject, const Identi
 #if USE(BUN_JSC_ADDITIONS)
     case SourceProviderSourceType::Synthetic: {
         SyntheticSourceProvider* syntheticSourceProvider = reinterpret_cast<SyntheticSourceProvider*>(sourceCode.provider());
-        if (syntheticSourceProvider->isDeferred()) {
+        bool hasHostModuleSource = syntheticSourceProvider->moduleHasHostSource();
+        // A source phase import evaluates nothing, and a generator can run a module (a CommonJS module). So for a module
+        // that only source phase imports request, a generator waits as a deferred one does: it runs when something that
+        // imports the module for evaluation is linked. A module with a host module source is what the source phase is
+        // for, and a record with live exports cannot be made without its generator.
+        bool waitsForEvaluationPhase = isRequestedAtSourcePhaseOnly && !hasHostModuleSource && !hasLiveExports;
+        if (syntheticSourceProvider->isDeferred() || waitsForEvaluationPhase) {
             RELEASE_ASSERT(!hasLiveExports);
             auto* moduleRecord = SyntheticModuleRecord::createWithDeferredGenerator(globalObject, this, moduleKey, Ref { *syntheticSourceProvider });
+            if (hasHostModuleSource)
+                moduleRecord->setHasHostModuleSource();
             scope.release();
             promise->fulfill(vm, moduleRecord);
             return promise;
@@ -1909,6 +1926,8 @@ JSPromise* JSModuleLoader::makeModule(JSGlobalObject* globalObject, const Identi
         auto lazyExports = hasLiveExports ? SyntheticModuleRecord::LazyExports::Live : SyntheticModuleRecord::LazyExports::ReadOnce;
         auto* moduleRecord = SyntheticModuleRecord::tryCreateWithExportNamesAndValues(globalObject, this, moduleKey, exportNames, args, lazyExportsSource, lazyExports);
         RETURN_IF_EXCEPTION(scope, promise->rejectWithCaughtException(vm, scope));
+        if (hasHostModuleSource)
+            moduleRecord->setHasHostModuleSource();
 
         scope.release();
         promise->fulfill(vm, moduleRecord);

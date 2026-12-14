@@ -33,6 +33,7 @@
 
 namespace JSC {
 
+class AbstractModuleRecord;
 class Identifier;
 class JSGlobalObject;
 class JSModuleLoader;
@@ -101,6 +102,10 @@ struct GlobalObjectMethodTable {
     JSValue (*requireBuiltinModule)(JSGlobalObject*, uint32_t id);
     JSValue (*nativeBinding)(JSGlobalObject*, uint32_t index);
     const AOT::ModuleHost* moduleHost { nullptr };
+    // The module source object (https://tc39.es/proposal-source-phase-imports/#sec-source-phase-imports-module-source-objects)
+    // of a record that the engine has none for, or nullptr. It can throw. It is called until it returns an object, which the
+    // record keeps. See AbstractModuleRecord::moduleSource().
+    JSObject* (*moduleLoaderModuleSource)(JSGlobalObject*, JSModuleLoader*, AbstractModuleRecord*) { nullptr };
 #endif
 };
 

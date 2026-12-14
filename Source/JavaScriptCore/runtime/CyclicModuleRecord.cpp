@@ -273,13 +273,15 @@ void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, Ref
         // Else if in.[[ImportName]] is SOURCE, then
         } else if (in.type == ImportEntryType::Source) {
             // Let moduleSourceObject be importedModule.[[ModuleSource]].
-            JSObject* moduleSourceObject = importedModule->moduleSource();
+            JSObject* moduleSourceObject = importedModule->moduleSource(globalObject);
+            RETURN_IF_EXCEPTION(scope, void());
             // If moduleSourceObject is EMPTY, throw a SyntaxError exception.
             if (!moduleSourceObject) {
                 throwSyntaxError(globalObject, scope, makeString("Module '"_s, StringView(in.moduleRequest.impl()), "' does not have a source representation."_s));
                 return;
             }
             importedModule->materializeSourceEnvironment(globalObject);
+            RETURN_IF_EXCEPTION(scope, void());
             if (isCompiled)
                 return;
             // Perform ! env.CreateImmutableBinding(in.[[LocalName]], true).
