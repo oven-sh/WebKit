@@ -57,7 +57,9 @@ void nameWhatConstantTablesName(const TableInputs& inputs, const GatheredMention
 void internTextsOfEngineNames(Typed::Program& program)
 {
     forEachTextOfEngineNames([&](std::span<const uint8_t> text) {
-        program.strings.intern(text);
+        bool isZeroByte = text.size() == 1 && !text[0];
+        if (!isZeroByte)
+            program.strings.intern(text);
     });
 }
 

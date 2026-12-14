@@ -326,7 +326,8 @@ static void testEngineNamesAreAtomsOfImage(LoadedProgram& program)
         AOT_TEST_CHECK(identifierOfEngineName(vm, static_cast<EngineName>(index), text) == Identifier::fromString(vm, text));
     }
     AOT_TEST_CHECK(numberOfNamesInImage == textsOfEngineNames.size());
-    for (unsigned character = 0; character < numberOfCharactersAmongEngineNames; ++character) {
+    AOT_TEST_CHECK(!numbers[textsOfEngineNames.size()]);
+    for (unsigned character = 1; character < numberOfCharactersAmongEngineNames; ++character) {
         uint32_t number = numbers[firstCharacterAmongEngineNames + character];
         AOT_TEST_CHECK(number && vm.smallStrings.singleCharacterStringRep(character).ptr() == atomOfImage(number));
     }
