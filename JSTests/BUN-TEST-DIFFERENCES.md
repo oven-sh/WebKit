@@ -274,6 +274,7 @@ Not upstream's: a sync neither brings nor changes them. Most are named `stress/b
 | file | what it holds the engine to |
 |---|---|
 | `stress/bun-async-context-propagation.js` | the embedder's async-context slot is captured when a job is scheduled and current while it runs |
+| `stress/class-field-new-target-in-arrow-function.js` | `new.target` in a class field or static block is undefined, also inside an arrow function of global code |
 | `stress/generator-arguments-eval-and-var.js` | `arguments` in a generator or async function is the one of its wrapper, also where only `eval()` asks for it and where the body has a `var arguments` |
 | `stress/var-arguments-beside-parameter-expressions.js` | a `var arguments` beside parameter expressions is a variable of its own that starts as the arguments object (A14) |
 | `wasm/stress/marking-helper-leaves-collection-of-sleeping-agent.js` | a marking helper with nothing to do gives its thread back to the pool of helper threads when its collection has waited `gcHelpersLeaveDelayMS` for a mutator to poll (`SlotVisitor::drainFromShared`): an agent sleeps in `Atomics.wait()` with a collection under way, once with the conn and once behind its collector thread, the pool then runs no helper and is asked for none, a collection of the main heap has helpers, and a module is compiled by more than one thread of the pool. It fails with `--gcHelpersLeaveWhenConductorIsAway=0` |

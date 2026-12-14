@@ -5635,7 +5635,8 @@ template <class TreeBuilder> TreeExpression Parser<LexerType>::parseMemberExpres
                 semanticFailIfFalse(!closestOrdinaryFunctionScope->isGlobalCode() || isFunctionEvalContextType || isClassFieldInitializer, "new.target is not valid inside arrow functions in global code");
                 currentScope()->setInnerArrowFunctionUsesNewTarget();
             }
-            base = context.createNewTargetExpr(location);
+            bool belongsToClassElement = isClassFieldInitializer || (currentScope()->isStaticBlock() && closestOrdinaryFunctionScope->containingScope());
+            base = belongsToClassElement ? context.createNewTargetExprOfClassElement(location) : context.createNewTargetExpr(location);
             newCount--;
             next();
         } else {
