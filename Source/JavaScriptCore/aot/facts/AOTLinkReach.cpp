@@ -1054,6 +1054,70 @@ BitVector StateOfLinkReach::findFilesThatHaveRunToTheirEndWhereOthersNameThem() 
         }
     }
 
+    Vector<Vector<ModuleID>> requestersOf(numberOfModules);
+    Vector<uint32_t> requestsLeft;
+    requestsLeft.fill(0, numberOfModules);
+    for (uint32_t index = 0; index < numberOfModules; ++index) {
+        for (const ModuleRequest& request : m_program.modules[index].requests) {
+            requestersOf[request.target.index()].append(ModuleID(index));
+            ++requestsLeft[request.target.index()];
+        }
+    }
+    BitVector waitsForOthers(numberOfModules);
+    Vector<ModuleID> toVisit;
+    auto noteThatRequestersWait = [&](ModuleID id) {
+        for (ModuleID requester : requestersOf[id.index()]) {
+            if (!waitsForOthers.quickSet(requester.index()))
+                toVisit.append(requester);
+        }
+    };
+    for (uint32_t index = 0; index < numberOfModules; ++index) {
+        const Module& module = m_program.modules[index];
+        if (module.flags.contains(ModuleFlags::HasTopLevelAwait) || (module.kind == ModuleKind::External && module.externalKind == ExternalKind::UncompiledCode))
+            noteThatRequestersWait(ModuleID(index));
+        if (module.flags.contains(ModuleFlags::HasTopLevelAwait))
+            waitsForOthers.quickSet(index);
+    }
+    while (!toVisit.isEmpty())
+        noteThatRequestersWait(toVisit.takeLast());
+
+    static constexpr OptionSet<ModuleFlags> flagsOfModulesEvaluatedOutOfOrder {
+        ModuleFlags::IsFoundByName, ModuleFlags::MayBeMocked, ModuleFlags::MayBeEvicted, ModuleFlags::MayBeReevaluated, ModuleFlags::LoaderReturnsNamespace, ModuleFlags::IsListedInCache,
+        ModuleFlags::IsExposedByRequireCache, ModuleFlags::IsExposedByTestRunner, ModuleFlags::IsImportableDuringEvaluation, ModuleFlags::IsLoadedByLoader, ModuleFlags::IsRequiredDuringLoad,
+        ModuleFlags::IsChangedOnDiskByRun, ModuleFlags::IsReloadable,
+    };
+    BitVector isRequired(numberOfModules);
+    for (const Module& module : m_program.modules) {
+        for (const ModuleRequest& request : module.requests) {
+            if (request.kind == ModuleRequestKind::Require)
+                isRequired.quickSet(request.target.index());
+        }
+    }
+    for (uint32_t index = 0; index < m_program.functions.size(); ++index) {
+        for (const ThinSummary::AnswerOfRequire& answer : m_flow.summaries.at(FunctionID(index)).answersOfRequire) {
+            if (answer.module)
+                isRequired.quickSet(answer.module.index());
+        }
+    }
+    for (uint32_t index = 0; index < numberOfModules; ++index) {
+        if (!requestsLeft[index])
+            toVisit.append(ModuleID(index));
+    }
+    while (!toVisit.isEmpty()) {
+        ModuleID id = toVisit.takeLast();
+        const Module& module = m_program.at(id);
+        bool isFoundUnfinished = isRequired.quickGet(id.index()) || module.flags.containsAny(flagsOfModulesEvaluatedOutOfOrder);
+        bool exportsNothing = module.kind == ModuleKind::SourceText && module.exports.isEmpty() && module.syntheticExports.isEmpty() && std::ranges::none_of(module.requests, &ModuleRequest::isDynamicStarExport);
+        if (isFoundUnfinished && !exportsNothing)
+            continue;
+        if (!isFoundUnfinished && module.kind == ModuleKind::SourceText && module.body && !isModuleOfBundle(m_program, id) && module.flags.contains(ModuleFlags::CachesEvaluationError) && !waitsForOthers.quickGet(id.index()))
+            found.quickSet(id.index());
+        for (const ModuleRequest& request : module.requests) {
+            if (request.completes && request.phase == ImportPhase::Evaluation && !--requestsLeft[request.target.index()])
+                toVisit.append(request.target);
+        }
+    }
+
     return found;
 }
 
@@ -1126,6 +1190,8 @@ void StateOfLinkReach::findVariablesStoredFirst(LinkFlow& flow, std::span<const 
     for (uint32_t index = 0; index < m_program.modules.size(); ++index) {
         bool isOfBundle = isModuleOfBundle(m_program, ModuleID(index));
         if (isOfBundle != isOfBundles)
+            isLeftOut.quickSet(index);
+        if (!isOfBundles && m_program.modules[index].kind == ModuleKind::SourceText && !hasRunToItsEnd.quickGet(index))
             isLeftOut.quickSet(index);
         if (FunctionID body = isOfBundle ? m_program.modules[index].body : FunctionID())
             filesOfBundles.quickSet(m_program.at(body).module.index());

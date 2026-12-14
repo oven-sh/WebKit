@@ -1695,6 +1695,10 @@ ALWAYS_INLINE_INTO_OTHER_FILES void Walker::holdVariableOfAnotherFileStoredFirst
     TypeID held = m_positionsOfBuild->variable(TypeLevel::Proven, variable);
     if (!held)
         return;
+    Type known = m_types.at(held);
+    bool isKnownInteger = known.isInteger() && known.integers.isSingleValue();
+    if (isKnownInteger && facts().linked().variables[variable.index()].everyWriterIsKnown && !checksProofs())
+        return;
     Draft read(Opcode::GetModuleVariable, m_origin);
     read.setVariable(variable);
     chooseConservativeFields(read);

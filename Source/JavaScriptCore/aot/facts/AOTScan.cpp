@@ -2051,6 +2051,7 @@ private:
     };
     Vector<ValueMadeForVariableInScan> m_valuesMadeForVariables;
     bool m_listsFirstStoresOfBody { false };
+    bool m_listsConstantsAlone { false };
     uint32_t m_blockBeingRead { 0 };
     Vector<uint32_t> m_immediateDominators;
     Vector<uint32_t> m_targetsWhoseDominatorStandsAbove;
@@ -2696,6 +2697,7 @@ void ScanOfBody::reset()
     m_listsDefinitions = listsDefinitions();
     m_valuesMadeForVariables.shrink(0);
     m_listsFirstStoresOfBody = listsFirstStoresOfBody();
+    m_listsConstantsAlone = m_listsFirstStoresOfBody && m_program.at(m_function->module).body == m_id && hasExportTableOf(m_program.at(m_function->module).kind);
     m_blockAboveReturns = noDefinition;
     m_someBlockReturns = false;
     m_storesOfBodyOfModule.shrink(0);
@@ -7341,7 +7343,7 @@ bool ScanOfBody::listsFirstStoresOfBody() const
     if (!m_function->module)
         return false;
     const Module& module = m_program.at(m_function->module);
-    bool isBodyOfFile = (module.body == m_id || isBodyOfWrappedModule(m_program, m_id)) && !hasExportTableOf(module.kind);
+    bool isBodyOfFile = module.body == m_id || (isBodyOfWrappedModule(m_program, m_id) && !hasExportTableOf(module.kind));
     return (isBodyOfFile || isBundleModuleBody(m_program, m_id)) && isEvaluatedAtMostOnceOf(module.kind)
         && !module.flags.containsAny({ ModuleFlags::MayBeReevaluated, ModuleFlags::MayBeEvicted, ModuleFlags::MayBeMocked });
 }
@@ -7985,11 +7987,12 @@ void ScanOfBody::lookForFirstStoresAndUses(const BodyValue& value)
         VariableID variable = value.as<Opcode::PutModuleVariable>().variable();
         ModuleID moduleOfVariable = variable ? m_program.at(variable).module : ModuleID();
         if (moduleOfVariable && (moduleOfVariable == m_function->module || m_program.at(moduleOfVariable).body == m_id)) {
-            m_storesOfBodyOfModule.append(PlaceInBlockInScan { variable.index(), m_position, m_blockBeingRead });
             BodyValue stored = m_program.at(variable).flags.contains(VariableFlags::IsImmutable) ? definitionBehindCasts(value.operand(0)) : BodyValue();
             WrittenUnit unit = unitWrittenInScan(stored);
             if (!unit)
                 unit = unitComputedInBodyOfModule(stored);
+            if (!m_listsConstantsAlone || unit)
+                m_storesOfBodyOfModule.append(PlaceInBlockInScan { variable.index(), m_position, m_blockBeingRead });
             if (unit)
                 m_summary.unitsInVariables.append(SummaryUnitInVariable { variable, unit.bits() });
             if (unit.kind() == WrittenUnit::Kind::Integer)
@@ -8014,9 +8017,9 @@ void ScanOfBody::lookForFirstStoresAndUses(const BodyValue& value)
                 m_readsOfBodyOfModule.append(PlaceInBlockInScan { variable.index(), m_position, m_blockBeingRead });
         }
     } else if (opcode == Opcode::PropGet) {
-        if (prototypeReadFunction(value))
+        if (!m_listsConstantsAlone && prototypeReadFunction(value))
             return;
-    } else if (opcode == Opcode::PropSet) {
+    } else if (opcode == Opcode::PropSet && !m_listsConstantsAlone) {
         auto store = value.as<Opcode::PropSet>();
         ValueID function = prototypeReadFunctionThroughCasts(store.objectOperand());
         BodyValue stored = function && !m_program.isIndexLike(store.key()) ? definitionBehindCasts(store.valueOperand()) : BodyValue();
