@@ -50,7 +50,7 @@ void LoadsWithoutCells::walk(uint32_t number, ModuleID start)
 LoadsWithoutCells::LoadsWithoutCells(Modules& modules)
     : m_modules(modules)
 {
-    if (unsigned seed = Options::seedForCellsOfLoads()) [[unlikely]]
+    if (unsigned seed = Options::moduleLoadingRandomSeed()) [[unlikely]]
         m_random = WeakRandom(seed);
 }
 

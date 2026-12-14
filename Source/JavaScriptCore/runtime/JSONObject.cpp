@@ -3901,8 +3901,8 @@ NEVER_INLINE auto FastStringifier<CharType, bufferMode>::learnObject(JSObject& o
 {
     if (AOT::PropertyWalk::hasExtraProperties(&object) || !isMemberWrittenByItsFields(object)) [[unlikely]]
         return nullptr;
-    const bool isKnownOfMember = (m_compiledStructuresKnown & knowsCompiledStructureOfMember) && object.structureID().bits() == m_compiledStructureOfMemberWithoutToJSON;
-    if (!isKnownOfMember && !isCompiledStructureKnown(object)) [[unlikely]]
+    const bool isKnownMemberStructure = (m_compiledStructuresKnown & knowsCompiledStructureOfMember) && object.structureID().bits() == m_compiledStructureOfMemberWithoutToJSON;
+    if (!isKnownMemberStructure && !isCompiledStructureKnown(object)) [[unlikely]]
         return nullptr;
     auto fields = AOT::PropertyWalk::fieldsInKeyOrder(&object);
     auto reservation = fields ? reservationFor(*fields) : std::nullopt;

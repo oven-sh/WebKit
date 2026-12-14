@@ -721,10 +721,10 @@ std::optional<RequiredText> findTextOfEveryMatch(const YarrPattern& pattern)
     if (pattern.m_analysis != PatternAnalysis::Performed || pattern.sticky())
         return std::nullopt;
     // For any other pattern byteCompile() has no use for it.
-    bool triesFirstPlaceAlone = std::ranges::all_of(pattern.m_body->m_alternatives, [](auto& alternative) {
+    bool triesOnlyFirstPosition = std::ranges::all_of(pattern.m_body->m_alternatives, [](auto& alternative) {
         return isTriedAtFirstPlaceAlone(*alternative) || beginsAtInputEndAlone(*alternative);
     });
-    if (!triesFirstPlaceAlone)
+    if (!triesOnlyFirstPosition)
         return std::nullopt;
     RequiredTexts result = find(pattern, Covers::EveryAlternative);
     if (result.isEmpty())

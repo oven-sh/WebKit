@@ -1548,7 +1548,7 @@ private:
 
 #if ENABLE(WEBASSEMBLY)
     Exception* m_exception;
-    // The exception, or the process for the tag of exceptions of JavaScript, keeps it alive.
+    // Kept alive by the exception, or by the process if it is the tag of JavaScript exceptions.
     mutable const Wasm::Tag* m_wasmTag { nullptr };
     bool m_catchableFromWasm { false };
 #endif

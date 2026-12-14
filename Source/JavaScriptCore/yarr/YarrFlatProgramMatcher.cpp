@@ -867,9 +867,9 @@ struct Enclosure {
     }
 
     // Out of line so that the machine does not spill registers in patterns without such runs.
-    NEVER_INLINE void continueRunReadBackward(const FlatProgram& program, const FlatOp& op, const CharType* input, uint32_t* registers, FlatFrame& frame)
+    NEVER_INLINE void continueBackwardRun(const FlatProgram& program, const FlatOp& op, const CharType* input, uint32_t* registers, FlatFrame& frame)
     {
-        frame.position = endOfRunReadBackward(program, op, input, frame.position, registers);
+        frame.position = endOfBackwardRun(program, op, input, frame.position, registers);
     }
 
     static constexpr unsigned cannotReadBackward = std::numeric_limits<unsigned>::max();
@@ -941,7 +941,7 @@ struct Enclosure {
     }
 
     // The next place where a run of a lookbehind can end, and what stands in front of the run in the pattern can come to an end too. A step reads one unit: the pattern decodes no surrogate pairs.
-    NEVER_INLINE unsigned endOfRunReadBackward(const FlatProgram& program, const FlatOp& op, const CharType* input, unsigned position, uint32_t* registers)
+    NEVER_INLINE unsigned endOfBackwardRun(const FlatProgram& program, const FlatOp& op, const CharType* input, unsigned position, uint32_t* registers)
     {
         const CharacterSetBits& members = program.characterSets[op.set];
         const std::array<uint64_t, 4> latin1Members = members.bits;
@@ -1009,7 +1009,7 @@ struct Enclosure {
         case FlatStepBackward::GreedyRun:
         case FlatStepBackward::ShorterGreedyRun:
         case FlatStepBackward::LazyRun:
-            return endOfRunReadBackward(program, op, input, position, registers);
+            return endOfBackwardRun(program, op, input, position, registers);
         case FlatStepBackward::NeedsInput:
             return position >= op.needed ? position : cannotReadBackward;
         case FlatStepBackward::Set: {
@@ -1170,7 +1170,7 @@ struct Machine {
     }
 
     // Whoever goes back next takes one step.
-    ALWAYS_INLINE void countStepsReadBackward()
+    ALWAYS_INLINE void countBackwardSteps()
     {
         if (unsigned steps = std::exchange(enclosure.stepsReadBackward, 0))
             remainingSteps -= std::min(remainingSteps - 1, steps);
@@ -1181,7 +1181,7 @@ struct Machine {
         if constexpr (isFull) {
             if (op->registerIndex) {
                 enclosure.readBackward(program, *op, input, output, registers(), top[-1]);
-                countStepsReadBackward();
+                countBackwardSteps();
                 return false;
             }
         }
@@ -2361,8 +2361,8 @@ struct Machine {
     ALWAYS_INLINE Step runBackReference() { return consumeCapturedText<false>(); }
     ALWAYS_INLINE Step runBackReferenceIgnoringCase() { return consumeCapturedText<true>(); }
 
-    // Of a run of a lookbehind that has been read: the frame holds the last place where it has ended. See Enclosure::endOfRunReadBackward().
-    ALWAYS_INLINE Step runRunReadBackward()
+    // Of a run of a lookbehind that has been read: the frame holds the last place where it has ended. See Enclosure::endOfBackwardRun().
+    ALWAYS_INLINE Step runBackwardRun()
     {
         if (!tryReserveFrames(1))
             return Step::NeedsFrames;
@@ -2370,13 +2370,13 @@ struct Machine {
         return Step::Next;
     }
 
-    ALWAYS_INLINE Step resumeRunReadBackward()
+    ALWAYS_INLINE Step resumeBackwardRun()
     {
         if constexpr (!isFull)
             RELEASE_ASSERT_NOT_REACHED();
         else {
             const FlatOp* from = opOf(top[-1]);
-            enclosure.continueRunReadBackward(program, *from, input, registers(), top[-1]);
+            enclosure.continueBackwardRun(program, *from, input, registers(), top[-1]);
             position = top[-1].position;
             if (position == Enclosure<CharType>::cannotReadBackward) {
                 --top;
@@ -2574,7 +2574,7 @@ struct Machine {
         case Kind::LazyRun:
         case Kind::GreedyRunBeforeKnownCharacters:
         case Kind::LazyRunBeforeKnownCharacters:
-        case Kind::RunReadBackward:
+        case Kind::BackwardRun:
         case Kind::RecordFailure:
             return;
         FOR_EACH_FLAT_OP_WITHOUT_FRAME(FLAT_OP_CASE_LABEL)
@@ -2601,7 +2601,7 @@ struct Machine {
         case Kind::LazyRun:
         case Kind::GreedyRunBeforeKnownCharacters:
         case Kind::LazyRunBeforeKnownCharacters:
-        case Kind::RunReadBackward:
+        case Kind::BackwardRun:
         case Kind::LoggedSavePosition:
         case Kind::LoggedSetRegister:
         case Kind::LoggedIncrement:

@@ -85,7 +85,7 @@ BuiltinNames::BuiltinNames(VM& vm, CommonIdentifiers* commonIdentifiers)
     // Pre-size so the set does not rehash repeatedly while it fills. It holds JSC's own private
     // names and well-known symbols, plus whatever the embedder appends through appendExternalName -
     // WebCore adds about 750 of them, which is what dominates the final size.
-    // Here and not when they fill: no memory may be left then.
+    // Reserved here and not when the sets are filled, because allocating may fail by then.
     m_privateNameSet.reserveInitialCapacity(1024);
     m_wellKnownSymbolsMap.reserveInitialCapacity(32);
 }

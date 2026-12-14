@@ -89,7 +89,7 @@ static bool propagateStackState(const FlatProgram& program, unsigned index, Stac
     case Kind::LazyRun:
     case Kind::GreedyRunBeforeKnownCharacters:
     case Kind::LazyRunBeforeKnownCharacters:
-    case Kind::RunReadBackward:
+    case Kind::BackwardRun:
         join(atOp[next], StackState::MayHoldFrames);
         break;
     case Kind::LookaheadBegin:
@@ -212,7 +212,7 @@ static void removeLoggingBeforeFirstBranch(FlatProgram& program)
         case Kind::LazyRun:
         case Kind::GreedyRunBeforeKnownCharacters:
         case Kind::LazyRunBeforeKnownCharacters:
-        case Kind::RunReadBackward:
+        case Kind::BackwardRun:
         case Kind::CaptureStart:
         case Kind::CaptureEnd:
         case Kind::CaptureEmpty:

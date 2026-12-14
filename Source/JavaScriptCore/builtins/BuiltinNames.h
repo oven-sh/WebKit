@@ -308,7 +308,7 @@ private:
     const JSC::Identifier m_dollarVMPrivateName;
     const JSC::Identifier m_polyProtoPrivateName;
     const JSC::Identifier m_stackPrivateName;
-    // Filled at the first lookup: only a parser of built-in code and the like look a name up.
+    // Filled at the first lookup. Most programs never look up a name, because only the parser of built-in code does.
     mutable PrivateNameSet m_privateNameSet;
     mutable WellKnownSymbolMap m_wellKnownSymbolsMap;
     mutable Vector<Ref<UniquedStringImpl>> m_externalPrivateNames;

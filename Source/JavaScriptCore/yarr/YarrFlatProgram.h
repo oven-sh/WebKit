@@ -52,7 +52,7 @@ namespace JSC { namespace Yarr {
     macro(LazyRun) \
     macro(GreedyRunBeforeKnownCharacters) \
     macro(LazyRunBeforeKnownCharacters) \
-    macro(RunReadBackward) \
+    macro(BackwardRun) \
     macro(LoggedCaptureStart) \
     macro(LoggedCaptureEnd) \
     macro(LoggedCaptureEmpty) \
@@ -301,7 +301,7 @@ public:
     Latin1Character onlyStartCharacter { 0 };
     // The first character of every match, if there is only one. Unlike onlyStartCharacter it can be wide, and the table may be deeper than one place.
     std::optional<char32_t> onlyStart;
-    // Of a program that makes one attempt, as that of a sticky pattern: the units that a match which is not empty, or stands in front of the end of the input, can begin with.
+    // For a program that makes a single attempt, such as that of a sticky pattern: the units that can begin a match that is not empty or that starts before the end of the input.
     struct FirstUnits {
         std::array<uint64_t, 4> latin1 { };
         bool mayBeWide { false };
@@ -348,7 +348,7 @@ public:
     // FlatProgramForm::Fast: a run of a lookbehind, (?<=a.*), is read at once. No entry of the table says that it has failed before. Each character counts as a step, as it is one where a run is read
     // a character at a time: so a search that comes to the table there comes to it here after as many, and then is made again with a program of the form StepsBackwardByCharacter.
     bool readsRunsBackward { false };
-    // That, or a run at the end of a lookbehind is left out.
+    // Either readsRunsBackward, or a run at the end of a lookbehind was omitted.
     bool hasShorterLookbehinds { false };
     std::unique_ptr<FlatProgram> programThatStepsBackwardByCharacter;
     bool needsFullMachine { false };
