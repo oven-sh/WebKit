@@ -45,7 +45,7 @@
 #include "VM.h"
 #include <wtf/TZoneMallocInlines.h>
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 WTF_MAKE_SEQUESTERED_ARENA_ALLOCATED_IMPL(JITCompiler);
 
@@ -262,7 +262,6 @@ void JITCompiler::link(LinkBuffer& linkBuffer)
     m_jitCode->m_unlinkedPropertyInlineCaches = FixedVector<UnlinkedPropertyInlineCache>(m_unlinkedPropertyInlineCaches.size());
     if (m_jitCode->m_unlinkedPropertyInlineCaches.size())
         std::move(m_unlinkedPropertyInlineCaches.begin(), m_unlinkedPropertyInlineCaches.end(), m_jitCode->m_unlinkedPropertyInlineCaches.begin());
-    ASSERT(m_jitCode->common.m_handlerPropertyInlineCaches.isEmpty());
     ASSERT(m_jitCode->common.m_repatchingPropertyInlineCaches.isEmpty());
 
     for (auto& record : m_jsDirectCalls) {
@@ -600,7 +599,6 @@ std::tuple<CompileTimeCallLinkInfo, JITCompiler::LinkableConstant> JITCompiler::
     return std::tuple { callLinkInfo, LinkableConstant::nonCellPointer(*this, callLinkInfo) };
 }
 
-
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

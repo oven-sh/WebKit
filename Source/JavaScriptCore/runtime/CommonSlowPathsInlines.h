@@ -35,9 +35,7 @@
 #include "ScopedArguments.h"
 #include "SymbolTableInlines.h"
 
-namespace JSC {
-
-namespace CommonSlowPaths {
+namespace JSC::CommonSlowPaths {
 
 template<typename Metadata>
 void cacheGlobalLexicalVar(CodeBlock* codeBlock, Metadata& metadata, JSGlobalLexicalEnvironment* globalLexicalEnvironment, const Identifier& ident)
@@ -323,4 +321,4 @@ inline void opEnumeratorPutByVal(JSGlobalObject* globalObject, JSValue baseValue
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-}} // namespace JSC::CommonSlowPaths
+} // namespace JSC::CommonSlowPaths

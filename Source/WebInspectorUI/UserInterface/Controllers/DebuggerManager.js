@@ -378,7 +378,7 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
 
     dataForTarget(target)
     {
-        console.assert(target.hasDomain("Debugger"), `Target of type "${target.type}" does not have "Debugger" domain.`);
+        console.assert(target.hasDomain("Debugger"), target);
 
         if (!target.hasDomain("Debugger"))
             return this.dataForTarget(WI.assumingMainTarget());
@@ -1033,6 +1033,9 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
 
         WI.Script.resetUniqueDisplayNameNumbers(target);
 
+        for (let script of this._targetDebuggerDataMap.get(target)?.scripts || [])
+            script.releaseDisplayName();
+
         // Only clear state belonging to the target that was cleared. The Debugger domain's
         // targetTypes includes "frame", so a subframe appearing emits this for its own target.
         this._internalWebKitScripts.delete(target);
@@ -1314,7 +1317,7 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
             type = WI.ScopeChainNode.Type.GlobalLexicalEnvironment;
             break;
         default:
-            console.error("Unknown type: " + payload.type);
+            console.assert(false, payload.type);
             break;
         }
 
@@ -1324,7 +1327,7 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
 
     _setBreakpoint(breakpoint, specificTarget)
     {
-        console.assert(!breakpoint.disabled);
+        console.assert(!breakpoint.disabled, breakpoint);
 
         if (breakpoint.disabled)
             return;
@@ -1420,9 +1423,6 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
         console.assert(!breakpoint.disabled, breakpoint);
         console.assert(WI.SymbolicBreakpoint.supported(target), target);
 
-        if (!this._restoringBreakpoints && !this.breakpointsDisabledTemporarily)
-            this.breakpointsEnabled = true;
-
         target.DebuggerAgent.addSymbolicBreakpoint.invoke({
             symbol: breakpoint.symbol,
             caseSensitive: breakpoint.caseSensitive,
@@ -1481,9 +1481,6 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
     _updateSpecialBreakpoint(breakpoint, specificTarget)
     {
         console.assert(breakpoint.special, breakpoint);
-
-        if (!breakpoint.disabled && !this._restoringBreakpoints && !this.breakpointsDisabledTemporarily)
-            this.breakpointsEnabled = true;
 
         let targets = specificTarget ? [specificTarget] : this.#allSupportedTargets();
 
@@ -1799,6 +1796,9 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
                     frame.extraScriptCollection.remove(script);
             }
         }
+
+        for (let script of this._targetDebuggerDataMap.get(target)?.scripts || [])
+            script.releaseDisplayName();
 
         this._targetDebuggerDataMap.delete(target);
 

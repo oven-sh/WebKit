@@ -183,9 +183,10 @@ RenderElement* Styleable::renderer() const
             return correctGroup.get();
 
         // Go through all descendants until we find the relevant pseudo element otherwise.
-        for (auto& descendant : descendantsOfType<RenderBox>(*correctGroup)) {
-            if (descendant.style().pseudoElementType() == pseudoElementIdentifier->type)
-                return &descendant;
+        auto descendants = descendantsOfType<RenderBox>(*correctGroup);
+        for (auto it = descendants.begin(); it != descendants.end(); ++it) {
+            if (it->style().pseudoElementType() == pseudoElementIdentifier->type)
+                return &*it;
         }
         break;
     }
@@ -993,7 +994,7 @@ bool Styleable::capturedInViewTransition() const
     return !element->viewTransitionCapturedName(pseudoElementIdentifier).isNull();
 }
 
-void Styleable::setCapturedInViewTransition(AtomString captureName)
+void Styleable::setCapturedInViewTransition(const AtomString& captureName)
 {
     protect(element)->setViewTransitionCapturedName(pseudoElementIdentifier, captureName);
     if (CheckedPtr renderer = this->renderer()) {

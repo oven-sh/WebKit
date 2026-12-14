@@ -45,7 +45,7 @@
 #include "TypeProfilerLog.h"
 #include <wtf/NeverDestroyed.h>
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 static unsigned numCompilations;
 
@@ -172,4 +172,4 @@ CompilationResult compile(
     return compileImpl(vm, codeBlock, profiledDFGCodeBlock, mode, osrEntryBytecodeIndex, WTF::move(mustHandleValues), callback.copyRef());
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG

@@ -36,7 +36,7 @@
 #include <wtf/BitVector.h>
 #include <wtf/IndexMap.h>
 
-namespace JSC { namespace B3 { namespace Air {
+namespace JSC::B3::Air {
 
 namespace {
 
@@ -200,7 +200,7 @@ bool fixSpillsAfterTerminals(Code& code)
     return true;
 }
 
-} } } // namespace JSC::B3::Air
+} // namespace JSC::B3::Air
 
 #endif // ENABLE(B3_JIT)
 

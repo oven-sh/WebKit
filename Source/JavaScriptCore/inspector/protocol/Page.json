@@ -229,7 +229,7 @@
             "name": "setBootstrapScript",
             "targetTypes": ["page", "web-page"],
             "parameters": [
-                { "name": "source", "type": "string", "optional": true, "description": "If `source` is provided (and not empty), it will be injected into all future global objects as soon as they're created. Omitting `source` will stop this from happening." }
+                { "name": "source", "type": "string", "optional": true, "description": "If `source` is provided (and not empty), it will be injected into all future page and sub-frame global objects before their scripts run. Omitting `source` will stop this from happening." }
             ]
         },
         {
@@ -266,7 +266,6 @@
         {
             "name": "setShowRulers",
             "description": "Requests that backend draw rulers in the inspector overlay",
-            "condition": "!(defined(WTF_PLATFORM_IOS_FAMILY) && WTF_PLATFORM_IOS_FAMILY)",
             "targetTypes": ["page"],
             "parameters": [
                 { "name": "result", "type": "boolean", "description": "True for showing rulers" }
@@ -311,10 +310,13 @@
                 { "name": "y", "type": "integer", "description": "Y coordinate" },
                 { "name": "width", "type": "integer", "description": "Rectangle width" },
                 { "name": "height", "type": "integer", "description": "Rectangle height" },
-                { "name": "coordinateSystem", "$ref": "CoordinateSystem", "description": "Indicates the coordinate system of the supplied rectangle." }
+                { "name": "coordinateSystem", "$ref": "CoordinateSystem", "description": "Indicates the coordinate system of the supplied rectangle." },
+                { "name": "scale", "type": "number", "optional": true, "description": "Number of image pixels for each CSS pixel. Must be greater than 0. Defaults to the device scale factor." },
+                { "name": "format", "$ref": "GenericTypes.ImageFormat", "optional": true, "description": "Image format of the snapshot. Defaults to <code>png</code>. It is an error if the port cannot encode the format." },
+                { "name": "quality", "type": "integer", "optional": true, "description": "Compression quality from 0 to 100. Ignored for <code>png</code>. Defaults to 80 for <code>jpeg</code>. For <code>webp</code>, 100 (the default) gives a lossless image and any other value gives a lossy image." }
             ],
             "returns": [
-                { "name": "dataURL", "type": "string", "description": "Base64-encoded image data (PNG)." }
+                { "name": "dataURL", "type": "string", "description": "Base64-encoded image data in the requested format." }
             ]
         },
         {
@@ -341,16 +343,20 @@
     "events": [
         {
             "name": "domContentEventFired",
-            "targetTypes": ["page"],
+            "description": "Fired when a frame has dispatched its DOMContentLoaded event.",
+            "targetTypes": ["page", "web-page"],
             "parameters": [
-                { "name": "timestamp", "type": "number" }
+                { "name": "timestamp", "type": "number" },
+                { "name": "frameId", "$ref": "Network.FrameId", "description": "Id of the frame that has dispatched the DOMContentLoaded event." }
             ]
         },
         {
             "name": "loadEventFired",
-            "targetTypes": ["page"],
+            "description": "Fired when a frame has dispatched its load event.",
+            "targetTypes": ["page", "web-page"],
             "parameters": [
-                { "name": "timestamp", "type": "number" }
+                { "name": "timestamp", "type": "number" },
+                { "name": "frameId", "$ref": "Network.FrameId", "description": "Id of the frame that has dispatched the load event." }
             ]
         },
         {

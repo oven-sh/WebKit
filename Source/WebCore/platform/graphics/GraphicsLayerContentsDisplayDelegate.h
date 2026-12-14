@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include <WebCore/IntRect.h>
 #include <WebCore/PlaceholderFrameIdentifier.h>
 #include <WebCore/PlatformLayerIdentifier.h>
 #include <optional>
@@ -74,6 +75,7 @@ public:
     // Called on the main thread with the layer that gets buffers without waiting for display().
     virtual void setTargetLayer(CoordinatedPlatformLayer&);
     virtual void clearTargetLayer(CoordinatedPlatformLayer&);
+    virtual std::unique_ptr<CoordinatedPlatformLayerBuffer> takeDisplayBuffer();
 #if USE(SKIA)
     void setThreadSafeGrContext(const sk_sp<GrContextThreadSafeProxy>&);
     const sk_sp<GrContextThreadSafeProxy>& threadSafeGrContext() const;
@@ -93,15 +95,18 @@ class GraphicsLayerAsyncContentsDisplayDelegate : public GraphicsLayerContentsDi
 public:
     virtual ~GraphicsLayerAsyncContentsDisplayDelegate() = default;
 
-    virtual bool WEBCORE_EXPORT tryCopyToLayer(ImageBuffer&, bool opaque, PlaceholderFrameIdentifier) = 0;
+    // The dirty rect is in buffer coordinates and relative to the previous frame.
+    virtual bool WEBCORE_EXPORT tryCopyToLayer(ImageBuffer&, bool opaque, PlaceholderFrameIdentifier, const std::optional<IntRect>& dirtyRect) = 0;
 
     // Like tryCopyToLayer(), but for a buffer that nothing will draw into again, and leaving it to the
     // next rendering update to deliver where that is how the layer's contents reach the compositor.
-    virtual bool setContentsForNextDisplay(ImageBuffer& buffer, bool opaque, PlaceholderFrameIdentifier frame) { return tryCopyToLayer(buffer, opaque, frame); }
+    virtual bool setContentsForNextDisplay(ImageBuffer& buffer, bool opaque, PlaceholderFrameIdentifier frame) { return tryCopyToLayer(buffer, opaque, frame, std::nullopt); }
 
 #if PLATFORM(COCOA)
     virtual bool tryDisplaySurface(const MachSendRight&, ContentsFormat, bool, PlaceholderFrameIdentifier) { return false; }
 #elif USE(COORDINATED_GRAPHICS)
+    // Shows a buffer that the compositor can use as-is (zero-copy).
+    virtual bool tryDisplayBuffer(std::unique_ptr<CoordinatedPlatformLayerBuffer>&&, PlaceholderFrameIdentifier, const std::optional<IntRect>& /* dirtyRect */) { return false; }
     virtual bool needsFrame() { return false; }
 #endif
 

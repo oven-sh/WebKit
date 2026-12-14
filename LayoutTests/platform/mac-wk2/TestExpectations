@@ -258,7 +258,6 @@ fast/events/drag-and-drop-fire-drag-dragover.html [ Skip ]
 fast/events/drag-and-drop-link-containing-block.html [ Skip ]
 fast/events/drag-and-drop-link-fast-multiple-times-does-not-crash.html [ Skip ]
 fast/events/drag-and-drop-link.html [ Skip ]
-fast/events/drag-and-drop.html [ Skip ]
 fast/events/drag-image-with-border-image.html [ Skip ]
 fast/events/drag-in-frames.html [ Skip ]
 fast/events/drag-parent-node.html [ Skip ]
@@ -344,10 +343,7 @@ fast/events/drag-selects-image.html [ Skip ]
 fast/events/remove-target-with-shadow-in-drag.html [ Skip ]
 
 fast/events/before-input-events-prevent-drag-and-drop.html [ Failure ]
-fast/events/input-events-drag-and-drop.html [ Failure ]
 fast/events/input-events-insert-by-drop.html [ Failure ]
-
-webkit.org/b/81833 fast/events/drag-and-drop-link-into-focused-contenteditable.html [ Failure ]
 
 fast/forms/file/file-input-reset-validation.html [ Failure ]
 fast/forms/file/file-input-empty-validation.html [ Failure ]
@@ -1170,6 +1166,7 @@ webkit.org/b/245010 imported/w3c/web-platform-tests/html/browsers/browsing-the-w
 [ Debug ] http/tests/security/showModalDialog-sync-cross-origin-page-load.html [ Skip ]
 [ Debug ] http/tests/security/showModalDialog-sync-cross-origin-page-load2.html [ Skip ]
 [ Debug ] imported/w3c/web-platform-tests/html/browsers/windows/browsing-context-names/choose-default-001.html [ Skip ]
+[ Debug ] imported/w3c/web-platform-tests/html/browsers/browsing-the-web/navigating-across-documents/window-stop-cross-origin-pipe-near-stack-limit.sub.html [ Skip ]
 
 #webkit.org/b/248537 Batch mark expectations for Ventura test failures
 webrtc/canvas-to-peer-connection-2d.html [ Pass Failure ]
@@ -1232,13 +1229,6 @@ webkit.org/b/325612 [ x86_64 ] http/wpt/webcodecs/webgl-texImage2D-videoFrame-I4
 
 # Corner-shape box-shadow exceeds its fuzzy pixel count on Intel Mac Pro.
 webkit.org/b/332403 [ x86_64 ] compositing/corner-shape-box-shadow-composited.html [ ImageOnlyFailure ]
-
-# The expected results record the format null of the hardware decoder's compressed frames; the software decoder's are I420P10.
-webkit.org/b/332757 [ x86_64 ] webgl/video-formats/upload-path-vp9-p2-420-10bit-pq-videorange.html [ Failure ]
-
-# WebGPU render bundle replay with dynamic offsets and frag_depth produces wrong results on Intel GPUs.
-webkit.org/b/332407 [ x86_64 ] fast/webgpu/render-bundle-dynamic-offsets-persist-across-draws.html [ Failure ]
-webkit.org/b/332407 [ x86_64 ] fast/webgpu/render-bundle-fragment-depth-after-dynamic-offsets.html [ Failure ]
 
 # Takes about 30 seconds on Intel Macs.
 webkit.org/b/332404 [ x86_64 ] http/wpt/webcodecs/configure-encoder-big-frame-size.html [ Slow ]
@@ -1533,7 +1523,6 @@ http/tests/webgpu/webgpu/cts-withsomeworkers.https.html [ Pass ]
 http/tests/webgpu/webgpu/examples.html [ Pass ]
 http/tests/webgpu/webgpu/print_environment.html [ Pass ]
 
-# 14 failures: the CTS asks for more than the 8192 bytes WGSL allows and does not catch the rejection.
 [ arm64 ] http/tests/webgpu/webgpu/shader/execution/zero_init.html [ Pass Slow ]
 # On Intel it times out as well as crashing, so it cannot be expected to finish there.
 webkit.org/b/323902 [ x86_64 ] http/tests/webgpu/webgpu/shader/execution/zero_init.html [ Skip ]
@@ -1557,7 +1546,6 @@ http/tests/webgpu/webgpu/api/operation/rendering/depth_clip_clamp.html  [ Pass ]
 http/tests/webgpu/webgpu/api/validation/getBindGroupLayout.html  [ Pass ]
 http/tests/webgpu/webgpu/api/validation/image_copy/buffer_texture_copies.html [ Pass ]
 
-# 4 failures: the CTS fills the 8192-byte function address space, then adds a loop counter. CTS bug.
 [ Release ] http/tests/webgpu/webgpu/shader/execution/limits.html [ Pass ]
 # Pushing the limits trips the ASSERT in StreamClientConnectionBuffer::acquireNoWait(), Debug only.
 [ Debug ] http/tests/webgpu/webgpu/shader/execution/limits.html [ Skip ]
@@ -2635,7 +2623,6 @@ webkit.org/b/323902 [ x86_64 ] http/tests/webgpu/webgpu/shader/execution/express
 [ GoldenGate ] inspector/dom/shadow-and-non-shadow-children.html [ Pass Failure ]
 [ GoldenGate ] css3/filters/backdrop/backdrop-inset-opacity.html [ ImageOnlyFailure ]
 [ GoldenGate ] fast/attachment/mac/attachment-element-gpu-process.html [ ImageOnlyFailure ]
-[ GoldenGate ] fast/canvas/draw-element-image/2d-drawElementImage-rotated-text.html [ ImageOnlyFailure ]
 [ GoldenGate ] fast/layers/no-clipping-overflow-hidden-added-after-transform.html [ ImageOnlyFailure ]
 [ GoldenGate ] imported/w3c/web-platform-tests/css/compositing/root-element-background-image-transparency-003.html [ ImageOnlyFailure ]
 [ GoldenGate ] imported/w3c/web-platform-tests/css/css-overflow/line-clamp/block-ellipsis-bidi-003.html [ ImageOnlyFailure ]
@@ -2677,7 +2664,6 @@ webkit.org/b/293973 [ Debug ] http/tests/ipc/cocoa/gpu-load-error-empty-user-inf
 [ Debug ] ipc/cocoa/media-containment-bypass-create-player.html [ Crash ]
 
 # These IPC tests only send their messages in Debug builds, where the IPC testing API exists.
-webkit.org/b/332769 [ Debug ] http/tests/ipc/provisional-page-forged-provisional-url-message-check.html [ Failure ]
 webkit.org/b/332768 [ Debug ] ipc/back-forward-list-item-for-id-cross-page.html [ Failure Timeout ]
 
 webkit.org/b/327426 [ Debug arm64 ] http/wpt/webauthn/public-key-credential-get-success-hid.https.html [ Pass Failure ]
@@ -2715,9 +2701,6 @@ webkit.org/b/331277 [ Sequoia+ arm64 ] fast/forms/datetimelocal/datetimelocal-ed
 
 webkit.org/b/298476 [ GoldenGate Debug arm64 ] http/tests/canvas/color-fonts/ctm-sbix-2.html [ Pass Crash ]
 
-# webkit.org/b/332873 REGRESSION(327256@main): webgl/video-formats/upload-path-hevc--10bit- tests fail on Intel Macs
-[ x86_64 ] webgl/video-formats/upload-path-hevc-420-10bit-bt709-fullrange.html [ Failure ]
-[ x86_64 ] webgl/video-formats/upload-path-hevc-420-10bit-bt709-videorange.html [ Failure ]
-[ x86_64 ] webgl/video-formats/upload-path-hevc-420-10bit-hlg-videorange.html [ Failure ]
-[ x86_64 ] webgl/video-formats/upload-path-hevc-420-10bit-pq-videorange.html [ Failure ]
-[ x86_64 ] webgl/video-formats/upload-path-hevc-422-10bit-bt709-videorange.html [ Failure ]
+webkit.org/b/334241 [ x86_64 ] media/video-with-alpha-10bit-encode-decode.html [ Failure ]
+
+webkit.org/b/334235 [ x86_64 ] fast/webgpu/batched-write-buffer-bind-group-and-lazy-clear.html [ Failure ]

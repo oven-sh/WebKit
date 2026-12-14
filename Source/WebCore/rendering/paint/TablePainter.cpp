@@ -36,6 +36,7 @@
 #include "Document.h"
 #include "GraphicsContext.h"
 #include "MaskPainter.h"
+#include "PaintContentsClip.h"
 #include "PaintDispatcher.h"
 #include "PaintInfo.h"
 #include "PaintInfoInlines.h"
@@ -89,8 +90,6 @@ void TablePainter::paint(RenderTable& table, PaintInfo& paintInfo, const LayoutP
 
     LayoutPoint adjustedPaintOffset = paintOffset + table.location();
 
-    PaintPhase paintPhase = paintInfo.phase;
-
     if (!table.isDocumentElementRenderer()) {
         LayoutRect overflowBox = table.visualOverflowRect();
         table.blockStartRelativeToPhysical(overflowBox);
@@ -99,13 +98,12 @@ void TablePainter::paint(RenderTable& table, PaintInfo& paintInfo, const LayoutP
             return;
     }
 
-    bool pushedClip = table.pushContentsClip(paintInfo, adjustedPaintOffset);
-    paintObject(table, paintInfo, adjustedPaintOffset);
-    if (pushedClip)
-        table.popContentsClip(paintInfo, paintPhase, adjustedPaintOffset);
+    paintWithContentsClip(table, paintInfo, adjustedPaintOffset, [&](PaintInfo& paintInfo) {
+        paintContentsAndDecorations(table, paintInfo, adjustedPaintOffset);
+    });
 }
 
-void TablePainter::paintObject(RenderTable& table, PaintInfo& paintInfo, const LayoutPoint& paintOffset)
+void TablePainter::paintContentsAndDecorations(RenderTable& table, PaintInfo& paintInfo, const LayoutPoint& paintOffset)
 {
     PaintPhase paintPhase = paintInfo.phase;
     if ((paintPhase == PaintPhase::BlockBackground || paintPhase == PaintPhase::ChildBlockBackground) && table.hasVisibleBoxDecorations() && table.usedStyle().visibility() == UsedVisibility::Visible)
@@ -119,7 +117,7 @@ void TablePainter::paintObject(RenderTable& table, PaintInfo& paintInfo, const L
     if (paintPhase == PaintPhase::Accessibility)
         protect(paintInfo.accessibilityRegionContext())->takeBounds(table, paintOffset);
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     if (paintPhase == PaintPhase::AXCustomColorCollectBackgrounds) {
         LayoutRect rect(paintOffset, table.borderBoxSize());
         table.adjustBorderBoxRectForPainting(rect);
@@ -208,18 +206,12 @@ void TablePainter::paintSection(RenderTableSection& section, PaintInfo& paintInf
     LayoutPoint adjustedPaintOffset = paintOffset + section.location();
 
     PaintPhase phase = paintInfo.phase;
-    bool pushedClip = section.pushContentsClip(paintInfo, adjustedPaintOffset);
-    paintContents(section, paintInfo, adjustedPaintOffset, currentBorder);
-    if (pushedClip)
-        section.popContentsClip(paintInfo, phase, adjustedPaintOffset);
+    paintWithContentsClip(section, paintInfo, adjustedPaintOffset, [&](PaintInfo& paintInfo) {
+        paintContents(section, paintInfo, adjustedPaintOffset, currentBorder);
+    });
 
     if ((phase == PaintPhase::Outline || phase == PaintPhase::SelfOutline) && section.usedStyle().visibility() == UsedVisibility::Visible)
         section.paintOutline(paintInfo, LayoutRect(adjustedPaintOffset, section.borderBoxSize()));
-}
-
-void TablePainter::paintObject(RenderTableSection& section, PaintInfo& paintInfo, const LayoutPoint& paintOffset)
-{
-    paintContents(section, paintInfo, paintOffset, nullptr);
 }
 
 void TablePainter::paintCell(RenderTableSection& section, RenderTableCell& cell, PaintInfo& paintInfo, const LayoutPoint& paintOffset)
@@ -428,7 +420,7 @@ void TablePainter::paintContents(RenderTableSection& section, PaintInfo& paintIn
             paintRowShadow(*row, paintInfo, paintOffset);
     };
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     auto recordRowBackdrop = [&](unsigned rowIndex, PaintPhase phase) {
         if (phase != PaintPhase::AXCustomColorCollectBackgrounds)
             return;
@@ -448,7 +440,7 @@ void TablePainter::paintContents(RenderTableSection& section, PaintInfo& paintIn
         for (unsigned r = dirtiedRows.start; r < dirtiedRows.end; r++) {
             paintShadowForRow(r, paintInfo.phase);
             paintOutlineForRow(r, paintInfo.phase);
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
             recordRowBackdrop(r, paintInfo.phase);
 #endif
 
@@ -521,7 +513,7 @@ void TablePainter::paintContents(RenderTableSection& section, PaintInfo& paintIn
 
         for (unsigned r = dirtiedRows.start; r < dirtiedRows.end; r++) {
             paintOutlineForRow(r, paintInfo.phase);
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
             recordRowBackdrop(r, paintInfo.phase);
 #endif
 

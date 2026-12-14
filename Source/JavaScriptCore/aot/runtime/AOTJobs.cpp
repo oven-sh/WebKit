@@ -366,7 +366,7 @@ bool tryFinishCurrentStep(JSValue settlementTarget, JSValue value, bool isDone)
 
 AsyncGeneratorBodyEntry willEnterAsyncGeneratorBody(JSAsyncGenerator* generator, bool isEnteredByJobLoop)
 {
-    SavedFrame* saved = savedFrameIn(generator->frame());
+    SavedFrame* saved = savedFrameIn(generator->next());
     if (!saved)
         return { };
     Instance* instance = Instance::owning(saved);
@@ -402,7 +402,7 @@ JSAsyncGenerator* didReturnFromAsyncGeneratorBody(const AsyncGeneratorBodyEntry&
 static SavedFrame* savedFrameOfDriver(JSValue driver)
 {
     if (auto* generator = dynamicDowncast<JSAsyncGenerator>(driver))
-        return savedFrameIn(generator->frame());
+        return savedFrameIn(generator->next());
     return savedFrameIn(driver);
 }
 
@@ -545,14 +545,14 @@ static bool consumerHasAwaitedInFrontOfEnd(const uint64_t* slotsOfStub, JSAsyncG
         return true;
     if (int32_t state = generator->state(); !JSAsyncGenerator::isSuspendedYieldState(state) && !JSAsyncGenerator::isExecutingState(state))
         return true;
-    SavedFrame* body = savedFrameIn(generator->frame());
+    SavedFrame* body = savedFrameIn(generator->next());
     return body && body->hasPassedAwaitOnStack();
 }
 
 static void noteThatConsumerHasPassedAwait(const uint64_t* slotsOfStub)
 {
     auto* consumer = dynamicDowncast<JSAsyncGenerator>(std::bit_cast<JSCell*>(slotsOfStub[driverSlotInStubFrame]));
-    if (SavedFrame* frame = consumer ? savedFrameIn(consumer->frame()) : nullptr)
+    if (SavedFrame* frame = consumer ? savedFrameIn(consumer->next()) : nullptr)
         frame->notePassedAwaitOnStack();
 }
 
@@ -569,7 +569,7 @@ static void markStepsWhoseConsumerHasAwaited(const Instance& instance, const uin
     ASSERT(!frame || std::bit_cast<uintptr_t>(frame) > std::bit_cast<uintptr_t>(currentStackPointer()));
     bool hasAwaited = false;
     while (JSAsyncGenerator* generator = frame ? asyncGeneratorEnteredByStub(instance, frame) : nullptr) {
-        SavedFrame* body = savedFrameIn(generator->frame());
+        SavedFrame* body = savedFrameIn(generator->next());
         hasAwaited |= body && body->hasPassedAwaitOnStack();
         auto* slotsOfStub = std::bit_cast<uint64_t*>(frame[0]);
         if (hasAwaited)
@@ -838,7 +838,7 @@ NEVER_INLINE void runAsyncFunctionResumeJob(JSGlobalObject* globalObject, VM& vm
 
 bool hasCompiledBody(JSAsyncGenerator* generator)
 {
-    return savedFrameIn(generator->frame());
+    return savedFrameIn(generator->next());
 }
 
 static NEVER_INLINE EncodedJSValue stackOverflowErrorOfAsyncGeneratorBody(JSGlobalObject* realm)
@@ -848,7 +848,7 @@ static NEVER_INLINE EncodedJSValue stackOverflowErrorOfAsyncGeneratorBody(JSGlob
 
 static ALWAYS_INLINE void resumeAsyncGeneratorBody(VM& vm, JSAsyncGenerator* generator, JSValue resumeValue, JSGenerator::ResumeMode resumeMode, MicrotaskCallCache* microtaskCallCache)
 {
-    SavedFrame* saved = savedFrameIn(generator->frame());
+    SavedFrame* saved = savedFrameIn(generator->next());
     int32_t state = generator->state();
     generator->setState(static_cast<int32_t>(JSAsyncGenerator::AsyncGeneratorState::Executing));
     AsyncGeneratorBodyEntry entry = willEnterAsyncGeneratorBody(generator, microtaskCallCache && microtaskCallCache->isOwnedByJobLoop());

@@ -868,7 +868,8 @@ static void setWebPreferencesForTestOptions(WebPreferences *preferences, const W
                     && ![feature.key isEqualToString:@"BeaconAPIEnabled"]
                     && ![feature.key isEqualToString:@"LocalFileContentSniffingEnabled"]
                     && ![feature.key isEqualToString:@"HTTPSByDefaultEnabled"]
-                    && ![feature.key isEqualToString:@"DeclarativeWebPush"]) {
+                    && ![feature.key isEqualToString:@"DeclarativeWebPush"]
+                    && ![feature.key isEqualToString:@"SpatialPortalEnabled"]) {
                     [preferences _setEnabled:YES forFeature:feature];
                 }
             }
@@ -1735,7 +1736,7 @@ static void setJSCOptions(const WTR::TestOptions& options)
     static WTF::StringBuilder savedOptions;
 
     if (!savedOptions.isEmpty()) {
-        JSC::Options::setOptions(savedOptions.toString().ascii().data());
+        JSC::Options::setOptions(makeLossyASCIICString(savedOptions.toString()).data());
         savedOptions.clear();
     }
 

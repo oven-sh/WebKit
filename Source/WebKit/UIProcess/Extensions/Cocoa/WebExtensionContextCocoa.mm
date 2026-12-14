@@ -274,7 +274,7 @@ void WebExtensionContext::clearError(Error error)
     }).get());
 }
 
-std::expected<bool, RefPtr<API::Error>> WebExtensionContext::load(WebExtensionController& controller, String storageDirectory)
+std::expected<bool, RefPtr<API::Error>> WebExtensionContext::load(WebExtensionController& controller, String&& storageDirectory)
 {
     if (isLoaded()) {
         RELEASE_LOG_ERROR(Extensions, "Extension context already loaded");
@@ -289,7 +289,7 @@ std::expected<bool, RefPtr<API::Error>> WebExtensionContext::load(WebExtensionCo
     }
 #endif
 
-    m_storageDirectory = storageDirectory;
+    m_storageDirectory = WTF::move(storageDirectory);
     m_extensionController = controller;
     m_contentScriptWorld = API::ContentWorld::sharedWorldWithName(makeString("WebExtension-"_s, m_uniqueIdentifier));
 
@@ -420,6 +420,7 @@ std::expected<bool, RefPtr<API::Error>> WebExtensionContext::unload()
 #endif
 
     m_pendingPermissionRequests = 0;
+    m_pendingRuntimeMessageReplyDispatchTimes.clear();
 
     return true;
 }
@@ -2920,6 +2921,7 @@ void WebExtensionContext::loadBackgroundWebView()
 
     ASSERT(!m_backgroundContentIsLoaded);
     m_backgroundContentIsLoaded = false;
+    m_backgroundContentLoadStartTime = MonotonicTime::now();
 
     ASSERT(!m_backgroundWebView);
     m_backgroundWebView = [[WKWebView alloc] initWithFrame:CGRectZero configuration:webViewConfiguration(WebViewPurpose::Background)];
@@ -2986,12 +2988,41 @@ bool WebExtensionContext::isNotRunningInTestRunner()
     return applicationBundleIdentifier() != "com.apple.WebKit.TestWebKitAPI"_s;
 }
 
+uint64_t WebExtensionContext::beginPendingRuntimeMessageReply()
+{
+    auto identifier = ++m_lastRuntimeMessageReplyIdentifier;
+    m_pendingRuntimeMessageReplyDispatchTimes.add(identifier, MonotonicTime::now());
+    return identifier;
+}
+
+void WebExtensionContext::endPendingRuntimeMessageReply(uint64_t identifier)
+{
+    m_pendingRuntimeMessageReplyDispatchTimes.remove(identifier);
+}
+
+bool WebExtensionContext::hasUnexpiredPendingRuntimeMessageReply() const
+{
+    // This matches how long Chrome keeps an extension service worker alive for a single request.
+    static constexpr auto maximumDelayForReply = 5_min;
+
+    auto now = MonotonicTime::now();
+    return std::ranges::any_of(m_pendingRuntimeMessageReplyDispatchTimes.values(), [&](auto dispatchTime) {
+        return now - dispatchTime < maximumDelayForReply;
+    });
+}
+
 void WebExtensionContext::unloadBackgroundContentIfPossible()
 {
     if (!m_backgroundWebView || protect(extension())->backgroundContentIsPersistent())
         return;
 
     static const auto delayForInactivePorts = isNotRunningInTestRunner() ? 2_min : 6_s;
+
+    if (backgroundContentIsStillLoading()) {
+        RELEASE_LOG_DEBUG(Extensions, "Not unloading background content because it is still loading");
+        scheduleBackgroundContentToUnload();
+        return;
+    }
 
     if (m_pendingPermissionRequests) {
         RELEASE_LOG_DEBUG(Extensions, "Not unloading background content because it has pending permission requests");
@@ -3002,6 +3033,12 @@ void WebExtensionContext::unloadBackgroundContentIfPossible()
     Ref backgroundPage = *m_backgroundWebView.get()._page;
     if (pageHasOpenPorts(backgroundPage) && MonotonicTime::now() - m_lastBackgroundPortActivityTime < delayForInactivePorts) {
         RELEASE_LOG_DEBUG(Extensions, "Not unloading background content because it has open, active ports");
+        scheduleBackgroundContentToUnload();
+        return;
+    }
+
+    if (hasUnexpiredPendingRuntimeMessageReply()) {
+        RELEASE_LOG_DEBUG(Extensions, "Not unloading background content because it has pending message replies");
         scheduleBackgroundContentToUnload();
         return;
     }
