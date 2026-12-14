@@ -8581,12 +8581,17 @@ static StretchOfGuess findStretchOfGuess(Walker& walker, Reference value, const 
             TypedArrayType kind = typedArrayTypeOf({ walker.program(), types }, typeInTypedRun(operation.objectOperand(), 0));
             storesNumberOfTypedRunIntoViewInLoop = isTypedView(kind) && hasInlineElementAccess(kind) && types.at(typeInTypedRun(operation.valueOperand(), 0)).isNumber() && !types.at(typeInClosedArm(operation.valueOperand(), 0)).isNumber();
         }
+        bool storesNumberOfTypedRunIntoFieldInLoop = false;
+        if (takesWhatRestsOnProof && opcode == Opcode::PropSet && !operation.isFreeName() && walker.isInLoop() && restsOnProofOfGuess(operation.valueOperand()) && operation.valueOperand() != operation.objectOperand()) {
+            bool isComputed = familyOf(index.opcodeOf(operation.valueOperand())) == OperationFamily::Operator;
+            storesNumberOfTypedRunIntoFieldInLoop = isComputed && types.at(typeInTypedRun(operation.objectOperand(), 0)).hasOnlyLayouts() && types.at(typeInTypedRun(operation.valueOperand(), 0)).isNumber() && !types.at(typeInClosedArm(operation.valueOperand(), 0)).isNumber();
+        }
         bool mayCallBuiltin = takesWhatRestsOnProof && callsOfValuesForGuesses.contains(opcode) && walker.has(Mechanism::DirectCalls) && walker.has(Mechanism::BuiltinCalls);
         bool codeOfRowStandsInLine = false;
         BuiltinCallAskedAbout callOfBuiltinInTypedRun = mayCallBuiltin ? wouldCallBuiltin(walker, operation, inputsOfTypedRun, &codeOfRowStandsInLine) : BuiltinCallAskedAbout::None;
         if (takesWhatRestsOnProof) {
             operation.forEachOperand([&](ValueID operand, uint32_t operandIndex) {
-                if (isOnlyHandedOnForGuesses(operation, operandIndex) && callOfBuiltinInTypedRun != BuiltinCallAskedAbout::ByOneRow && !(storesNumberOfTypedRunIntoViewInLoop && operand == operation.valueOperand()))
+                if (isOnlyHandedOnForGuesses(operation, operandIndex) && callOfBuiltinInTypedRun != BuiltinCallAskedAbout::ByOneRow && !((storesNumberOfTypedRunIntoViewInLoop || storesNumberOfTypedRunIntoFieldInLoop) && operand == operation.valueOperand()))
                     return;
                 if (restsOnProofOfGuess(operand))
                     leans = true;
@@ -8845,6 +8850,7 @@ static StretchOfGuess findStretchOfGuess(Walker& walker, Reference value, const 
             }
         }
         counts |= handsWhatRestsOnProofToCopy || forwardsToKnownFunction;
+        goesWithWhatItTakes |= !counts && storesNumberOfTypedRunIntoFieldInLoop;
         if (counts && opcode == Opcode::PrivateDefine && namesValueOfGuess(operation.objectOperand())) {
             PropertyKeyID key = keyOfAccessToSlot(walker.program(), operation);
             walker.count(StatisticID::PrivateFieldsDefinedInStretches);
