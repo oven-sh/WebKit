@@ -1138,7 +1138,7 @@ void Classifier::forEachRacingAccess(const Direct& direct, const Inherited& inhe
             continue;
         bool mayUseButterfly = !access.key || access.key.isProperty() || access.key.kind() == Key::Kind::Private;
         auto canChange = [&](Object object) {
-            if (m_flow.at(object).kind != ObjectKind::Builtin)
+            if (m_flow.at(object).kind != ObjectKind::Builtin || access.makesPrototype)
                 return true;
             return access.key ? !m_flow.isConstantMember(object, access.key) : access.kind != AccessKind::Write && m_flow.at(object).builtin != Builtins::ObjectPrototype;
         };
@@ -1240,6 +1240,11 @@ void Classifier::findRaces()
         }
         Effect effect = effectOf(access, object);
         note(object, access.key, m_offMainThread.contains(access.step), effect);
+        // Unknown code on the main thread may be adding to that built-in.
+        if (access.makesPrototype && m_offMainThread.contains(access.step) && m_flow.at(object).kind == ObjectKind::Builtin && !m_flow.assumesNothingAdded()) {
+            note(object, { }, false, { true, false });
+            at(object).writer = access.step;
+        }
         if (effect.writes && !at(object).writer)
             at(object).writer = access.step;
     }, [&](const AccessData& access, Object prototype) {

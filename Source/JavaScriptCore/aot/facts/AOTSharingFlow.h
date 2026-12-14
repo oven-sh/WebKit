@@ -246,6 +246,7 @@ struct AccessData {
     Node loaded;
     Node stored;
     bool isToOtherReceiver { false }; // The name was looked up in another object, so it is defined whatever this one inherits.
+    bool makesPrototype { false }; // The base becomes one. Its own link is not what is read, so it does not help that that is locked.
 };
 
 struct Reaction {
@@ -317,6 +318,7 @@ public:
     std::span<const Object> contentsOf(Object, Key);
     Side sideOf(Step step) { return at(at(step).activation).side; }
     bool tellsLibraryApart() const { return m_limits.tellsLibraryApart; }
+    bool assumesNothingAdded() const { return m_limits.assumesNothingAdded; }
     bool isUnknown(Object object) { return at(object).kind == ObjectKind::Unknown; }
     bool isUnknownProperty(Object object) { return at(object).kind == ObjectKind::UnknownProperty; }
     // Otherwise whatever may be printed has escaped to the listeners.

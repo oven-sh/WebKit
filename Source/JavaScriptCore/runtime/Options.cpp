@@ -1255,6 +1255,13 @@ void Options::finalize()
     if (Options::useJSThreads() && Options::runsCompiledImage() && Options::numberOfGCMarkers() == 8 && !OptionsHelper::wasOverridden(numberOfGCMarkersID))
         Options::numberOfGCMarkers() = std::max(8u, computeNumberOfGCMarkers(32) / 2);
 
+    // The sharing analysis ends a lookup at the globals that these add. Without them it would go on to what the global object inherits.
+    if (Options::useJSThreads() && Options::runsCompiledImage()) {
+        Options::alwaysUseSharedArrayBuffer() = true;
+        Options::useExplicitResourceManagement() = true;
+        Options::useTemporal() = true;
+    }
+
     // The following should only be done at the end after all options
     // have been initialized.
     assertOptionsAreCoherent();

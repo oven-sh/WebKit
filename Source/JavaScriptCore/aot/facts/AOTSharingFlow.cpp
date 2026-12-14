@@ -646,9 +646,21 @@ void Flow::didDeleteFrom(Node base)
     });
 }
 
+// Where an option leaves a member out, there is nothing to lock, and a lookup finds what its holder inherits.
+static bool mayBeInheritedInstead(const BuiltinTable& builtins, BuiltinID member)
+{
+    // The mark on these two would change the code of programs without threads.
+    if (member == Builtins::WebAssemblyMemoryPrototypeToFixedLengthBuffer || member == Builtins::WebAssemblyMemoryPrototypeToResizableBuffer)
+        return true;
+    // The target may be built without WebAssembly. Options::finalize() keeps the other globals in.
+    return builtins.has(BuiltinMark::MayBeAbsent, member) && (builtins.at(member).holder != Builtins::GlobalThis || member == Builtins::WebAssembly);
+}
+
 static bool isLockedInPlace(const Facts& facts, BuiltinID member)
 {
     const BuiltinTable& builtins = facts.program().builtins();
+    if (mayBeInheritedInstead(builtins, member))
+        return false;
     return builtins.at(member).mutability == BuiltinMutability::AlwaysLocked || builtins.isLocationOfLockedObject(member) || facts.builtinLocation(member) == BuiltinLocationState::Constant || facts.builtinMembersLockedAtStartUp().get(member.index());
 }
 
@@ -693,7 +705,7 @@ Node Flow::seenWritesTo(Object object, Key key)
 // Filled if a member that is not locked yet may be replaced. Otherwise the executable has to lock it.
 Node Flow::staysOpen(BuiltinID member)
 {
-    if (!facts.sharingMayLock(member) || isSeenWritten(member))
+    if (!facts.sharingMayLock(member) || isSeenWritten(member) || mayBeInheritedInstead(builtins, member))
         return m_unknown;
     if (Node known = m_membersThatMayStayOpen.get(member.index()))
         return known;
@@ -1418,7 +1430,7 @@ void Flow::store(Step step, Node base, Key key, Node value, AccessKind kind, boo
         escape(step, select(step, value, [](auto& data) { return data.isError; }));
     // An object gets a new structure when it first becomes a prototype. That is safe beside reads, but not beside another such change.
     if (key == Slot::Prototype)
-        access({ step, select(step, value, [this](auto& data) { return data.isMadeByProgram() ? !data.layoutOfInstances : data.kind == ObjectKind::Unknown || (data.kind == ObjectKind::Builtin && builtins.at(data.builtin).kind != BuiltinKind::Prototype); }), key, AccessKind::Read, false, { }, { } });
+        access({ step, select(step, value, [this](auto& data) { return data.isMadeByProgram() ? !data.layoutOfInstances : data.kind == ObjectKind::Unknown || (data.kind == ObjectKind::Builtin && builtins.at(data.builtin).kind != BuiltinKind::Prototype); }), key, AccessKind::Read, false, { }, { }, false, true });
     watch(base, [=, this](Object object) {
         const ObjectData& data = at(object);
         if (data.isPrimitive() || object == m_aboveUnknown || object == m_maybeAboveUnknown || (data.kind == ObjectKind::Builtin && isConstantMember(object, key)))
