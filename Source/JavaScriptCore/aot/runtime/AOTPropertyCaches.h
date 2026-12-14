@@ -269,7 +269,11 @@ private:
     void giveBackIfEmpty(uint32_t numberOfAnswers);
     void giveBackWideAnswersIfEmpty(uint32_t numberOfWideAnswers);
     bool tryDropWideAnswers(uint32_t place, WideSiteAnswers&);
-    bool noteSampleOfTrial(uint32_t place, StructureID);
+    struct FrequentStructures;
+    enum class PresenceOfName : bool { IsMissing, IsPresent };
+    bool noteSampleOfTrial(uint32_t place, StructureID, PresenceOfName);
+    void finishTrial(uint32_t place, WideSiteAnswers hidden, const FrequentStructures&);
+    bool isFrequentOrNotKnown(uint32_t place, StructureID, PresenceOfName, const WideSiteAnswers&);
     bool beginTrialUnlessTried(uint32_t place, WideSiteAnswers&);
 
     State& m_state;
@@ -286,14 +290,26 @@ private:
     struct TrialOfFurtherAnswers {
         static constexpr unsigned numberOfSamples = 48;
         static constexpr uint8_t overflowsBeforeTrial = 8;
-        bool serves(StructureID id) const { return std::ranges::contains(hidden.structuresOfFurtherAnswers, id.bits()) || std::ranges::contains(hidden.structuresThatLackName, id.bits()); }
+        FrequentStructures mostFrequent();
 
         WideSiteAnswers hidden;
-        uint8_t samples { 0 };
+        Vector<std::pair<uint32_t, PresenceOfName>> samples { };
+    };
+    struct FrequentStructures {
+        static constexpr uint8_t samplesToFill = 48;
+        static constexpr uint8_t samplesOfOthersBeforeNextTrial = 64;
+
+        std::array<uint32_t, WideSiteAnswers::numberOfFurtherAnswers> withName { };
+        std::array<uint32_t, WideSiteAnswers::numberOfStructuresThatLackName> withoutName { };
         uint8_t samplesServed { 0 };
+        uint8_t samplesLeftToFill { samplesToFill };
+        uint8_t samplesOfOthers { 0 };
+
+        bool isOutdated() const { return samplesOfOthers >= samplesOfOthersBeforeNextTrial; }
     };
     using PlaceTraits = WTF::UnsignedWithZeroKeyHashTraits<uint32_t>;
     HashMap<uint32_t, TrialOfFurtherAnswers, DefaultHash<uint32_t>, PlaceTraits> m_trials;
+    HashMap<uint32_t, FrequentStructures, DefaultHash<uint32_t>, PlaceTraits> m_frequentStructures;
     HashMap<uint32_t, uint8_t, DefaultHash<uint32_t>, PlaceTraits> m_timesWithoutRoom;
     HashSet<uint32_t, DefaultHash<uint32_t>, PlaceTraits> m_placesWithoutFurtherAnswers;
     static constexpr uint8_t requestsThatOpenPage = 8;

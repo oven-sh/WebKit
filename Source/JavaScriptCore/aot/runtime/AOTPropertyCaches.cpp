@@ -2722,28 +2722,101 @@ bool AnswersAtSites::beginTrialUnlessTried(uint32_t place, WideSiteAnswers& wide
     return true;
 }
 
-bool AnswersAtSites::noteSampleOfTrial(uint32_t place, StructureID id)
+auto AnswersAtSites::TrialOfFurtherAnswers::mostFrequent() -> FrequentStructures
+{
+    struct Counted {
+        uint32_t structure;
+        PresenceOfName presence;
+        unsigned times;
+    };
+    Vector<Counted, numberOfSamples> counted;
+    std::ranges::sort(samples);
+    for (auto [structure, presence] : samples) {
+        if (counted.isEmpty() || counted.last().structure != structure || counted.last().presence != presence)
+            counted.append(Counted { structure, presence, 0 });
+        ++counted.last().times;
+    }
+    std::ranges::stable_sort(counted, std::ranges::greater { }, &Counted::times);
+
+    FrequentStructures frequent;
+    size_t numberWithName = 0;
+    size_t numberWithoutName = 0;
+    for (const Counted& candidate : counted) {
+        std::span<uint32_t> structures = candidate.presence == PresenceOfName::IsPresent ? std::span<uint32_t>(frequent.withName) : std::span<uint32_t>(frequent.withoutName);
+        size_t& number = candidate.presence == PresenceOfName::IsPresent ? numberWithName : numberWithoutName;
+        if (number == structures.size())
+            continue;
+        structures[number++] = candidate.structure;
+        frequent.samplesServed += candidate.times;
+    }
+    return frequent;
+}
+
+bool AnswersAtSites::noteSampleOfTrial(uint32_t place, StructureID id, PresenceOfName presence)
 {
     auto found = m_trials.isEmpty() ? m_trials.end() : m_trials.find(place);
     if (found == m_trials.end())
         return false;
     TrialOfFurtherAnswers& trial = found->value;
-    trial.samplesServed += trial.serves(id);
-    if (++trial.samples < TrialOfFurtherAnswers::numberOfSamples) {
-        samplesLeftOutAt(place) = 0;
+    trial.samples.append({ id.bits(), presence });
+    samplesLeftOutAt(place) = 0;
+    if (trial.samples.size() < TrialOfFurtherAnswers::numberOfSamples)
         return true;
-    }
-    bool servesMany = trial.samplesServed * 5 >= TrialOfFurtherAnswers::numberOfSamples * 2;
-    if (WideSiteAnswers* wide = wideAnswersOf(place); wide && (servesMany || !tryDropWideAnswers(place, *wide))) {
-        wide->structuresOfFurtherAnswers = trial.hidden.structuresOfFurtherAnswers;
-        wide->operandsOfFurtherAnswers = trial.hidden.operandsOfFurtherAnswers;
-        wide->formsOfFurtherAnswersHeld = trial.hidden.formsOfFurtherAnswersHeld;
-        wide->structuresThatLackName = trial.hidden.structuresThatLackName;
-        m_wasWrittenSinceLastSweep = true;
-    }
-    m_trials.remove(found);
-    waitLongerForNextFill(place);
+    finishTrial(place, trial.hidden, trial.mostFrequent());
+    m_trials.remove(place);
     return true;
+}
+
+void AnswersAtSites::finishTrial(uint32_t place, WideSiteAnswers hidden, const FrequentStructures& frequent)
+{
+    unsigned fifthsToServe = m_frequentStructures.contains(place) ? 1 : 2;
+    bool servesMany = frequent.samplesServed * 5 >= TrialOfFurtherAnswers::numberOfSamples * fifthsToServe;
+    WideSiteAnswers* wide = wideAnswersOf(place);
+    if (!wide || (!servesMany && tryDropWideAnswers(place, *wide))) {
+        waitLongerForNextFill(place);
+        return;
+    }
+    wide->structuresOfFurtherAnswers = hidden.structuresOfFurtherAnswers;
+    wide->operandsOfFurtherAnswers = hidden.operandsOfFurtherAnswers;
+    wide->formsOfFurtherAnswersHeld = hidden.formsOfFurtherAnswersHeld;
+    wide->structuresThatLackName = hidden.structuresThatLackName;
+    m_wasWrittenSinceLastSweep = true;
+    if (!servesMany) {
+        waitLongerForNextFill(place);
+        return;
+    }
+    for (uint32_t& bits : wide->structuresOfFurtherAnswers) {
+        if (!std::ranges::contains(frequent.withName, bits))
+            bits = 0;
+    }
+    for (uint32_t& bits : wide->structuresThatLackName) {
+        if (!(bits & WideSiteAnswers::structureLeavesFieldEmpty) && !std::ranges::contains(frequent.withoutName, bits))
+            bits = 0;
+    }
+    m_frequentStructures.set(place, frequent);
+}
+
+bool AnswersAtSites::isFrequentOrNotKnown(uint32_t place, StructureID id, PresenceOfName presence, const WideSiteAnswers& wide)
+{
+    auto found = m_frequentStructures.isEmpty() ? m_frequentStructures.end() : m_frequentStructures.find(place);
+    if (found == m_frequentStructures.end())
+        return true;
+    FrequentStructures& frequent = found->value;
+    if (frequent.isOutdated())
+        return true;
+    if (presence == PresenceOfName::IsPresent ? std::ranges::contains(frequent.withName, id.bits()) : std::ranges::contains(frequent.withoutName, id.bits()))
+        return true;
+    bool isFull = !std::ranges::contains(wide.structuresOfFurtherAnswers, 0u);
+    if (!isFull && frequent.samplesLeftToFill) {
+        --frequent.samplesLeftToFill;
+        samplesLeftOutAt(place) = 0;
+        return false;
+    }
+    waitLongerForNextFill(place);
+    ++frequent.samplesOfOthers;
+    if (frequent.isOutdated())
+        m_timesWithoutRoom.remove(place);
+    return false;
 }
 
 void AnswersAtSites::didFailToFill(uint32_t place)
@@ -2958,7 +3031,7 @@ void AnswersAtSites::moveUpFurtherAnswer(uint32_t place, SiteUse use, StructureI
 void AnswersAtSites::addFurtherAnswer(uint32_t place, const AnswerByStructure& filled, UniquedStringImpl* uid, std::span<JSObject* const> changeableObjects)
 {
     const SiteAnswers::Answer answer = filled.answer;
-    if (noteSampleOfTrial(place, answer.structureID()))
+    if (noteSampleOfTrial(place, answer.structureID(), PresenceOfName::IsPresent))
         return;
     WideSiteAnswers* wide = ensureWideAnswersOf(place);
     if (!wide) {
@@ -2970,6 +3043,8 @@ void AnswersAtSites::addFurtherAnswer(uint32_t place, const AnswerByStructure& f
         waitLongerForNextFill(place);
         return;
     }
+    if (!isFrequentOrNotKnown(place, answer.structureID(), PresenceOfName::IsPresent, *wide))
+        return;
     auto room = std::ranges::find(structures, 0u);
     if (room == structures.end()) {
         if (beginTrialUnlessTried(place, *wide))
@@ -2988,7 +3063,7 @@ void AnswersAtSites::addFurtherAnswer(uint32_t place, const AnswerByStructure& f
 
 void AnswersAtSites::addStructureThatLacksName(uint32_t place, StructureID id, UniquedStringImpl* uid, std::span<JSObject* const> changeableObjects, bool mayGiveUp)
 {
-    if (noteSampleOfTrial(place, id))
+    if (noteSampleOfTrial(place, id, PresenceOfName::IsMissing))
         return;
     WideSiteAnswers* wide = ensureWideAnswersOf(place);
     if (!wide) {
@@ -3000,6 +3075,8 @@ void AnswersAtSites::addStructureThatLacksName(uint32_t place, StructureID id, U
         waitLongerForNextFill(place);
         return;
     }
+    if (!isFrequentOrNotKnown(place, id, PresenceOfName::IsMissing, *wide))
+        return;
     auto room = std::ranges::find(structures, 0u);
     if (room == structures.end()) {
         if (mayGiveUp && beginTrialUnlessTried(place, *wide))
@@ -3078,6 +3155,7 @@ void AnswersAtSites::dropChainDependent(VM&, uint32_t place, UniquedStringImpl*)
     m_trials.remove(place);
     m_timesWithoutRoom.remove(place);
     m_placesWithoutFurtherAnswers.remove(place);
+    m_frequentStructures.remove(place);
     if (WideSiteAnswers* wide = wideAnswersOf(place)) {
         wide->forgetStructures();
         giveBackWideAnswersIfEmpty(numberOf(*wide));
@@ -3102,6 +3180,7 @@ size_t AnswersAtSites::removeDeadEntries(VM& vm, CollectionScope scope)
         m_visitorsPutOut.clear();
         m_timesWithoutRoom.clear();
         m_placesWithoutFurtherAnswers.clear();
+        m_frequentStructures.clear();
     }
     for (auto& trial : m_trials)
         m_timesWithoutRoom.remove(trial.key);
