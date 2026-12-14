@@ -1030,7 +1030,7 @@ To compile any program with the bit, pass `admit=Threads` to `testaot` or `--aot
 - **When?** What runs before the first thread can start races with nothing. Nothing is known about when a thread ends, but for its result.
 - **Is the object published yet?** Each step that hands objects to another thread is an event, an object has the events that can publish it, and a reference has the events that may have happened since its object was made. So the code that fills an object and then publishes it stays as it is.
 
-A module of start-up *starts alone* if every other one that may start a thread waits for it. None does if unknown code may start a thread and may run during start-up without being called: code from disk, a Worker's script or preload, or what `import defer` evaluates at once. Nor does one that such code may load. The others run beside threads, and on them as soon as any thread runs unknown code, which every load of a module is. That does not rest on which thread the loader picks.
+A module of start-up *starts alone* if every other one that may start a thread waits for it. None does if unknown code may start a thread and may run during start-up without being called: code from disk, a Worker's script or preload, or what `import defer` evaluates at once. A module that can be found by name counts as a Worker's script if it, or what it loads, names `Thread` or evaluates text. Nor does one start alone that such code may load. The others run beside threads, and on them as soon as any thread runs unknown code, which every load of a module is. That does not rest on which thread the loader picks.
 
 Locks play no part: an access under a `Lock` is `Shared`. A write that may add or move a property makes every access to that object `Shared`, and a store to a field that it was made with only those to that name.
 
@@ -1040,7 +1040,9 @@ Nearly every large program has a way to `Function` or to a computed global, and 
 
 The prototypes of an escaped object, and their methods, have not escaped themselves. They count as written only by what the program does with a prototype or a method that it takes from the Unknown object. A thread that settles an escaped promise runs unknown code.
 
-The library counts as writing to those that the program may hand it, under the keys that its reached code stores to. Where it climbs to a prototype by itself it must only read.
+The library counts as writing to those that the program may hand it, under the keys that its reached code stores to. Where it climbs to a prototype by itself it must only read. Both rules rest on seeing the program take the prototype or the method, so they miss one that native code hands it.
+
+Unknown code is taken to have every built-in object, so what the program stores on one escapes. What the program stores on the Unknown object may be found under that key on any built-in. In a program that loads machine code, so may anything under a key that is no built-in member. None of this asks how the object got there, because native code has too many ways to hand one out.
 
 An error that nothing handles is read, with all that it leads to, on the thread that prints it, and its getters run there.
 
@@ -1110,7 +1112,7 @@ Link follows what the function of a `Thread` returns to `join()` and `asyncJoin(
 
 Every executable checks two answers. Code of the program that is taken to run only on the main thread stops the process with "main-thread check failed" if it finds itself on another (`fillChecksOfThread()`). It looks where the run time enters it: at the start of a module's body, at the start of a function that a job or unknown code calls, and behind each suspension of an async function or body that is for the main thread as a whole. The library does not look, nor does a synchronous generator that is resumed, nor a function that only the program calls. So a callback is not covered behind a wrapper whose code threads use too. A module that is taken to start alone stops in the same way if its group has had a thread. Where in a body the first thread may start is not checked.
 
-An executable built with `--aot-testing=CheckSharingAtRunTime` records which threads touch each object and variable, in the program and in the library (`walk/AOTWalkSharingChecks.cpp`, `runtime/AOTSharingCheck.cpp`). `test/aot/check-sharing-of-built-ins.ts` in Bun runs it on calls of the built-ins: use that whenever you add or change a row. It prints the source positions and aborts if:
+An executable built with `--aot-testing=CheckSharingAtRunTime` records which threads touch each object and variable, in the program and in the library (`walk/AOTWalkSharingChecks.cpp`, `runtime/AOTSharingCheck.cpp`). `test/aot/check-sharing-of-built-ins.ts` in Bun runs it on calls of the built-ins: use that whenever you add or change a row, and `check-aliases-of-built-ins.ts` beside it if the row says that a result is new or an operand is not kept. It prints the source positions and aborts if:
 
 - two threads touch the same thing after it was published, one of them writes, and one of the accesses is not `Shared`;
 - a thread other than the main one writes to what another thread has, and the write is not `Shared`;
