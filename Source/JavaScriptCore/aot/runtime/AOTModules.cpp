@@ -190,6 +190,9 @@ Modules::Modules(State& state)
     if (m_loadsModulesIndividually) {
         m_momentsOfLoads.fill(0, m_table.size());
         m_loadedInPreload.ensureSize(m_table.size());
+        // The table does not say which uncompiled modules may be mocked.
+        for (uint32_t index = 0; threadsEnabled() && index < m_table.size(); ++index)
+            m_testRunMayMock |= mayBeMocked(ModuleID(index)) || data(ModuleID(index)).isUncompiledCode();
     }
     state.caches->add(CacheKind::StrongRoots, "modules"_s, *this, RootVolatility::GreyedByExecution);
 }
@@ -371,9 +374,28 @@ bool Modules::canLoadWithoutLoader(ModuleID module)
     return !data(module).isLoadedByLoader() && !data(module).reachesUncompiledCode() && !statementThatEndsLoad(module);
 }
 
+// A direct load knows nothing of mocks, which can come in the middle of it, nor of plugins that redirect a compiled import.
+bool Modules::threadsShareLoader() const
+{
+    // The plugins can be cleared in the middle of a shared load, which has to go on as one.
+    if (m_testRunMayMock || m_hasHadResolvePlugins.load())
+        return true;
+    if (!isTestRun() || !host().hasResolvePlugins || !host().hasResolvePlugins(m_instance.globalObject))
+        return false;
+    m_hasHadResolvePlugins.store(true);
+    return true;
+}
+
 bool Modules::hasOwnLoads() const
 {
-    return threadsEnabled() && m_instance.vm->isThreadVM() && !isTestRun();
+    return threadsEnabled() && m_instance.vm->isThreadVM() && !threadsShareLoader();
+}
+
+// A plugin can be registered while the file runs.
+bool Modules::isInOwnLoad(ModuleID file) const
+{
+    LoadedModule* loaded = threadsEnabled() ? loadedIfExists(file) : nullptr;
+    return (loaded && loaded->isRunByDirectLoad) || hasOwnLoads();
 }
 
 bool Modules::needsDirectLoad(ModuleID module)
@@ -7964,7 +7986,7 @@ bool Modules::comesToCodeThatDoesNotLoad(ModuleID root)
 bool Modules::canLoadUncompiledCodeDirectly(ModuleID module)
 {
     const ModuleData& moduleData = data(module);
-    return moduleData.reachesUncompiledCode() && moduleData.isESModuleOfProgram() && !statementThatEndsLoad(module) && !isTestRun();
+    return moduleData.reachesUncompiledCode() && moduleData.isESModuleOfProgram() && !statementThatEndsLoad(module) && !threadsShareLoader();
 }
 
 WTF::Vector<ModuleID> Modules::stepsOfDirectLoad(ModuleID root)
@@ -8059,10 +8081,12 @@ bool Modules::isClaimedByOtherThread(ModuleID module) const
     return hasOwnLoads() && ModuleClaim::isOwnedByOtherThread(*m_instance.vm, nameOfClaim(module).impl());
 }
 
-void Modules::keepErrorOfDirectLoad(ModuleID root, JSValue error)
+// The link of that one importer throws it. An importer that was set to Failed would count as linked, and a cycle could call its functions.
+void Modules::keepErrorOfDirectLoad(ModuleID external, AbstractModuleRecord* record, JSValue error)
 {
-    if (status(root) <= ModuleStatus::Linked)
-        setFailed(root, error);
+    LoadedModule& loaded = ensureLoaded(external);
+    loaded.recordOfFailedDirectLoad.set(*this, record);
+    loaded.errorOfDirectLoad.set(*this, error);
 }
 
 std::optional<AbstractModuleRecord::ModuleRequest> Modules::takeStepOfDirectLoad(ModuleID module)
@@ -8147,6 +8171,14 @@ AbstractModuleRecord* Modules::linkUncompiledRecord(ModuleID external)
     }
     AbstractModuleRecord* record = uncompiledRecord(external);
     RETURN_IF_EXCEPTION(scope, nullptr);
+    if (LoadedModule* loaded = threadsEnabled() && record ? loadedIfExists(external) : nullptr; loaded && loaded->recordOfFailedDirectLoad.get()) [[unlikely]] {
+        if (loaded->recordOfFailedDirectLoad.get() == record) {
+            throwException(m_instance.globalObject, scope, loaded->errorOfDirectLoad.get());
+            return nullptr;
+        }
+        loaded->recordOfFailedDirectLoad.set(*this, JSValue());
+        loaded->errorOfDirectLoad.set(*this, JSValue());
+    }
     // Another thread has made it, and has not loaded what it imports.
     if (auto* module = threadsEnabled() ? dynamicDowncast<JSModuleRecord>(record) : nullptr; module && module->status() == CyclicModuleRecord::Status::New && m_instance.vm->group()->hasThreads()) [[unlikely]] {
         ensureLoaded(external).uncompiledRecord.set(*this, nullptr);
@@ -11876,7 +11908,7 @@ AbstractModuleRecord* ModuleRecord::nextRequestedRecord(JSGlobalObject*, const I
 bool ModuleRecord::canLoadDirectly(JSGlobalObject* globalObject, const Identifier& key)
 {
     auto modules = modulesOf(globalObject);
-    return modules && !modules->isTestRun() && !key.isSymbol() && (globalObject->vm().isThreadVM() || !modules->table().findByPath(key.string()));
+    return modules && !modules->threadsShareLoader() && !key.isSymbol() && (globalObject->vm().isThreadVM() || !modules->table().findByPath(key.string()));
 }
 
 WTF::Vector<ModuleID> ModuleRecord::stepsOfDirectLoad()
@@ -11898,9 +11930,9 @@ bool ModuleRecord::isEvaluatingOnOtherThread()
     return status() == Status::Evaluating && modules().isClaimedByOtherThread(m_module);
 }
 
-void ModuleRecord::keepErrorOfDirectLoad(JSValue error)
+void ModuleRecord::keepErrorOfDirectLoad(ModuleID external, AbstractModuleRecord* record, JSValue error)
 {
-    modules().keepErrorOfDirectLoad(m_module, error);
+    modules().keepErrorOfDirectLoad(external, record, error);
 }
 
 AbstractModuleRecord* ModuleRecord::boundUncompiledRecord(ModuleID external) const

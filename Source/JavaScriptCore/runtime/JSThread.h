@@ -85,6 +85,9 @@ public:
     static JSThread* createStandIn(JSGlobalObject*);
     // The program was compiled for Thread.current to be a stand-in everywhere, and one that takes no properties.
     static bool isCurrentHidden();
+    // What Thread.current would be otherwise.
+    void setThreadBehind(VM& vm, JSThread* thread) { result().set(vm, this, thread); }
+    JSValue threadBehind() { return m_isStandIn && result() ? result().get() : JSValue(this); }
     static uint64_t currentID(VM& vm) { return vm.groupMember()->threadID; }
 
     // See ErrorSettings. Also for the main thread.

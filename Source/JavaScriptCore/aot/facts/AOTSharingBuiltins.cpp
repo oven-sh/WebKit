@@ -35,7 +35,7 @@ private:
     void apply(const BuiltinOverload&) const;
     bool applyTimer(const BuiltinOverload&, Node result) const;
     void describeIfRefused(const BuiltinParameter&) const;
-    void inspect(Node, const BuiltinParameter&, const BuiltinOverload&) const;
+    void inspect(Node, const BuiltinParameter&, const BuiltinOverload&, Node result) const;
     Node make(BuiltinTypeID, unsigned depth = 0) const;
     Node makeUnknown() const;
     Node makeInstance(const BuiltinTypePart&, BuiltinFreshness, unsigned depth) const;
@@ -205,7 +205,10 @@ Node RowFollower::makeInstance(const BuiltinTypePart& part, BuiltinFreshness fre
             });
         });
         flow.initialize(step, promise, Slot::Value, contentsOf(BuiltinSlots::PromiseValue));
-        flow.reject(step, promise, contentsOf(BuiltinSlots::PromiseReason));
+        Node reason = flow.join(step, { contentsOf(BuiltinSlots::PromiseReason) });
+        // It may be rejected with what the code of an argument throws, though the argument has not escaped.
+        flow.whenFilled(flow.select(step, flow.argumentsFrom(m_call, 0), [](auto& data) { return data.isMadeByProgram(); }), [&flow, step, reason] { flow.flow(flow.at(step).thrown, reason); });
+        flow.reject(step, promise, reason);
         return promise;
     }
     // It may wrap what an operand has thrown.
@@ -272,7 +275,7 @@ Node RowFollower::make(BuiltinTypeID id, unsigned depth) const
     return result;
 }
 
-void RowFollower::inspect(Node given, const BuiltinParameter& parameter, const BuiltinOverload& overload) const
+void RowFollower::inspect(Node given, const BuiltinParameter& parameter, const BuiltinOverload& overload, Node result) const
 {
     Flow& flow = m_flow;
     Step step = m_call.step;
@@ -293,6 +296,9 @@ void RowFollower::inspect(Node given, const BuiltinParameter& parameter, const B
             else if (protocols.contains(Protocol::ToPrimitive))
                 flow.convert(step, contents);
         };
+        Node promise = protocols ? flow.select(step, result, [](auto& data) { return data.is(BuiltinClasses::Promise); }) : Node();
+        if (parameter.operand.isReceiver())
+            flow.whenFilled(promise, [=, &flow] { flow.reject(step, promise, flow.at(step).thrown); });
         flow.touch(step, objects, AccessKind::Read);
         if (parameter.uses.contains(OperandUse::WritesContents))
             flow.touch(step, fillsOnlyViews ? flow.select(step, objects, [](auto& data) { return data.kind != ObjectKind::Plain; }) : objects, AccessKind::Write);
@@ -331,6 +337,7 @@ void RowFollower::inspect(Node given, const BuiltinParameter& parameter, const B
                 flow.whenFilled(called, [=, &flow] { flow.didRunLibrary(step); });
             }
             reach(call.result);
+            flow.whenFilled(promise, [&flow, step, promise, returned = call.result] { flow.resolve(step, promise, returned); });
             if (flow.typeOf(overload.result.type).isAnything())
                 flow.escape(step, call.result, world);
         }
@@ -470,7 +477,7 @@ void RowFollower::apply(const BuiltinOverload& overload) const
             flow.whenFilled(flow.select(step, accepted, [](auto& data) { return !data.isPrimitive(); }), letHostObjectsGo);
             return flow.escape(step, accepted, world);
         }
-        inspect(accepted, parameter, overload);
+        inspect(accepted, parameter, overload, result);
         // The result may be, or lead to, what the operand keeps for native code.
         flow.watch(result, [=, &flow](Object object) {
             if (flow.isUnknown(object))
@@ -658,6 +665,10 @@ void Flow::callBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& given)
             return constructError(id, call);
         if (callListBuiltin(id, call) || callCollectionBuiltin(id, call) || callReflectionBuiltin(id, mode, call) || callTextBuiltin(id, call) || callPromiseBuiltin(id, call) || callThreadBuiltin(id, mode, call))
             return;
+    }
+    if (id == Builtins::PrivateGlobalsThreadBehindStandIn) {
+        flow(select(step, call.argument(0), [](auto& data) { return data.kind == ObjectKind::Unknown; }), m_showsCurrentThread);
+        return flow(call.argument(0), call.result);
     }
     if (entry.flags.contains(BuiltinFlag::IsCompilerHelper) && callHelperOfCompiler(id, call))
         return;
@@ -1631,46 +1642,17 @@ bool Flow::callPromiseBuiltin(BuiltinID id, const Call& call)
     }
 }
 
-// `Thread.current.id`, for which a stand-in will do.
-bool Flow::isReadOnlyForID(Step step)
+// The front end writes `Thread.current` as `threadBehindStandIn(Thread.current)`.
+bool Flow::seesThroughStandIn(Step step)
 {
     FunctionID function = at(step).isOperation ? at(at(step).activation).function : FunctionID();
     const BodyIndex* body = function ? facts.bodies().find(function) : nullptr;
-    if (!body)
-        return false;
-    auto reads = [&](ValueID id, BuiltinID member) {
-        if (!id || id.index() >= body->numberOfValues() || body->isParameter(id))
-            return false;
-        BodyValue value = body->value(id);
-        return value.opcode() == Opcode::Builtin ? value.builtin() == member : value.opcode() == Opcode::PropGet && keyOf(value.key()) == keyOf(builtins.at(member).name);
-    };
+    auto is = [&](ValueID id, Opcode opcode) { return id && id.index() < body->numberOfValues() && !body->isParameter(id) && body->opcodeOf(id) == opcode; };
     ValueID read(at(step).position);
-    if (!reads(read, Builtins::ThreadCurrent))
+    if (!body || !is(read, Opcode::PropGet) || !is(body->onlyUsingValue(read), Opcode::Call))
         return false;
-    // Destructuring and `?.` test it first, and go on with a narrowed value.
-    Vector<ValueID, 4> aliases { read };
-    uint32_t otherUses = body->useCount(read);
-    spend(body->numberOfValues() - read.index());
-    for (uint32_t number = read.index() + 1; otherUses < BodyIndex::maxCountedUses && number < body->numberOfValues(); ++number) {
-        ValueID id(number);
-        if (body->isParameter(id)) {
-            if (!aliases.contains(body->valueNarrowedInto(id)))
-                continue;
-            --otherUses;
-        } else {
-            Opcode opcode = body->opcodeOf(id);
-            bool passesOn = opcode == Opcode::RequireObjectCoercible || opcode == Opcode::NarrowByTest || opcode == Opcode::ResultAt || opcode == Opcode::Upcast;
-            bool isHarmless = passesOn || opcode == Opcode::TypeTest || (opcode == Opcode::PropGet && reads(id, Builtins::ThreadPrototypeId));
-            if (!isHarmless || !aliases.contains(body->value(id).operand(0)))
-                continue;
-            --otherUses;
-            if (!passesOn)
-                continue;
-        }
-        aliases.append(id);
-        otherUses += body->useCount(id);
-    }
-    return !otherUses;
+    ValueID callee = body->value(body->onlyUsingValue(read)).calleeOperand();
+    return is(callee, Opcode::Builtin) && body->value(callee).builtin() == Builtins::PrivateGlobalsThreadBehindStandIn;
 }
 
 bool Flow::callThreadBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& call)
@@ -1731,18 +1713,11 @@ bool Flow::callThreadBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& cal
         mayPrintLater(unknownStep, failure);
         return answer(thread);
     }
-    case Builtins::ThreadCurrent.position(): {
-        Node threads = sideOf(step) == Side::Main ? join(step, { m_threads, m_mainThread }) : m_threads;
-        if (!isReadOnlyForID(step))
+    case Builtins::ThreadCurrent.position():
+        // What an addon finds is likely to be compared with it.
+        if (!seesThroughStandIn(step) || !facts.loadsOfMachineCode().empty())
             raise(m_showsCurrentThread);
-        // The program may have an `id` of its own.
-        watch(threads, [this](Object thread) {
-            Node found = foundIn(thread, keyOf(builtins.at(Builtins::ThreadPrototypeId).name), Depth::Chain);
-            flow(select({ }, found, [](auto& data) { return data.builtin != Builtins::ThreadPrototypeId; }), m_showsCurrentThread);
-            flow(changesByUnknownCode(thread, Side::Main), m_showsCurrentThread);
-        });
-        return answer(threads);
-    }
+        return answer(sideOf(step) == Side::Main ? join(step, { m_threads, m_mainThread }) : m_threads);
     case Builtins::ThreadRestrict.position():
         touch(step, first, AccessKind::Reshape);
         restricted.append(first);

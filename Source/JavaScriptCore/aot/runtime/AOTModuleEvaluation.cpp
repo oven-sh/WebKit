@@ -1135,7 +1135,7 @@ void Modules::didThrowInBody(ModuleID module, JSValue error)
         setStatus(module, ModuleStatus::Evaluated);
         return;
     }
-    if (loaderKeepsErrorsOfFetchedFiles(*m_instance.vm) && data(module).kind == ModuleKind::CommonJs && (hasOwnLoads() || isInLoadOfOtherThread(module))) [[unlikely]]
+    if (loaderKeepsErrorsOfFetchedFiles(*m_instance.vm) && data(module).kind == ModuleKind::CommonJs && (isInOwnLoad(module) || isInLoadOfOtherThread(module))) [[unlikely]]
         ensureLoaded(module).keepsErrorForOtherThread = true;
     if (data(module).kind == ModuleKind::CommonJs && (mayBeEvicted(module) || (data(module).runsAgainAfterThrow() && !isAwaitedByImportFromBeforeItRan(module))) && status(module) == ModuleStatus::Evaluating && !loaderHasFileThatThrew(module)) [[unlikely]] {
         // The loader of the load that is under way has fetched the file, and would read it a second time.
@@ -1157,7 +1157,7 @@ void Modules::didThrowInBody(ModuleID module, JSValue error)
     if (data(module).kind == ModuleKind::CommonJs) {
         bool isSynchronous = m_instance.vm->synchronousModuleQueue();
         if (LoadedModule* loaded = isSynchronous ? &ensureLoaded(module) : loadedIfExists(module))
-            loaded->failedInSynchronousLoad = isSynchronous && !hasOwnLoads();
+            loaded->failedInSynchronousLoad = isSynchronous && !isInOwnLoad(module);
     }
     JSValue cachedByLoader = errorCachedByLoader(module);
     if (data(module).cachesEvaluationError())
@@ -1576,7 +1576,7 @@ bool Modules::isLinkStepBlocked(const VM::SynchronousModuleTask& step, std::opti
         if (file == finishedModule || status(file) != ModuleStatus::Evaluating)
             return false;
         // Only this thread resumes the step.
-        if (threadsEnabled() && !isTestRun() && ModuleClaim::isUnfinishedOnOtherThread(*m_instance.vm, nameOfClaim(file).impl()))
+        if (threadsEnabled() && !threadsShareLoader() && ModuleClaim::isUnfinishedOnOtherThread(*m_instance.vm, nameOfClaim(file).impl()))
             return false;
         LoadedModule* loaded = loadedIfExists(file);
         // Another thread can have settled the entry of a file that this very require() is running.
@@ -3513,7 +3513,7 @@ void Modules::evaluateLoadedCommonJSFile(ModuleID module)
         return;
     if (ofThread().moduleWithDeferredJobs && ofThread().moduleWithDeferredJobs == m_table.moduleBehindFacade(module).value_or(module)) [[unlikely]]
         resumeDeferredJobs();
-    if (threadsEnabled() && !isTestRun()) [[unlikely]] {
+    if (threadsEnabled() && !threadsShareLoader()) [[unlikely]] {
         if (hasOwnLoads())
             RELEASE_AND_RETURN(scope, loadFileDirectly(module));
         waitForOtherThreads(module);
@@ -3661,7 +3661,7 @@ bool Modules::wasImportedDuringEvaluation(ModuleID file) const
 
 bool Modules::loaderHasFileThatThrew(ModuleID file)
 {
-    if (LoadedModule* loaded = threadsEnabled() && hasOwnLoads() ? loadedIfExists(file) : nullptr; loaded && (loaded->isRunByDirectLoad || loaded->completesExportsForImport)) [[unlikely]]
+    if (LoadedModule* loaded = isInOwnLoad(file) ? loadedIfExists(file) : nullptr; loaded && (loaded->isRunByDirectLoad || loaded->completesExportsForImport)) [[unlikely]]
         return loaded->isRunByDirectLoad;
     if (isEvaluatedByLoader(file) || wasLoadedByImport(file))
         return true;
@@ -5155,7 +5155,7 @@ void Modules::evaluateSynchronously(ModuleID module, SynchronousEvaluationReason
             });
             return isCycle && !involvesWaitingThread;
         };
-        if (status(module) <= ModuleStatus::Linked && moduleData.isSynchronous() && !moduleData.reachesUncompiledCode() && !statementThatEndsLoad(module) && !isTestRun() && !isCycleOfThisThreadAlone()) {
+        if (status(module) <= ModuleStatus::Linked && moduleData.isSynchronous() && !moduleData.reachesUncompiledCode() && !statementThatEndsLoad(module) && !threadsShareLoader() && !isCycleOfThisThreadAlone()) {
             if (moduleData.isLoadedByLoader()) {
                 evaluateFilesInPlaceOfLoader(module);
                 RETURN_IF_EXCEPTION(scope, void());

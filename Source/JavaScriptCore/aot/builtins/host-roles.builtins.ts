@@ -40,6 +40,7 @@ export default b.declarations(
     "%NativeFunctions%",
     "%PrivateGlobals%",
     "%PrivateGlobals%.asyncContextOfThisThread",
+    "%PrivateGlobals%.threadBehindStandIn",
     "%PrivateGlobals%.createInternalModuleById",
     "%PrivateGlobals%.esmLoadSync",
     "%PrivateGlobals%.inherits",

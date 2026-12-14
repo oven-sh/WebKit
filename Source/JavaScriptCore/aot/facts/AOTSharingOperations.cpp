@@ -165,12 +165,20 @@ void Flow::followModules()
         return;
     }
 
-    for (uint32_t index = 0; m_limits.coarseCode == CoarseCode::FarFromThreads && index < program.functions.size(); ++index) {
+    Vector<ModuleID> scripts;
+    Vector<Vector<ModuleID>> importedLater(program.modules.size());
+    for (uint32_t index = 0; index < program.modules.size(); ++index) {
+        if (program.modules[index].flags.contains(ModuleFlags::IsFoundByName) && !std::ranges::contains(program.entries, ModuleID(index), &Entry::module))
+            scripts.append(ModuleID(index));
+    }
+    for (uint32_t index = 0; (m_limits.coarseCode == CoarseCode::FarFromThreads || !scripts.isEmpty()) && index < program.functions.size(); ++index) {
         const BodyIndex* body = facts.bodies().find(FunctionID(index));
         for (uint32_t i = 0; body && i < body->numberOfValues(); ++i) {
             BodyValue value = body->value(ValueID(i));
             if (value.opcode() == Opcode::Builtin ? value.builtin() == Builtins::Thread : value.opcode() == Opcode::PropGet && value.key() == program.keyOf(BuiltinNames::Thread))
                 m_modulesThatNameThread.set(program.functions[index].module.index());
+            else if (value.opcode() == Opcode::ImportModule)
+                importedLater[program.functions[index].module.index()].append(value.module());
         }
     }
 
@@ -184,6 +192,21 @@ void Flow::followModules()
         }
     }
     bool mayStartWorker = !facts.workerEntries().empty() || !facts.workerStartsWithoutName().isEmpty() || !facts.tables().program.workerStartsFromURLs.isEmpty();
+    BitVector runsUnseenCode;
+    for (const UnseenCodeRecord& record : facts.unseenCode()) {
+        if (record.witness.function != Wire::none)
+            runsUnseenCode.set(program.functions[record.witness.function].module.index());
+    }
+    // A Worker that is started out of sight can have any module that is found by name for its script or preload.
+    for (BitVector isSeen; !scripts.isEmpty();) {
+        ModuleID id = scripts.takeLast();
+        if (isSeen.set(id.index()) || !isFollowed(program.at(id)))
+            continue;
+        mayStartWorker |= m_modulesThatNameThread.get(id.index()) || runsUnseenCode.get(id.index());
+        for (const ModuleRequest& request : program.at(id).requests)
+            scripts.append(request.target);
+        scripts.appendVector(importedLater[id.index()]);
+    }
     mayRunUnknownCodeAtStartUp |= program.entries.size() > 1 || mayStartWorker;
     bool importsCommonJS = false;
     while (!worklist.isEmpty()) {
@@ -519,12 +542,18 @@ void BodyFollower::fillSyntheticExports()
     Flow& flow = m_flow;
     ModuleID id(flow.bodiesOfModules.find(m_id));
     const Module& module = m_program.at(id);
-    if (module.syntheticExports.isEmpty())
+    // It runs the getters even if nothing is imported.
+    if (module.syntheticExports.isEmpty() && !commonJsModuleCapturedBy(m_program, module))
         return;
     if (module.kind != ModuleKind::SourceText || module.requests.size() != 1 || !flow.facts.linked().modulesWhoseValueStaysIn.get(id.index()))
         return flow.exposeModule(id);
     Node exports = flow.exportsOf(m_step, module.requests[0].target);
     flow.get(m_step, exports, Key::anyText(), Depth::Own);
+    // A getter can delete a name that has been listed, which is then looked up in the prototypes.
+    flow.watch(exports, [&flow, step = m_step](Object object) {
+        Node getters = flow.select({ }, flow.foundIn(object, Key::anyText(), Depth::Own), [](auto& data) { return data.kind == ObjectKind::Getter; });
+        flow.whenFilled(getters, [=, &flow] { flow.get(step, flow.nodeOf(object), Key::anyText(), Depth::WithoutBuiltinMembers); });
+    });
     for (const SyntheticExport& entry : module.syntheticExports) {
         if (!entry.variable)
             continue;

@@ -859,6 +859,7 @@ struct SharingOfWalk {
     // Where the input operation being walked meets other threads.
     AbstractHeapSet heaps;
     bool buildsForOneThread { false }; // Whatever operation is being walked.
+    bool readsScalarizedResult { false }; // That object has never escaped.
     SharedAccessScope* scope { nullptr };
     // Null in a program without threads.
     std::shared_ptr<SharingLedger> ledger;

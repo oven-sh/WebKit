@@ -157,6 +157,7 @@ struct ObjectData {
     bool isFirstPrototypeOfFunction { false };
     bool isOfHost { false };
     bool mayHaveLazyMembers { false }; // A built-in object with members of the host's, which the library may make when they are first asked about.
+    bool enumeratesMembersOfEngine { false }; // As the built-in objects of WebAssembly do.
     bool isSettledByHost { false };
     bool isSettledByLocalCode { false };
     bool isConstructed { false };
@@ -480,7 +481,7 @@ private:
     void didSpell(Key);
     Vector<Object> withoutBindings(std::span<const Object>);
     bool followUnseenStartsOfThreads();
-    bool isReadOnlyForID(Step);
+    bool seesThroughStandIn(Step);
     void whenInheritsFromUnknown(Node receiver, WTF::Function<void()>&&);
     void willReadByName(Node receiver, Key, Node result);
     void willTakeByName(Node receiver, Key);
@@ -496,6 +497,7 @@ private:
     void willCallMethodOfCommonObject(Object receiver, Key);
     void handToListeners(Side, Node);
     void mayPrintLater(Step, Node);
+    void mayPrintWhatIsAddedTo(Step, Object builtin);
     Step printerOf(Object, Step creator);
 
     // Properties.
@@ -687,7 +689,6 @@ private:
     Node m_threadsChangeErrorsOfEngine; // Or read what is added to them when they are printed.
     Node m_mayFindThreadUnseen;
     Node m_showsCurrentThread;
-    Node m_inheritedByUnknown;
     Node m_threadsRunAnywhere;
     Node m_runsLocalCode;
     Node m_hooksLibrary; // Local code may run unknown code.
