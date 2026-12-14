@@ -148,6 +148,7 @@ public:
 
     void waitLongerForNextFill(const void* site);
     unsigned takeSamplesToLeaveOutBeforeNextFill(const void* site);
+    unsigned samplesToLeaveOutBeforeNextFill(const void* site) const;
     void forgetHowOftenItWasFilled(const void* site);
     bool hasReachedLongestWait(const void* site) const { return refillCountOf(site) >= SiteCacheState::maxRefillCount; }
     bool didWaitForSamples(const void* site);

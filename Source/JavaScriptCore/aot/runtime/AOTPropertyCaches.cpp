@@ -2353,10 +2353,15 @@ void SiteCaches::waitLongerForNextFill(const void* site)
         ++refillCount;
 }
 
+unsigned SiteCaches::samplesToLeaveOutBeforeNextFill(const void* site) const
+{
+    return SiteCacheState::missesBeforeRefill(refillCountOf(site)) / SiteCacheState::missesOfEmptySitesPerSample;
+}
+
 unsigned SiteCaches::takeSamplesToLeaveOutBeforeNextFill(const void* site)
 {
     uint8_t& refillCount = refillCountOf(site);
-    unsigned samples = SiteCacheState::missesBeforeRefill(refillCount) / SiteCacheState::missesOfEmptySitesPerSample;
+    unsigned samples = samplesToLeaveOutBeforeNextFill(site);
     if (refillCount < SiteCacheState::maxRefillCount)
         ++refillCount;
     return samples;
@@ -2785,6 +2790,22 @@ static bool secondRepeatsFirst(SiteUse use, const SiteAnswers& answers)
     return compiled && answers.first.key == (shapeWordOf(compiled->layout().shape) ^ bitTurned);
 }
 
+static bool isLaterStructureOfSameObjects(Structure* before, Structure* after)
+{
+    if (before == after)
+        return false;
+    const CompiledStructure* compiledBefore = compiledObjectStructureOrNull(before);
+    const CompiledStructure* compiledAfter = compiledObjectStructureOrNull(after);
+    if (compiledBefore && compiledAfter) {
+        if (&compiledBefore->layout() != &compiledAfter->layout() || compiledBefore->storedPrototype() != compiledAfter->storedPrototype())
+            return false;
+        before = compiledBefore->extraPropertiesStructure();
+        after = compiledAfter->extraPropertiesStructure();
+    } else if (compiledBefore || compiledAfter)
+        return false;
+    return before && after && before != after && after->transitivelyTransitionedFrom(before);
+}
+
 void AnswersAtSites::fill(uint32_t place, SiteUse use, const AnswerByStructure& filled, UniquedStringImpl* uid, std::span<JSObject* const> changeableObjects, bool stubFollowsFurtherAnswers)
 {
     RELEASE_ASSERT(filled.answer.isByStructure());
@@ -2803,8 +2824,12 @@ void AnswersAtSites::fill(uint32_t place, SiteUse use, const AnswerByStructure& 
         didFailToFill(place);
         return;
     }
-    waitLongerForNextFill(place);
     SiteAnswers::Answer& newest = answers->newestByStructure(use);
+    // An object that gains properties one by one does not come back to the structures that it had.
+    if (newest.isByStructure() && isLaterStructureOfSameObjects(newest.structureID().decode(), filled.answer.structureID().decode()))
+        samplesLeftOutAt(place) = static_cast<uint8_t>(m_states.samplesToLeaveOutBeforeNextFill(keyOfState(place)));
+    else
+        waitLongerForNextFill(place);
     SiteAnswers::Answer& other = answers->besideNewestByStructure(use);
     const bool otherIsFirst = &other == &answers->first;
     const bool otherReadsOperandOfNewest = use == SiteUse::Call && isValueInStorageOfHolderAtCall(other);
