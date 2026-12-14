@@ -771,7 +771,7 @@ void Handover::run()
 // Executes the modules that are ready, and then the importers as they become ready. A thread that needs one of them sooner
 // executes that one only, so that this thread keeps the rest of its graph. The caller keeps the modules alive.
 //
-// One that no Thread needs may have been compiled for the main thread alone. A Thread hands it over, and goes on as if it had run.
+// One that no Thread needs starts on the main thread. A Thread hands it over, and goes on as if it had run.
 static void executeReadyModules(JSGlobalObject* globalObject, ModuleQueue&& queue)
 {
     VM& vm = globalObject->vm();

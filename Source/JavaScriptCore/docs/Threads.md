@@ -431,8 +431,8 @@ The loader's chains of promises advance with the event loop of the root VM, whic
 parse by themselves and share only the records: the first record that is made for a key wins. `import()` settles on the thread that
 called it. The importers of a module with a top-level await run on the thread where that await ends, unless another needs them sooner.
 
-But a Thread leaves to a job of the main thread those that no Thread has asked for, such as the entry point (`Handover`): the sharing
-analysis takes them to run there. It does not wait for them, because the main thread may be in `join()`. A thread that comes to need
+But a Thread leaves to a job of the main thread those that no Thread has asked for, usually including the entry point
+(`Handover`). It does not wait for them, because the main thread may be in `join()`. A thread that comes to need
 one takes it back. This needs the tickets of a host, so the shell does not do it.
 
 Each is handed over at the point where the Thread would have executed it, and the main thread queues later direct importers of the
