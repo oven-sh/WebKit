@@ -26,10 +26,13 @@
 #include "JSPromise.h"
 #include "JSThread.h"
 #include "ObjectConstructor.h"
+#include "ProxyObject.h"
 #include "RegExpGlobalDataInlines.h"
 #include "ThreadCarrierInlines.h"
+#include "ThreadRestriction.h"
 #include "ThreadSynchronization.h"
 #include "ThreadWait.h"
+#include <wtf/Bag.h>
 #include <wtf/RunLoop.h>
 #include <wtf/Scope.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -426,6 +429,30 @@ void installThreadAPI(VM& vm, JSGlobalObject* globalObject)
     install(ThreadClass::ConcurrentAccessError, ErrorInstance::createStructure(vm, globalObject, prototype), errorName);
 }
 
+static ALWAYS_INLINE JSObject* withoutGlobalProxy(JSObject* object)
+{
+    auto* proxy = dynamicDowncast<JSGlobalProxy>(object);
+    return proxy ? proxy->target() : object;
+}
+
+static ALWAYS_INLINE JSObject* contextifiedObjectOf([[maybe_unused]] JSObject* object)
+{
+#if ENABLE(AOT)
+    if (object->isGlobalObject()) [[unlikely]]
+        return uncheckedDowncast<JSGlobalObject>(object)->contextifiedObject();
+#endif
+    return nullptr;
+}
+
+// Where the global object of a context keeps its properties. That may be the global object of another context.
+static JSObject* objectBehindContext(JSObject* context)
+{
+    JSObject* object = contextifiedObjectOf(context);
+    while (auto* proxy = dynamicDowncast<ProxyObject>(object))
+        object = proxy->target();
+    return withoutGlobalProxy(object);
+}
+
 namespace {
 
 // Takes no reference to the name, whose count every thread that uses it would be writing to. The string or symbol has one.
@@ -434,13 +461,16 @@ public:
     AtomicProperty(JSGlobalObject* globalObject, VM& vm, JSObject* object)
         : m_globalObject(globalObject)
         , m_vm(vm)
-        , m_object(object)
+        , m_receiver(withoutGlobalProxy(object))
+        , m_object(m_receiver)
     {
+        while (contextifiedObjectOf(m_object))
+            m_object = objectBehindContext(m_object);
     }
 
     ~AtomicProperty()
     {
-        ensureStillAliveHere(m_object);
+        ensureStillAliveHere(m_receiver);
         ensureStillAliveHere(m_key);
     }
 
@@ -467,13 +497,34 @@ public:
     Vector<JSCell*> cells() const { return { m_object, m_key ? m_key : m_object }; }
     ThreadScheduler::PropertyKey keyForWaiters() const { return { m_object, m_index ? 2 * static_cast<uint64_t>(*m_index) + 1 : std::bit_cast<uintptr_t>(m_name) }; }
 
-    // The object is locked for these.
+    // Before the object's lock, which is the order of an assignment.
+    template<typename Locker>
+    ALWAYS_INLINE Bag<Locker> lockContexts() const
+    {
+        Bag<Locker> lockers;
+        for (JSObject* context = m_receiver; context != m_object; context = objectBehindContext(context))
+            lockers.add(context);
+        return lockers;
+    }
+
+    // The contexts and the object are locked for these. No code of the program runs from the read to the last store: it would let go of the locks.
     enum class Intent : bool { Read, Write };
     JSValue load(Intent intent)
     {
         auto scope = DECLARE_THROW_SCOPE(m_vm);
         // The property may be a lastIndex.
         m_vm.didReachSynchronizationPoint();
+        if (m_receiver != m_object) [[unlikely]] {
+            checkProxiesOfContexts(intent);
+            RETURN_IF_EXCEPTION(scope, { });
+        }
+        RELEASE_AND_RETURN(scope, read(intent));
+    }
+
+    JSValue read(Intent intent)
+    {
+        auto scope = DECLARE_THROW_SCOPE(m_vm);
+        m_contextWithProperty = nullptr;
 #if ENABLE(AOT)
         // Compiled code stores to a static field without the lock for as long as it lies in a variable.
         if (intent == Intent::Write && m_object->type() == CompiledClosureType)
@@ -491,6 +542,10 @@ public:
         PropertySlot slot(m_object, PropertySlot::InternalMethodType::GetOwnProperty);
         bool exists = m_index ? m_object->methodTable()->getOwnPropertySlotByIndex(m_object, m_globalObject, *m_index, slot) : m_object->methodTable()->getOwnPropertySlot(m_object, m_globalObject, m_name, slot);
         RETURN_IF_EXCEPTION(scope, { });
+        if (!exists && m_receiver != m_object) [[unlikely]] {
+            exists = findInContexts(slot);
+            RETURN_IF_EXCEPTION(scope, { });
+        }
         if (!exists || !slot.isValue()) {
             throwTypeError(m_globalObject, scope, "Atomics operations on an object require an own data property"_s);
             return { };
@@ -504,6 +559,13 @@ public:
 
     // After load(). False if a store that takes no lock has come in between.
     bool tryReplace(JSValue loaded, JSValue value)
+    {
+        if (m_receiver != m_object) [[unlikely]]
+            return tryReplaceThroughContexts(loaded, value);
+        return tryReplaceInObject(loaded, value);
+    }
+
+    bool tryReplaceInObject(JSValue loaded, JSValue value)
     {
 #if ENABLE(AOT)
         if (m_field)
@@ -531,6 +593,16 @@ public:
         return true;
     }
 
+    // After load(). Whether a store of an object would call its valueOf() or toString().
+    bool convertsObjects(JSValue loaded) const
+    {
+        if (m_contextWithProperty)
+            return false;
+        if (loaded.isString())
+            return hasPutOfHost();
+        return m_index ? isTypedArrayType(m_object->type()) : m_name == m_vm.propertyNames->length.impl() && m_object->inherits<JSArray>();
+    }
+
     // The other properties that are stored to without the lock. Too rare for a compare-and-swap of their own.
     bool needsOtherThreadsStopped() const
     {
@@ -540,6 +612,91 @@ public:
     }
 
 private:
+    // Such as process.env. Even a definition on it may convert the value or call an inherited setter.
+    bool hasPutOfHost() const
+    {
+        return m_object->type() == ObjectType && m_object->structure()->typeInfo().overridesPut() && !isRestrictedToThread(m_object);
+    }
+
+    // A built-in, an element, or a var that has not been assigned. The context nearest to the object hides the others.
+    NEVER_INLINE bool findInContexts(PropertySlot& slot)
+    {
+        auto scope = DECLARE_THROW_SCOPE(m_vm);
+        Vector<JSObject*, 2> contexts;
+        for (JSObject* context = m_receiver; context != m_object; context = objectBehindContext(context))
+            contexts.append(context);
+        while (!contexts.isEmpty()) {
+            JSObject* context = contexts.takeLast();
+            // Its method table would ask the handlers of the proxies.
+            bool exists = m_index ? JSObject::getOwnPropertySlotByIndex(context, m_globalObject, *m_index, slot) : JSGlobalObject::getOwnPropertySlot(context, m_globalObject, m_name, slot);
+            RETURN_IF_EXCEPTION(scope, false);
+            if (exists) {
+                m_contextWithProperty = context;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Calling a trap would let go of the locks.
+    NEVER_INLINE void checkProxiesOfContexts(Intent intent) const
+    {
+        auto scope = DECLARE_THROW_SCOPE(m_vm);
+        // A read calls the first, and an assignment in a context all of them.
+        const std::array traps { "getOwnPropertyDescriptor"_s, "get"_s, "set"_s, "defineProperty"_s };
+        for (JSObject* context = m_receiver; context != m_object; context = objectBehindContext(context)) {
+            for (auto* proxy = dynamicDowncast<ProxyObject>(contextifiedObjectOf(context)); proxy; proxy = dynamicDowncast<ProxyObject>(proxy->target())) {
+                // The handler may have getters, which cannot run while the other threads are stopped.
+                JSObject* handler = needsOtherThreadsStopped() ? nullptr : proxy->handler().getObject();
+                for (ASCIILiteral name : std::span(traps).first(intent == Intent::Read ? 1 : traps.size())) {
+                    bool isAbsent = handler && handler->get(m_globalObject, Identifier::fromString(m_vm, name)).isUndefinedOrNull();
+                    RETURN_IF_EXCEPTION(scope, void());
+                    if (!isAbsent) {
+                        throwTypeError(m_globalObject, scope, "Atomics operations cannot be performed on a Proxy"_s);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    NEVER_INLINE bool tryReplaceThroughContexts(JSValue loaded, JSValue value)
+    {
+        auto scope = DECLARE_THROW_SCOPE(m_vm);
+        constexpr bool shouldThrow = false;
+        bool didReplace = true;
+        if (!m_contextWithProperty)
+            didReplace = tryReplaceInObject(loaded, value);
+        else if (m_index)
+            JSObject::putByIndex(m_contextWithProperty, m_globalObject, *m_index, value, shouldThrow);
+        else if (!hasPutOfHost() && m_object->isExtensible(m_globalObject)) {
+            RETURN_IF_EXCEPTION(scope, false);
+            // A definition can stop the others, which lets go of the locks unless they are stopped already.
+            m_vm.group()->runWithOtherThreadsStopped(m_vm, [&] {
+                didReplace = read(Intent::Write) == loaded && m_contextWithProperty;
+                RETURN_IF_EXCEPTION(scope, void());
+                if (didReplace)
+                    m_object->createDataProperty(m_globalObject, m_name, value, shouldThrow);
+            });
+        }
+        RETURN_IF_EXCEPTION(scope, false);
+        if (!didReplace || m_index)
+            return didReplace;
+
+        // Each context has a copy, which an assignment changes under the same locks. Its code reads a var from there.
+        publicationFence();
+        for (JSObject* context = m_receiver; context != m_object; context = objectBehindContext(context)) {
+            constexpr bool ignoreReadOnlyErrors = false;
+            bool didPut = false;
+            bool isVariable = symbolTablePutTouchWatchpointSet(uncheckedDowncast<JSGlobalObject>(context), m_globalObject, m_name, value, shouldThrow, ignoreReadOnlyErrors, didPut);
+            RETURN_IF_EXCEPTION(scope, false);
+            unsigned attributes = 0;
+            if (!isVariable && (context->getDirect(m_vm, m_name, attributes) ? !(attributes & PropertyAttribute::ReadOnlyOrAccessorOrCustomAccessorOrValue) : context->isStructureExtensible()))
+                context->putDirect(m_vm, m_name, value, attributes);
+        }
+        return true;
+    }
+
     PropertyOffset offsetInPlainObject() const
     {
         Structure* structure = m_object->structure();
@@ -573,11 +730,13 @@ private:
 
     JSGlobalObject* m_globalObject;
     VM& m_vm;
-    JSObject* m_object;
+    JSObject* m_receiver;
+    JSObject* m_object; // Behind all contexts, so that every way to name the property has the same lock and waiters.
     JSCell* m_key { nullptr };
     UniquedStringImpl* m_name { nullptr };
     std::optional<uint32_t> m_index;
     PropertyOffset m_offset { invalidOffset };
+    JSObject* m_contextWithProperty { nullptr }; // If the object lacks it.
 #if ENABLE(AOT)
     const AOT::FieldData* m_field { nullptr };
 #endif
@@ -634,6 +793,7 @@ static JSValue waitOnProperty(JSGlobalObject* globalObject, AtomicProperty& prop
         RETURN_IF_EXCEPTION(scope, false);
         return isSameValueZeroForAtomics(globalObject, current, expected);
     };
+    auto contextLockers = property.lockContexts<CellLocker>();
     CellLocker locker { property.object() };
     bool isExpected = hasExpectedValue();
     RETURN_IF_EXCEPTION(scope, { });
@@ -648,6 +808,7 @@ static JSValue waitOnProperty(JSGlobalObject* globalObject, AtomicProperty& prop
         Ref waiter = ThreadWaiter::createSync(vm);
         scheduler.addPropertyWaiter(key, waiter.copyRef());
         locker.unlockEarly();
+        contextLockers.clear();
         if (timeout.isInfinity()) {
             if (waiter->tryFallAsleep()) {
                 wait->cells[0] = key.first;
@@ -710,6 +871,7 @@ static JSValue waitOnProperty(JSGlobalObject* globalObject, AtomicProperty& prop
 static JSValue modifyPropertyAtomically(JSGlobalObject* globalObject, VM& vm, AtomicProperty& property, PropertyAtomic operation, JSValue operand, JSValue replacement)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
+    auto contextLockers = property.lockContexts<CellLocker>();
     CellLocker locker { property.object() };
     for (;;) {
         JSValue current = property.load(AtomicProperty::Intent::Write);
@@ -734,6 +896,11 @@ static JSValue modifyPropertyAtomically(JSGlobalObject* globalObject, VM& vm, At
             next = jsBitwiseXor(globalObject, current, operand);
         RETURN_IF_EXCEPTION(scope, { });
 
+        // A plain store makes no use of what was read.
+        if (operation != PropertyAtomic::Store && next && next.isObject() && property.convertsObjects(current)) [[unlikely]] {
+            throwTypeError(globalObject, scope, "Atomics cannot exchange this property for an object"_s);
+            return { };
+        }
         bool isDone = !next || property.tryReplace(current, next);
         RETURN_IF_EXCEPTION(scope, { });
         if (isDone)
@@ -862,18 +1029,17 @@ static NEVER_INLINE EncodedJSValue performPropertyAtomicUnderLock(JSGlobalObject
     });
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
-    JSObject* object = asObject(callFrame->uncheckedArgument(0));
+    AtomicProperty property(globalObject, vm, asObject(callFrame->uncheckedArgument(0)));
+    JSObject* object = property.object();
     if (object->type() == ProxyObjectType)
         return throwVMTypeError(globalObject, scope, "Atomics operations cannot be performed on a Proxy"_s);
-    if (auto* proxy = dynamicDowncast<JSGlobalProxy>(object))
-        object = proxy->target();
-    AtomicProperty property(globalObject, vm, object);
     property.setKey(callFrame->argument(1));
     RETURN_IF_EXCEPTION(scope, { });
     JSValue operand = callFrame->argument(2);
 
     switch (operation) {
     case PropertyAtomic::Load: {
+        auto contextLockers = property.lockContexts<SharedCellLocker>();
         SharedCellLocker locker { object };
         RELEASE_AND_RETURN(scope, JSValue::encode(property.load(AtomicProperty::Intent::Read)));
     }
@@ -884,6 +1050,7 @@ static NEVER_INLINE EncodedJSValue performPropertyAtomicUnderLock(JSGlobalObject
         double count = operand.isUndefined() ? UINT_MAX : operand.toIntegerOrInfinity(globalObject);
         RETURN_IF_EXCEPTION(scope, { });
         {
+            auto contextLockers = property.lockContexts<SharedCellLocker>();
             // A waiter is in the queue before it lets go of this lock.
             SharedCellLocker locker { object };
             property.load(AtomicProperty::Intent::Read);
