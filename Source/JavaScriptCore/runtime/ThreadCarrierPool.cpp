@@ -1129,17 +1129,31 @@ COLD void ThreadCarrierPool::terminateThreads()
             Locker locker { carrier->m_released };
             return carrier->m_released.size || carrier->m_mayHaveThreads;
         };
-        if (!carrier->m_isOpen || !mayHaveThreads())
-            continue;
-        // A terminated thread leaves its event loop as it was, so its carrier gets no other.
-        carrier->m_isOpen = false;
-        ++m_numberOfRetiredCarriers;
-        carrier->m_member->isTerminated.store(true);
-        carrier->m_vm->notifyNeedTermination();
-        carrier->request(ThreadCarrier::FailUnstarted);
-        m_scheduler.client().didRequestTermination(*carrier->m_vm);
+        if (carrier->m_isOpen && mayHaveThreads())
+            terminate(*carrier);
     }
     wakeMonitor();
+}
+
+COLD void ThreadCarrierPool::includeInTermination(ThreadCarrier& carrier)
+{
+    Locker locker { m_lock };
+    ASSERT(isTerminating());
+    if (carrier.m_isOpen)
+        terminate(carrier);
+    wakeMonitor();
+}
+
+COLD void ThreadCarrierPool::terminate(ThreadCarrier& carrier)
+{
+    assertIsHeld(m_lock);
+    // A terminated thread leaves its event loop as it was, so its carrier gets no other.
+    carrier.m_isOpen = false;
+    ++m_numberOfRetiredCarriers;
+    carrier.m_member->isTerminated.store(true);
+    carrier.m_vm->notifyNeedTermination();
+    carrier.request(ThreadCarrier::FailUnstarted);
+    m_scheduler.client().didRequestTermination(*carrier.m_vm);
 }
 
 bool ThreadCarrierPool::addWaiterForAllThreads(ThreadWaiter& waiter)
