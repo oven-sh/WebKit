@@ -103,12 +103,6 @@ static NEVER_INLINE JSValue execWithoutLockOfIterator(JSGlobalObject* globalObje
 JSValue JSRegExpStringIterator::nextImpl(JSGlobalObject* globalObject)
 {
     CellLocker threadLocker { this };
-    if (threadsEnabled()) [[unlikely]] {
-        if (isDone())
-            return jsNull();
-        forgetOwnLastIndexOfMatcher(globalObject->vm(), regExp());
-    }
-
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -126,9 +120,20 @@ JSValue JSRegExpStringIterator::nextImpl(JSGlobalObject* globalObject)
     // RegExpBuiltinExec, which RegExpObject::execInline implements without observable lookups, and
     // emptiness is known from the MatchResult instead of ToString(Get(match, "0")).
     auto* regExpObject = dynamicDowncast<RegExpObject>(regExp);
+    bool hasBuiltinExec;
+    if (threadsEnabled()) [[unlikely]] {
+        // A call of `exec` would let go of the iterator in the middle of the step. Looking it up can too, so that comes first.
+        hasBuiltinExec = isRegExpWithBuiltinExec(vm, globalObject, regExp);
+        RETURN_IF_EXCEPTION(scope, { });
+        if (isDone())
+            return jsNull();
+        forgetOwnLastIndexOfMatcher(vm, regExp);
+    } else
+        hasBuiltinExec = regExpObject && regExpExecWatchpointIsValid(vm, globalObject, regExpObject);
+
     JSValue match;
     bool isEmptyMatch = false;
-    if (regExpObject && regExpExecWatchpointIsValid(vm, globalObject, regExpObject)) [[likely]] {
+    if (hasBuiltinExec) [[likely]] {
         MatchResult result;
         if (threadsEnabled() && string->length() >= RegExp::minLengthOfLongSearch && regExpObject->getLastIndex().isNumber() && regExpObject->lastIndexIsWritable()) [[unlikely]]
             match = execWithoutLockOfIterator(globalObject, this, regExpObject, result);
