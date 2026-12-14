@@ -177,11 +177,10 @@ CagedAlignedMemoryAllocator::CagedAlignedMemoryAllocator() = default;
 CagedAlignedMemoryAllocator::~CagedAlignedMemoryAllocator() = default;
 
 #if BUSE(HARDENED_MALLOC)
-void CagedAlignedMemoryAllocator::releaseRetiredMemory()
+void CagedAlignedMemoryAllocator::releaseRetiredMemory(MarkedSpace& space)
 {
-    m_retiredBlocksOfIsoSubspaces.removeAll([&](void* blockSpace) {
+    while (void* blockSpace = m_retiredBlocksOfIsoSubspaces.tryTake(space))
         freeAlignedMemory(blockSpace);
-    });
 }
 #endif
 
