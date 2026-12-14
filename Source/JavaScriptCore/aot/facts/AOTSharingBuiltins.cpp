@@ -779,7 +779,7 @@ bool Flow::callHelperOfCompiler(BuiltinID id, const Call& call)
 bool Flow::callListBuiltin(BuiltinID id, const Call& call)
 {
     Step step = call.step;
-    Node self = call.thisValue;
+    Node self = builtins.at(id).holder == Builtins::ArrayPrototype ? toObject(step, call.thisValue) : call.thisValue;
     bool isView = builtins.at(id).holder == Builtins::TypedArrayPrototype;
     auto answer = [&](Node result) {
         flow(result, call.result);
@@ -853,7 +853,7 @@ bool Flow::callListBuiltin(BuiltinID id, const Call& call)
         return fill(constructThis(), argumentsFrom(call, 0));
     case Builtins::ArrayFrom.position():
     case Builtins::TypedArrayFrom.position(): {
-        Node values = join(step, { iterate(step, call.argument(0)), elementsOf(step, call.argument(0)) });
+        Node values = join(step, { iterate(step, call.argument(0)), elementsOf(step, toObject(step, call.argument(0))) });
         Node mapped = this->call(step, call.argument(1), call.argument(2), { values, m_number });
         if (!call.argument(1) || !at(call.argument(1)).isNeverNullish)
             flow(values, mapped);
@@ -893,7 +893,7 @@ bool Flow::callListBuiltin(BuiltinID id, const Call& call)
         return answerList(reorder(), true);
     case Builtins::TypedArrayPrototypeSet.position():
         convertArguments(1, 2);
-        write(elementsOf(step, call.argument(0)));
+        write(elementsOf(step, toObject(step, call.argument(0))));
         return true;
     case Builtins::ArrayPrototypeAt.position():
     case Builtins::TypedArrayPrototypeAt.position():
