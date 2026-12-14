@@ -207,6 +207,7 @@ public:
     bool tryRepeat(VM&, const FieldExit&, JSValue);
     bool tryRepeat(VM&, const FieldReturn&, JSValue);
     bool tryRepeat(VM&, const AddedExtraProperty&, JSValue);
+    bool tryRepeat(VM&, const DefinedField&, JSValue);
     bool tryDefineAsOnTheLastObject(VM&, PropertyName, const PropertyDescriptor&);
     bool tryRepeatAccessorDefinition(VM&, JSGlobalObject*, const FieldData*, PropertyName, const PropertyDescriptor&);
     bool tryRepeatAccessorDefinition(VM&, JSGlobalObject*, const FieldData*, PropertyName, JSObject* getterOrNull, JSObject* setterOrNull, unsigned attributes);

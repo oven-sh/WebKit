@@ -763,7 +763,13 @@ bool Object::tryDefineAbsentProperty(VM& vm, const FieldData* field, PropertyNam
         bool mayLieOutsideSlot = orderWord() & orderWordHasFieldOutsideSlot || hasPendingStars(*this);
         if (field->isPrivate() || (mayLieOutsideSlot ? !!findFieldProperty(vm, *this, *field) : isInSlot(*field)))
             return false;
+        StructureID structureBefore = structureID();
+        uint32_t orderWordBefore = orderWord();
         createField(vm, *this, *field, { valueOrAccessor, attributes });
+        bool isAlwaysInKeyOrder = !field->isAccessor() && !field->isFilledAtBirth && !field->holdsRawValueFromBirth && !(field->flags & fieldMayExistWithoutStorage);
+        bool holdsFieldsAlone = !((orderWordBefore | orderWord()) & ~orderAndCountMask) && !hasOutOfLineKeyOrder() && !hasPendingStars(*this);
+        if (isAlwaysInKeyOrder && holdsFieldsAlone && structureID() == structureBefore && !structure()->mayBePrototype() && !name.isSymbol() && isInSlot(*field))
+            state().propertyCaches->remember(DefinedField { name.uid(), field, structureBefore, orderWordBefore, orderWord(), attributes });
         return true;
     }
     if (parseIndex(name) || name.isPrivateName())
@@ -772,6 +778,18 @@ bool Object::tryDefineAbsentProperty(VM& vm, const FieldData* field, PropertyNam
     if (extra && isValidOffset(extra->structure()->get(vm, name)))
         return false;
     return tryAddAbsentExtraProperty(vm, name, valueOrAccessor, attributes);
+}
+
+bool Object::tryRepeat(VM& vm, const DefinedField& defined, JSValue value)
+{
+    if (structureID() != defined.structure || orderWord() != defined.orderWordBefore || hasPendingStars(*this))
+        return false;
+    ASSERT(!isInSlot(*defined.field));
+    std::optional<AcceptedValue> accepted = state().objects->layouts.accept(*defined.field, value);
+    if (!accepted || !store(vm, *defined.field, *accepted))
+        return false;
+    at<uint32_t>(offsetOfOrderWord) = defined.orderWordAfter;
+    return true;
 }
 
 bool Object::tryRepeat(VM& vm, const AddedExtraProperty& added, JSValue value)

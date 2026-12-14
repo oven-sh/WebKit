@@ -162,6 +162,18 @@ struct AddedExtraProperty {
 };
 static_assert(std::is_trivially_copyable_v<AddedExtraProperty>);
 
+struct DefinedField {
+    static constexpr unsigned numberOfPlaces = 8;
+
+    UniquedStringImpl* name;
+    const FieldData* field;
+    StructureID structure;
+    uint32_t orderWordBefore;
+    uint32_t orderWordAfter;
+    unsigned attributes;
+};
+static_assert(std::is_trivially_copyable_v<DefinedField>);
+
 struct VariableData {
     static constexpr uint32_t noName = UINT32_MAX;
     static constexpr uint32_t isVariableOfModuleFlag = 1u << 31;

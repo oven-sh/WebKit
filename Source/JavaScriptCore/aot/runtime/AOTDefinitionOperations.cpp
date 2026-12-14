@@ -512,7 +512,11 @@ static ALWAYS_INLINE bool tryRepeatDefinition(JSGlobalObject* globalObject, JSOb
     else
         return false;
     const AddedExtraProperty* added = caches.findAddedExtraProperty(compiled->structureID(), name);
-    if (!added || added->attributes != attributesOfDefinition(bits) || !descriptorObjectsInheritNoMembers(globalObject))
+    if (!added) {
+        const DefinedField* defined = caches.findDefinedField(compiled->structureID(), name);
+        return defined && defined->attributes == attributesOfDefinition(bits) && descriptorObjectsInheritNoMembers(globalObject) && compiled->tryRepeat(globalObject->vm(), *defined, bits.hasValue ? value : jsUndefined());
+    }
+    if (added->attributes != attributesOfDefinition(bits) || !descriptorObjectsInheritNoMembers(globalObject))
         return false;
     return compiled->tryRepeat(globalObject->vm(), *added, bits.hasValue ? value : jsUndefined());
 }

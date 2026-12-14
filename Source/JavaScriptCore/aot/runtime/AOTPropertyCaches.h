@@ -614,6 +614,12 @@ public:
             return &added;
         return m_addedExtraPropertiesBesideTable.isEmpty() ? nullptr : m_addedExtraPropertiesBesideTable.find(structureID, name);
     }
+    void remember(const DefinedField& defined) { placeOfDefinedField(defined.structure, defined.name) = defined; }
+    const DefinedField* findDefinedField(StructureID structureID, UniquedStringImpl* name)
+    {
+        const DefinedField& defined = placeOfDefinedField(structureID, name);
+        return defined.name == name && defined.structure == structureID ? &defined : nullptr;
+    }
     void didAddProperty(Structure* before, Structure* after);
     const Slot* findByKey(Structure*, UniquedStringImpl*, SlotAccess);
     void fillSiteCacheFromTables(SiteCache, JSCell* base, uint32_t identifierNumber, SlotAccess);
@@ -708,6 +714,8 @@ private:
     EntriesBesideTable<FieldExit, uint64_t> m_fieldExitsBesideTable;
     FieldReturn& placeOfReturn(StructureID structureID, uint32_t name) { return m_fieldReturns[((structureID.bits() >> structureIDPlaceShift) + name) % FieldReturn::numberOfPlaces]; }
     std::array<FieldReturn, FieldReturn::numberOfPlaces> m_fieldReturns { };
+    DefinedField& placeOfDefinedField(StructureID structureID, UniquedStringImpl* name) { return m_definedFields[((structureID.bits() >> structureIDPlaceShift) + (std::bit_cast<uintptr_t>(name) >> 4)) % DefinedField::numberOfPlaces]; }
+    std::array<DefinedField, DefinedField::numberOfPlaces> m_definedFields { };
     std::array<ProxyHandlerTraps, ProxyHandlerTraps::numberOfPlaces> m_proxyHandlerTraps { };
     std::span<PrototypeChainFilter, PrototypeChainFilter::numberOfFilters> m_prototypeChainFilters;
     std::span<StringSwitchTarget, StringSwitchTarget::numberOfTargets> m_switchTargets;
