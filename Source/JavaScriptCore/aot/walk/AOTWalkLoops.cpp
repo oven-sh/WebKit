@@ -3206,7 +3206,7 @@ bool Walker::runTrialVisits(BlockID inputHead, std::span<const Reference> enteri
         bool unswitches = !m_unswitchCandidates.empty() && !m_isVersioningDryRun;
         m_isUnswitchedVersionQuiet = false;
         m_hasUnswitchFailed = false;
-        return !generatorIsWalkedInLoop && mayBuildLoopSeveralTimes(inputHead) && ((!unswitches && buildLoopForEachMember(inputHead, learned, enteringKept.span())) || tryVersionLoop(inputHead, learned, enteringKept.span())) && (!unswitches || m_isUnswitchedVersionQuiet);
+        return !generatorIsWalkedInLoop && mayBuildLoopSeveralTimes(inputHead) && ((!unswitches && !isLargeLoopBuiltForOneKind(index, index.loopOf(inputHead)) && buildLoopForEachMember(inputHead, learned, enteringKept.span())) || tryVersionLoop(inputHead, learned, enteringKept.span())) && (!unswitches || m_isUnswitchedVersionQuiet);
     };
     auto makeBuildsAsRowSays = [&](LoopPreview& learned, const Vector<TypeID, 8>& entered, uint32_t numberOfEdgesThatCameRound, const auto& standInFrontAgain) {
         std::pair<uint32_t, BlockID> bought { static_cast<uint32_t>(frameIndex), inputHead };

@@ -4458,6 +4458,8 @@ private:
     bool tryVersionLoop(BlockID inputHead, const LoopPreview&, std::span<const Reference> entering);
     bool buildLoopForEachMember(BlockID inputHead, const LoopPreview&, std::span<const Reference> entering);
     bool isTooLargeToVersion(const BodyIndex&, LoopID);
+    bool isLargeLoopBuiltForOneKind(const BodyIndex&, LoopID);
+    const BitVector& loopsThatReckonWithElements(const BodyIndex&);
     bool mayBuildLoopSeveralTimes(BlockID inputHead);
     bool isInCopyCallingParameters(BlockID inputHead) const;
     std::optional<Vector<ValueID, 8>> findValuesOfLoopReadBehindIt(BlockID inputHead);

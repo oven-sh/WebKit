@@ -3753,6 +3753,28 @@ BitVector Walker::findLoopsThatReckonWithElements(const BodyIndex& index)
     auto isNumericOperator = [](Opcode opcode) {
         return opcode != Opcode::Add && allNumericOperators.contains(opcode);
     };
+    auto isSumForNumericOperator = [&](const BodyValue& sum) {
+        if (sum.opcode() != Opcode::Add)
+            return false;
+        ValueID user = index.onlyUsingValue(sum.id());
+        while (user && (index.opcodeOf(user) == Opcode::Add || opcodesThatStateTypes.contains(index.opcodeOf(user))))
+            user = index.onlyUsingValue(user);
+        return user && isNumericOperator(index.opcodeOf(user));
+    };
+    auto readsEveryListItStoresInto = [&](LoopID loop) {
+        return std::ranges::all_of(index.membersOf(loop), [&](BlockID member) {
+            return std::ranges::all_of(index.block(member).values(), [&](BodyValue store) {
+                if (store.opcode() != Opcode::ElemSet)
+                    return true;
+                ValueID holder = index.stripCasts(store.objectOperand());
+                return std::ranges::any_of(index.membersOf(loop), [&](BlockID other) {
+                    return std::ranges::any_of(index.block(other).values(), [&](BodyValue read) {
+                        return read.opcode() == Opcode::ElemGet && isSameHolder(isSameHolder, holder, index.stripCasts(read.objectOperand()));
+                    });
+                });
+            });
+        });
+    };
     auto isElement = [&](ValueID operand) {
         ValueID element = index.stripCasts(operand);
         return !index.isParameter(element) && index.opcodeOf(element) == Opcode::ElemGet;
@@ -3805,14 +3827,24 @@ BitVector Walker::findLoopsThatReckonWithElements(const BodyIndex& index)
                         loops.set(loop.index());
                 }
             }
-            if (!isNumericOperator(operation.opcode()))
+            bool isSum = isSumForNumericOperator(operation);
+            if (!isNumericOperator(operation.opcode()) && !isSum)
                 continue;
             operation.forEachOperand([&](ValueID operand, uint32_t) {
                 ValueID element = index.stripCasts(operand);
                 if (index.isParameter(element) || index.opcodeOf(element) != Opcode::ElemGet)
                     return;
-                if (LoopID loopOfElement = index.loopOf(index.blockOf(element)))
+                LoopID loopOfElement = index.loopOf(index.blockOf(element));
+                if (!loopOfElement)
+                    return;
+                if (!isSum) {
                     loops.set(loopOfElement.index());
+                    return;
+                }
+                size_t place = 2 * index.numberOfLoops() + loopOfElement.index();
+                bool isListOfCaller = index.isParameter(index.stripCasts(index.value(element).objectOperand()));
+                if (!loops.get(place) && !isListOfCaller && index.loop(loopOfElement).numberOfLoopsWithin == 1 && exceedsVersionedLoopSize(index, loopOfElement) && readsEveryListItStoresInto(loopOfElement))
+                    loops.set(place);
             });
         }
     }
@@ -3899,6 +3931,21 @@ static bool passesElementsForNumbers(Walker& walker, const BodyIndex& index, Loo
     return false;
 }
 
+const BitVector& Walker::loopsThatReckonWithElements(const BodyIndex& index)
+{
+    return m_loopsThatReckonWithElements.ensure(&index, [&] {
+        return findLoopsThatReckonWithElements(index);
+    }).iterator->value;
+}
+
+bool Walker::isLargeLoopBuiltForOneKind(const BodyIndex& index, LoopID loop)
+{
+    if (!exceedsVersionedLoopSize(index, loop))
+        return false;
+    const BitVector& loops = loopsThatReckonWithElements(index);
+    return loops.get(2 * index.numberOfLoops() + loop.index()) && !loops.get(loop.index());
+}
+
 bool Walker::isTooLargeToVersion(const BodyIndex& index, LoopID loop)
 {
     if (!exceedsVersionedLoopSize(index, loop))
@@ -3907,11 +3954,9 @@ bool Walker::isTooLargeToVersion(const BodyIndex& index, LoopID loop)
         count(StatisticID::LargeLoopsOfElementsVersioned);
         return false;
     }
-    const BitVector& loops = m_loopsThatReckonWithElements.ensure(&index, [&] {
-        return findLoopsThatReckonWithElements(index);
-    }).iterator->value;
+    const BitVector& loops = loopsThatReckonWithElements(index);
     bool comparesElements = loops.get(index.numberOfLoops() + loop.index());
-    if (loops.get(loop.index()) || (comparesElements && holdsComparisonsOfViewElements(*this, index, loop))) {
+    if (loops.get(loop.index()) || isLargeLoopBuiltForOneKind(index, loop) || (comparesElements && holdsComparisonsOfViewElements(*this, index, loop))) {
         count(StatisticID::LargeLoopsOfElementsVersioned);
         return false;
     }
@@ -5658,8 +5703,9 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
     auto needsAlternateForDoubles = [](const HoistedArrayGuard& list) {
         return list.isWritable && list.storage == ArrayStorage::Int32 && list.alternateStorage == ArrayStorage::Double;
     };
+    bool isBuiltForOneKind = isLargeLoopBuiltForOneKind(index, index.loopOf(inputHead));
     for (HoistedArrayGuard& list : listsRead.lists) {
-        if (unswitches)
+        if (unswitches || isBuiltForOneKind)
             list.hasAlternateStorage = false;
         if (asksForInt32s && list.storage == ArrayStorage::Double && list.admitsInt32Storage && !list.isWritable) {
             list.storage = unswitchCandidates[0].storageAsked;
