@@ -75,6 +75,8 @@ private:
     void throwAfterCleanup(const TerminatorContext&, Boxed thrown);
     void findValuesCaughtByCleanups(Vector<BlockID, 8>& blocksThatThrowIntoHandlers);
     void findCleanupsThatKeepException();
+    enum class UseOfCaughtValues : uint8_t { None, ThrownOutOfFunction, Seen, NotKnown };
+    UseOfCaughtValues useOfCaughtValuesInHandler(BlockID handler) const;
     void findHandlersThatSeeNothing();
     LValue caughtWord(const ValueContext&);
     Boxed valueOfException(CellPointer exception);

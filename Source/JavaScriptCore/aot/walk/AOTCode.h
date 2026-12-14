@@ -1074,6 +1074,7 @@ public:
     bool hasHandlers() const { return m_hasHandlers; }
     bool hasBoxesForHandlers() const { return m_hasBoxesForHandlers; }
     void noteBoxForHandler() { m_hasBoxesForHandlers = true; }
+    bool hasBoxesOfDoubles() const { return m_hasBoxesOfDoubles; }
     bool hasSuspensions() const { return m_hasSuspensions; }
     bool hasLoops() const { return m_hasLoops; }
     bool holdsFrameCells() const { return m_holdsFrameCells; }
@@ -1398,6 +1399,7 @@ private:
     uint32_t m_numberOfFrameWords { 0 };
     bool m_hasHandlers { false };
     bool m_hasBoxesForHandlers { false };
+    bool m_hasBoxesOfDoubles { false };
     bool m_hasSuspensions { false };
     bool m_hasLoops { false };
     bool m_holdsFrameCells { true };

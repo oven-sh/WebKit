@@ -319,6 +319,7 @@ void Code::reset(CodeUnit unit)
     m_numberOfFrameWords = 0;
     m_hasHandlers = false;
     m_hasBoxesForHandlers = false;
+    m_hasBoxesOfDoubles = false;
     m_hasSuspensions = false;
     m_hasLoops = false;
     m_holdsFrameCells = false;
@@ -859,6 +860,7 @@ ValueID Code::appendConversion(BlockID blockID, Opcode opcode, ValueID operand, 
     ValueID id = appendRecordToCode(m_operations, operation);
     block.m_last = id;
     m_opcodesOfValues.add(opcode);
+    m_hasBoxesOfDoubles |= opcode == Opcode::Box && at(operand).representation == Representation::Double && !isConstant(operand);
     return id;
 }
 

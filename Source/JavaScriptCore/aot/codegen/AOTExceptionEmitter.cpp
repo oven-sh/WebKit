@@ -187,15 +187,74 @@ void ExceptionEmitter::findCleanupsThatKeepException()
     }
 }
 
+ExceptionEmitter::UseOfCaughtValues ExceptionEmitter::useOfCaughtValuesInHandler(BlockID handler) const
+{
+    const Block& block = m_code.at(handler);
+    TerminatorKind kind = block.terminator.kind;
+    bool isThrow = kind == TerminatorKind::Throw || kind == TerminatorKind::Rethrow;
+    bool leavesFunction = isThrow && !handlerOf(handler);
+    bool isThrown = false;
+    bool hasOtherUses = false;
+    size_t numberOfCaughtValues = 0;
+    std::span<const ValueID> values = m_code.valuesOf(handler);
+    for (ValueID value : values) {
+        if (opcodeOf(value) != Opcode::CatchValue && opcodeOf(value) != Opcode::CatchException)
+            break;
+        ++numberOfCaughtValues;
+        uint32_t numberOfThrows = 0;
+        if (leavesFunction) {
+            block.terminator.forEachOperand([&](ValueID operand, uint32_t) {
+                numberOfThrows += operand == value;
+            });
+        }
+        isThrown |= !!numberOfThrows;
+        hasOtherUses |= m_code.useCountOf(value) != numberOfThrows;
+    }
+    if (!hasOtherUses)
+        return isThrown ? UseOfCaughtValues::ThrownOutOfFunction : UseOfCaughtValues::None;
+
+    std::span<const ValueID> caughtValues = values.first(numberOfCaughtValues);
+    bool isSeen = false;
+    auto noteUse = [&](ValueID operand, uint32_t) {
+        isSeen |= operand && std::ranges::contains(caughtValues, definitionOf(operand));
+    };
+    for (ValueID value : values.subspan(numberOfCaughtValues)) {
+        if (opcodeOf(value) != Opcode::NewSuppressedError)
+            m_code.at(value).forEachOperand(noteUse);
+    }
+    if (!isThrow)
+        block.terminator.forEachOperand(noteUse);
+    return isSeen ? UseOfCaughtValues::Seen : UseOfCaughtValues::NotKnown;
+}
+
 void ExceptionEmitter::findHandlersThatSeeNothing()
 {
     // What a suspended function caught may be thrown at whoever resumes it.
     if (functionSuspends())
         return;
+    auto noteThatHandlerSeesNothing = [&](BlockID handler, bool throwsOutOfFunction) {
+        if (handlerTypeOf(handler) == HandlerType::Finally)
+            m_handlersThatThrowUnseen.set(handler.index());
+        else if (!throwsOutOfFunction)
+            m_handlersThatDropUnseen.set(handler.index());
+    };
     Vector<BlockID, 8> handlers;
     forEachReachedBlock([&](BlockID id, const Block& block) {
-        if (block.isHandlerBlock() && handlerTypeOf(id) != HandlerType::SynthesizedCatch)
+        if (!block.isHandlerBlock() || handlerTypeOf(id) == HandlerType::SynthesizedCatch)
+            return;
+        switch (useOfCaughtValuesInHandler(id)) {
+        case UseOfCaughtValues::None:
+            noteThatHandlerSeesNothing(id, false);
+            return;
+        case UseOfCaughtValues::ThrownOutOfFunction:
+            noteThatHandlerSeesNothing(id, true);
+            return;
+        case UseOfCaughtValues::Seen:
+            return;
+        case UseOfCaughtValues::NotKnown:
             handlers.append(id);
+            return;
+        }
     });
     if (handlers.isEmpty())
         return;
@@ -273,12 +332,8 @@ void ExceptionEmitter::findHandlersThatSeeNothing()
             onlyThrowsAgain &= caught.isOnlyThrownAgain(value);
             throwsOutOfFunction |= caught.isThrownOutOfFunction(value);
         }
-        if (!onlyThrowsAgain)
-            continue;
-        if (handlerTypeOf(handler) == HandlerType::Finally)
-            m_handlersThatThrowUnseen.set(handler.index());
-        else if (!throwsOutOfFunction)
-            m_handlersThatDropUnseen.set(handler.index());
+        if (onlyThrowsAgain)
+            noteThatHandlerSeesNothing(handler, throwsOutOfFunction);
     }
 }
 

@@ -8037,7 +8037,7 @@ void CodeGenerator::findBoxesOnlyTakenAsNumbers()
 {
     static constexpr OpcodeSet operatorsOnNumbers = allRelations | OpcodeSet { Opcode::Add, Opcode::Sub, Opcode::Mul, Opcode::Div, Opcode::Negate };
     m_boxesOnlyTakenAsNumbers.clearAll();
-    if (!code().hasLoops() || !code().opcodesOfValues().contains(Opcode::Box) || !code().opcodesOfValues().contains(Opcode::Narrowed))
+    if (!code().hasLoops() || !code().hasBoxesOfDoubles() || !code().opcodesOfValues().contains(Opcode::Narrowed))
         return;
     Vector<ValueID, 16> boxes;
     for (BlockID id : m_order) {
