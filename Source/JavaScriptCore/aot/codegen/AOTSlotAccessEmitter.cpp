@@ -589,6 +589,8 @@ void SlotAccessEmitter::generateReadAboveEmptySlot(const ValueContext& value)
     AccessEmitter& accesses = emitter<AccessEmitter>();
     PropertyKeyID key = value->key();
     Boxed object = in<Boxed>(value->objectOperand());
+    // A second look at a shared object may find the slot filled, and with more than a primitive.
+    const bool isShared = value->isShared();
     auto readPrototype = [&] {
         Boxed prototype = loadField<Boxed>(loadStructure(unboxCell(object)), m_heaps.Structure_prototype);
         LBasicBlock isObject = newBlock();
@@ -598,11 +600,11 @@ void SlotAccessEmitter::generateReadAboveEmptySlot(const ValueContext& value)
         m_out.appendTo(isObject);
         join.add(accesses.getById(value, prototype, key));
         m_out.appendTo(isNoObject);
-        join.add(accesses.getById(value, object, key));
+        join.add(isShared ? undefined() : accesses.getById(value, object, key));
         return join.finish();
     };
     auto looksAbove = [&] {
-        Boxed found = generator().isInLoop(value.block()) && value.representation() != Representation::Void ? readPrototype() : accesses.getById(value, object, key);
+        Boxed found = (isShared || generator().isInLoop(value.block())) && value.representation() != Representation::Void ? readPrototype() : accesses.getById(value, object, key);
         if (value.representation() == Representation::Void)
             return Operand();
         TypeID primitives = types().withoutObjects(typeIDOf(value.id()));
