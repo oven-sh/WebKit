@@ -693,6 +693,8 @@ public:
     bool isTerminating() const { return m_isTerminating.load(); }
     void setRefusesThreads(bool value) { m_refusesThreads.store(value); }
     void terminateThreads();
+    // It has a Thread, so the termination cannot have ended.
+    void includeInTermination(ThreadCarrier&);
     // False if no thread is left.
     bool addWaiterForAllThreads(ThreadWaiter&);
     void wakeWaitersForAllThreads();
@@ -777,6 +779,7 @@ private:
     void runMonitor();
     bool watch(ThreadCarrier&, MonotonicTime now, MonotonicTime& next);
     void startOverdueThreads(const Survey&, MonotonicTime);
+    void terminate(ThreadCarrier&);
     void deactivateIfNoThreadIsLeft();
 
     VMGroup& m_group;

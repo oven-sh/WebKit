@@ -2611,6 +2611,9 @@ NEVER_INLINE bool ThreadCarrier::runTurns(ThreadFiber& fiber, JSThread* thread)
         lookAtHost();
         if (m_requestsToResume.load() && m_fibers.size() == 1)
             willUseEventLoop();
+        // terminateThreads() skips an idle carrier, which can still take an unstarted Thread. A late task could keep that one's event loop running for good.
+        if (thread->m_usesEventLoop && m_pool.isTerminating() && !isTerminated()) [[unlikely]]
+            m_pool.includeInTermination(*this);
         if (isTerminated()) {
             m_client->didTerminateThread(vm);
             if (!m_member->isTerminated.load())
