@@ -368,6 +368,10 @@ size_t StringKeyCache::removeDeadEntries(VM& vm, CollectionScope scope)
         removedCount += removeDeadIntegerKeys(vm);
         removedCount += removeDeadKeysByParts(vm);
         removedCount += removeDeadKeysOfPairs(vm);
+        m_cachedKeyEvictionCount = 0;
+        m_integerKeyEvictionCount = 0;
+        m_keysByPartsEvictionCount = 0;
+        m_keyOfPairEvictionCount = 0;
     });
     return removedCount;
 }
