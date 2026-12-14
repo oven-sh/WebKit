@@ -3390,6 +3390,8 @@ static DetailedExpectation expectationByBuiltinMemberNames(Walker& walker, std::
     const Program& program = walker.program();
     BuiltinClassID only;
     for (PropertyKeyID key : names) {
+        if (walker.facts().linked().callsByNameEnterNoBuiltin(walker.currentFunction(), key))
+            return { };
         if (builtinClassesWithMember(program, key).empty() && !std::ranges::contains(walker.facts().linked().functionsWrittenOverBuiltins, key.bits(), &LinkedFunctionWrittenOverBuiltin::key))
             return { };
         BuiltinClassID named = onlyBuiltinClassWithMember(walker, key);

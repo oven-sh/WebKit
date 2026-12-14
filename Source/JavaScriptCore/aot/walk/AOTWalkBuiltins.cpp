@@ -1505,6 +1505,23 @@ private:
     Effects m_effectsOfAttempt { Effects::unknownCode() };
 };
 
+static bool isCallOfNameThatEntersNoBuiltin(const Walker& walker, const BodyValue& call)
+{
+    if (call.opcode() != Opcode::Call && call.opcode() != Opcode::CallList)
+        return false;
+    const BodyIndex& index = walker.currentBodyIndex();
+    ValueID read = index.stripCasts(call.calleeOperand());
+    while (read && index.isParameter(read)) {
+        ValueID tested = index.valueNarrowedInto(read);
+        if (!tested)
+            return false;
+        read = index.stripCasts(tested);
+    }
+    if (!read || index.opcodeOf(read) != Opcode::PropGet || index.value(read).isFreeName())
+        return false;
+    return walker.facts().linked().callsByNameEnterNoBuiltin(walker.currentFunction(), index.value(read).key());
+}
+
 bool CallInWalkBuiltins::findCallee()
 {
     if (m_mode == BuiltinCallMode::Get || m_mode == BuiltinCallMode::Set) {
@@ -1530,6 +1547,8 @@ bool CallInWalkBuiltins::findCallee()
     const BodyIndex& index = m_walker.currentBodyIndex();
     ValueID read = index.stripCasts(m_call.calleeOperand());
     bool isReadByName = read && !index.isParameter(read) && index.opcodeOf(read) == Opcode::PropGet && !index.value(read).isFreeName();
+    if (isCallOfNameThatEntersNoBuiltin(m_walker, m_call))
+        return false;
 
     TypeID proven = m_inputs.typeOf(m_call.calleeOperand());
     if (!proven)

@@ -409,6 +409,8 @@ struct LinkedContentsAtOperation {
 struct LinkedNameWithoutCallees {
     FunctionID function;
     PropertyKeyID name;
+    /// No function that was lost sight of may be called either, and the name is only read to be called.
+    bool isOnlyReadForCallsWithoutCallee { false };
 
     friend constexpr auto operator<=>(const LinkedNameWithoutCallees&, const LinkedNameWithoutCallees&) = default;
 };
@@ -1132,7 +1134,17 @@ struct LinkTables : LinkedFirstStores {
             return placeOfSite(contents.function, contents.site);
         });
     }
-    bool callsByNameHaveNoCallee(FunctionID function, PropertyKeyID name) const { return std::ranges::binary_search(namesWithoutCallees, LinkedNameWithoutCallees { function, name }); }
+    const LinkedNameWithoutCallees* findNameWithoutCallees(FunctionID function, PropertyKeyID name) const
+    {
+        auto found = std::ranges::lower_bound(namesWithoutCallees, LinkedNameWithoutCallees { function, name });
+        return found != namesWithoutCallees.end() && found->function == function && found->name == name ? &*found : nullptr;
+    }
+    bool callsByNameHaveNoCallee(FunctionID function, PropertyKeyID name) const
+    {
+        const LinkedNameWithoutCallees* found = findNameWithoutCallees(function, name);
+        return found && found->isOnlyReadForCallsWithoutCallee;
+    }
+    bool callsByNameEnterNoBuiltin(FunctionID function, PropertyKeyID name) const { return findNameWithoutCallees(function, name); }
     bool receiverStaysAsMadeAt(FunctionID function, ValueID site) const
     {
         auto placeOf = [](const LinkedReceiverAsMade& listed) {
