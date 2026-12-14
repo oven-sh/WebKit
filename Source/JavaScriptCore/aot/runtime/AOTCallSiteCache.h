@@ -53,6 +53,7 @@ public:
         mutable bool mayHaveHandler : 1 { false };
         bool isOfPlainCall : 1 { false };
         bool isOfPlainConstruction : 1 { false };
+        bool isShownAlikeOnTop : 1 { false };
         OutermostVisibleFunction outermostVisibleFunction : 2 { OutermostVisibleFunction::Listed };
         TraceVisibility innermostVisibility { TraceVisibility::Visible };
         StubFrameKind stubFrameKind { StubFrameKind::Plain };

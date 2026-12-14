@@ -304,7 +304,7 @@ public:
     ALWAYS_INLINE CompiledFunctionID captureFramesOfPlainCalls(Run& run, size_t maxNumberShown, uintptr_t codeStart, bool isFunctionAboveListed)
     {
         CompiledFunctionID outermostCode;
-        if (m_isAtFirstReadSite || m_plainFunctionConstructFrame || m_frameWithAwaitingCallers || m_hidesFrames)
+        if (m_isAtFirstReadSite || m_plainFunctionConstructFrame || m_frameWithAwaitingCallers || m_hidesFrames) [[unlikely]]
             return outermostCode;
         const CallSiteCache::Entry* site = m_site;
         CallFrame* callFrame = m_callFrame;
@@ -594,11 +594,13 @@ static ALWAYS_INLINE void captureRun(VM& vm, RunWalk& walk, CapturedRun& run, si
     };
 
     for (;; walk.advance(), calleeWasEntered = true) {
-        if (calleeWasEntered && !lastConstructorToSkip && filter.hasShownFrame() && !walk.isAtEnd()) {
+        if (!lastConstructorToSkip && !walk.isAtEnd() && (walk.site().isOfPlainCall || walk.site().isOfPlainConstruction) && (filter.hasShownFrame() || walk.site().isShownAlikeOnTop)) {
             if (CompiledFunctionID code = walk.captureFramesOfPlainCalls(run, maxStackSize, codeStart, isFunctionAboveListed)) {
                 outermostCode = code;
                 codeAbove = code;
                 isFunctionAboveListed = false;
+                calleeWasEntered = true;
+                filter = ShownFrameFilter(true);
             }
         }
         bool isAtEnd = walk.isAtEnd();
@@ -662,7 +664,8 @@ static void fillTrace(ReturnAddressTrace& trace, Instance* instance, const Captu
     trace.calleeOfFirstFrameWasEntered = calleeOfFirstFrameWasEntered;
     ASSERT(run.flagWords.size() == ReturnAddressTrace::numberOfFlagWords(run.returnAddresses.size()));
     memcpySpan(trace.returnAddresses(), run.returnAddresses.span());
-    memcpySpan(trace.awaitingCallers(), awaitingCallers);
+    if (!awaitingCallers.empty()) [[unlikely]]
+        memcpySpan(trace.awaitingCallers(), awaitingCallers);
     memcpySpan(trace.flagWords(), run.flagWords.span());
 }
 
@@ -845,7 +848,7 @@ static ALWAYS_INLINE JSCell* findAwaiterBelow(EntryFrame* entryFrame)
     return Options::useAsyncStackTrace() && entryFrame ? JSC::Interpreter::asyncFunctionIn(vmEntryRecord(entryFrame)->m_context) : nullptr;
 }
 
-static ALWAYS_INLINE bool tryFindAwaitingCallers(VM& vm, JSCell* owner, WTF::Vector<StackFrame>& frames, JSCell* awaiter, size_t maxStackSize, AwaitingCallers& callers)
+static NEVER_INLINE bool tryFindAwaitingCallers(VM& vm, JSCell* owner, WTF::Vector<StackFrame>& frames, JSCell* awaiter, size_t maxStackSize, AwaitingCallers& callers)
 {
     size_t limit = std::min<size_t>(maxStackSize, ReturnAddressTrace::maxAwaitingCallers);
     vm.interpreter.getAsyncStackTrace(owner, frames, awaiter, limit, &callers);
@@ -891,9 +894,13 @@ static ALWAYS_INLINE ReturnAddressTrace* tryMakeTrace(VM& vm, JSCell* owner, siz
     bool mayHaveFramesOnStack = numberOfFramesAbove < maxStackSize && mayHaveFramesBelowOnStack(vm, walk);
     AwaitingCallers awaitingCallers;
     JSCell* awaiter = mayHaveFramesOnStack ? nullptr : findAwaiterBelow(entryFrameOfFramesAbove);
-    if (awaiter && tryFindAwaitingCallers(vm, owner, otherFrames, awaiter, maxStackSize, awaitingCallers))
-        awaiter = nullptr;
-    auto addressesOfCallers = awaiter ? std::span<const uint32_t> { } : awaitingCallers.span();
+    if (awaiter) [[unlikely]] {
+        if (tryFindAwaitingCallers(vm, owner, otherFrames, awaiter, maxStackSize, awaitingCallers))
+            awaiter = nullptr;
+        else
+            awaitingCallers.size = 0;
+    }
+    auto addressesOfCallers = awaitingCallers.span();
 
     auto* trace = static_cast<ReturnAddressTrace*>(allocate(ReturnAddressTrace::allocationSize(run.returnAddresses.size(), addressesOfCallers.size())));
     if (!trace)

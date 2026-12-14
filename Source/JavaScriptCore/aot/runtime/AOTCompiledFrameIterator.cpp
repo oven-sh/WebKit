@@ -1142,6 +1142,7 @@ static CallSiteCache::Entry createFunctionEntry(const Image& image, InlineFrameR
     entry.isOfPlainCall = isOfPlainSite && !entry.site.isConstruct();
     entry.isOfPlainConstruction = isOfPlainSite && entry.site.isConstruct() && !entry.namesConstructedCallee;
     entry.shownFrameCountOnTop = std::min<uint16_t>(countFrames(ShownFrameFilter(false), false), CallSiteCache::Entry::tooManyFramesToCount);
+    entry.isShownAlikeOnTop = entry.shownFrameCount && entry.shownFrameCount == entry.shownFrameCountOnTop;
     if (entry.site.isTailCall())
         entry.shownFrameCountOnTopBehindTailCall = std::min<uint16_t>(countFrames(ShownFrameFilter(false), true), CallSiteCache::Entry::tooManyFramesToCount);
     return entry;
