@@ -2579,6 +2579,11 @@ void generateReflectSet(StubAssembler& jit)
     });
 
     asksOperation.link(&jit);
+    if (jit.key() == tryReflectSet()) {
+        jit.move(TrustedImm64(static_cast<int64_t>(ReflectSetResult::Refused)), base);
+        jit.returnToCaller();
+        return;
+    }
     jit.callAndReturnPreservingRegisters({ .callee = StubCallee::CompiledCode, .returnsValue = true, .checksException = true }, [&] {
         enum { Target, Property, Value, Receiver, NumberOfWords };
         auto kept = [&](unsigned word) {

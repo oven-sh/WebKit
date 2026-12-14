@@ -866,6 +866,19 @@ JSC_DEFINE_JIT_OPERATION(operationAOTSetWithProxyTrap, void, (Instance* instance
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTSetWithProxyTrap);
     const ProxyAccessWords& words = proxyAccessWords(wordsOfAccess);
+    if (JSValue::decode(trap).isUndefinedOrNull()) {
+        auto name = toPropertyKey(instance, words.key);
+        OPERATION_RETURN_IF_EXCEPTION(scope);
+        bool isOrdinaryStore = isOrdinaryReflectSet(globalObject, words.target, words.proxy, name);
+        OPERATION_RETURN_IF_EXCEPTION(scope);
+        if (isOrdinaryStore) {
+            cacheForwardingHandler(instance, words.handler);
+            OPERATION_RETURN_IF_EXCEPTION(scope);
+            countEvent(vm, RuntimeCounterID::StoresOfProxiesLeftToTargets);
+            std::bit_cast<ProxyAccessWords*>(wordsOfAccess)->handler = nullptr;
+            OPERATION_RETURN(scope);
+        }
+    }
     ProxyObject::setWithTrap(globalObject, words.target, words.handler, JSValue::decode(trap), words.key, JSValue::decode(words.storedValue), words.proxy, words.storeIsStrictOrHeaderOfSlot);
     OPERATION_RETURN(scope);
 }
