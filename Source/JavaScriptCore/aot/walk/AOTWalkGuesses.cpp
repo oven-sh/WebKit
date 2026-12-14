@@ -20884,7 +20884,7 @@ Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker& walker, 
     };
     auto moduleVariableToSpeculateOn = [&](const BodyValue& access) -> ValueID {
         ValueID read = valueBehindCastsAndTestsForGuesses(index, access.objectOperand());
-        if (access.opcode() != Opcode::ElemGet || !read || read.index() < firstValueOfLoop)
+        if (!read || read.index() < firstValueOfLoop)
             return { };
         if (!index.isParameter(read) && index.opcodeOf(read) == Opcode::CheckInitialized)
             read = index.stripCasts(index.value(read).operand(0));
@@ -20952,7 +20952,7 @@ Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker& walker, 
             ValueID readOfVariable = value || field ? ValueID() : moduleVariableToSpeculateOn(access);
             if (!value && !field && !readOfVariable)
                 continue;
-            bool readsCharacters = readOfVariable && text.comparesElementsWithCharacters(walker, valueBehindCastsAndTestsForGuesses(index, access.objectOperand()));
+            bool readsCharacters = readOfVariable && access.opcode() == Opcode::ElemGet && text.comparesElementsWithCharacters(walker, valueBehindCastsAndTestsForGuesses(index, access.objectOperand()));
             bool isLeftWithoutGuess = readOfVariable && access.opcode() == Opcode::ElemGet && !readsCharacters && (hasNonArrayPropertyUse(usesOfValues(walker, index), access.objectOperand()) || hasConstantKey(access) || !isVariableTestedInFront(member, access, index.value(readOfVariable).variable()));
             if (readOfVariable && !readsCharacters && (isLeftWithoutGuess || !variableSpeculations.isEmpty()))
                 continue;
@@ -20965,6 +20965,7 @@ Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker& walker, 
             for (HoistedSpeculation& member : members) {
                 member.fieldInPreheader = field;
                 member.readOfVariableInLoop = readOfVariable;
+                member.isStoredIntoInLoop = access.opcode() == Opcode::ElemSet;
             }
             if (readOfVariable && !readsCharacters) {
                 variableSpeculations = WTF::move(members);

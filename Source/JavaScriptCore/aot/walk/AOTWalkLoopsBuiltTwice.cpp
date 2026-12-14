@@ -4712,7 +4712,7 @@ bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& previe
     }
     BlockID startForWhatIsNoBuiltin;
     WalkState atEndOfTests;
-    bool hasRest = (((tellsListFromBytes || asksForListAlone) && members[0].nothingWasExpected) || isReadInSomeTurnsOnly) && !isUnreachable();
+    bool hasRest = (((tellsListFromBytes || asksForListAlone) && members[0].nothingWasExpected && !(members[0].readOfVariableInLoop && members[0].isStoredIntoInLoop)) || isReadInSomeTurnsOnly) && !isUnreachable();
     auto onlyOperatorsAndSuchReadsRanOtherCode = [&] {
         SetForScope asInThatCopy(m_walksCopyForWhatIsNoBuiltin, true);
         SetForScope ofThisHolder(m_holderThatIsNoBuiltin, HolderThatIsNoBuiltin { members[0].names.span(), members[0].value, frameIndex });

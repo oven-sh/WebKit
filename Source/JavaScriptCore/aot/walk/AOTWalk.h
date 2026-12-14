@@ -5902,6 +5902,7 @@ struct HoistedSpeculation {
     bool isReceiverOfInnerLoop { false };
     bool isConvertedToInteger { false };
     std::optional<FieldInPreheader> unknownFieldInPreheader { };
+    bool isStoredIntoInLoop { false };
 };
 Vector<HoistedSpeculation, 4> findHoistedSpeculations(Walker&, BlockID inputHead, const LoopPreview&);
 struct ArrayKindsOfParameters {
