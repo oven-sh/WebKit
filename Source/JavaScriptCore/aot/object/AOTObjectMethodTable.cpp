@@ -1039,7 +1039,17 @@ void Object::setPrototypeAtCreation(VM& vm, JSValue prototype)
     ASSERT(!mayBePrototype());
     if (prototype.isObject())
         asObject(prototype)->didBecomePrototype(vm);
-    setVariantOfStructure(vm, state().objects->structures.withPrototype(vm, compiledStructure(), prototype));
+    StructureTable& structures = state().objects->structures;
+    const CompiledStructure& current = compiledStructure();
+    // An object that was made before its class had a prototype is laid out like one below another prototype.
+    if (current.hasOtherPrototype() && !current.hasExtraProperties() && !current.hasSpareWord() && !current.hasOutOfLineKeyOrder() && !current.hasKeyOrderOfOneObject()) {
+        CompiledStructure* usual = structures.objectStructure(vm, layout().shape);
+        if (!usual->hasOtherPrototype() && usual->storedPrototype() == prototype) {
+            setVariantOfStructure(vm, usual);
+            return;
+        }
+    }
+    setVariantOfStructure(vm, structures.withPrototype(vm, current, prototype));
 }
 
 bool Object::setPrototype(JSObject* cell, JSGlobalObject* globalObject, JSValue prototype, bool shouldThrow)
