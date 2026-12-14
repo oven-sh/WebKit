@@ -262,6 +262,8 @@ public:
     void leaveFailureToRoot(JSThread*, bool isUncaught);
     // On the root VM's thread. False if there was none.
     JS_EXPORT_PRIVATE bool checkFailedThread(VM&);
+    // For Client::reportUncaughtException(): the thread that has failed.
+    JSThread* reportedThread() const { return m_reportedThread; }
     // For Client::reportUncaughtException(), if nothing handles the failure. May throw termination.
     JS_EXPORT_PRIVATE void willPrintFatalError(VM&);
 
