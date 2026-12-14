@@ -130,6 +130,23 @@ static constexpr bool admitsUnknownJavaScriptInProgramFacts(UnseenCodeCause caus
     RELEASE_ASSERT_NOT_REACHED_UNDER_CONSTEXPR_CONTEXT();
 }
 
+static constexpr uint8_t answerIsFollowedInProgramFacts = 1;
+
+// createRequire() lets no code in. The function that it returns does.
+static BuiltinID loaderReturnedByInProgramFacts(const BuiltinTable& builtins, BuiltinID canonical)
+{
+    if (builtins.letsInUnseenCodeWhenCalled(canonical) || builtins.unseenCodeOf(canonical))
+        return { };
+    std::span<const BuiltinOverload> overloads = builtins.overloadsOf(canonical);
+    if (overloads.size() != 1 || overloads[0].mode != BuiltinCallMode::Call)
+        return { };
+    const auto& parts = builtins.at(overloads[0].result.type).parts;
+    if (parts.size() != 1 || parts[0].kind != BuiltinTypePartKind::Builtin)
+        return { };
+    BuiltinID returned = builtins.canonicalID(parts[0].builtin);
+    return builtins.letsInUnseenCodeWhenCalled(returned) ? returned : BuiltinID();
+}
+
 static constexpr bool admitsScriptsInProgramFacts(UnseenCodeCause cause)
 {
     return admitsUnknownJavaScriptInProgramFacts(cause);
@@ -1859,8 +1876,14 @@ void BodyLookOfProgramFacts::lookAtCall(const BodyValue& call)
     Opcode opcode = call.opcode();
     bool isConstruction = constructionsInProgramFacts.contains(opcode);
     bool spellsOutArguments = callsThatSpellOutArgumentsInProgramFacts.contains(opcode);
-    if (m_rows.areEvents.quickGet(row.index()) || isLoaderOfMachineCodeInProgramFacts(m_builtins, row))
-        note(Finding::Kind::CallOfEvent, 0, row.index(), witnessAt(call));
+    if (m_rows.areEvents.quickGet(row.index()) || isLoaderOfMachineCodeInProgramFacts(m_builtins, row)) {
+        BuiltinID returned = m_isOfProgram && opcode == Opcode::Call ? loaderReturnedByInProgramFacts(m_builtins, row) : BuiltinID();
+        if (returned) {
+            m_builtinOfValue[call.id().index()] = returned;
+            m_mayBeSomethingElse.set(call.id().index());
+        }
+        note(Finding::Kind::CallOfEvent, returned ? answerIsFollowedInProgramFacts : 0, row.index(), witnessAt(call));
+    }
 
     if (m_rows.startWorkers.quickGet(row.index()))
         noteStartOfWorker(call, spellsOutArguments);
@@ -4767,6 +4790,7 @@ private:
     using Finding = FindingOfProgramFacts;
 
     static OptionSet<BuiltinUse> callingUsesOf(BuiltinKind);
+    bool everyAnswerIsFollowed(BuiltinID canonical) const;
 
     bool hasRecordThat(bool (*holdsOf)(UnseenCodeCause)) const { return std::ranges::any_of(m_program.unseenCode, holdsOf, &UnseenCodeRecord::cause); }
     bool isReached(FunctionID id) const { return m_inputs.linked.function(id).isReached; }
@@ -6227,6 +6251,31 @@ std::optional<UnseenCodeCause> BuilderOfProgramFacts::causeOfLettingCodeIn(Built
     return UnseenCodeCause::RunsUnseenCode;
 }
 
+bool BuilderOfProgramFacts::everyAnswerIsFollowed(BuiltinID canonical) const
+{
+    if (!loaderReturnedByInProgramFacts(m_builtins, canonical))
+        return false;
+    if (m_uses[canonical.index()].containsAny({ BuiltinUse::Constructed, BuiltinUse::Escaped }) || m_isOutOfSight.quickGet(canonical.index()))
+        return false;
+    auto placeOf = [](uint32_t function, uint32_t value) {
+        return static_cast<uint64_t>(function) << 32 | value;
+    };
+    Vector<uint64_t, 4> followed;
+    for (const Finding& call : m_callsOfEventsNamedInBodies) {
+        if (call.subject != canonical.index())
+            continue;
+        if (call.detail != answerIsFollowedInProgramFacts)
+            return false;
+        followed.append(placeOf(call.witness.function, call.witness.value));
+    }
+    if (followed.isEmpty())
+        return false;
+    std::ranges::sort(followed);
+    return std::ranges::all_of(m_inputs.linked.lookups.callsOfBuiltinsAtSites, [&](const LinkedCallOfBuiltin& listed) {
+        return listed.row != canonical || (listed.caller && listed.site && std::ranges::binary_search(followed, placeOf(listed.caller.index(), listed.site.index())));
+    });
+}
+
 void BuilderOfProgramFacts::listBuiltinsThatLetCodeIn()
 {
     bool someAreNamedAtRunTime = m_inputs.linked.lookups.wereRuntimeNamesDeferred;
@@ -6243,6 +6292,8 @@ void BuilderOfProgramFacts::listBuiltinsThatLetCodeIn()
         bool mayBeReadUnderText = mayReadConstructorUnderText && m_builtins.at(builtin).kind == BuiltinKind::Constructor;
         bool onlyCallsCount = evaluatesOnlyTextInProgramFacts(m_builtins, builtin) && !m_isSpelledAsKey.quickGet(index) && !mayBeReadUnderText;
         if (!(onlyCallsCount ? m_isAppliedInSight.quickGet(index) : uses.containsAny(usesOfObjectItselfInProgramFacts)) && !(readIsEvent && uses.contains(BuiltinUse::Read)))
+            continue;
+        if (everyAnswerIsFollowed(builtin))
             continue;
         if (std::optional<UnseenCodeCause> cause = causeOfLettingCodeIn(builtin))
             addAtCallsInTextOfProgram(m_program.unseenCode, *cause, builtin, builtin);
