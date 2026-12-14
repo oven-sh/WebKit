@@ -4329,7 +4329,8 @@ private:
     uint32_t m_pendingCarriedResultCount { 0 };
     HashMap<uint32_t, Vector<CarriedResult>, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_carriedResultRequests;
     HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_loopsWhoseTextsStayOutOfBuilders;
-    BitVector blocksThatSomeQuietTurnPassesThrough(BlockID inputHead, std::span<const ValueID> ranOtherCode);
+    enum class QuietTurns : uint8_t { All, WhereEqualitiesFail };
+    BitVector blocksThatSomeQuietTurnPassesThrough(BlockID inputHead, std::span<const ValueID> ranOtherCode, QuietTurns = QuietTurns::All);
     bool wayBehindOperationComesRound(BlockID inputHead, ValueID operation) const;
     void noteCallOnUsualWayInTries(const Effects& heard);
     bool isCallQuietForArguments(FunctionID callee) const;
