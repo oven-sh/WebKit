@@ -22,11 +22,6 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC { namespace AOT {
 
-struct StaticsLayout {
-    uint32_t distanceFromArrayProfileToLastArray;
-};
-static_assert(sizeof(StaticsLayout) == 4 && isImageRecord<StaticsLayout>);
-
 struct StaticsRun {
     uint32_t firstWord;
     uint32_t numberOfWords;
@@ -561,7 +556,6 @@ static_assert(sizeof(ThrowSiteWord) == 4);
 static_assert(static_cast<unsigned>(ThrowKind::NullishUpdate) < 1u << 3 && numberOfEnumerators<Typed::Representation> <= 1u << 4);
 
 #define FOR_EACH_AOT_OPERATION_PROGRAM_TABLE(v) \
-    v(staticsLayout, StaticsLayout) \
     v(staticsRuns, StaticsRun) \
     v(staticsRoots, StaticsRange) \
     v(staticsNarrowRoots, StaticsRange) \

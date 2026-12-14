@@ -465,7 +465,6 @@ struct PlacedStatics {
     Vector<uint32_t> regExpLiteralCellOffsets;
     Vector<uint32_t> templateObjectCellOffsets;
     Vector<uint32_t> arrayProfileOffsets;
-    uint32_t distanceFromArrayProfileToLastArray { 0 };
     Vector<uint32_t> readGroupCacheOffsets;
     Vector<ModuleBuiltinCell> moduleBuiltinCells;
     Vector<uint32_t> classGuardBits;

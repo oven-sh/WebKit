@@ -9,6 +9,7 @@
 
 #include "ArrayConventions.h"
 #include "IndexingType.h"
+#include <array>
 #include <cstdint>
 #include <type_traits>
 #include <wtf/Assertions.h>
@@ -22,6 +23,8 @@ class VM;
 
 namespace AOT {
 
+struct State;
+
 struct ArrayAllocationProfile {
     static constexpr unsigned allocationCountShift = 16;
     static constexpr unsigned shapeShift = 8;
@@ -33,7 +36,6 @@ struct ArrayAllocationProfile {
     static constexpr uint8_t maxIntervalDoublings = 4;
     static constexpr uint8_t reviewsInWindow = 6;
     static constexpr unsigned lengthsKept = 3;
-    static constexpr unsigned sizeOfLastArrayWord = 8;
 
     unsigned capacity() const { return word & capacityMask; }
     bool isDueForReview() const { return (word & countMask) == countMask; }
@@ -59,6 +61,33 @@ static_assert(BASE_CONTIGUOUS_VECTOR_LEN_MAX <= ArrayAllocationProfile::capacity
 static_assert(Int32Shape < DoubleShape && DoubleShape < ContiguousShape);
 
 void reviewArrayAllocationProfile(ArrayAllocationProfile&, JSArray* lastArrayOrNull);
+
+// The array that a site made when its profile was last reviewed. Every collection clears it, and sites share entries,
+// so a site may find none.
+class RecentArrays {
+public:
+    static RecentArrays& ensure(State&);
+
+    JSArray* find(const ArrayAllocationProfile& profile) const
+    {
+        const Entry& entry = m_entries[indexOf(profile)];
+        return entry.profile == &profile ? entry.array : nullptr;
+    }
+    void set(const ArrayAllocationProfile& profile, JSArray* arrayOrNull) { m_entries[indexOf(profile)] = { &profile, arrayOrNull }; }
+
+    static constexpr size_t numberOfEntries = 1024;
+
+private:
+    struct Entry {
+        const ArrayAllocationProfile* profile;
+        JSArray* array;
+    };
+
+    static size_t indexOf(const ArrayAllocationProfile& profile) { return reinterpret_cast<uintptr_t>(&profile) / sizeof(ArrayAllocationProfile) % numberOfEntries; }
+
+    std::array<Entry, numberOfEntries> m_entries;
+};
+static_assert(std::is_trivially_default_constructible_v<RecentArrays>);
 
 inline constexpr unsigned propertyRoomOfArray = 4 * sizeof(uint64_t);
 constexpr size_t sizeOfArrayWithStorage(unsigned capacity, unsigned propertyRoom = 0) { return (3 + capacity) * sizeof(uint64_t) + propertyRoom; }

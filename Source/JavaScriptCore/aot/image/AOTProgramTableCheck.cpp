@@ -183,7 +183,7 @@ static BoundsOfTablePart landmarkOfTablePart(const ProgramTables& tables, TableP
     case TablePartID::FieldTable:
         return boundsOf(ProgramTableIndex::fieldTable);
     case TablePartID::Statics:
-        return boundsOf(ProgramTableIndex::staticsLayout);
+        return boundsOf(ProgramTableIndex::staticsRuns);
     case TablePartID::Functions:
         return boundsOf(ProgramTableIndex::functionRecordNumbers);
     case TablePartID::FunctionSources:

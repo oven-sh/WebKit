@@ -535,8 +535,6 @@ Instance* Instance::create(JSGlobalObject* realm)
 
     instance->captureCellHeaders();
     fillRealmWords(*instance, vm, realm);
-    if (std::span staticsLayout = instance->tables().staticsLayout(); !staticsLayout.empty())
-        instance->arrays.distanceFromProfileToLastArray = staticsLayout[0].distanceFromArrayProfileToLastArray;
     initializeCollectorWords(vm, *instance);
     initializeStubWords(*instance);
     initializeIterationWords(*instance);
