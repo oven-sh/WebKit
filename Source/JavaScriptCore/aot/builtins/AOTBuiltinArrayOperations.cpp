@@ -133,17 +133,19 @@ static ALWAYS_INLINE CharacterType* appendFlatString(CharacterType* destination,
 template<typename CharacterType>
 static NEVER_INLINE CharacterType* appendRope(CharacterType* destination, const CharacterType* endOfRoom, JSString* rope)
 {
-    if (JSString* second = rope->isNonSubstringRope() && !thirdPartOf(rope) ? secondPartOf(rope) : nullptr) {
-        const StringImpl* firstImpl = firstPartOf(rope)->tryGetValueImpl();
-        const StringImpl* secondImpl = second->tryGetValueImpl();
-        constexpr bool takes16Bit = !std::is_same_v<CharacterType, Latin1Character>;
-        if (firstImpl && secondImpl && (takes16Bit || (firstImpl->is8Bit() && secondImpl->is8Bit())))
-            return appendFlatString(appendFlatString(destination, *firstImpl), *secondImpl);
-    }
     unsigned length = rope->length();
     if constexpr (std::is_same_v<CharacterType, Latin1Character>) {
+        if (!rope->isSubstring()) {
+            if (Latin1Character* afterRope = tryWriteRopeOfFlatParts(uncheckedDowncast<JSRopeString>(rope), destination, endOfRoom))
+                return afterRope;
+        }
         if (tryWriteRope(rope, destination, endOfRoom)) [[likely]]
             return destination + length;
+    } else if (JSString* second = !rope->isSubstring() && !thirdPartOf(rope) ? secondPartOf(rope) : nullptr) {
+        const StringImpl* firstImpl = firstPartOf(rope)->tryGetValueImpl();
+        const StringImpl* secondImpl = second->tryGetValueImpl();
+        if (firstImpl && secondImpl)
+            return appendFlatString(appendFlatString(destination, *firstImpl), *secondImpl);
     }
     rope->resolveToBuffer(std::span { destination, length });
     return destination + length;
@@ -332,6 +334,11 @@ static ALWAYS_INLINE JSString* tryJoinFewStrings(JSGlobalObject* globalObject, J
 {
     if (!hasContiguous(array->indexingType()) && !hasInt32(array->indexingType())) [[unlikely]]
         return nullptr;
+    if (Butterfly& butterfly = *array->butterfly(); butterfly.publicLength()) {
+        JSValue first = butterfly.contiguous().data()[0].get();
+        if (first && first.isString() && asString(first)->isRope())
+            return nullptr;
+    }
     if (!separatorOrNull)
         return tryJoinFewStrings<true>(globalObject, array, ',');
     StringImpl* separator = separatorOrNull->tryGetValueImpl();
@@ -387,12 +394,11 @@ static NEVER_INLINE JSString* tryJoinFewPrimitives(JSGlobalObject* globalObject,
         unsigned ropeLength = rope->length();
         if (!rope->is8Bit() || end > limit || ropeLength > static_cast<size_t>(limit - end))
             return false;
-        if (JSString* second = rope->isNonSubstringRope() && !thirdPartOf(rope) ? secondPartOf(rope) : nullptr) {
-            const StringImpl* firstImpl = firstPartOf(rope)->tryGetValueImpl();
-            const StringImpl* secondImpl = second->tryGetValueImpl();
-            if (firstImpl && secondImpl && firstImpl->is8Bit() && secondImpl->is8Bit()) {
-                hasRopePairs = true;
-                return append(firstImpl->span8()) && append(secondImpl->span8());
+        if (!rope->isSubstring()) {
+            if (Latin1Character* afterRope = tryWriteRopeOfFlatParts(uncheckedDowncast<JSRopeString>(rope), end, std::to_address(units.end()))) {
+                hasRopePairs |= !thirdPartOf(rope);
+                end = afterRope;
+                return true;
             }
         }
         if (!tryWriteRope(rope, end, std::to_address(units.end())))
@@ -489,9 +495,10 @@ static NEVER_INLINE JSString* tryJoinFewPrimitives(JSGlobalObject* globalObject,
     if (!impl) [[unlikely]]
         return nullptr;
     memcpySpan(copy, text);
-    JSString* joined = jsNontrivialString(vm, String { impl.releaseNonNull() });
-    if (!places.empty())
-        keepText(places, joined);
+    if (places.empty())
+        return jsNontrivialString(vm, String { impl.releaseNonNull() });
+    JSString* joined = jsShortString(vm, impl.releaseNonNull());
+    keepText(places, joined);
     return joined;
 }
 
