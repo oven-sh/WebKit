@@ -439,7 +439,7 @@ public:
         unsigned digitShift = amount->digit(0) / JSBigInt::digitBits;
         unsigned bitShift = amount->digit(0) % JSBigInt::digitBits;
         const Digit* digits = operand->dataStorage();
-        bool hasCarry = static_cast<UInt128>(digits[length - 1]) << bitShift >> JSBigInt::digitBits;
+        bool hasCarry = static_cast<bool>(static_cast<UInt128>(digits[length - 1]) << bitShift >> JSBigInt::digitBits);
         unsigned resultLength = digitShift + length + hasCarry;
         if (resultLength > maxTermLength)
             return nullptr;
