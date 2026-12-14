@@ -1370,8 +1370,9 @@ std::optional<ModuleID> Modules::evaluatingModuleOrFacade(const EagerLoad& load)
     auto hasEnded = [&](ModuleID moduleOrFacade) {
         return storedStatus(moduleOrFacade) == StoredModuleStatus::Evaluated && storedStatus(fileOf(moduleOrFacade)) == StoredModuleStatus::Evaluated;
     };
-    if (std::exchange(load.timesModulesWereSetBack, m_timesModulesWereSetBack) != m_timesModulesWereSetBack || isTestRun())
+    if (load.numberOfEndedRequests && (load.timesModulesWereSetBack != m_timesModulesWereSetBack || isTestRun()))
         load.numberOfEndedRequests = 0;
+    load.timesModulesWereSetBack = m_timesModulesWereSetBack;
     std::span<const ModuleRequestData> requests = m_table.requests(load.root);
     std::optional<ModuleID> running;
     size_t first = load.numberOfEndedRequests;
@@ -1387,7 +1388,8 @@ std::optional<ModuleID> Modules::evaluatingModuleOrFacade(const EagerLoad& load)
         else if (load.numberOfEndedRequests == place && (!isFile || hasEnded(imported)))
             load.numberOfEndedRequests = place + 1;
     }
-    countEvent(*m_instance.vm, RuntimeCounterID::RequestsScannedForRunningFiles, place - first);
+    if (place - first > 1)
+        countEvent(*m_instance.vm, RuntimeCounterID::RequestsScannedForRunningFiles, place - first);
     return running;
 }
 
