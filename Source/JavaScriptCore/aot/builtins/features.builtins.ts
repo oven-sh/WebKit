@@ -99,5 +99,6 @@ export default b.declarations(
     "OrderRecorder",
     "Date",
     "JSONParse",
+    "BuiltinFunctions",
   ),
 );

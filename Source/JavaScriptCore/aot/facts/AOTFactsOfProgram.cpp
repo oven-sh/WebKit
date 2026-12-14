@@ -4091,7 +4091,9 @@ void FeaturesOfProgramFacts::visitRow(BuiltinID builtin)
     }
     if (!makersRoot && (entry.kind == BuiltinKind::Function || entry.kind == BuiltinKind::Accessor || entry.kind == BuiltinKind::Prototype) && entry.holder) {
         const Builtin& holder = m_builtins.at(m_builtins.canonicalID(entry.holder));
-        if (holder.kind == BuiltinKind::Constructor && !holder.flags.contains(BuiltinFlag::EvaluatesText))
+        // A function has the features of its class unless its row says that it has none.
+        bool needsNothingOfClass = entry.kind == BuiltinKind::Function && m_builtins.featureUsesOf(builtin).empty();
+        if (holder.kind == BuiltinKind::Constructor && !holder.flags.contains(BuiltinFlag::EvaluatesText) && !needsNothingOfClass)
             noteCodeMayRun(m_builtins.canonicalID(entry.holder), witness);
     }
     for (const BuiltinOverload& overload : m_builtins.overloadsOf(builtin))
@@ -4192,6 +4194,7 @@ Vector<FeatureUseRecord> FeaturesOfProgramFacts::run(std::span<const BuiltinUseR
             for (const BuiltinFeatureUse& line : m_builtins.featureUsesOf(BuiltinID(index)))
                 features.set(static_cast<uint32_t>(line.feature));
         }
+        features.set(static_cast<uint32_t>(RemovableFeature::BuiltinFunctions));
         for (size_t feature : features)
             m_records.append(FeatureUseRecord { static_cast<uint32_t>(feature), Wire::none, noWitness, FeatureUseKind::Named });
         return WTF::move(m_records);
@@ -4207,6 +4210,8 @@ Vector<FeatureUseRecord> FeaturesOfProgramFacts::run(std::span<const BuiltinUseR
     for (size_t index : m_codeMayRun)
         appendRecordsOf(BuiltinID(static_cast<uint32_t>(index)));
     sortRecordsAndMarkUnnamed();
+    for (size_t index : m_codeMayRun)
+        m_records.append(FeatureUseRecord { static_cast<uint32_t>(RemovableFeature::BuiltinFunctions), static_cast<uint32_t>(index), m_witnesses[index], FeatureUseKind::Named });
     return WTF::move(m_records);
 }
 
@@ -4850,6 +4855,7 @@ private:
     void listLoadsOfUnseenCode();
     void listLoadsOfMachineCode();
     void listBuiltinUses();
+    void listMethodsThatUnknownObjectsMayBeAskedFor();
     Vector<BuiltinUseRecord> usesWithWhatNobodyNamesAsEscaped() const;
     BitVector builtinsFoundByNameAlone() const;
     BitVector builtinsThatCodeInSightHandsOn() const;
@@ -6416,6 +6422,22 @@ void BuilderOfProgramFacts::listBuiltinUses()
     }
 }
 
+// Native code makes objects that no row tells of: an error, what a handler is called with, what another process sent. Whoever holds one may call what it names.
+void BuilderOfProgramFacts::listMethodsThatUnknownObjectsMayBeAskedFor()
+{
+    bool anyNameMayBeRead = m_readsUnderComputedKeys || m_readsUnderNamesThatLoopsGave || m_hasDeferredMembers;
+    for (uint32_t index = 0; index < m_builtins.builtinCount(); ++index) {
+        BuiltinID method(index);
+        const Builtin& entry = m_builtins.at(method);
+        if (entry.kind != BuiltinKind::Method || !entry.name)
+            continue;
+        PropertyKeyID key = m_source.keyOf(entry.name);
+        bool isNamedByProgram = key && (m_namesRead.get(key.index()) || m_namesCalled.get(key.index()));
+        if (anyNameMayBeRead || isNamedByProgram || m_builtins.isSymbolName(entry.name) || m_namesOfProtocols.get(entry.name.index()))
+            m_tables.featureUses.append(FeatureUseRecord { static_cast<uint32_t>(RemovableFeature::BuiltinFunctions), m_builtins.canonicalID(method).index(), noWitness, FeatureUseKind::Named });
+    }
+}
+
 Vector<BuiltinUseRecord> BuilderOfProgramFacts::usesWithWhatNobodyNamesAsEscaped() const
 {
     static constexpr OptionSet<BuiltinUse> usesThatNameNothing { BuiltinUse::Tested, BuiltinUse::Escaped };
@@ -7937,6 +7959,7 @@ void BuilderOfProgramFacts::run()
     BitVector foundByNameAlone = builtinsFoundByNameAlone();
     BitVector handedOnByCodeInSight = builtinsThatCodeInSightHandsOn();
     m_tables.featureUses = FeaturesOfProgramFacts(m_inputs, m_refused, builtinsWhoseOperandsNobodyKnows, foundByNameAlone, handedOnByCodeInSight, unseenCodeMayRun).run(usesWithWhatNobodyNamesAsEscaped().span());
+    listMethodsThatUnknownObjectsMayBeAskedFor();
     layPlacesWhereProgramReadsNames();
     m_program.mayReadLegacyRegExpStatics = mayReadRecordOfLastMatch();
     m_program.mayRecompileRegExps = mayRecompileRegExps();

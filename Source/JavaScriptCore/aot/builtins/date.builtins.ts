@@ -189,6 +189,7 @@ export default b.declarations(
         capability: "none",
         reads: [clock],
         writes: [clock],
+        usesFeature: [],
         implementation: b.inline("DateNow"),
       },
       parse: {
@@ -205,6 +206,7 @@ export default b.declarations(
         returns: b.f64,
         capability: "none",
         deterministic: true,
+        usesFeature: [],
         implementation: b.hostCall,
       },
     },
