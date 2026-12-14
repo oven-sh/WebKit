@@ -4204,9 +4204,16 @@ ALWAYS_INLINE_INTO_OTHER_FILES bool isShapedLikeLayoutsThatItCanNeverBe(Walker& 
     return !!layoutsThatValueIsShapedLikeForGuesses(walker, value);
 }
 
-static bool areExpectedOfParsers(Walker& walker, LayoutSetID layouts)
+static bool holdsRecordsAlone(Walker& walker, LayoutSetID layouts)
 {
     return std::ranges::all_of(walker.types().listOf(layouts), [&](LayoutID layout) {
+        return walker.program().at(layout).kind == LayoutKind::Record;
+    });
+}
+
+static bool areExpectedOfParsers(Walker& walker, LayoutSetID layouts)
+{
+    return holdsRecordsAlone(walker, layouts) && std::ranges::all_of(walker.types().listOf(layouts), [&](LayoutID layout) {
         return std::ranges::any_of(walker.program().expectedResults, [&](const ExpectedResult& expected) {
             return expected.flags.contains(ExpectedResultFlags::IsMadeByParser) && std::ranges::contains(expected.layouts, layout);
         });
@@ -5583,7 +5590,7 @@ static DetailedExpectation findExpectationAnewForGuesses(Walker& walker, ValueID
     else if (opcode == Opcode::Convert) {
         DeclaredType declared = definition.as<Opcode::Convert>().declared();
         expectation = { targetOfConvert(expecting, declared), !declared.isExpected() };
-        if (declared.isExpected() && !types.isUninformative(expectation.type) && types.at(expectation.type).hasObjects() && (walker.isInLoop() || index.loopOf(index.blockOf(input)) || !walker.program().at(walker.currentFunction()).has(FunctionFlags::IsChecked))) {
+        if (declared.isExpected() && !types.isUninformative(expectation.type) && types.at(expectation.type).hasObjects() && (!walker.program().at(walker.currentFunction()).has(FunctionFlags::IsChecked) || ((walker.isInLoop() || index.loopOf(index.blockOf(input))) && holdsRecordsAlone(walker, types.at(expectation.type).layouts)))) {
             DetailedExpectation ofValue = findDetailedExpectation(walker, definition.operand(0));
             expectation.type = withoutLayoutsThatStayWithCompiledCodeForGuesses(walker, input, definition.operand(0), expectation.type, [&] { return ofValue.type; });
             if (!expectation.type)
@@ -5850,7 +5857,7 @@ static DetailedExpectation findExpectationAnewForGuesses(Walker& walker, ValueID
         DetailedExpectation stated { targetOfConvert(expecting, declared), !declared.isExpected() };
         if (types.isUninformative(stated.type) || !types.at(stated.type).hasObjects() || !admitsNoNumberOrBooleanForGuesses(types, stated.type))
             continue;
-        if (declared.isExpected() && (walker.isInLoop() || index.loopOf(index.blockOf(input)) || !walker.program().at(walker.currentFunction()).has(FunctionFlags::IsChecked)))
+        if (declared.isExpected() && (!walker.program().at(walker.currentFunction()).has(FunctionFlags::IsChecked) || ((walker.isInLoop() || index.loopOf(index.blockOf(input))) && holdsRecordsAlone(walker, types.at(stated.type).layouts))))
             stated.type = withoutLayoutsThatStayWithCompiledCodeForGuesses(walker, input, input, stated.type, [] { return TypeID(); });
         if (!stated.type)
             continue;
