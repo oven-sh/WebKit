@@ -400,6 +400,13 @@ bool ThreadScheduler::Lane::tryRun(Function<void()>&& function, MonotonicTime& b
     return didStart;
 }
 
+void ThreadScheduler::unparkFromHelper(ThreadParker& parker)
+{
+    ++m_numberOfWakingHelpers;
+    parker.unpark(nullptr);
+    --m_numberOfWakingHelpers;
+}
+
 bool ThreadScheduler::tryRunElsewhere(VM& vm, const ScopedLambda<void()>& function, Seconds patience, Lane* lane)
 {
     ThreadCarrier& carrier = ThreadCarrier::of(vm);
@@ -409,12 +416,12 @@ bool ThreadScheduler::tryRunElsewhere(VM& vm, const ScopedLambda<void()>& functi
     MonotonicTime start = MonotonicTime::now();
     // In a burst of brief calls, waking the helper and then the caller would take most of the time.
     bool spins = patience && start < carrier.endOfLastBriefCall + ThreadHelpers::longestSpin && start >= carrier.timeToSpinForHelperAgain;
-    Function<void()> call = [&function, caller = &caller, spins, lane, &member = *vm.groupMember(), &parker = ThreadParker::current(vm), group = Ref { *vm.group() }] {
+    Function<void()> call = [&function, caller = &caller, spins, lane, &member = *vm.groupMember(), &parker = ThreadParker::current(vm), &scheduler = vm.group()->scheduler()] {
         if (!lane || !member.isTerminated.load())
             function();
         Caller was = caller->exchange(Caller::MayReturn);
         if (was == Caller::Parks)
-            parker.unpark(nullptr);
+            scheduler.unparkFromHelper(parker);
         else if (was == Caller::Sleeps)
             ParkingLot::unparkAll(caller);
         else if (spins)
@@ -588,6 +595,9 @@ void ThreadScheduler::shutDownThreads()
 void ThreadScheduler::destroyThreads()
 {
     shutDownThreads();
+    // Their Threads have ended, so none of them is in a native function any more.
+    while (m_numberOfWakingHelpers.load())
+        Thread::yield();
     m_group.willDestroyAllVMs();
     for (auto& waiters : m_propertyWaiters) {
         Locker locker { waiters.lock };

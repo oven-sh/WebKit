@@ -160,7 +160,7 @@ private:
 
 // The VMs whose threads share objects: one made by the embedder, the root, and one for each thread that it has started.
 // With useJSThreads every VM is in one. See docs/Threads.md.
-class VMGroup final : public ThreadSafeRefCounted<VMGroup> {
+class VMGroup final : public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<VMGroup> {
     WTF_MAKE_TZONE_ALLOCATED(VMGroup);
 public:
     static Ref<VMGroup> create(VM& root) { return adoptRef(*new VMGroup(root)); }

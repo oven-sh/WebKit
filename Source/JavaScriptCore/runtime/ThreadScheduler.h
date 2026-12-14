@@ -249,6 +249,8 @@ public:
     // Parks while a thread without a VM calls the function. False if there is no such thread.
     // It keeps its turn if the call is over within the patience.
     JS_EXPORT_PRIVATE static bool tryRunElsewhere(VM&, const ScopedLambda<void()>&, Seconds patience = { }, Lane* = nullptr);
+    // For a thread without a VM whose last use of the group this is. The Thread and the program can end before it returns.
+    void unparkFromHelper(ThreadParker&);
     // Lets the other Threads of the VM run. May throw termination.
     JS_EXPORT_PRIVATE static void sleep(VM&, Seconds);
     // For native frames that may hold ThreadLocks, with no JavaScript below them to tell so.
@@ -298,6 +300,8 @@ private:
     VMGroup& m_group;
     std::unique_ptr<Client> m_client;
     const std::unique_ptr<ThreadCarrierPool> m_pool;
+    // destroyThreads() waits until there is none.
+    std::atomic<unsigned> m_numberOfWakingHelpers { 0 };
 
     Lock m_lock;
     Deque<Failure> m_failures WTF_GUARDED_BY_LOCK(m_lock);
