@@ -950,18 +950,32 @@ static bool tryStoreFirstElement(Instance* instance, JSObject* object, uint32_t 
     return true;
 }
 
-static NEVER_INLINE void putFirstElement(Instance* instance, JSObject* object, uint32_t index, JSValue value, bool isStrict)
+enum class FirstElementStore : uint8_t { PutsStrict, PutsSloppy, Defines };
+
+static NEVER_INLINE void storeFirstElement(Instance* instance, JSObject* object, uint32_t index, JSValue value, FirstElementStore store)
 {
     JSGlobalObject* globalObject = instance->globalObject;
     auto scope = DECLARE_THROW_SCOPE(*instance->vm);
     Structure* before = WTF::opaque(object->structure());
     bool isOrdinary = isOrdinaryStructureWithoutElements(globalObject, before);
-    JSValue(object).putByIndex(globalObject, index, value, isStrict);
+    if (store == FirstElementStore::Defines)
+        object->putDirectIndex(globalObject, index, value, 0, PutDirectIndexShouldThrow);
+    else
+        JSValue(object).putByIndex(globalObject, index, value, store == FirstElementStore::PutsStrict);
     RETURN_IF_EXCEPTION(scope, void());
     Structure* after = object->structure();
     if (isOrdinary && (hasInt32(after->indexingType()) || hasDouble(after->indexingType()) || hasContiguous(after->indexingType())) && after->previousID() == before)
         instance->state->propertyCaches->tables().rememberFirstElement(before->id(), after);
     ensureStillAliveHere(before);
+}
+
+bool tryDefineFirstElement(Instance* instance, JSObject* object, uint32_t index, JSValue value)
+{
+    if (object->type() != FinalObjectType || hasIndexedProperties(object->indexingType()))
+        return false;
+    if (!tryStoreFirstElement(instance, object, index, value))
+        storeFirstElement(instance, object, index, value, FirstElementStore::Defines);
+    return true;
 }
 
 static void putByVal(Instance* instance, JSValue base, JSValue property, JSValue value, bool isStrict)
@@ -980,7 +994,7 @@ static void putByVal(Instance* instance, JSValue base, JSValue property, JSValue
         scope.release();
         if (base.isCell() && base.asCell()->type() == FinalObjectType && !hasIndexedProperties(asObject(base)->indexingType())) {
             if (!tryStoreFirstElement(instance, asObject(base), *index, value))
-                putFirstElement(instance, asObject(base), *index, value, isStrict);
+                storeFirstElement(instance, asObject(base), *index, value, isStrict ? FirstElementStore::PutsStrict : FirstElementStore::PutsSloppy);
             return;
         }
         if (!base.isObject() || !asObject(base)->trySetIndexQuickly(vm, *index, value))

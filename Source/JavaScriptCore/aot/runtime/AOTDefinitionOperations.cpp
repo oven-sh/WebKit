@@ -255,7 +255,8 @@ JSC_DEFINE_JIT_OPERATION(operationAOTDefineField, void, (Instance* instance, Enc
     JSObject* object = objectArgument(encodedObject, entry);
     JSValue key = JSValue::decode(encodedKey);
     if (std::optional<uint32_t> index = key.tryGetAsUint32Index(); index && canDefineElementsDirectly(object)) {
-        object->putDirectIndex(globalObject, *index, JSValue::decode(value), 0, PutDirectIndexShouldThrow);
+        if (!tryDefineFirstElement(instance, object, *index, JSValue::decode(value)))
+            object->putDirectIndex(globalObject, *index, JSValue::decode(value), 0, PutDirectIndexShouldThrow);
         OPERATION_RETURN(scope);
     }
     if (std::optional<uint32_t> index = key.tryGetAsUint32Index(); index && tryDefineElementOfCompiledObject(instance, object, *index, JSValue::decode(value)))
