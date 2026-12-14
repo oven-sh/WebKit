@@ -312,6 +312,83 @@ static NEVER_INLINE size_t AOT_PRESERVE_MOST_LEAF_ATTRIBUTES reverseFindLongStri
     }
 }
 
+// A place is compared where the first and the last character stand. The places behind the last whole vector are asked all at once too: by the vector that ends at the last of them, or by two parts of one.
+// The text to find has at least one character and is no longer than what is left of the text from `start` on.
+template<typename CharacterType, typename OtherCharacterType>
+static ALWAYS_INLINE size_t findShortString(const CharacterType* characters, size_t length, const OtherCharacterType* other, size_t otherLength, size_t start)
+{
+    using Unit = std::conditional_t<sizeof(CharacterType) == 1, uint8_t, uint16_t>;
+    constexpr size_t stride = SIMD::stride<Unit>;
+    constexpr unsigned bitsPerPlace = SIMD::bitsPerLaneInMask<Unit>;
+    const size_t lastOffset = otherLength - 1;
+    const Unit* firsts = std::bit_cast<const Unit*>(characters);
+    const Unit* lasts = firsts + lastOffset;
+    const auto first = SIMD::splat<Unit>(other[0]);
+    const auto last = SIMD::splat<Unit>(other[lastOffset]);
+    auto candidatesAmong = [&](auto firstUnits, auto lastUnits) ALWAYS_INLINE_LAMBDA {
+        return SIMD::laneMask(SIMD::bitAnd(SIMD::equal(firstUnits, first), SIMD::equal(lastUnits, last)));
+    };
+    auto middleStandsAt = [&](size_t place) ALWAYS_INLINE_LAMBDA {
+        return otherLength <= 2 || WTF::equal(characters + place + 1, unsafeMakeSpan(other + 1, otherLength - 2));
+    };
+    // The places are those from `low` on, and from lane `lanesOfLow` on those from `high` on.
+    auto findAmong = [&](uint64_t candidates, size_t low, size_t lanesOfLow, size_t high) ALWAYS_INLINE_LAMBDA -> size_t {
+        while (candidates) {
+            size_t lane = std::countr_zero(candidates) / bitsPerPlace;
+            size_t place = lane < lanesOfLow ? low + lane : high + lane - lanesOfLow;
+            if (middleStandsAt(place))
+                return place;
+            candidates &= ~(((1ull << bitsPerPlace) - 1) << (lane * bitsPerPlace));
+        }
+        return notFound;
+    };
+
+    const size_t end = length - lastOffset;
+    size_t i = start;
+    for (; i + stride <= end; i += stride) {
+        if (uint64_t candidates = candidatesAmong(SIMD::load(firsts + i), SIMD::load(lasts + i))) {
+            size_t found = findAmong(candidates, i, stride, 0);
+            if (found != notFound)
+                return found;
+        }
+    }
+    const size_t left = end - i;
+    if (!left)
+        return notFound;
+    if (i != start) {
+        size_t place = end - stride;
+        return findAmong(candidatesAmong(SIMD::load(firsts + place), SIMD::load(lasts + place)) >> ((stride - left) * bitsPerPlace), i, stride, 0);
+    }
+    constexpr size_t half = stride / 2;
+    if (left >= half) {
+        auto loadBothEnds = [&](const Unit* units) ALWAYS_INLINE_LAMBDA {
+            if constexpr (sizeof(Unit) == 1)
+                return simde_vcombine_u8(simde_vld1_u8(units + i), simde_vld1_u8(units + end - half));
+            else
+                return simde_vcombine_u16(simde_vld1_u16(units + i), simde_vld1_u16(units + end - half));
+        };
+        return findAmong(candidatesAmong(loadBothEnds(firsts), loadBothEnds(lasts)), i, half, end - half);
+    }
+    constexpr size_t quarter = stride / 4;
+    if (left >= quarter) {
+        auto loadBothEnds = [&](const Unit* units) ALWAYS_INLINE_LAMBDA {
+            static_assert(quarter * sizeof(Unit) == sizeof(uint32_t));
+            uint64_t both = WTF::unalignedLoad<uint32_t>(units + i) | static_cast<uint64_t>(WTF::unalignedLoad<uint32_t>(units + end - quarter)) << 32;
+            if constexpr (sizeof(Unit) == 1)
+                return simde_vreinterpretq_u8_u64(simde_vdupq_n_u64(both));
+            else
+                return simde_vreinterpretq_u16_u64(simde_vdupq_n_u64(both));
+        };
+        constexpr uint64_t lanesLoaded = (1ull << (half * bitsPerPlace)) - 1;
+        return findAmong(candidatesAmong(loadBothEnds(firsts), loadBothEnds(lasts)) & lanesLoaded, i, quarter, end - quarter);
+    }
+    for (; i < end; ++i) {
+        if (firsts[i] == other[0] && lasts[i] == other[lastOffset] && middleStandsAt(i))
+            return i;
+    }
+    return notFound;
+}
+
 template<typename CharacterType>
 static ALWAYS_INLINE size_t findString(const CharacterType* characters, uint32_t length, const CharacterType* other, uint32_t otherLength, uint32_t start)
 {
@@ -323,39 +400,7 @@ static ALWAYS_INLINE size_t findString(const CharacterType* characters, uint32_t
         return notFound;
     if (otherLength > longestTextComparedAtEveryPlace)
         return findLongString(characters, length, other, otherLength, start);
-    CharacterType first = other[0];
-    auto rest = unsafeMakeSpan(other + 1, otherLength - 1);
-    auto starts = unsafeMakeSpan(characters, length - otherLength + 1);
-    if constexpr (std::is_same_v<CharacterType, Latin1Character>) {
-        constexpr size_t stride = SIMD::stride<uint8_t>;
-        const uint8_t* firsts = byteCast<uint8_t>(characters);
-        const uint8_t* lasts = firsts + otherLength - 1;
-        auto firstOfText = SIMD::splat<uint8_t>(first);
-        auto lastOfText = SIMD::splat<uint8_t>(other[otherLength - 1]);
-        for (size_t i = start;; ++i) {
-            if (i + stride <= starts.size()) {
-                auto found = SIMD::findFirstNonZeroIndex(SIMD::bitAnd(SIMD::equal(SIMD::load(firsts + i), firstOfText), SIMD::equal(SIMD::load(lasts + i), lastOfText)));
-                if (!found) {
-                    i += stride - 1;
-                    continue;
-                }
-                i += *found;
-            } else {
-                while (i < starts.size() && characters[i] != first)
-                    ++i;
-                if (i >= starts.size())
-                    return notFound;
-            }
-            if (WTF::equal(characters + i + 1, rest))
-                return i;
-        }
-    } else {
-        for (size_t i = start;; ++i) {
-            i = WTF::find(starts, first, i);
-            if (i == notFound || WTF::equal(characters + i + 1, rest))
-                return i;
-        }
-    }
+    return findShortString(characters, length, other, otherLength, start);
 }
 
 static ALWAYS_INLINE size_t reverseFindString(const Latin1Character* characters, uint32_t length, const Latin1Character* other, uint32_t otherLength, int32_t position)
@@ -1176,12 +1221,7 @@ static ALWAYS_INLINE size_t findNarrowStringInWideOne(const char16_t* characters
         return notFound;
     if (otherLength > longestTextComparedAtEveryPlace)
         return findLongString(characters, length, other, otherLength, start);
-    auto starts = unsafeMakeSpan(characters, length - otherLength + 1);
-    for (size_t i = start;; ++i) {
-        i = WTF::find(starts, static_cast<char16_t>(other[0]), i);
-        if (i == notFound || WTF::equal(other + 1, unsafeMakeSpan(characters + i + 1, otherLength - 1)))
-            return i;
-    }
+    return findShortString(characters, length, other, otherLength, start);
 }
 
 static ALWAYS_INLINE std::optional<size_t> tryFindInFlatString(JSCell* string, JSCell* other, uint32_t start)
