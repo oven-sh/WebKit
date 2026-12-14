@@ -85,15 +85,17 @@ static bool isBoxOfFraction(Walker& walker, ValueID value, unsigned joinsLeft = 
     }
     if (operation.opcode != Opcode::Parameter || !joinsLeft)
         return false;
-    std::span<const ValueID> parameters = code.at(operation.block()).parameters();
-    size_t place = std::ranges::find(parameters, value) - parameters.begin();
-    bool someArmBoxesFraction = false;
-    code.forEachIncomingEdgeUnsealed(operation.block(), [&](const Edge& edge) {
-        std::span<const ValueID> arguments = edge.arguments();
-        if (place < arguments.size() && arguments[place])
-            someArmBoxesFraction |= isBoxOfFraction(walker, arguments[place], joinsLeft - 1);
-    });
-    return someArmBoxesFraction;
+    const Block& join = code.at(operation.block());
+    EdgeID first = join.firstEdgeIn();
+    EdgeID second = first ? code.at(first).nextInto() : EdgeID();
+    if (second && code.at(second).nextInto())
+        return false;
+    size_t place = join.placeOfParameter(value);
+    auto armBoxesFraction = [&](EdgeID edge) {
+        std::span<const ValueID> arguments = edge ? code.at(edge).arguments() : std::span<const ValueID>();
+        return place < arguments.size() && arguments[place] && isBoxOfFraction(walker, arguments[place], joinsLeft - 1);
+    };
+    return armBoxesFraction(first) || armBoxesFraction(second);
 }
 
 bool isTaggedNumber(Walker& walker, Reference reference)
