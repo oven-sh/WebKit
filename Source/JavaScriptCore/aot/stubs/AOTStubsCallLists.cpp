@@ -18,6 +18,7 @@
 #include "Interpreter.h"
 #include "JSArray.h"
 #include "JSCellButterfly.h"
+#include "OrderingAssembler.h"
 #include "StackAlignment.h"
 #include "StackManager.h"
 #include <array>
@@ -123,6 +124,14 @@ static void branchIfNotCompiledCallee(StubAssembler& jit, GPRReg scratch, JumpLi
     isClosure.link(&jit);
 }
 
+// Elements are stored under the shared lock too, so taking it is no fence for them. See BarrierEmitter::fenceAfterSubscription().
+static void releaseListOfLoadedArguments(StubAssembler& jit, const LockOfOperand& lock, GPRReg scratch)
+{
+    lock.release(jit, scratch);
+    if (lock.mode != LockOfOperand::Mode::None)
+        Ordering::fenceLoads(jit);
+}
+
 void generateConstructWithArray(StubAssembler& jit)
 {
     const ConstructSyntax syntax = static_cast<ConstructSyntax>(jit.key().form() & ~formBitOfSharedList);
@@ -177,7 +186,7 @@ void generateConstructWithArray(StubAssembler& jit)
         jit.move(TrustedImm64(JSValue::ValueUndefined), argumentGPR(i));
     }
     didLoadRegisters.link(&jit);
-    lock.release(jit, storage);
+    releaseListOfLoadedArguments(jit, lock, storage);
     jit.add32(TrustedImm32(1), countGPR);
     jit.move(TrustedImm64(JSValue::ValueUndefined), jit.clobberRegister(thisGPR));
     jit.jumpToStub(constructValue(syntax));
@@ -346,7 +355,7 @@ void generateCallWithArray(StubAssembler& jit)
         isPastLength[i].append(jit.branch32(CCallHelpers::BelowOrEqual, countGPR, TrustedImm32(i)));
         loadElement(Address(storage, i * sizeof(EncodedJSValue)), false, argumentGPR(i));
     }
-    lock.release(jit, storage);
+    releaseListOfLoadedArguments(jit, lock, storage);
     jit.jumpToStub(callValueWithCount(jit.callPosition()));
 
     hasDoubleShape.link(&jit);
@@ -361,7 +370,7 @@ void generateCallWithArray(StubAssembler& jit)
         isPastLength[i].link(&jit);
         jit.move(TrustedImm64(JSValue::ValueUndefined), argumentGPR(i));
     }
-    lock.release(jit, storage);
+    releaseListOfLoadedArguments(jit, lock, storage);
     jit.jumpToStub(callValueWithCount(jit.callPosition()));
 
     JumpList doesNotFitWithoutLock;
@@ -381,7 +390,7 @@ void generateCallWithArray(StubAssembler& jit)
         loadElement(BaseIndex(storage, index, CCallHelpers::TimesEight), holdsDoubles, element);
         jit.store64(element, BaseIndex(frameList, index, CCallHelpers::TimesEight));
         jit.branchTest32(CCallHelpers::NonZero, index).linkTo(copyPrevious, &jit);
-        LockOfOperand::toReadIf(hasLock, list).release(jit, storage);
+        releaseListOfLoadedArguments(jit, LockOfOperand::toReadIf(hasLock, list), storage);
         emitPopArgumentRegisters(jit, frameList);
         emitCallValueFromArgumentListFrame(jit);
     };
@@ -411,7 +420,10 @@ void generateCallWithArray(StubAssembler& jit)
     jit.move(calleeGPR, operationArgumentGPR(1));
     jit.move(thisGPR, operationArgumentGPR(2));
     jit.move(preservedList, operationArgumentGPR(3));
-    jit.callOperationAndReturn(Entry::operationAOTApply, { });
+    jit.callOperationAndReturn(Entry::operationAOTApply, { }, [&] {
+        if (jit.options().usesThreads)
+            Ordering::fenceLoads(jit);
+    });
 
     isReadByOperation.link(&jit);
     lock.release(jit, storage);
@@ -429,6 +441,7 @@ void generateCallWithArray(StubAssembler& jit)
     jit.addPtr(TrustedImm32(static_cast<int32_t>(JSCellButterfly::offsetOfData())), storage);
     jit.load32(Address(storage, Butterfly::offsetOfPublicLength()), countGPR);
     if (isShared) {
+        Ordering::fenceLoads(jit);
         // The code above would let go of the lock again.
         Jump needsListFrame = jit.branch32(CCallHelpers::Above, countGPR, TrustedImm32(numberOfArgumentGPRs));
         emitLoadArgumentRegistersFromList(jit, { countGPR, storage });
@@ -514,7 +527,7 @@ void generateCallWithWordsAndArray(StubAssembler& jit)
         jit.move(TrustedImm64(JSValue::ValueUndefined), argumentGPR(i));
     }
     hasArguments.link(&jit);
-    lock.release(jit, storage);
+    releaseListOfLoadedArguments(jit, lock, storage);
     jit.add32(TrustedImm32(numberOfWords), countGPR);
     jit.jumpToStub(callValueWithCount(jit.callPosition()));
 
@@ -543,7 +556,7 @@ void generateCallWithWordsAndArray(StubAssembler& jit)
         loadElement(BaseIndex(storage, index, CCallHelpers::TimesEight), holdsDoubles, element);
         jit.store64(element, BaseIndex(frameList, index, CCallHelpers::TimesEight, numberOfWords * sizeof(Register)));
         jit.branchTest32(CCallHelpers::NonZero, index).linkTo(copyPrevious, &jit);
-        lock.release(jit, storage);
+        releaseListOfLoadedArguments(jit, lock, storage);
         emitPopArgumentRegisters(jit, frameList);
         emitCallValueFromArgumentListFrame(jit);
     };

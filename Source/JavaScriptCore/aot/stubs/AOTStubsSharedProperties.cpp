@@ -730,7 +730,6 @@ void Access::read(RunsCode runsCode)
             slowPath.append(branchUnlessOrderLeavesFieldOut());
             inheritsGetter.link(&jit);
             loadInheritedValueBySlot(jit, slot, T10, T11, T10);
-            CellLockAssembler::acquireFence(jit);
             callsGetter.append(jit.jump());
         });
         armFor({ Slot::Kind::ExtraGetter }, [&](const CachedSlot& slot) {
@@ -741,6 +740,7 @@ void Access::read(RunsCode runsCode)
             const FieldAddressRegisters field = locateField(slot, slowPath);
             loadGetterSetterInField(jit, field.address, field.representation, T10, slowPath);
             callsGetter.link(&jit);
+            CellLockAssembler::acquireFence(jit);
             branchUnlessAccessorPair(jit, T10, slowPath);
             if (hasOtherThis())
                 return callGetterAndReturn(jit, jit.operand(2), T10, slowPath);
@@ -1128,12 +1128,12 @@ void Access::store(PutMode mode)
             isAbsent.link(&jit);
             validateEmptySlot();
             loadInheritedValueBySlot(jit, slot, T10, T11, T10);
-            CellLockAssembler::acquireFence(jit);
             callsSetter = jit.jump();
         });
         armFor({ Slot::Kind::Setter }, [&](const CachedSlot& slot) {
             loadPropertyIntoT10(slot);
             callsSetter.link(&jit);
+            CellLockAssembler::acquireFence(jit);
             branchUnlessAccessorPair(jit, T10, slowPath);
             callSetterAndReturn(jit, receiver, value, T10, slowPath);
         });

@@ -637,7 +637,7 @@ Why the protocols above hold on ARM64. An emulator on x86 cannot show a missing 
   consistency. So one sees the other, and no waiter has to look again. `ldapr` would not do. QEMU 8.2 on x86 lets `ldar` pass `stlr`, so a wakeup can be lost there.
 - **Reads without a lock** load the header, the value and the header again, with the loads kept in order: in compiled code mostly by address dependencies, also from the length to the element. A writer has a store fence behind setting the held bit and clears it with a release, so a reader that saw
   one of its stores sees a changed header or a finished write. A slot that is loaded once for a test and a use has the load fence on the edges of the test. An inherited value is reached through the
-  cache entry, by an address dependency. An inherited getter is other code, so the stub has a load fence before it calls one.
+  cache entry, by an address dependency. An accessor, a trap or a `Symbol.hasInstance` method is other code, so the stub has a load fence before it calls one. So has a call with the elements of a shared list.
   `lookUpInSharedObject()` loads the lock and the structure apart, so it can see a structure that a locker has just stored. There is a store fence between the storage and that structure, and a load fence behind it.
   The stubs have that load fence behind a place too. Without a slot they have it behind the order word, behind the test for a dictionary, and before each step up the chain.
 - **The second length** of an element's read is loaded behind the last header, so it is no older than what a locker has stored, and no later read finds an older one. A section that lowers the length
@@ -869,6 +869,7 @@ store one, and where it calls or returns to other code, so cells that stay with 
 A reader in C++ or the interpreter counts on the address dependency. Compiled code cannot: once it has seen an object, it loads what the plan
 keeps for that object in the `Instance`. So it has a load fence behind a shared operation that can give an object or find a place filled, behind the
 read of a binding that another thread may be initializing, and where other code calls it, returns to it or throws into it. Shared numbers and flags have none.
+A tail call has no code behind it, so the stubs that stand in for a built-in called by value have the fence if they give elements, a value of a `Map` or a prototype.
 
 ## Memory of a thread
 
