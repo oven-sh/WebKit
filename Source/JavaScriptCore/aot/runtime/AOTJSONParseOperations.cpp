@@ -890,10 +890,11 @@ NEVER_INLINE auto JSONValueParser::parseString(Cursor quote) -> LearnedString*
     if (!isKnown) {
         JSString* string;
         if (length > 1 && length <= LearnedStrings::maxShortStringLength) {
-            string = m_learnedStrings.findShortString(hash, text);
+            uint64_t shortHash = LearnedStrings::hashOfShortString(hash);
+            string = m_learnedStrings.findShortString(shortHash, text);
             if (!string) {
                 string = jsNontrivialString(m_vm, String { StringImpl::create(byteCast<Latin1Character>(text)) });
-                m_learnedStrings.addShortString(hash, string);
+                m_learnedStrings.addShortString(shortHash, string);
             }
         } else
             string = m_cache.tryMakeJSString(m_vm, byteCast<Latin1Character>(text), isSourceText);

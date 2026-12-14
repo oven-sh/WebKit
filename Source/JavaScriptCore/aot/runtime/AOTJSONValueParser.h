@@ -120,7 +120,7 @@ struct alignas(64) JSONValueParser::LearnedString {
             if (length >= sizeof(uint64_t))
                 return { head, WTF::unalignedLoad<uint64_t>(text.data() + length - sizeof(uint64_t)), length };
             head = length ? head << (64 - 8 * length) : 0;
-            return { head, head, length };
+            return { head, 0, length };
         }
 
         uint64_t head;
@@ -163,6 +163,7 @@ public:
     }
     LearnedString& withIndex(unsigned index) { return m_strings.data()[index]; }
     unsigned indexOf(const LearnedString& string) const { return &string - m_strings.data(); }
+    static uint64_t hashOfShortString(uint64_t hash) { return (hash ^ hash >> 32) * 0x9E3779B97F4A7C15ULL; }
     JSString* findShortString(uint64_t hash, std::span<const uint8_t> text) const;
     void addShortString(uint64_t hash, JSString*);
     uint16_t* predictions(JSONSourceEncoding encoding) { return encoding == JSONSourceEncoding::Latin1 ? m_predictions.data() : m_noPredictions.data(); }
