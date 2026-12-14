@@ -23266,6 +23266,24 @@ bool usesStepValuesAsCharacters(Walker& walker, const BodyIndex& index, LoopID l
     return mayBeCharacters(walker, index, loop, index.stripCasts(index.value(open).as<Opcode::IteratorOpen>().iterableOperand()), CharacterSource::StepValues, isStepValue, typeByText);
 }
 
+bool usesStepValuesAsNumbers(Walker& walker, const BodyIndex& index, LoopID loop, ValueID open)
+{
+    Vector<uint16_t>& found = walker.operatorsFoundBehindValuesForGuesses();
+    if (found.isEmpty())
+        found.fill(0, index.numberOfValues());
+    return std::ranges::any_of(index.membersOf(loop), [&](BlockID member) {
+        return std::ranges::any_of(index.block(member).values(), [&](BodyValue operation) {
+            return iteratorOpenOfStepValue(index, operation.id()) == open && operatorThatValueGoesThroughForGuesses(walker, index, operation.id(), &found);
+        });
+    });
+}
+
+bool isListInferredFromUseAlone(Walker& walker, ValueID value)
+{
+    ValueID parameter = entryParameterBehindTests(walker.currentBodyIndex(), value);
+    return parameter && isParameterInferredFromUse(walker, parameter) && isGuessWithoutArrivals(walker, parameter, walker.types().builtinClass(BuiltinClasses::Array));
+}
+
 bool writtenWordOfParameterNamesTextBesideList(Walker& walker, ValueID operand)
 {
     return !!listBesideTextInWrittenWordForGuesses(walker, operand);

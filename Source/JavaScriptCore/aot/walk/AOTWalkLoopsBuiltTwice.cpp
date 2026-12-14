@@ -4330,6 +4330,28 @@ static ExpectedComparator findExpectedComparator(Walker& walker, BlockID inputHe
     return { };
 }
 
+static TypeID findListExpectedOfIteration(Walker& walker, BlockID inputHead, uint32_t iteration)
+{
+    const BodyIndex& index = walker.currentBodyIndex();
+    TypeArena& types = walker.types();
+    TypeID anyList = types.builtinClass(BuiltinClasses::Array);
+    for (BlockID member : index.membersOf(index.loopOf(inputHead))) {
+        for (BodyValue operation : index.block(member).values()) {
+            ValueID open = operation.opcode() == Opcode::IteratorResume ? operation.operand(0) : ValueID();
+            if (!open || index.isParameter(open) || index.opcodeOf(open) != Opcode::IteratorOpen)
+                continue;
+            Reference state = walker.referenceOf(open);
+            if (!state || !state.isVirtual() || state.object().index() != iteration)
+                continue;
+            TypeID expected = findExpectation(walker, index.value(open).as<Opcode::IteratorOpen>().iterableOperand()).type;
+            TypeID list = expected ? types.withoutNullish(expected) : TypeID();
+            bool holdsNumbers = list && !isNeverType(list) && types.isSubset(list, anyList) && isDeclaredToHoldNumbersAlone(walker.program(), types, list);
+            return holdsNumbers ? list : anyList;
+        }
+    }
+    return anyList;
+}
+
 bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& preview, std::span<const Reference> entering)
 {
     size_t frameIndex = m_frames.size() - 1;
@@ -4351,18 +4373,19 @@ bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& previe
         if (steppedAtHead.asTheyEntered.size() != 1 || standsInCopyOfLoopAround)
             return false;
         const IndexedIteration& entered = steppedAtHead.asTheyEntered[0].second;
-        if (!entered.isStringOrArray || !entered.hasProtocolFallback || !entered.isDeadAfterLoop || entered.state || entered.table || entered.contents != IndexedIteration::Contents::List || !entered.list || !entered.list.isValue())
+        if ((!entered.isStringOrArray && !entered.isBytesOrArray) || !entered.hasProtocolFallback || !entered.isDeadAfterLoop || entered.state || entered.table || entered.contents != IndexedIteration::Contents::List || !entered.list || !entered.list.isValue())
             return false;
     }
-    bool tellsTextFromListOfIteration = !steppedAtHead.asTheyEntered.isEmpty();
+    bool tellsIterablesApart = !steppedAtHead.asTheyEntered.isEmpty();
     std::optional<Vector<ValueID, 8>> readBehindLoop = findValuesOfLoopReadBehindIt(inputHead);
     if (!readBehindLoop)
         return false;
     Vector<HoistedSpeculation, 4> members;
-    if (tellsTextFromListOfIteration) {
+    if (tellsIterablesApart) {
         Reference held = steppedAtHead.asTheyEntered[0].second.list;
-        members.append(HoistedSpeculation { held, TypeID(TypeTable::string), { }, { } });
-        members.append(HoistedSpeculation { held, m_types.builtinClass(BuiltinClasses::Array), { }, { } });
+        const auto& [place, entered] = steppedAtHead.asTheyEntered[0];
+        members.append(HoistedSpeculation { held, entered.isBytesOrArray ? m_types.builtinClass(BuiltinClasses::Uint8Array) : TypeID(TypeTable::string), { }, { } });
+        members.append(HoistedSpeculation { held, entered.isBytesOrArray ? findListExpectedOfIteration(*this, inputHead, place) : m_types.builtinClass(BuiltinClasses::Array), { }, { } });
     } else
         members = findMembersToldApartInFrontOfLoop(*this, inputHead, preview);
     bool isToldApart = !members.isEmpty() && (members.size() >= 2 || members[0].nothingWasExpected);
@@ -4765,7 +4788,7 @@ bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& previe
     auto someMemberIs = [&](BuiltinClassID builtinClass) {
         return members.containsIf([&](const HoistedSpeculation& member) { return m_types.isSubset(member.tested, m_types.builtinClass(builtinClass)) || m_types.isSubset(m_types.builtinClass(builtinClass), member.tested); });
     };
-    bool tellsListFromBytes = someMemberIs(BuiltinClasses::Array) && someMemberIs(BuiltinClasses::Uint8Array);
+    bool tellsListFromBytes = !tellsIterablesApart && someMemberIs(BuiltinClasses::Array) && someMemberIs(BuiltinClasses::Uint8Array);
     if (tellsListFromBytes)
         count(StatisticID::ArrayOrUint8ArrayLoopsVersioned);
     if (standsInCopyOfLoopAround)
@@ -4774,8 +4797,10 @@ bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& previe
         count(StatisticID::LoopsVersionedForAnyArray);
     if (members.containsIf([&](const HoistedSpeculation& member) { return !!classOfViewBesideInstancesBelowIt(*this, member.tested); }))
         count(StatisticID::TypedArraySubclassLoopsVersioned);
-    if (someMemberIs(BuiltinClasses::Array) && members.containsIf([&](const HoistedSpeculation& member) { return member.tested == TypeID(TypeTable::string); }))
-        count(tellsTextFromListOfIteration ? StatisticID::ForOfLoopsVersionedByIterable : StatisticID::ArrayOrStringLoopsVersioned);
+    if (tellsIterablesApart)
+        count(StatisticID::ForOfLoopsVersionedByIterable);
+    else if (someMemberIs(BuiltinClasses::Array) && members.containsIf([&](const HoistedSpeculation& member) { return member.tested == TypeID(TypeTable::string); }))
+        count(StatisticID::ArrayOrStringLoopsVersioned);
     bool asksForListAlone = members[0].nothingWasExpected && !isDeclaredToHoldNumbersAlone(program(), m_types, members.last().tested) && std::ranges::all_of(members, [&](const HoistedSpeculation& member) {
         return m_types.isSubset(member.tested, m_types.builtinClass(BuiltinClasses::Array));
     });
@@ -4937,11 +4962,13 @@ bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& previe
         for (const auto& [place, entered] : steppedAtHead.asTheyEntered) {
             IndexedIteration& iteration = m_indexedIterations[place];
             bool isText = start.tested == TypeID(TypeTable::string);
-            iteration.contents = isText ? IndexedIteration::Contents::Text : IndexedIteration::Contents::List;
-            iteration.builtinClass = isText ? BuiltinClasses::String : BuiltinClasses::Array;
+            bool isOfBytes = start.tested == m_types.builtinClass(BuiltinClasses::Uint8Array);
+            iteration.contents = isText ? IndexedIteration::Contents::Text : isOfBytes ? IndexedIteration::Contents::View : IndexedIteration::Contents::List;
+            iteration.builtinClass = isText ? BuiltinClasses::String : isOfBytes ? BuiltinClasses::Uint8Array : BuiltinClasses::Array;
             iteration.list = start.proof;
             iteration.hasProtocolFallback = false;
             iteration.isStringOrArray = false;
+            iteration.isBytesOrArray = false;
             iteration.iterator = { };
             iteration.next = { };
             iteration.wayToStep = { };
@@ -6232,7 +6259,7 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
     genericVersionSpeculates &= hasNoCheckedBinding || specializedPreview || !listsRead.lists.isEmpty();
     genericVersionSpeculates &= !specializedPreview || !specializedPreview->countsOnMembersAbovePrimitives || !specializedPreview->guessesCountedOn.isEmpty();
     genericVersionSpeculates |= steppedAtHead.asTheyEntered.containsIf([&](const auto& stepped) {
-        return stepped.second.isStringOrArray && guesses.containsIf([&](const HoistedSpeculation& guess) { return guess.value == stepped.second.list; });
+        return (stepped.second.isStringOrArray || stepped.second.isBytesOrArray) && guesses.containsIf([&](const HoistedSpeculation& guess) { return guess.value == stepped.second.list; });
     });
     genericVersionSpeculates |= m_ignoresNameGuesses;
     genericVersionSpeculates &= !unswitches;
@@ -7204,10 +7231,10 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
     }
     takeIterationsAsTheyEntered();
     for (const auto& [place, entered] : steppedAtHead.asTheyEntered) {
-        if (!genericVersionSpeculates || !entered.isStringOrArray || entered.contents != IndexedIteration::Contents::List)
+        if (!genericVersionSpeculates || (!entered.isStringOrArray && !entered.isBytesOrArray) || entered.contents != IndexedIteration::Contents::List)
             continue;
-        m_indexedIterations[place].contents = IndexedIteration::Contents::Text;
-        m_indexedIterations[place].builtinClass = BuiltinClasses::String;
+        m_indexedIterations[place].contents = entered.isBytesOrArray ? IndexedIteration::Contents::View : IndexedIteration::Contents::Text;
+        m_indexedIterations[place].builtinClass = entered.isBytesOrArray ? BuiltinClasses::Uint8Array : BuiltinClasses::String;
     }
 
     for (ValueID value : readBehindLoop)

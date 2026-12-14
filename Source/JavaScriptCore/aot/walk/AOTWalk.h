@@ -1357,6 +1357,7 @@ public:
         bool listHasNoHoles { false };
         bool isDeadAfterLoop { false };
         bool isStringOrArray { false };
+        bool isBytesOrArray { false };
         bool isArrayOrMap { false };
         bool isDelegating { false };
         LayoutID subclass;
@@ -5983,6 +5984,8 @@ bool readsOnlyVariableLength(const Program&, const BodyIndex&, VariableID);
 BitVector findHoldersOfElementsThatLoopComparesWithCharactersOrNumbers(const Walker&, const BodyIndex&, LoopID);
 bool comparesStepValuesWithCharacters(const Walker&, const BodyIndex&, LoopID, ValueID open);
 bool usesStepValuesAsCharacters(Walker&, const BodyIndex&, LoopID, ValueID open);
+bool usesStepValuesAsNumbers(Walker&, const BodyIndex&, LoopID, ValueID open);
+bool isListInferredFromUseAlone(Walker&, ValueID);
 bool writtenWordOfParameterNamesTextBesideList(Walker&, ValueID operand);
 bool readsElementUnderIndexOffOneOf(const BodyIndex&, const BodyValue& read, const BitVector& holders);
 TypeID carriedTypeByRows(Walker&, BlockID inputHead, uint32_t position, TypeID start, std::span<const TypeID> entering);

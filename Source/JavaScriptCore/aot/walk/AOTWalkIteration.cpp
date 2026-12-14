@@ -148,6 +148,7 @@ struct ClassSteppedUnseen {
     bool isListForWantOfWord { false };
     bool isGuessedMap { false };
     bool textMayComeInstead { false };
+    bool bytesMayComeInstead { false };
     bool mapMayComeInstead { false };
     LayoutID subclass;
     PropertyKeyID opener;
@@ -1244,6 +1245,7 @@ public:
 
         iteration.subclass = stepped.contents == ContentsStepped::List ? stepped.subclass : LayoutID();
         iteration.isStringOrArray = stepped.textMayComeInstead;
+        iteration.isBytesOrArray = stepped.bytesMayComeInstead;
         iteration.isArrayOrMap = stepped.mapMayComeInstead;
 
         BlockID byProtocol = addBlock();
@@ -1278,6 +1280,14 @@ public:
             byIndex[0] = continueIfPristine(iterable, ClassSteppedUnseen { BuiltinClasses::String, ContentsStepped::Text }, neitherTextNorList);
             jumpTo(after, byIndex.span());
             continueIn(neitherTextNorList);
+        }
+        if (iteration.isBytesOrArray) {
+            BlockID neitherBytesNorList = addBlock();
+            Reference bytes = continueIfPristine(iterable, ClassSteppedUnseen { BuiltinClasses::Uint8Array, ContentsStepped::View }, neitherBytesNorList);
+            beginByIndex(bytes, ContentsStepped::View);
+            byIndex[0] = bytes;
+            jumpTo(after, byIndex.span());
+            continueIn(neitherBytesNorList);
         }
         if (iteration.isArrayOrMap) {
             BlockID neitherListNorMap = addBlock();
@@ -1718,10 +1728,10 @@ public:
             const bool passesGeneratorsOn = iteration.wayToStep && m_walker.fileHoldsGenerators() && m_walker.program().at(m_walker.unit().function).isCoroutine();
             const BlockFrequency frequencyOfProtocol = passesGeneratorsOn ? BlockFrequency::Normal : BlockFrequency::Unlikely;
             BlockID byProtocol = addBlock(iteration.isStringOrArray && iteration.contents == ContentsStepped::Text ? BlockFrequency::Normal : frequencyOfProtocol);
-            if (iteration.isStringOrArray && !m_walker.opensGuesses()) {
-                m_whereNeitherTextNorListIsStepped = addBlock();
+            if ((iteration.isStringOrArray || iteration.isBytesOrArray) && !m_walker.opensGuesses()) {
+                m_whereNeitherOfTwoIsStepped = addBlock();
                 BlockID holdsOneOfThem = addBlock(BlockFrequency::Unlikely);
-                branch(testType(iteration.list, TypeTable::undefined), m_whereNeitherTextNorListIsStepped, holdsOneOfThem);
+                branch(testType(iteration.list, TypeTable::undefined), m_whereNeitherOfTwoIsStepped, holdsOneOfThem);
                 continueIn(holdsOneOfThem);
             }
             list = continueIfIndexedIteration(iteration, byProtocol);
@@ -2080,11 +2090,11 @@ public:
         jumpTo(after);
 
         continueIn(byProtocol);
-        if (iteration.isStringOrArray) {
-            BlockID neitherTextNorList = addBlock(BlockFrequency::Unlikely);
-            continueIfIndexedIteration(overOtherOfTextAndList(iteration), neitherTextNorList);
+        if (iteration.isStringOrArray || iteration.isBytesOrArray) {
+            BlockID neitherOfTwo = addBlock(BlockFrequency::Unlikely);
+            continueIfIndexedIteration(overOtherOfTwo(iteration), neitherOfTwo);
             jumpTo(after);
-            continueIn(neitherTextNorList);
+            continueIn(neitherOfTwo);
         }
         if (iteration.isArrayOrMap) {
             BlockID neitherListNorMap = addBlock(BlockFrequency::Unlikely);
@@ -3347,22 +3357,26 @@ private:
         continueIn(byValue);
     }
 
-    static Walker::IndexedIteration overOtherOfTextAndList(const Walker::IndexedIteration& iteration)
+    static Walker::IndexedIteration overOtherOfTwo(const Walker::IndexedIteration& iteration)
     {
         Walker::IndexedIteration other = iteration;
-        bool isOverText = iteration.contents == ContentsStepped::Text;
-        other.builtinClass = isOverText ? BuiltinClasses::Array : BuiltinClasses::String;
-        other.contents = isOverText ? ContentsStepped::List : ContentsStepped::Text;
+        if (iteration.contents != ContentsStepped::List) {
+            other.builtinClass = BuiltinClasses::Array;
+            other.contents = ContentsStepped::List;
+        } else {
+            other.builtinClass = iteration.isBytesOrArray ? BuiltinClasses::Uint8Array : BuiltinClasses::String;
+            other.contents = iteration.isBytesOrArray ? ContentsStepped::View : ContentsStepped::Text;
+        }
         return other;
     }
 
-    void stepOtherOfTextAndList(const Walker::IndexedIteration& iteration, BlockID after)
+    void stepOtherOfTwo(const Walker::IndexedIteration& iteration, BlockID after)
     {
-        BlockID otherwise = std::exchange(m_whereNeitherTextNorListIsStepped, BlockID());
+        BlockID otherwise = std::exchange(m_whereNeitherOfTwoIsStepped, BlockID());
         if (!otherwise)
             otherwise = addBlock(BlockFrequency::Unlikely);
         SetForScope asUsualAsText(m_frequencyOfBlocksAdded, iteration.contents == ContentsStepped::Text ? BlockFrequency::Normal : m_frequencyOfBlocksAdded);
-        Walker::IndexedIteration other = overOtherOfTextAndList(iteration);
+        Walker::IndexedIteration other = overOtherOfTwo(iteration);
         Reference holder = continueIfIndexedIteration(other, otherwise);
         stepByIndex(other, holder, lengthOf(other, holder), false, after);
         continueIn(otherwise);
@@ -3396,8 +3410,8 @@ private:
             endStepByProtocol(iteration, after, stepped.results[0], stepped.results[1], iteration.position);
             return;
         }
-        if (iteration.isStringOrArray)
-            stepOtherOfTextAndList(iteration, after);
+        if (iteration.isStringOrArray || iteration.isBytesOrArray)
+            stepOtherOfTwo(iteration, after);
         if (iteration.isArrayOrMap)
             stepMapInsteadOfList(iteration, after);
         FunctionID stepsForTheOddOne = !iteration.state && iteration.canSkipDoneChecks && m_protocolIsForTheOddOne ? findHelper(IterationHelper::StepIterator) : FunctionID();
@@ -4185,7 +4199,7 @@ private:
     Reference m_sentToDelegate;
     bool m_stepsDelegate { false };
     bool m_protocolIsForTheOddOne { false };
-    BlockID m_whereNeitherTextNorListIsStepped;
+    BlockID m_whereNeitherOfTwoIsStepped;
     BlockID m_doneBlock;
     ValueID m_valueThatStepHandsToArithmeticAlone;
     bool m_isStepUsedAsIndex { false };
@@ -4445,7 +4459,7 @@ bool isListOfEntriesTakenApartAtOnce(Walker& walker, const BodyValue& call)
 
 static bool canElideEntryPair(Walker& walker, const BodyIndex& index, const Walker::IndexedIteration& iteration, ValueID open)
 {
-    bool stepsPairs = (iteration.contents == ContentsStepped::Map && iteration.table) || (iteration.contents == ContentsStepped::List && !iteration.table && !iteration.isStringOrArray);
+    bool stepsPairs = (iteration.contents == ContentsStepped::Map && iteration.table) || (iteration.contents == ContentsStepped::List && !iteration.table && !iteration.isStringOrArray && !iteration.isBytesOrArray);
     return stepsPairs && iteration.kind == JSC::IterationKind::Entries && walker.has(Mechanism::TypedOperations) && isArrayIteratorProtocolIntact(walker) && isEntryPairOnlyDestructured(index, open);
 }
 
@@ -4649,6 +4663,7 @@ static bool openDelegatedIteration(Walker& walker, const BodyValue& open)
         if (!tested)
             return false;
         tested->textMayComeInstead = false;
+        tested->bytesMayComeInstead = false;
         tested->mapMayComeInstead = false;
         iteration = builder.openByIndexOrProtocol(iterable, *tested, false, true, true);
         walker.recordSpeculation();
@@ -4947,6 +4962,14 @@ static bool openTypedIteration(Walker& walker, const BodyValue& open)
         if (texts && (comparesStepValuesWithCharacters(walker, index, loop, open.id()) || usesStepValuesAsCharacters(walker, index, loop, open.id()))) {
             tested->textMayComeInstead = true;
             walker.count(StatisticID::ArrayIterationsWithStringFallback);
+        }
+    }
+    if (tested && tested->contents == ContentsStepped::List && !tested->subclass && !tested->textMayComeInstead && (tested->isListForWantOfWord || isListInferredFromUseAlone(walker, iterated)) && way.hasSingleStepAtHeader && way.headOfLoopThatSteps && !walker.program().admitsReplacedBuiltins) {
+        TypeID bytes = walker.types().builtinClass(BuiltinClasses::Uint8Array);
+        std::optional<ClassSteppedUnseen> views = walker.types().overlap(walker.typeOf(iterable), bytes) ? findClassSteppedUnseen(walker, bytes) : std::nullopt;
+        if (views && views->contents == ContentsStepped::View && !views->restsOnWatchAboveInstances && usesStepValuesAsNumbers(walker, index, index.loopOf(way.headOfLoopThatSteps), open.id())) {
+            tested->bytesMayComeInstead = true;
+            walker.count(StatisticID::ArrayIterationsWithBytesFallback);
         }
     }
 
