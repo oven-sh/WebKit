@@ -251,7 +251,10 @@ Write-Host ":: Built makedata successfully"
 # Most of rbnf/ goes too, but root/ja/zh/zh_Hant stay: ICU reaches those on its own
 # through the algorithmic numbering systems in numberingSystems.res (see the note and
 # the staleness guard in ./Dockerfile).
-$binDirName = if ($Platform -eq "x64") { "bin64" } else { "bin$Platform" }
+# The tools of the host, which stage 1 ran (ICUPBIN in ICU's data\makedata.mak): an x64 host builds the ARM64 data with
+# its x64 tools, and only an ARM64 host has tools that it can run in binARM64.
+$hostIsArm64 = ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") -or ($env:PROCESSOR_ARCHITEW6432 -eq "ARM64")
+$binDirName = if (($Platform -eq "ARM64") -and $hostIsArm64) { "binARM64" } else { "bin64" }
 $icupkg = Join-Path $ICU_SOURCE_DIR "..\$binDirName\icupkg.exe"
 $datFile = Get-ChildItem -Path (Join-Path $ICU_SOURCE_DIR "data\in") -Filter "icudt*l.dat" | Select-Object -First 1
 if ((Test-Path $icupkg) -and $datFile) {
