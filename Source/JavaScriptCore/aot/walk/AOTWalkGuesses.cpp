@@ -263,6 +263,22 @@ static bool hasTypedArraysAloneForGuesses(const Walker& walker, TypeID objects)
     });
 }
 
+static DetailedExpectation listsAndBytesBesideHeldViewsForGuesses(const Walker& walker, uint32_t entryParameter, DetailedExpectation held)
+{
+    TypeArena& types = walker.types();
+    if (walker.program().at(walker.currentFunction()).entryParameterKind(entryParameter) != EntryParameter::Parameter || types.isUninformative(held.type) || !types.at(held.type).hasObjects())
+        return held;
+    if (!hasTypedArraysAloneForGuesses(walker, types.withOnlyObjects(held.type)))
+        return held;
+    TypeID proven = provenTypeOfInputForGuesses(walker, ValueID(entryParameter));
+    bool anythingMayArrive = !proven || types.at(proven).hasUnboundedUnknown();
+    if (!anythingMayArrive || !loopsOfFunctionReadElementsOfForGuesses(const_cast<Walker&>(walker), ValueID(entryParameter)))
+        return held;
+    TypeID number = TypeTable::number;
+    TypeID listOrBytes = types.unionOf(types.builtinClass(BuiltinClasses::Array, singleElementSpan(number)), types.builtinClass(BuiltinClasses::Uint8Array));
+    return { types.unionOf(types.withOnlyObjects(held.type), listOrBytes), false };
+}
+
 static DetailedExpectation classesSeenInPlaceOfInferredOnesForGuesses(const Walker& walker, uint32_t entryParameter, DetailedExpectation inferred)
 {
     TypeArena& types = walker.types();
@@ -5600,7 +5616,7 @@ static DetailedExpectation findExpectationAnewForGuesses(Walker& walker, ValueID
             if (walker.depthOfCopies() && types.isUninformative(expectation.type))
                 expectation = { typeExpectedOfSlotHandedIntoCopyForGuesses(walker, expecting, input), false };
             if (types.isUninformative(expectation.type))
-                expectation = { typeHeldOfEntryParameterForGuesses(walker, input.index()), true, true };
+                expectation = listsAndBytesBesideHeldViewsForGuesses(walker, input.index(), { typeHeldOfEntryParameterForGuesses(walker, input.index()), true, true });
             if (types.isUninformative(expectation.type))
                 expectation = { recordsThatHoldFunctionForGuesses(walker, input), false };
             if (TypeID classes = isHanded ? TypeID() : findClassesWithUsedNames(walker, input, expectation); classes && types.isUninformative(classes))
