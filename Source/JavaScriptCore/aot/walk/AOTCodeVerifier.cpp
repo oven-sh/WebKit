@@ -1582,6 +1582,7 @@ bool CodeVerifier::isOperatorSpecializationCheck(ValueID test) const
 
 bool CodeVerifier::failingEdgeLeavesScope(ValueID test) const
 {
+    static constexpr OpcodeSet endsOfEffectsChecks { Opcode::CheckIterationRestart, Opcode::CheckInlineeFallback };
     ValueID value = m_code.at(test).valueOperand();
     bool leavesScope = false;
     for (BlockID block : m_reachedBlocks) {
@@ -1591,7 +1592,7 @@ bool CodeVerifier::failingEdgeLeavesScope(ValueID test) const
         BlockID to = m_code.at(edge).to;
         for (uint32_t step = 0; isDefinedWhereBlockMayThrow(value, to); ++step) {
             const Terminator& end = m_code.at(to).terminator;
-            if (step == m_code.numberOfBlocks() || end.kind != TerminatorKind::Jump || !std::ranges::all_of(operationsOf(to), [&](ValueID id) { return m_code.at(id).traits().isPure(); }))
+            if (step == m_code.numberOfBlocks() || end.kind != TerminatorKind::Jump || !std::ranges::all_of(operationsOf(to), [&](ValueID id) { return m_code.at(id).traits().isPure() || endsOfEffectsChecks.contains(m_code.at(id).opcode); }))
                 return false;
             to = m_code.at(end.next()).to;
         }
