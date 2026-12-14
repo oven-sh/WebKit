@@ -92,7 +92,11 @@ JSArrayBuffer* JSWebAssemblyMemory::createBufferWrapper(VM& vm, JSGlobalObject* 
     size_t size = m_buffer->byteLength();
     size_t bytesAlreadyReported = std::min(m_reportedBytes, size);
     m_reportedBytes = size;
-    return JSArrayBuffer::create(vm, globalObject->arrayBufferStructure(m_buffer->sharingMode()), m_buffer.get(), bytesAlreadyReported);
+    auto* arrayBuffer = JSArrayBuffer::create(vm, globalObject->arrayBufferStructure(m_buffer->sharingMode()), m_buffer.get(), bytesAlreadyReported);
+    // A thread cannot search the heap of another for the memory of a view.
+    if (m_buffer->isResizableNonShared() || (threadsEnabled() && !m_buffer->isShared()))
+        arrayBuffer->setAssociatedWasmMemoryWrapper(vm, this);
+    return arrayBuffer;
 }
 
 void JSWebAssemblyMemory::associateArrayBuffer(JSGlobalObject* globalObject, bool shouldBeFixedLength)
@@ -128,9 +132,6 @@ void JSWebAssemblyMemory::associateArrayBuffer(JSGlobalObject* globalObject, boo
     m_buffer->makeWasmMemory();
 
     auto* arrayBuffer = createBufferWrapper(vm, globalObject);
-    // A thread cannot search the heap of another for the memory of a view.
-    if (m_buffer->isResizableNonShared() || (threadsEnabled() && !m_buffer->isShared()))
-        arrayBuffer->setAssociatedWasmMemoryWrapper(vm, this);
     if (m_memory->sharingMode() == MemorySharingMode::Shared) {
         objectConstructorFreeze(globalObject, arrayBuffer);
         RETURN_IF_EXCEPTION(throwScope, void());
@@ -350,10 +351,7 @@ void JSWebAssemblyMemory::growSuccessCallback(VM& vmOfCreator, PageCount oldPage
         } else {
             // historical behavior before the SAB feature:
             // clear out the old array buffer because it might now be pointing to stale memory.
-            if (m_memory->sharingMode() == MemorySharingMode::Default)
-                m_buffer->detach(vm);
-            m_buffer = nullptr;
-            m_bufferWrapper.clear();
+            disassociateArrayBuffer(vm);
         }
     }
 
