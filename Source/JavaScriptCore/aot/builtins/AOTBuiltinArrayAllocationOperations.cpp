@@ -160,7 +160,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTNewArrayWithHolesAtSite, JSCell*, (Instance
     if (shape == UndecidedShape)
         shape = Int32Shape;
     JSArray* array = bearArrayWithHoles(globalObject, vm, scope, source, length, IsArray | shape, 0);
-    if (isReviewed && array)
+    if (isReviewed)
         RecentArrays::ensure(*instance).set(profile, array);
     OPERATION_RETURN(scope, array);
 }
