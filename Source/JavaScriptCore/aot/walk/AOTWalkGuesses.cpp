@@ -4683,7 +4683,7 @@ static TypeID withoutRecordsOutOfSightForGuesses(Walker& walker, TypeID expected
     return answer[1] == NoneStays ? withoutLayouts : types.unionOf(withoutLayouts, TypeID::fromBits(answer[0]));
 }
 
-static TypeID withoutRecordsMissingUsedNamesForGuesses(Walker& walker, ValueID input, TypeID expected)
+static TypeID withoutRecordsMissingUsedNamesForGuesses(Walker& walker, ValueID input, TypeID expected, bool isHeldInDeclaredPlace)
 {
     if (!expected || walker.program().at(walker.currentFunction()).has(FunctionFlags::IsChecked))
         return expected;
@@ -4700,15 +4700,18 @@ static TypeID withoutRecordsMissingUsedNamesForGuesses(Walker& walker, ValueID i
         if (!liesInThread(name) && byNames.isNameOfSomeLayout(name))
             names.append(name);
     }
+    bool isNameOfSomeClass = !isHeldInDeclaredPlace && names.size() == 1 && std::ranges::any_of(byNames.holdersOfRarestOf(names.span()), [&](uint32_t holder) {
+        return walker.program().at(LayoutID(holder)).kind == LayoutKind::Instance;
+    });
     std::span<const LayoutID> layouts = types.listOf(type.layouts);
     Vector<LayoutID, 8> struck;
     for (LayoutID layout : layouts) {
-        if (walker.program().at(layout).kind == LayoutKind::Record && byNames.isInUse(layout) && !byNames.hasAll(layout, names.span()))
+        if (walker.program().at(layout).kind == LayoutKind::Record && byNames.isInUse(layout) && (isNameOfSomeClass || !byNames.hasAll(layout, names.span())))
             struck.append(layout);
     }
     if (struck.isEmpty() || ownLiteralArrivesAtJoin(walker, input))
         return expected;
-    if (struck.size() == layouts.size() && std::ranges::all_of(names, [&](PropertyKeyID name) { return byNames.hasHolderAmong(name, layouts); }))
+    if (!isNameOfSomeClass && struck.size() == layouts.size() && std::ranges::all_of(names, [&](PropertyKeyID name) { return byNames.hasHolderAmong(name, layouts); }))
         return expected;
     TypeID rest = types.differenceOf(expected, types.forLayouts(struck.span()));
     return types.at(rest).hasObjects() ? rest : TypeID();
@@ -5828,7 +5831,7 @@ static DetailedExpectation findExpectationAnewForGuesses(Walker& walker, ValueID
     if (!isNamedByOwnType && !isHeldInVariable && !types.isUninformative(expectation.type))
         expectation.type = withoutRecordsOutOfSightForGuesses(walker, keepsPrimitivesBesideObjects ? expectation.type : kindRequestedByNames(walker, input, expectation.type), isSeen);
     if (!isNamedByOwnType && !isHeldInVariable && !isSeen && !types.isUninformative(expectation.type))
-        expectation.type = withoutRecordsMissingUsedNamesForGuesses(walker, input, expectation.type);
+        expectation.type = withoutRecordsMissingUsedNamesForGuesses(walker, input, expectation.type, definition.isParameter() ? index.isInBlock(input, entryBlock) : readsOfDeclaredPlacesForGuesses.contains(opcode));
     if (expectation.type && expectation.isDeclared && !expectation.isHeld)
         expectation.type = walker.facts().layoutsByNames().withoutFewSparseRecords(expectation.type);
     bool mayLackName = !expectation.isHeld && !expectation.isDeclared && !walker.program().at(walker.currentFunction()).has(FunctionFlags::IsChecked);
