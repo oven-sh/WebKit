@@ -388,7 +388,7 @@ private:
     void forgetPlacesCopiedFromSlotForStores(const Slot&);
     void forgetOrdinaryConstructorsWith(StructureID);
     void releaseNamesErasedDuringCollection();
-    void grow();
+    bool tryGrow();
 
     VM& m_vm;
     const CustomAccessorTable& m_customAccessors;

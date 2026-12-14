@@ -66,6 +66,11 @@ void AllocationEmitter::generateNewTemplateObject(const ValueContext& value)
     }
     uint32_t request = m_mentions.request(RequestKind::TemplateObject, cookedAndRawStrings.span());
 
+    if (hasTemplateObjectsOfEachRun(m_program.at(ModuleID(written->module)))) {
+        define(value, callOperation<CellPointer>(value, RuntimeOperation::NewTemplateObject, { numberOf(request), word32(static_cast<int32_t>(written->module)), numberOf(m_mentions.templateObjectCell(*written)) }));
+        return;
+    }
+
     uint32_t keyOfSiteCell[] { written->module, written->position };
     TypedPointer siteCell = instanceWord(m_heaps.entire(AbstractHeap::AllocatorState), m_mentions.templateObjectCell(*written));
     Integer existing(m_out.load64(siteCell));

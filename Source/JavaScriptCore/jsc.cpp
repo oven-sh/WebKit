@@ -1305,9 +1305,12 @@ Identifier GlobalObject::moduleLoaderResolve(JSGlobalObject* globalObject, JSMod
         String specifier = key.impl();
         auto filePrefix = "file://"_s;
 #if OS(WINDOWS)
-        // Bun: file:///D:/x is D:\x. With "file://" cut off it is "/D:/x", which isAbsolutePath() does not take for one.
-        if (specifier.startsWith(filePrefix))
-            specifier = URL({ }, specifier).fileSystemPath();
+        // Bun: the loader resolves its keys again. A file URL that names no drive has no absolute path.
+        if (specifier.startsWith(filePrefix)) {
+            URL resolved { { }, specifier };
+            if (resolved.isValid())
+                return Identifier::fromString(vm, resolved.string());
+        }
 #else
         if (specifier.startsWith(filePrefix))
             specifier = specifier.substringSharingImpl(filePrefix.length());

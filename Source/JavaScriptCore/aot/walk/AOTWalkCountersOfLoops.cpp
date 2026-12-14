@@ -3018,29 +3018,6 @@ static bool accessesViewUnderCounter(Walker& walker, const BodyIndex& index, con
     return false;
 }
 
-static Vector<ValueID, 4> arrayReadsInIteration(Walker& walker, const BodyIndex& index, BlockID inputHead, const LoopPreview& preview)
-{
-    TypeArena& types = walker.types();
-    Vector<ValueID, 4> reads;
-    for (BlockID member : index.membersOf(index.loopOf(inputHead))) {
-        for (BodyValue read : index.block(member).values()) {
-            if (read.opcode() != Opcode::ElemGet)
-                continue;
-            ValueID list = index.stripCasts(read.objectOperand());
-            if (!list || list.index() < preview.firstValue || index.isParameter(list))
-                continue;
-            Opcode finds = index.opcodeOf(list);
-            if (finds != Opcode::PrivateGet && finds != Opcode::ElemGet && (finds != Opcode::PropGet || index.value(list).isFreeName()))
-                continue;
-            TypeID held = typeByLookInCountersOfLoops(walker, index, preview, list);
-            const ClassPart* onlyClass = held && !isNeverType(held) && types.at(types.withoutNullish(held)).isObject() ? singleBuiltinClassOf(types, types.at(types.withoutNullish(held))) : nullptr;
-            if (!onlyClass || walker.program().builtins().typedArrayTypeOf(onlyClass->builtinClass) == NotTypedArray)
-                reads.append(read.id());
-        }
-    }
-    return reads;
-}
-
 static void guessAddendsOfCarriedSum(Walker& walker, const BodyIndex& index, BlockID inputHead, uint32_t position, NamesBeforeLoop& namesBeforeLoop, std::span<const Reference> entering, Vector<HoistedSpeculation, 4>& guesses)
 {
     uint32_t firstValueOfLoop = index.block(inputHead).firstParameter().index();
@@ -3069,34 +3046,6 @@ static void guessAddendsOfCarriedSum(Walker& walker, const BodyIndex& index, Blo
             }
         }
     }
-}
-
-std::optional<HoistedCounterCheck> findCounterOfAnyKind(Walker& walker, BlockID inputHead, const LoopPreview& preview, std::span<const Reference> entering)
-{
-    const BodyIndex& index = walker.currentBodyIndex();
-    if (!walker.has(Mechanism::TypedOperations) || !walker.has(Mechanism::UnboxedNumbers) || !index.opcodes().contains(Opcode::ElemGet) || !index.holdsAnyOf(stepsByOneOfCountersOfLoops | stepsByNumberOfCountersOfLoops))
-        return std::nullopt;
-    std::optional<Vector<ValueID, 4>> reads;
-    std::shared_ptr<const UsersOfValuesInCountersOfLoops> users;
-    uint32_t numberOfParameters = index.block(inputHead).numberOfParameters();
-    for (uint32_t position = 0; position < numberOfParameters && position < entering.size(); ++position) {
-        Reference enters = entering[position];
-        if (!isBoxOrDoubleThatMayBeInt32InCountersOfLoops(walker, enters) || walker.types().at(walker.typeOf(enters)).isNumber())
-            continue;
-        if (!reads)
-            reads = arrayReadsInIteration(walker, index, inputHead, preview);
-        if (reads->isEmpty())
-            return std::nullopt;
-        if (!users)
-            users = usersOfValuesOfLoopInCountersOfLoops(walker, index, inputHead);
-        NamesOfCounterOfLoop names;
-        bool isKey = isSteppedAllRoundInCountersOfLoops(walker, index, *users, inputHead, position, names) && std::ranges::any_of(*reads, [&](ValueID read) {
-            return names.contains(index.value(read).propertyOperand());
-        });
-        if (isKey)
-            return HoistedCounterCheck { position, isIncreasingKey(index, *users, names) ? walker.types().integer(Range { 0, std::numeric_limits<int32_t>::max() }) : TypeID(TypeTable::int32) };
-    }
-    return std::nullopt;
 }
 
 static TypeID findCarriedOptionalNumber(Walker& walker, BlockID inputHead, const LoopPreview& preview, Reference enters, uint32_t position)

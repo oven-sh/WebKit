@@ -267,6 +267,8 @@ OptionSet<ImageFlag> flagsForUnseenCode(const Typed::Facts& facts, const Compile
     RELEASE_ASSERT(!facts.unseenCodeCanRun() || facts.linked().unseenCodeCanRun);
     if (facts.unseenCodeCanRun() || facts.unseenScriptsCanRun())
         flags.add(ImageFlag::AdmitsUnknownJavaScript);
+    if (facts.linked().takesNamesFromTables)
+        flags.add(ImageFlag::TakesNamesFromTables);
     if (facts.setsMainModulePath())
         flags.add(ImageFlag::SetsMainModulePath);
     const Typed::Program& program = facts.program();

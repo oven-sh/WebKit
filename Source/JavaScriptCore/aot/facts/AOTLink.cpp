@@ -1661,6 +1661,7 @@ void WriterOfLink::writeAccessesUnderOneKey()
 {
     m_tables.symbolsWithPreparation = m_flow.symbolsWithPreparation();
     m_tables.everySymbolOfLibraryMayHavePreparation = m_flow.everySymbolOfLibraryMayHavePreparation();
+    m_tables.takesNamesFromTables = m_flow.takesNamesFromTables();
     m_tables.accessesUnderOneKey = collectInParallel<LinkedAccess>(loops(), m_numberOfFunctions, [&](unsigned index, Vector<LinkedAccess>& accesses) {
         if (!m_flow.reached.get(index))
             return;
