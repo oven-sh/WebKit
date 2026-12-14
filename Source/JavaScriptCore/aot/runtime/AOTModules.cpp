@@ -982,7 +982,9 @@ bool Modules::importsEvictedFile(ModuleID module, WalkForEvictedFiles& walk, uin
     if (isChangedOnDisk(file)) [[unlikely]] {
         if (settleIfRun())
             return false;
-        if (!mayBeEvicted(file))
+        if (mayBeEvicted(file))
+            m_runsTextNewerThanBuild = true;
+        else
             m_filesModifiedSinceBuild.set(file.index());
         delegateToHostUnlessEvaluated(file);
         return true;

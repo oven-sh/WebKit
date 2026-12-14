@@ -6914,8 +6914,10 @@ bool Modules::delegatesToStartingHost(ModuleID module)
     m_testFilesOutOfRequireCache.clear(fileOf(module).index());
     m_testFilesWhoseMockOfDataEnded.clear(fileOf(module).index());
     // An earlier test file may have written this one.
-    if (isTestRun() && isChangedOnDisk(fileOf(module))) [[unlikely]]
+    if (isTestRun() && isChangedOnDisk(fileOf(module))) [[unlikely]] {
+        m_runsTextNewerThanBuild = true;
         delegateToHostUnlessEvaluated(fileOf(module));
+    }
     return isEvicted(module);
 }
 

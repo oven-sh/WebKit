@@ -296,6 +296,11 @@ JSObject* createBuiltinFunctionNotCompiledError(JSGlobalObject* globalObject, co
     return createBuiltinNotCompiledError(globalObject, functionName.isEmpty() ? "A built-in function"_str : makeString("The built-in function '"_s, functionName, '\''));
 }
 
+JSObject* createBuiltinNotCompiledIntoTestRunError(JSGlobalObject* globalObject, const String& builtin)
+{
+    return createError(globalObject, withAOTErrorNote(makeString(builtin, " was not compiled into this test run. A file was written after the run was compiled, and its new code may be what uses it. Run the tests again."_s)));
+}
+
 JSObject* createBuiltinsNotCompiledError(JSGlobalObject* globalObject, std::span<const String> builtins)
 {
     StringBuilder alternatives;

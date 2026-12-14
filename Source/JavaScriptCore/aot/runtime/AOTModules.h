@@ -1699,6 +1699,7 @@ public:
     }
     enum class DelegatedBy : bool { Host, RequireCache };
     void delegateToHostUnlessEvaluated(ModuleID, DelegatedBy = DelegatedBy::Host);
+    bool runsTextNewerThanBuild() const { return m_runsTextNewerThanBuild; }
     void takeOutOfLoader(ModuleID);
     bool hasNoEntryBehindMock(ModuleID);
     void retainMockForLinkedImporters(ModuleID);
@@ -3038,6 +3039,7 @@ private:
     BitVector m_filesEvictedWithImports;
     bool m_runsCopyFromDisk { false };
     bool m_hostRunsCopiesFromDisk { false };
+    bool m_runsTextNewerThanBuild { false };
     BitVector m_filesToLoadAgain;
     BitVector m_filesCapturedAfterLoadingAgain;
     BitVector m_uncompiledNamespacesAskedFor;
