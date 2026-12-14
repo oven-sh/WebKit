@@ -4031,7 +4031,7 @@ RefPtr<RegisterID> ReadModifyResolveNode::emitBytecode(BytecodeGenerator& genera
         if (var.isReadOnly()) {
             RefPtr<RegisterID> result = emitReadModifyAssignment(generator, generator.tempDestination(dst), local, m_right, m_operator, OperandTypes(ResultType::unknownType(), m_right->resultDescriptor()), nullptr, &var);
             generator.emitProfileType(result.get(), divotStart(), divotEnd());
-            return result;
+            return generator.move(dst, result.get());
         }
         
         if (generator.leftHandSideNeedsCopy(m_rightHasAssignments, m_right->isPure(generator))) {
@@ -4207,6 +4207,7 @@ RefPtr<RegisterID> AssignResolveNode::emitBytecode(BytecodeGenerator& generator,
 
             generator.emitReadOnlyExceptionIfNeeded(var);
             generator.emitProfileType(result.get(), var, divotStart(), divotEnd());
+            result = generator.move(dst, result.get());
         } else if ((m_assignmentContext == AssignmentContext::AssignmentExpression && generator.needsTDZCheck(var)) || var.isSpecial()) {
             RefPtr<RegisterID> tempDst = generator.tempDestination(dst);
             generator.emitNode(tempDst.get(), m_right); // Execute side effects first.
