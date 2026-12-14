@@ -7330,7 +7330,7 @@ bool isModuleOfBundle(const Program& program, ModuleID id)
     return !path.empty() && path[0] == '#';
 }
 
-static bool isBundleModuleBody(const Program& program, FunctionID id)
+bool isBundleModuleBody(const Program& program, FunctionID id)
 {
     const Function& function = program.at(id);
     return function.kind == FunctionKind::CommonJsModule && program.at(function.module).body != id;

@@ -2662,6 +2662,35 @@ bool LinkFlow::onlyReadsList(FunctionID id, ValueID list, VariableID variable) c
     return isOnlyRead;
 }
 
+std::span<const FunctionID> LinkFlow::namersOfVariable(VariableID id) const
+{
+    uint32_t first = m_firstNamerOfVariable[id.index()];
+    return m_namersOfVariables.span().subspan(first, m_firstNamerOfVariable[id.index() + 1] - first);
+}
+
+FunctionID LinkFlow::findMakerOfVariable(VariableID id) const
+{
+    const Variable& variable = program.at(id);
+    if (!variable.module || !variable.flags.contains(VariableFlags::IsImmutable))
+        return { };
+    FunctionID maker = program.at(variable.module).body;
+    bool isStored = false;
+    for (FunctionID namer : namersOfVariable(id)) {
+        const BodyIndex* index = isBodyOfWrappedModule(program, namer) || isBundleModuleBody(program, namer) ? bodiesLookedAt(looks).find(namer) : nullptr;
+        for (uint32_t number = 0; index && number < index->numberOfBlocks(); ++number) {
+            for (BodyValue value : index->block(BlockID(number)).values()) {
+                if (value.opcode() != Opcode::PutModuleVariable || value.as<Opcode::PutModuleVariable>().variable() != id)
+                    continue;
+                if (isStored)
+                    return { };
+                isStored = true;
+                maker = namer;
+            }
+        }
+    }
+    return maker;
+}
+
 bool LinkFlow::isListVariableOnlyRead(VariableID id) const
 {
     const Variable& variable = program.at(id);
@@ -2670,9 +2699,9 @@ bool LinkFlow::isListVariableOnlyRead(VariableID id) const
         return false;
     if (m_modulesWithDirectEval.at(moduleID.index()))
         return false;
-    uint32_t first = m_firstNamerOfVariable[id.index()];
-    return std::ranges::all_of(m_namersOfVariables.span().subspan(first, m_firstNamerOfVariable[id.index() + 1] - first), [&](FunctionID function) {
-        return function == program.at(moduleID).body || onlyReadsList(function, { }, id);
+    FunctionID maker = findMakerOfVariable(id);
+    return std::ranges::all_of(namersOfVariable(id), [&](FunctionID function) {
+        return function == maker || onlyReadsList(function, { }, id);
     });
 }
 
@@ -2736,8 +2765,7 @@ LinkFlow::ReadList LinkFlow::findReadListSlow(FunctionID id, const BodyIndex& in
     FunctionID owner = id;
     const BodyIndex* made = &index;
     if (variable) {
-        ModuleID module = program.at(variable).module;
-        owner = module && program.at(variable).flags.contains(VariableFlags::IsImmutable) ? program.at(module).body : FunctionID();
+        owner = findMakerOfVariable(variable);
         made = owner ? bodiesLookedAt(looks).find(owner) : nullptr;
         list = { };
     }
@@ -2761,7 +2789,7 @@ LinkFlow::ReadList LinkFlow::findReadListSlow(FunctionID id, const BodyIndex& in
     Vector<StringID, 8> texts;
     if (!appendTextsOfWrittenListForLinkAccesses(program, *made, list, texts) || !onlyReadsList(owner, list, variable))
         return { };
-    if (variable && (owner != program.at(program.at(variable).module).body || !isListVariableOnlyRead(variable)))
+    if (variable && (owner != findMakerOfVariable(variable) || !isListVariableOnlyRead(variable)))
         return { };
     return { owner, list };
 }
@@ -2836,7 +2864,7 @@ ValueID LinkFlow::findTableInVariable(VariableID id) const
     ModuleID module = variable.module;
     if (!variable.flags.contains(VariableFlags::IsImmutable) || !module || isExportedVariable(id) || m_modulesWithDirectEval.at(module.index()))
         return { };
-    FunctionID maker = program.at(module).body;
+    FunctionID maker = findMakerOfVariable(id);
     const BodyIndex* made = maker ? bodiesLookedAt(looks).find(maker) : nullptr;
     if (!made)
         return { };
@@ -2854,8 +2882,7 @@ ValueID LinkFlow::findTableInVariable(VariableID id) const
     Vector<StringID, 8> texts;
     if (!table || !appendTextsOfTableForLinkAccesses(program, *made, table, texts))
         return { };
-    uint32_t first = m_firstNamerOfVariable[id.index()];
-    bool isOnlyRead = std::ranges::all_of(m_namersOfVariables.span().subspan(first, m_firstNamerOfVariable[id.index() + 1] - first), [&](FunctionID function) {
+    bool isOnlyRead = std::ranges::all_of(namersOfVariable(id), [&](FunctionID function) {
         return onlyReadsTable(function, id);
     });
     return isOnlyRead ? table : ValueID();
@@ -2926,7 +2953,7 @@ bool LinkFlow::appendTextsOfTableElement(FunctionID id, const BodyIndex& index, 
     }
     if (!table)
         return false;
-    const BodyIndex& made = *bodiesLookedAt(looks).find(program.at(program.at(variable).module).body);
+    const BodyIndex& made = *bodiesLookedAt(looks).find(findMakerOfVariable(variable));
     const auto& object = program.at(made.value(table).as<Opcode::Data>().data()).root.as<DataNode::Object>();
     auto appendTextsUnderProvenNames = [&] {
         Vector<StringID, 8> namesRead;

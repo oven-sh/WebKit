@@ -501,6 +501,7 @@ struct SummaryUnitInVariable {
 bool isStoredOnPrototypeItself(const Program&, PropertyKeyID);
 
 bool isBodyOfWrappedModule(const Program&, FunctionID);
+bool isBundleModuleBody(const Program&, FunctionID);
 bool isModuleOfBundle(const Program&, ModuleID);
 
 struct SummaryClassInVariable {

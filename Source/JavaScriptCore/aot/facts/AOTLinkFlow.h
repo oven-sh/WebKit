@@ -1775,6 +1775,8 @@ public:
     bool readsUnderIndex(FunctionID, BodyValue element) const;
     bool appendTextsOfElement(FunctionID, const BodyIndex&, BodyValue element, Vector<StringID, 8>&) const;
     bool onlyReadsList(FunctionID, ValueID list, VariableID) const;
+    std::span<const FunctionID> namersOfVariable(VariableID) const;
+    FunctionID findMakerOfVariable(VariableID) const;
     bool isListVariableOnlyRead(VariableID) const;
     bool onlyReadsTable(FunctionID, VariableID) const;
     ValueID findTableInVariable(VariableID) const;
