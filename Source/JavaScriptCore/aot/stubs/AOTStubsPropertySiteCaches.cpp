@@ -1779,6 +1779,13 @@ void generateReadAtSiteRunningNoCode(StubAssembler& jit)
         hasOtherName.link(&jit);
         isNoOwnValueInStorage.link(&jit);
     };
+    auto askFieldTable = [&] {
+        loadNameOfSiteOrMark(jit, distance, key, operand);
+        JumpList isNotInFieldTable;
+        isNotInFieldTable.append(jit.branch32(CCallHelpers::Above, key, TrustedImm32(RowDisplacementTable::maxColumn)));
+        returnFieldByTable(jit, { .receiver = receiver, .name = key, .index = difference, .table = cellOfFront, .nameHasColumn = true, .receiverIsCell = true, .receiverIsCompiledObject = true }, isNotInFieldTable);
+        isNotInFieldTable.link(&jit);
+    };
     auto branchIfOfForm = [&](Form asked) {
         return jit.branch32(CCallHelpers::Equal, key, TrustedImm32(static_cast<int32_t>(SiteAnswers::bitsOf(use, asked))));
     };
@@ -1942,6 +1949,7 @@ void generateReadAtSiteRunningNoCode(StubAssembler& jit)
     hasNoMoreAnswers.link(&jit);
     isMissOfWideRecord.link(&jit);
     jit.move(receiver, result);
+    Jump isCompiledObject = jit.branchTest8(CCallHelpers::NonZero, Address(result, offsetOfShapeWord + 3), TrustedImm32(compiledObjectShapeBit >> 24));
     isNoHit.append(jit.branchIfNotObject(result));
     jit.load16(BaseIndex(instanceGPR, distance, CCallHelpers::TimesOne), scratchOfMiss);
     Jump hasAnswers = jit.branchTest32(CCallHelpers::NonZero, scratchOfMiss);
@@ -1963,6 +1971,12 @@ void generateReadAtSiteRunningNoCode(StubAssembler& jit)
     askFrontOfTables();
     jit.move(receiver, result);
     countMissAtSite(jit, result, distance, key, operand, use, whatStubDoes);
+    isNoHit.append(jit.jump());
+
+    isCompiledObject.link(&jit);
+    countMissAtSite(jit, result, distance, key, operand, use, whatStubDoes);
+    askFieldTable();
+    askFrontOfTables();
     isNoHit.link(&jit);
     jit.move(TrustedImm32(0), result);
     jit.returnToCaller();
