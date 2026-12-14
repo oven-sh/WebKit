@@ -3807,7 +3807,7 @@ void PropertyCaches::fillSiteAnswers(uint32_t place, JSCell* base, uint32_t iden
     };
     bool rowAnswers = slot && stubJumpsToArmOfAnswer && hasNoFormAtPlaces(slot->kind) && !belongsToOneObject(structure) && m_tables.holdsInFrontRows(id, name, SlotAccess::Read)
         && !(compiledObjectStructureOrNull(structure) && uncheckedDowncast<Object>(base)->fieldNamed(m_state, name.uid));
-    if (slot && (slot->kind == Slot::Kind::ExtraProperty || slot->kind == Slot::Kind::ExtraGetter) && belongsToOneObject(structure))
+    if (slot && (slot->kind == Slot::Kind::ExtraProperty || (slot->kind == Slot::Kind::ExtraGetter && use != SiteUse::Call)) && belongsToOneObject(structure))
         slot = std::nullopt;
     bool placeMayNotCallGetter = slot && slot->kind == Slot::Kind::Getter && slot->has(Slot::isOwn) && compiledObjectStructureOrNull(structure);
     std::optional<AnswersAtSites::AnswerByStructure> answer = slot && !testsForPresence && !readsForOtherReceiver ? getterFieldAnswer(use, *slot) : std::nullopt;
