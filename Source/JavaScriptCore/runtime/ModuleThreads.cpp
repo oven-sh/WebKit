@@ -34,6 +34,7 @@
 #include "VMInlines.h"
 #include <wtf/NeverDestroyed.h>
 #include <wtf/Scope.h>
+#include <wtf/text/MakeString.h>
 
 namespace JSC {
 
@@ -627,13 +628,14 @@ static void registerOutcome(JSGlobalObject* globalObject, JSModuleLoader* loader
 }
 
 // The main thread only loads directly for a require() that its loader has refused. In a cycle, the refusal stands.
-static bool isCycleOfMainThread(VM& vm, const Identifier& key)
+static bool isCycleOfMainThread(VM& vm, JSModuleLoader* loader, const Identifier& key)
 {
     if (vm.isThreadVM())
         return false;
+    Identifier path = ModuleClaim::pathIn(vm, loader->moduleScope(), key);
     Claims& claims = Claims::singleton();
     Locker locker { claims.lock };
-    auto unfinished = claims.unfinishedOf(vm, key.impl());
+    auto unfinished = claims.unfinishedOf(vm, path.impl());
     return !unfinished.isEmpty() && !unfinished.containsIf([&](Record* claim) {
         return claims.canWaitFor(vm, claim);
     });
@@ -653,7 +655,7 @@ AbstractModuleRecord* DirectLoad::obtainRecord(JSGlobalObject* globalObject, con
         return record;
 
     // Making the record of a CommonJS module evaluates it.
-    ModuleClaim claim { vm, key };
+    ModuleClaim claim { vm, ModuleClaim::pathIn(vm, m_loader->moduleScope(), key) };
     RETURN_IF_EXCEPTION(scope, nullptr);
     record = findRecord(globalObject, m_loader, key, type);
     RETURN_IF_EXCEPTION(scope, nullptr);
@@ -782,7 +784,7 @@ AbstractModuleRecord* DirectLoad::run(JSGlobalObject* globalObject, [[maybe_unus
             RETURN_IF_EXCEPTION(scope, nullptr);
             if (!step.request)
                 continue;
-            if (isCycleOfMainThread(vm, step.request->m_specifier))
+            if (isCycleOfMainThread(vm, m_loader, step.request->m_specifier))
                 return nullptr;
             if (!step.record) {
                 step.record = compiled->boundUncompiledRecord(step.module);
@@ -815,7 +817,7 @@ AbstractModuleRecord* DirectLoad::run(JSGlobalObject* globalObject, [[maybe_unus
                 RETURN_IF_EXCEPTION(scope, nullptr);
             }
 #endif
-            if (key != m_request.m_specifier && isCycleOfMainThread(vm, key))
+            if (key != m_request.m_specifier && isCycleOfMainThread(vm, m_loader, key))
                 return nullptr;
             AbstractModuleRecord* imported = obtainRecord(globalObject, key, request, module->moduleKey().isSymbol() ? emptyString() : String(module->moduleKey().string()));
 #if ENABLE(AOT)
@@ -833,7 +835,7 @@ AbstractModuleRecord* DirectLoad::run(JSGlobalObject* globalObject, [[maybe_unus
             if (!findImported())
                 module->setImportedModule(globalObject, request, imported);
         }
-        if (findImported() != root && isCycleOfMainThread(vm, findImported()->moduleKey()))
+        if (findImported() != root && isCycleOfMainThread(vm, m_loader, findImported()->moduleKey()))
             return nullptr;
         enter(findImported());
     }
@@ -889,6 +891,19 @@ static void continueDirectImportAfter(JSGlobalObject* globalObject, JSPromise* t
 }
 
 } // namespace ModuleThreadsInternal
+
+Identifier ModuleClaim::pathIn(VM& vm, JSScope* moduleScope, const Identifier& key)
+{
+    // Every require() asks, and most programs have one loader. It is only compared.
+    static constinit Atomic<JSScope*> scopeWithPlainPaths { };
+    JSScope* plain = scopeWithPlainPaths.load();
+    if (!plain)
+        plain = scopeWithPlainPaths.compareExchangeStrong(nullptr, moduleScope);
+    if (!plain || plain == moduleScope || key.isSymbol())
+        return key;
+    String path = tryMakeString(std::bit_cast<uintptr_t>(moduleScope), ':', key.string());
+    return path.isNull() ? key : Identifier::fromString(vm, path);
+}
 
 void ModuleClaim::acquire(VM& vm, const Identifier& path)
 {
