@@ -955,10 +955,13 @@ void checkNameGivenByBuiltinFunction(JSGlobalObject* globalObject, JSCell* funct
     }
     JSObject* prototype = globalObject->objectPrototype();
     bool isMember = false;
-    prototype->structure()->forEachProperty(vm, [&](const PropertyTableEntry& entry) {
-        isMember = prototype->getDirect(entry.offset()) == JSValue(function);
-        return !isMember;
-    });
+    {
+        SharedCellLocker locker { prototype };
+        prototype->structure()->forEachProperty(vm, [&](const PropertyTableEntry& entry) {
+            isMember = prototype->getDirect(entry.offset()) == JSValue(function);
+            return !isMember;
+        });
+    }
     if (isMember)
         throwTypeError(globalObject, scope, nameOfChangedBuiltinFunctionMessage());
 }
