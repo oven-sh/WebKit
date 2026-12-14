@@ -216,7 +216,7 @@ private:
     bool mayEscapeOnlyAsResult(Object);
     void publish(Object, Events, Step);
     void publish(Step, Node);
-    void publishTimersInResults();
+    void publishWhatWakesJoinedThreads();
     void publishContents();
     void findEventsOfCalls();
     Vector<Events> eventsOnWaysFromDominators(Activation, const Vector<Events>& ofBlocks);
@@ -817,10 +817,9 @@ void Classifier::publishContents()
 }
 
 // refresh() wakes the thread of a timer, so joining that thread does not take over what the timer has.
-void Classifier::publishTimersInResults()
+// So does the rejection of a promise that it has made, which is reported there.
+void Classifier::publishWhatWakesJoinedThreads()
 {
-    if (std::ranges::none_of(m_flow.timers, [&](auto timer) { return m_flow.sideOf(timer.step) == Side::Thread; }))
-        return;
     BitVector reached;
     Vector<Object> pending;
     auto reach = [&](Node node) {
@@ -845,6 +844,13 @@ void Classifier::publishTimersInResults()
             if (m_flow.sideOf(step) == Side::Thread && reached.get(timer.index()))
                 publish(timer, allEvents, step);
         }
+    }
+    for (size_t index : reached) {
+        const ObjectData& data = m_flow.objects[index];
+        if (data.side != Side::Thread || (data.kind != ObjectKind::ResolveFunction && data.kind != ObjectKind::RejectFunction))
+            continue;
+        for (Object promise : m_flow.contentsOf(Object(index), Slot::Target))
+            publish(promise, allEvents, { });
     }
 }
 
@@ -1013,7 +1019,7 @@ bool Classifier::findWhatIsPublished()
     }
     if (m_flow.tellsLibraryApart())
         publishResultsLeftWithLibrary();
-    publishTimersInResults();
+    publishWhatWakesJoinedThreads();
     do {
         m_hasChanged = false;
         findWhatRunsOffMainThread();
