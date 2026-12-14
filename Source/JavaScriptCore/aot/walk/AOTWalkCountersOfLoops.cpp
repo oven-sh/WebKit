@@ -806,7 +806,7 @@ static bool isCarriedWord(Walker& walker, const BodyIndex& index, BlockID inputH
 
 enum class WhatComesRoundInCountersOfLoops : uint8_t { NotAsked, IsBeingAsked, Int32, Other };
 
-static bool comesRoundAsInt32InCountersOfLoops(Walker& walker, const BodyIndex& index, BlockID inputHead, const LoopPreview& preview, uint32_t position, Vector<WhatComesRoundInCountersOfLoops, 8>& answers)
+static bool comesRoundAsInt32InCountersOfLoops(Walker& walker, const BodyIndex& index, BlockID inputHead, const LoopPreview& preview, uint32_t position, Vector<WhatComesRoundInCountersOfLoops, 8>& answers, bool isAnsweredByCalls = false)
 {
     if (answers[position] != WhatComesRoundInCountersOfLoops::NotAsked)
         return answers[position] == WhatComesRoundInCountersOfLoops::Int32;
@@ -824,11 +824,13 @@ static bool comesRoundAsInt32InCountersOfLoops(Walker& walker, const BodyIndex& 
             if (!brought)
                 return false;
             if (index.isParameter(brought) && index.blockOf(brought) == inputHead) {
-                if (!comesRoundAsInt32InCountersOfLoops(walker, index, inputHead, preview, brought.index() - firstParameter, answers))
+                if (!comesRoundAsInt32InCountersOfLoops(walker, index, inputHead, preview, brought.index() - firstParameter, answers, isAnsweredByCalls))
                     return false;
             } else {
                 size_t place = brought.index() - preview.firstValue;
                 TypeID found = brought.index() >= preview.firstValue && place < preview.typesOfValues.size() ? preview.typesOfValues[place] : TypeID();
+                if (isAnsweredByCalls && (index.isParameter(brought) || index.opcodeOf(brought) != Opcode::Call))
+                    return false;
                 TypeID number = found ? types.withoutPrimitives(found, Primitive::BigInt) : TypeID();
                 if (!found && !index.isParameter(brought) && allBitwiseOperators.contains(index.opcodeOf(brought)))
                     number = TypeTable::int32;
@@ -3164,6 +3166,7 @@ Vector<HoistedCounterCheck, 2> findHoistedCounterChecks(Walker& walker, BlockID 
         return counters;
     const BodyIndex& index = walker.currentBodyIndex();
     bool holdsOperatorsOnBits = index.holdsAnyOf(operatorsOnBitsOfCountersOfLoops | OpcodeSet { Opcode::URShift });
+    bool holdsCalls = index.holdsAnyOf(OpcodeSet { Opcode::Call });
     bool holdsElementReads = index.holdsAnyOf(OpcodeSet { Opcode::ElemGet, Opcode::Mod });
     if (!holdsOperatorsOnBits && !holdsElementReads && !index.holdsAnyOf(stepsByOneOfCountersOfLoops | stepsByNumberOfCountersOfLoops | divisionsOfCountersOfLoops))
         return counters;
@@ -3321,7 +3324,8 @@ Vector<HoistedCounterCheck, 2> findHoistedCounterChecks(Walker& walker, BlockID 
         bool isTestedAlready = placeOfGuess != notFound || std::ranges::find(entering.first(position), enters) != entering.first(position).end();
         if (isTestedAlready)
             continue;
-        if (holdsOperatorsOnBits && (comesRoundAsInt32InCountersOfLoops(walker, index, inputHead, preview, position, whatComesRound) || isRotatedWord(walker, index, inputHead, position, entering))) {
+        bool comesRoundAsInt32 = (holdsOperatorsOnBits || holdsCalls) && comesRoundAsInt32InCountersOfLoops(walker, index, inputHead, preview, position, whatComesRound, !holdsOperatorsOnBits);
+        if (comesRoundAsInt32 || (holdsOperatorsOnBits && isRotatedWord(walker, index, inputHead, position, entering))) {
             Type entering = walker.types().at(walker.typeOf(enters));
             bool entersAsWiderInteger = !(entering.primitives & Primitive::Double) && !entering.integers.isSubsetOf(Range::int32());
             BodyTerminator end = index.block(inputHead).terminator();
