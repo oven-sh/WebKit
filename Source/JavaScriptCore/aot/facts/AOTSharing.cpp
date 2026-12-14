@@ -1144,7 +1144,7 @@ void Classifier::forEachRacingAccess(const Direct& direct, const Inherited& inhe
         for (Object object : m_flow.objectsOf(access.base)) {
             if ((isPublished(object, m_ages[access.base.index()]) || at(object).isAlwaysShared) && canChange(object))
                 direct(access, object);
-            for (Object prototype : access.asksPrototypes ? prototypesOf(object) : std::span<const Object>()) {
+            for (Object prototype : access.asksPrototypes && !m_flow.isOwnLength(object, access.key) ? prototypesOf(object) : std::span<const Object>()) {
                 if (std::exchange(lastAsker[prototype.index()], &access) != &access && isPublished(prototype) && canChange(prototype))
                     inherited(access, prototype);
             }
@@ -1276,7 +1276,7 @@ void Classifier::findRaces()
         if (data.reach == Reach::Followed && !isBuiltin)
             continue;
         if (isPublished(object)) {
-            bool writes = data.reach == Reach::Escaped || ((isBuiltin ? threadsRunUnknownCode() : data.kind != ObjectKind::Variable) && m_flow.mayBeWrittenAsUnknown(object));
+            bool writes = data.reach == Reach::Escaped || (isBuiltin && threadsRunUnknownCode());
             note(object, { }, threadsRunUnknownCode(), { writes, false });
         }
         // Then every store to the Unknown object is shared, and the main thread's reads race with nothing.
@@ -1304,7 +1304,7 @@ void Classifier::findRaces()
     };
     // Any value of either world may be a method or a constant of the library, and the program may store primitives in those.
     auto judgeAsCommonObject = [&](const AccessData& access, Object object) {
-        if (!m_flow.isUnknown(object) && !(m_flow.at(object).kind == ObjectKind::Builtin && m_flow.mayBeWrittenAsUnknown(object)))
+        if (!m_flow.isUnknown(object) && m_flow.at(object).kind != ObjectKind::Builtin)
             return;
         auto overlaps = [&](Key key) { return m_flow.mayOverlap(key, access.key); };
         bool mayMakePrototype = threadsRunLocalCode() && m_flow.isUnknown(object) && access.key == m_flow.keyOf(BuiltinNames::prototype);
@@ -2315,6 +2315,16 @@ static void expectReshapingsForSharing(const Facts& facts, SharingTables& tables
     }
 }
 
+// Unseen code can load one too. It is also what the host asks for before it lists the objects that it keeps alive.
+static bool mayLoadAddonForSharing(const Facts& facts)
+{
+    const BuiltinTable& builtins = facts.program().builtins();
+    auto getsNoObjects = [&](const UnseenCodeRecord& load) {
+        return load.builtin != Wire::none && std::ranges::any_of(std::array { "BunFfiCFunction"_s, "BunFfiDlopen"_s, "BunFfiLinkSymbols"_s }, [&](ASCIILiteral token) { return builtins.tokenOf(BuiltinID(load.builtin)) == token; });
+    };
+    return facts.unseenCodeCanRun() || !std::ranges::all_of(facts.loadsOfMachineCode(), getsNoObjects);
+}
+
 SharingFacts analyzeSharing(const Facts& facts, BuildContext& build)
 {
     auto tables = makeUnique<SharingTables>();
@@ -2324,7 +2334,10 @@ SharingFacts analyzeSharing(const Facts& facts, BuildContext& build)
     // A program that names nothing of threads has them because the build asks for them, so it finds them in some other way.
     bool namesThreads = std::ranges::any_of(facts.program().builtins().marked(BuiltinMark::NeedsThreads), [&](const BuiltinMarkedEntry& entry) { return facts.isUsedByOperation(entry.builtin); })
         || someBodyNamesForSharing(facts, Builtins::Thread, BodiesForSharing::OutsideLibrary);
-    bool isAnalyzed = namesThreads && !hasFlag(build.options().sharingSwitches, Wire::SharingSwitch::ShareEverything) && SharingAnalysis::analyze(facts, build.options().sharingSwitches, explains, *tables);
+    Wire::SharingSwitch switches = build.options().sharingSwitches;
+    // Without the analysis there would be nothing to check.
+    bool assumesNoAddon = hasFlag(switches, Wire::SharingSwitch::AssumeNoAddon) || hasFlag(switches, Wire::SharingSwitch::CheckSharingAtRunTime);
+    bool isAnalyzed = namesThreads && !hasFlag(switches, Wire::SharingSwitch::ShareEverything) && (assumesNoAddon || !mayLoadAddonForSharing(facts)) && SharingAnalysis::analyze(facts, switches, explains, *tables);
     expectReshapingsForSharing(facts, *tables);
     if (explains && !isAnalyzed) {
         Wire::SharingRemarkRecord record;

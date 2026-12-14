@@ -673,9 +673,11 @@ void Flow::addBuiltinMember(BuiltinID member, Node found)
     } else
         add(found, objectOf(member, ObjectKind::BuiltinAccessor));
 
-    if (isOwn || isLockedInPlace(facts, member))
+    // An error need not have a message or a cause of its own.
+    if ((isOwn && entry.name != BuiltinNames::message && entry.name != BuiltinNames::cause) || isLockedInPlace(facts, member))
         return;
-    if (isSeenWritten(member) || (isObjectKind(entry.kind) && entry.mutability == BuiltinMutability::ChangesOnItsOwn))
+    // Thread.current has no setter, and unknown code is taken not to define it again.
+    if (isSeenWritten(member) || (entry.mutability == BuiltinMutability::ChangesOnItsOwn && member != Builtins::ThreadCurrent))
         add(found, unknownProperty);
 }
 
@@ -716,10 +718,10 @@ void Flow::addWritesToPrototypes(Object object, Key key, Node found)
         return;
     auto addWrites = [=, this](Object writes) { flow(key == Slot::Prototype ? storedIn(writes, Key::anyText()) : foundIn(writes, key, Depth::Own), found); };
     addWrites(m_writesToPrototypes);
-    // The Unknown object may be any built-in, and machine code may add to any.
+    // The Unknown object may be any built-in, and unknown code may add to any.
     if (at(object).kind == ObjectKind::Builtin) {
         addWrites(m_writesToUnknown);
-        if (!facts.loadsOfMachineCode().empty() && key.isProperty() && !(builtinNameOf(key) && builtins.findOwnMember(at(object).builtin, builtinNameOf(key))))
+        if (key.kind() != Key::Kind::Private && !(builtinNameOf(key) && builtins.findOwnMember(at(object).builtin, builtinNameOf(key))))
             add(found, unknownProperty);
     }
     if (at(object).kind == ObjectKind::Plain)
@@ -730,6 +732,11 @@ void Flow::addWritesToPrototypes(Object object, Key key, Node found)
         if (world != localObject)
             addWrites(m_writesOfLibrary);
     });
+}
+
+bool Flow::isOwnLength(Object object, Key key)
+{
+    return key == keyOf(BuiltinNames::length) && (isString(object) || at(object).is(BuiltinClasses::Array));
 }
 
 Node Flow::foundIn(Object object, Key key, Depth depth)
@@ -751,7 +758,7 @@ Node Flow::foundIn(Object object, Key key, Depth depth)
     Node found = key.isWildcard() ? newUnboundedNode() : newNode();
     kept = found;
 
-    if (key == keyOf(BuiltinNames::length) && (isString(object) || data.is(BuiltinClasses::Array))) {
+    if (isOwnLength(object, key)) {
         add(found, numberObject);
         return found;
     }
@@ -772,9 +779,6 @@ Node Flow::foundIn(Object object, Key key, Depth depth)
     }
     if (isBuiltin ? !isConstant : data.reach == Reach::Exposed || data.localReach == Reach::Exposed)
         addWritesToPrototypes(object, key, found);
-    // A listener for unhandled rejections is handed the promise.
-    if (mayListenForUncaught && data.is(BuiltinClasses::Promise) && !(builtinNameOf(key) && builtins.findOwnMember(Builtins::PromisePrototype, builtinNameOf(key))))
-        whenFilled(m_hasListeners, [=, this] { flow(foundIn(m_writesToUnknown, key, Depth::Own), found); });
     if (!key.isProperty())
         return found;
     // Unlike other members of the engine's, this one leads to objects of the program.
@@ -826,8 +830,6 @@ Node Flow::passesForUnknown(Object object)
 
 bool Flow::mayBeWrittenAsUnknown(Object object)
 {
-    if (at(object).kind == ObjectKind::Builtin && (m_hasWrittenToUnknown || !facts.loadsOfMachineCode().empty()))
-        return true;
     return (m_hasWrittenToUnknown && !objectsOf(m_climbsFromUnknown).empty()) || !objectsOf(at(object).passesForUnknown).empty();
 }
 
@@ -959,7 +961,8 @@ void Flow::raiseReach(Object object, Reach reach)
         mayBeInheritedByUnknown(data.builtin);
     if (data.kind == ObjectKind::Builtin && reach == Reach::Escaped)
         didLeakBuiltin(data.builtin);
-    if (data.kind == ObjectKind::Instance)
+    // Unknown code can hand out, and store on, whatever its operands lead to, be it by a prototype or a constructor.
+    if (data.kind != ObjectKind::Variable)
         reach = Reach::Escaped;
     if (data.kind < ObjectKind::Variable || data.reach >= reach)
         return;
@@ -1032,10 +1035,7 @@ void Flow::leakContents(Object object, const Place& place, Object world)
                 watch(storedIn(content, Slot::Target), [=, this](Object getter) {
                     if (at(getter).function && !program.at(at(getter).function).thisParameterIndex())
                         return;
-                    if (isLocal)
-                        raiseLocalReach(object, Reach::Escaped);
-                    else
-                        add(m_escaped, object);
+                    raiseLocalReach(object, Reach::Escaped);
                 });
             }
         });
@@ -1247,7 +1247,7 @@ void Flow::access(const AccessData& data)
     const Set& set = m_sets[at(data.base).set];
     if (set.isConstant && !isUnknown(set.members[0]) && !at(set.members[0]).isError && !at(set.members[0]).mayHaveLazyMembers)
         return;
-    watch(data.base, [this, step = data.step, key = data.key, kind = data.kind](Object object) {
+    watch(data.base, [this, step = data.step, key = data.key, kind = data.kind, isPrinted = at(data.base).isPrinted](Object object) {
         if (isUnknown(object) && !at(object).entry) {
             didRunUnknownCode(step, object);
             if (kind == AccessKind::Reshape) {
@@ -1267,6 +1267,9 @@ void Flow::access(const AccessData& data)
             auto isAddedLate = [&] {
                 return key.isTextWildcard() || std::ranges::any_of(std::array { "stack"_s, "line"_s, "column"_s, "sourceURL"_s, "originalLine"_s, "originalColumn"_s }, [&](ASCIILiteral name) { return key == keyNamed(name); });
             };
+            // Unknown code may have set a hook under a name that the program does not spell.
+            if (!isPrinted && (!key || isAddedLate()))
+                escape(step, nodeOf(object));
             if (sideOf(step) == Side::Thread && nodeOf(object) == errorOfEngine(step) && (kind != AccessKind::Read || isAddedLate()))
                 add(m_threadsChangeErrorsOfEngine, unknownObject);
         }
@@ -1289,12 +1292,8 @@ void Flow::lookUp(Step step, Node receiver, Key key, Depth depth, Node loaded, H
         Node found = foundIn(object, key, depth);
         follows(found, loaded);
         subscribe(found, handler, object);
-        auto seeChanges = [=, this] { subscribe(changesByUnknownCode(object, sideOf(step)), handler, object); };
-        // Only a new prototype brings a view anything but numbers there.
-        if (at(object).isView && key == Key::element())
-            whenFilled(storedIn(m_writesToUnknown, Key::anyText()), seeChanges);
-        else if (at(object).kind >= ObjectKind::Variable)
-            seeChanges();
+        if (at(object).kind >= ObjectKind::Variable)
+            subscribe(changesByUnknownCode(object, sideOf(step)), handler, object);
     });
 }
 
@@ -1339,6 +1338,9 @@ void Flow::store(Step step, Node base, Key key, Node value, AccessKind kind, boo
 {
     didSpell(key);
     access({ step, base, key, kind, false, { }, value, isToOtherReceiver });
+    // A lookup in its heir can make the stack of an error.
+    if (key == Slot::Prototype)
+        escape(step, select(step, value, [](auto& data) { return data.isError; }));
     // An object gets a new structure when it first becomes a prototype. That is safe beside reads, but not beside another such change.
     if (key == Slot::Prototype)
         access({ step, select(step, value, [](auto& data) { return data.isMadeByProgram() ? !data.layoutOfInstances : data.kind == ObjectKind::Unknown; }), key, AccessKind::Read, false, { }, { } });
@@ -2058,6 +2060,7 @@ void Flow::reject(Step step, Node promise, Node reason)
 {
     store(step, promise, Slot::Reason, reason);
     reportUncaught(step, reason);
+    handToListeners(sideOf(step), promise);
     if (!tellsLibraryApart() || !mayListenForUncaught)
         return;
     // It is reported on the thread that made the promise.
