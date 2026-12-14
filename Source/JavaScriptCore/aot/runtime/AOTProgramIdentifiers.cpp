@@ -9,6 +9,7 @@
 #if ENABLE(AOT)
 
 #include "AOTBuiltinTable.h"
+#include "AOTEngineNames.h"
 #include "AOTIdentifierTable.h"
 #include "AOTImage.h"
 #include "AOTPropertyWalk.h"
@@ -316,6 +317,11 @@ static ALWAYS_INLINE AtomStringImpl* noteNameAskedFor(NamesAskedForLately& latel
 static NEVER_INLINE AtomStringImpl* findAtomWithNumber(const Image& image, uint32_t number, StringView characters, unsigned hash, AtomStringImpl* (*findSlow)(StringView, unsigned))
 {
     ASSERT(!(hash & NameAskedForLately::mark));
+#if !ENABLE(AOT_POSITION_INDEPENDENT_IMAGE)
+    UniquedStringImpl& atom = image.text().identifierAtoms()[number];
+    if (atom.length() == characters.length() && atom.existingHash() == hash && atom.is8Bit() && characters.is8Bit() && areSameCharacters(atom.span8().data(), characters.span8().data(), characters.length())) [[likely]]
+        return static_cast<AtomStringImpl*>(&atom);
+#endif
     NamesAskedForLatelyOnThread& onThread = *s_namesAskedForLately.get();
     NamesAskedForLately& lately = onThread[hash % onThread.size()];
     for (const NameAskedForLately& name : lately) {
@@ -324,11 +330,6 @@ static NEVER_INLINE AtomStringImpl* findAtomWithNumber(const Image& image, uint3
         if (name.length == characters.length() && characters.is8Bit() && areSameCharacters(name.characters, characters.span8().data(), name.length))
             return name.atom;
     }
-#if !ENABLE(AOT_POSITION_INDEPENDENT_IMAGE)
-    UniquedStringImpl& atom = image.text().identifierAtoms()[number];
-    if (atom.length() == characters.length() && atom.existingHash() == hash && atom.is8Bit() && characters.is8Bit() && areSameCharacters(atom.span8().data(), characters.span8().data(), characters.length())) [[likely]]
-        return noteNameAskedFor(lately, static_cast<AtomStringImpl*>(&atom), hash, characters);
-#endif
 #if ENABLE(AOT_POSITION_INDEPENDENT_IMAGE)
     UNUSED_PARAM(image);
     UNUSED_PARAM(number);
@@ -438,6 +439,38 @@ UniquedStringImpl* tryFindName(VM& vm, std::span<const Latin1Character> characte
 }
 
 } // namespace PropertyWalk
+
+static ALWAYS_INLINE UniquedStringImpl* tryGetAtomOfEngineName(VM& vm, unsigned index)
+{
+    VMState& state = vm.aotState();
+    if (!state.image || !state.identifiers)
+        return nullptr;
+    std::span<const uint32_t> numbers = state.image->programTables().identifiersOfEngineNames();
+    if (numbers.size() != textsOfEngineNames.size() + numberOfCharactersAmongEngineNames + 1 || numbers.back() != fingerprintOfEngineNames()) [[unlikely]]
+        return nullptr;
+    uint32_t number = numbers[index];
+    return number ? state.identifiers->uid(number) : nullptr;
+}
+
+Identifier identifierOfEngineName(VM& vm, EngineName name, ASCIILiteral text)
+{
+    if (UniquedStringImpl* atom = tryGetAtomOfEngineName(vm, std::to_underlying(name))) [[likely]] {
+        ASSERT(StringView(*atom) == text);
+        return Identifier::fromUid(vm, atom);
+    }
+    return Identifier::fromString(vm, text);
+}
+
+Ref<AtomStringImpl> atomOfCharacter(VM& vm, Latin1Character character)
+{
+    if (character < numberOfCharactersAmongEngineNames) {
+        if (UniquedStringImpl* atom = tryGetAtomOfEngineName(vm, textsOfEngineNames.size() + character)) [[likely]] {
+            ASSERT(atom->length() == 1 && atom->span8()[0] == character);
+            return *static_cast<AtomStringImpl*>(atom);
+        }
+    }
+    return AtomStringImpl::add(singleElementSpan(character)).releaseNonNull();
+}
 
 String ProgramIdentifiers::textOf(const Image& image, uint32_t number)
 {

@@ -9,6 +9,7 @@
 #if ENABLE(AOT)
 
 #include "AOTBuiltinTable.h"
+#include "AOTEngineNames.h"
 #include "AOTFacts.h"
 #include "AOTIRProgram.h"
 #include "AOTIdentifierTable.h"
@@ -47,6 +48,17 @@ void nameWhatConstantTablesName(const TableInputs& inputs, const GatheredMention
         nameStringOfConstantTables(program, names, opened.name);
     for (size_t digits : mentions.byID(NumberSpace::BigInt).isMentioned)
         nameStringOfConstantTables(program, names, StringID(digits));
+    forEachTextOfEngineNames([&](std::span<const uint8_t> text) {
+        if (StringID string = program.strings.find(text))
+            names.textsNamedAsKeys.set(string.index());
+    });
+}
+
+void internTextsOfEngineNames(Typed::Program& program)
+{
+    forEachTextOfEngineNames([&](std::span<const uint8_t> text) {
+        program.strings.intern(text);
+    });
 }
 
 template<typename Item>
@@ -58,6 +70,21 @@ static void setConstantTableOfWords(TableEncoder& encoder, ProgramTableIndex tab
                 words[place] = wordOf(items[place]);
         });
     });
+}
+
+static Vector<uint32_t> listIdentifiersOfEngineNames(const TableEncoder& encoder, const IdentifierTable& identifiersByHash)
+{
+    const IdentifierNumbering& identifiers = encoder.numbers.identifiers();
+    Vector<uint32_t> numbers;
+    numbers.reserveInitialCapacity(textsOfEngineNames.size() + numberOfCharactersAmongEngineNames + 1);
+    forEachTextOfEngineNames([&](std::span<const uint8_t> text) {
+        std::optional<uint32_t> number = identifiersByHash.find(StringHasher::computeHashAndMaskTop8Bits(byteCast<Latin1Character>(text)), [&](uint32_t candidate) {
+            return equalSpans(encoder.program.strings[identifiers.at(candidate).text], text);
+        });
+        numbers.append(number.value_or(0));
+    });
+    numbers.append(fingerprintOfEngineNames());
+    return numbers;
 }
 
 static void encodeTablesOfIdentifiers(TableEncoder& encoder)
@@ -78,7 +105,9 @@ static void encodeTablesOfIdentifiers(TableEncoder& encoder)
         keys[index] = { decodeForImage(encoder.program.strings[identifiers.at(number).text]).hash, number };
     });
     parallelSort(loops, keys.mutableSpan(), IdentifierTable::isOrderedBefore);
-    encoder.part.setTable(ProgramTableIndex::identifiersByHash, IdentifierTable::createFromSortedKeys(keys.span()));
+    Vector<uint32_t> identifiersByHash = IdentifierTable::createFromSortedKeys(keys.span());
+    encoder.part.setTable(ProgramTableIndex::identifiersOfEngineNames, listIdentifiersOfEngineNames(encoder, IdentifierTable(identifiersByHash.span())));
+    encoder.part.setTable(ProgramTableIndex::identifiersByHash, identifiersByHash);
     encoder.part.setTable(ProgramTableIndex::identifiersOfEngineSymbols, engineSymbols);
 }
 

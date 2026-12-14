@@ -27,6 +27,7 @@
 #include "config.h"
 #include "BuiltinNames.h"
 
+#include "AOTEngineNames.h"
 #include "IdentifierInlines.h"
 #include <wtf/TZoneMallocInlines.h>
 
@@ -48,10 +49,11 @@ SymbolImpl::StaticSymbolImpl stackPrivateName { "stack", SymbolImpl::s_flagIsPri
 
 } // namespace Symbols
 
-#define INITIALIZE_BUILTIN_NAMES_IN_JSC(name) , m_##name(JSC::Identifier::fromString(vm, #name ""_s))
+#define INITIALIZE_BUILTIN_FUNCTION_NAMES_IN_JSC(name) , m_##name(AOT::identifierOfEngineName(vm, AOT::EngineName::BuiltinFunction_##name, #name ""_s))
+#define INITIALIZE_PRIVATE_IDENTIFIER_NAMES_IN_JSC(name) , m_##name(AOT::identifierOfEngineName(vm, AOT::EngineName::PrivateIdentifier_##name, #name ""_s))
 #define INITIALIZE_BUILTIN_SYMBOLS_IN_JSC(name) \
     , m_##name##Symbol(JSC::Identifier::fromUid(vm, &static_cast<SymbolImpl&>(JSC::Symbols::name##Symbol))) \
-    , m_##name##SymbolPrivateIdentifier(JSC::Identifier::fromString(vm, #name ""_s))
+    , m_##name##SymbolPrivateIdentifier(AOT::identifierOfEngineName(vm, AOT::EngineName::WellKnownSymbol_##name, #name ""_s))
 
 #define INITIALIZE_PUBLIC_TO_PRIVATE_ENTRY(name) \
     do { \
@@ -72,8 +74,8 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(BuiltinNames);
 // yet support the $ character).
 BuiltinNames::BuiltinNames(VM& vm, CommonIdentifiers* commonIdentifiers)
     : m_emptyIdentifier(commonIdentifiers->emptyIdentifier)
-    JSC_FOREACH_BUILTIN_FUNCTION_NAME(INITIALIZE_BUILTIN_NAMES_IN_JSC)
-    JSC_COMMON_PRIVATE_IDENTIFIERS_EACH_PROPERTY_NAME(INITIALIZE_BUILTIN_NAMES_IN_JSC)
+    JSC_FOREACH_BUILTIN_FUNCTION_NAME(INITIALIZE_BUILTIN_FUNCTION_NAMES_IN_JSC)
+    JSC_COMMON_PRIVATE_IDENTIFIERS_EACH_PROPERTY_NAME(INITIALIZE_PRIVATE_IDENTIFIER_NAMES_IN_JSC)
     JSC_COMMON_PRIVATE_IDENTIFIERS_EACH_WELL_KNOWN_SYMBOL(INITIALIZE_BUILTIN_SYMBOLS_IN_JSC)
     , m_dollarVMName(Identifier::fromString(vm, "$vm"_s))
     , m_dollarVMPrivateName(Identifier::fromUid(vm, &static_cast<SymbolImpl&>(Symbols::dollarVMPrivateName)))
@@ -102,7 +104,8 @@ void BuiltinNames::fillSets() const
     m_hasFilledSets = true;
 }
 
-#undef INITIALIZE_BUILTIN_NAMES_IN_JSC
+#undef INITIALIZE_BUILTIN_FUNCTION_NAMES_IN_JSC
+#undef INITIALIZE_PRIVATE_IDENTIFIER_NAMES_IN_JSC
 #undef INITIALIZE_BUILTIN_SYMBOLS_IN_JSC
 #undef INITIALIZE_PUBLIC_TO_PRIVATE_ENTRY
 #undef INITIALIZE_WELL_KNOWN_SYMBOL_PUBLIC_TO_PRIVATE_ENTRY
