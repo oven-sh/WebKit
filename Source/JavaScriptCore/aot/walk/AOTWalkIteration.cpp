@@ -5965,6 +5965,20 @@ static ValueID stepOfEntryWhoseValueIs(const BodyIndex& index, ValueID value)
     return open && !index.isParameter(open) ? stepTakenApartAt(index, index.value(open)) : ValueID();
 }
 
+ValueID findElementOfEntryTakenApart(Walker& walker, const BodyIndex& index, const BodyValue& step)
+{
+    const Walker::IndexedIteration* stepped = findIndexedArrayIteration(walker, index, step, true);
+    if (!stepped || !stepped->isEntryPairElided)
+        return { };
+    for (BlockID member : index.membersOf(index.loopOf(index.blockOf(step.id())))) {
+        for (BodyValue value : index.block(member).values()) {
+            if (value.opcode() == Opcode::ResultAt && value.as<Opcode::ResultAt>().index() == static_cast<uint32_t>(IteratorResumeResult::Value) && stepOfEntryWhoseValueIs(index, value.id()) == step.id())
+                return value.id();
+        }
+    }
+    return { };
+}
+
 bool isElementOfEntryOfView(Walker& walker, const BodyIndex& index, ValueID value)
 {
     ValueID step = stepOfEntryWhoseValueIs(index, value);

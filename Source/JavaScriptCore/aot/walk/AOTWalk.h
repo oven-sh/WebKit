@@ -5721,6 +5721,7 @@ const Walker::IndexedIteration* findDestructuredEntriesIteration(Walker&, const 
 const Walker::IndexedIteration* findIterationThatGivesElement(Walker&, const BodyIndex&, ValueID value);
 bool takesElidedEntryApart(Walker&, const BodyIndex&, const BodyValue& open);
 bool takesEntryOfViewApart(Walker&, const BodyIndex&, const BodyValue& open);
+ValueID findElementOfEntryTakenApart(Walker&, const BodyIndex&, const BodyValue& step);
 bool isElementOfEntryOfView(Walker&, const BodyIndex&, ValueID value);
 bool stepsViewByIndexAlone(Walker&, const BodyIndex&, const BodyValue& step);
 bool stepsTextByIndexAlone(Walker&, const BodyIndex&, const BodyValue& step);
