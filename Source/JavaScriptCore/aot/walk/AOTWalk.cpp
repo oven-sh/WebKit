@@ -10193,6 +10193,8 @@ void Walker::walkOperation(const BodyValue& value)
         walkReadTypedByLink(value, steps, function, numberThatMayEnterByValueInFront);
         if (value.opcode() == Opcode::ElemGet && !isUnreachable() && !hasFailed())
             prefetchElementsAhead(*this, value);
+        if (checksProofs()) [[unlikely]]
+            checkClaim(value, function);
         return;
     }
 
@@ -10202,6 +10204,40 @@ void Walker::walkOperation(const BodyValue& value)
         materializeOperandsAndWalk(value, steps, function, numberThatMayEnterByValueInFront);
     else
         walkMaterializedOperation(value, steps, function, numberThatMayEnterByValueInFront, false, false);
+    if (checksProofs()) [[unlikely]]
+        checkClaim(value, function);
+}
+
+/** A call that is awaited, returned or iterated over may have been answered by what its taker makes of it. */
+static bool isOnlyTakenWhole(const BodyIndex& index, ValueID value, bool isInCopy)
+{
+    std::optional<BodyUser> user = index.onlyUser(value);
+    while (user && user->kind == BodyUseKind::Operand && opcodesThatStateTypes.contains(index.opcodeOf(user->value)))
+        user = index.onlyUser(user->value);
+    if (!user)
+        return false;
+    static constexpr OpcodeSet takers { Opcode::Await, Opcode::IteratorOpen };
+    if (user->kind == BodyUseKind::Operand)
+        return takers.contains(index.opcodeOf(user->value));
+    return isInCopy || (user->kind == BodyUseKind::TerminatorOperand && index.terminator(user->block).kind() == TerminatorKind::Return);
+}
+
+/** A type that Link has found is checked where the value comes, whether or not code rests on it. */
+NEVER_INLINE void Walker::checkClaim(const BodyValue& value, FunctionID function)
+{
+    if (isUnreachable() || hasFailed() || currentFunction() != function || currentBodyIndex().isUnused(value.id()))
+        return;
+    TypeID claim = facts().linked().claimOf(function, value.id());
+    if (claim)
+        claim = asFarAsUnitMayAsk(claim);
+    if (m_types.isUninformative(claim) || isOnlyTakenWhole(currentBodyIndex(), value.id(), depthOfCopies()))
+        return;
+    // Where only bit operations take an integer it may be held as its lowest 32 bits.
+    if (Range integers = m_types.at(claim).integers; !integers.isEmpty() && integers.maximum > INT32_MAX)
+        claim = m_types.withIntegers(claim, Range::full());
+    Reference claimed = referenceOf(value.id());
+    if (claimed && claimed.isValue() && !claimed.isConstant())
+        buildCheckOfProof(claimed, claim, TypeTable::anything, ProofSource::OtherOperation, m_origin, true);
 }
 
 ALWAYS_INLINE_INTO_OTHER_FILES void Walker::walkJump(const BodyTerminator& terminator)

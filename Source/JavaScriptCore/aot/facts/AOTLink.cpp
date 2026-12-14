@@ -3467,7 +3467,9 @@ void WriterOfLink::writeResultsOfReadsByKey()
         ValueID site;
         FlowNodeID value;
         FlowNodeID otherwise;
+        bool isClaim { false };
     };
+    bool listsClaims = !writesWhatIsExpected() && m_program.openedNames.isEmpty() && AOT::hasFlag(m_flow.build.options().testing, Wire::TestingSwitch::CheckProofsAtRunTime);
     PropertyKeyID valueOfStep = m_program.keyOf(BuiltinNames::value);
     PropertyKeyID nextOfStep = m_program.keyOf(BuiltinNames::next);
     BitVector layoutsFilledUnderUnknownNames(m_program.layouts.size());
@@ -3553,6 +3555,21 @@ void WriterOfLink::writeResultsOfReadsByKey()
                 continue;
             readsOfChunk.append(Read { function, access.site, m_flow.nodeOf(function, access.value), FlowNodeID() });
         }
+        if (!listsClaims) [[likely]]
+            return;
+        BitVector sitesWithoutClaim;
+        for (const SummaryAccess& access : summary.accesses) {
+            if (access.site && (access.answerIsOnlyCalled || (!access.isToContents() && mayBeFilledUnderUnknownNames(m_flow.typeAt(m_flow.nodeOf(function, access.subject))))))
+                sitesWithoutClaim.set(access.site.index());
+        }
+        for (uint32_t node = 0; node < summary.nodes.size(); ++node) {
+            ValueID claimed = summary.nodes[node].claimedValue();
+            if (!claimed || sitesWithoutClaim.get(claimed.index()))
+                continue;
+            FlowNodeID value = m_flow.nodeOf(function, node);
+            if (!m_flow.typeAt(value).isNever())
+                readsOfChunk.append(Read { function, claimed, value, FlowNodeID(), true });
+        }
     });
     auto typeOfRead = [&](const Read& read) {
         const LinkType value = m_flow.typeAt(read.value).withoutBoundPast32Bits();
@@ -3576,12 +3593,20 @@ void WriterOfLink::writeResultsOfReadsByKey()
     });
 
     Vector<LinkedResultOfRead>& reads = m_tables.resultsOfReadsByKey;
+    Vector<LinkedResultOfRead>& claims = m_tables.claims;
     size_t endOfFunction = 0;
     for (size_t firstOfFunction = 0; firstOfFunction < found.size(); firstOfFunction = endOfFunction) {
         FunctionID function = found[firstOfFunction].function;
         size_t first = reads.size();
-        for (; endOfFunction < found.size() && found[endOfFunction].function == function; ++endOfFunction)
-            reads.append(LinkedResultOfRead { function, found[endOfFunction].site, proven[endOfFunction] });
+        size_t firstClaim = claims.size();
+        for (; endOfFunction < found.size() && found[endOfFunction].function == function; ++endOfFunction) {
+            LinkedResultOfRead result { function, found[endOfFunction].site, proven[endOfFunction] };
+            if (!found[endOfFunction].isClaim)
+                reads.append(result);
+            else if (result.proven)
+                claims.append(result);
+        }
+        std::ranges::sort(claims.mutableSpan().subspan(firstClaim), { }, &LinkedResultOfRead::site);
         std::ranges::sort(reads.mutableSpan().subspan(first), { }, &LinkedResultOfRead::site);
         size_t kept = first;
         for (size_t place = first; place < reads.size();) {

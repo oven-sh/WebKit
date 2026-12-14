@@ -1224,7 +1224,7 @@ class ScanOfBody {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(ScanOfBody);
     WTF_MAKE_NONCOPYABLE(ScanOfBody);
 public:
-    ScanOfBody(const Program& program, Mechanisms mechanisms, const BitVector& textsThatNameFieldsNeverWritten, const BitVector* namesUnderWhichEventsHang = nullptr, const BitVector* bodiesThatSeveralModulesName = nullptr, const BitVector* namesUnderWhichTextIsEvaluated = nullptr)
+    ScanOfBody(const Program& program, Mechanisms mechanisms, const BitVector& textsThatNameFieldsNeverWritten, const BitVector* namesUnderWhichEventsHang = nullptr, const BitVector* bodiesThatSeveralModulesName = nullptr, const BitVector* namesUnderWhichTextIsEvaluated = nullptr, bool listsClaims = false)
         : m_program(program)
         , m_namesUnderWhichEventsHang(namesUnderWhichEventsHang)
         , m_namesUnderWhichTextIsEvaluated(namesUnderWhichTextIsEvaluated)
@@ -1232,6 +1232,7 @@ public:
         , m_textsThatNameFieldsNeverWritten(textsThatNameFieldsNeverWritten)
         , m_walkFollowsConstants(mechanisms.contains(Mechanism::Folding))
         , m_walkFollowsTests(mechanisms.contains(Mechanism::TypedOperations))
+        , m_listsClaims(listsClaims)
     {
         for (Opcode opcode : allMembersOf<Opcode>) {
             m_declaredEffectsOfEveryValue[static_cast<unsigned>(opcode)] = findDeclaredEffectsOfEveryValue(opcode);
@@ -1859,6 +1860,7 @@ private:
     void defineAccessorsOfPrototype(uint32_t root, ListInScan prototype);
     std::optional<Vector<ValueID, 2>> findLaterStores(uint32_t root, const StoreInScan&) const;
     void followObjectsMadeToBePrototypes();
+    void listClaims();
     void finish();
     void noteHandlerOf(const BodyBlock&);
     uint32_t nodeCaughtBy(BlockID handler);
@@ -1894,6 +1896,7 @@ private:
     BitVector m_textsSpelled;
     const bool m_walkFollowsConstants;
     const bool m_walkFollowsTests;
+    const bool m_listsClaims;
     FunctionID m_id;
     const Function* m_function { nullptr };
     SummaryBeingMade m_summary;
@@ -2622,6 +2625,8 @@ void ScanOfBody::summarize(FunctionID id)
                 findLoops();
             if (!m_literalArguments.isEmpty())
                 resolveLiteralArguments();
+            if (m_listsClaims) [[unlikely]]
+                listClaims();
             nameKeysOfMembers();
             listReturnStatements();
             if (!m_appliedArguments.isEmpty())
@@ -10864,6 +10869,32 @@ static void markRedefinedMembersInScan(auto& members)
     }
 }
 
+static bool isResultThatIsClaimedInScan(const BodyValue& value, const auto& definitionOf)
+{
+    Opcode opcode = value.opcode();
+    if (opcode == Opcode::ResultAt) {
+        auto result = value.as<Opcode::ResultAt>();
+        BodyValue step = definitionOf(result.resultsOperand().index());
+        return step && step.opcode() == Opcode::IteratorResume && result.index() == static_cast<uint32_t>(IteratorResumeResult::Value);
+    }
+    static constexpr OpcodeSet results { Opcode::PropGet, Opcode::ElemGet, Opcode::Await };
+    return results.contains(opcode) || accessClassOf(opcode) == AccessClass::DirectCall || accessClassOf(opcode) == AccessClass::IndirectCall;
+}
+
+void ScanOfBody::listClaims()
+{
+    for (uint32_t index = 0; index < m_lists.size(); ++index) {
+        ListInScan list = m_lists[index];
+        if (!list.count || list.count == isJoinNotYetNeeded || list.count == isReadNotYetNeeded)
+            continue;
+        BodyValue value = definitionOf(index);
+        if (!value || !isResultThatIsClaimedInScan(value, [&](uint32_t definition) { return definitionOf(definition); }))
+            continue;
+        uint32_t claim = addNodeAskedForOnce({ SummaryNode::Kind::Join, m_numberOfJoins++, index + 1 });
+        addSink(SinkKindInScan::Edge, listOf(value.id()), claim);
+    }
+}
+
 void ScanOfBody::finish()
 {
     markRedefinedMembersInScan(m_summary.members);
@@ -11332,7 +11363,7 @@ static void listFunctionsThatCopyMembersInScan(size_t numberOfFunctions, const V
     summaries.setFunctionsThatCopyMembers(WTF::move(functions));
 }
 
-ThinSummaries scanBodies(const Program& program, Diagnostics& diagnostics, const ParallelLoops& loops, Mechanisms mechanisms)
+ThinSummaries scanBodies(const Program& program, Diagnostics& diagnostics, const ParallelLoops& loops, Mechanisms mechanisms, bool listsClaims)
 {
     constexpr size_t functionsPerTask = 32;
     size_t numberOfFunctions = program.functions.size();
@@ -11346,7 +11377,7 @@ ThinSummaries scanBodies(const Program& program, Diagnostics& diagnostics, const
     auto scanOf = [&](unsigned worker) -> ScanOfBody& {
         std::unique_ptr<ScanOfBody>& scan = scans[worker];
         if (!scan)
-            scan = makeUnique<ScanOfBody>(program, mechanisms, textsThatNameFieldsNeverWritten, &namesUnderWhichEventsHang, &bodiesThatSeveralModulesName, &namesUnderWhichTextIsEvaluated);
+            scan = makeUnique<ScanOfBody>(program, mechanisms, textsThatNameFieldsNeverWritten, &namesUnderWhichEventsHang, &bodiesThatSeveralModulesName, &namesUnderWhichTextIsEvaluated, listsClaims);
         return *scan;
     };
     forEachIndexInParallel(loops, static_cast<unsigned>((numberOfFunctions + functionsPerTask - 1) / functionsPerTask), [&](unsigned task, unsigned worker) {

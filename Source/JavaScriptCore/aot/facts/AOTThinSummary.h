@@ -130,6 +130,9 @@ struct SummaryNode {
     uint32_t first { 0 };
     uint32_t second { 0 };
 
+    /** The value that a join stands for where the types that Link finds are checked at run time. */
+    ValueID claimedValue() const { return kind == Kind::Join && second ? ValueID(second - 1) : ValueID(); }
+
     friend constexpr bool operator==(const SummaryNode&, const SummaryNode&) = default;
 };
 
@@ -1066,7 +1069,7 @@ private:
     ElementStores m_elementStores;
 };
 
-ThinSummaries scanBodies(const Program&, Diagnostics&, const ParallelLoops&, Mechanisms = allMechanisms);
+ThinSummaries scanBodies(const Program&, Diagnostics&, const ParallelLoops&, Mechanisms = allMechanisms, bool listsClaims = false);
 
 PropertyKeyID keyOfSymbolThatCallMakes(const Program&, FunctionID, const BodyValue& call, const ScopedLambda<BodyValue(ValueID)>& definitionOf);
 PropertyKeyID keyOfSymbolMadeOnceBy(const Program&, const SummaryCall&);

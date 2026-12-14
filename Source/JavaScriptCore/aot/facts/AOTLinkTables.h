@@ -706,6 +706,7 @@ struct LinkTables : LinkedFirstStores {
     Vector<LinkedCoroutine> coroutines;
     const LinkedCoroutine* findCoroutine(FunctionID) const;
     Vector<LinkedResultOfRead> resultsOfReadsByKey;
+    Vector<LinkedResultOfRead> claims;
     Vector<LinkedNativeCallResult> nativeCallResults;
     Vector<LinkedCopyOfRecord> copiesOfRecords;
     BitVector nativeFunctionCallers;
@@ -1120,6 +1121,14 @@ struct LinkTables : LinkedFirstStores {
             return placeOfSite(copy.function, copy.site);
         });
         return found ? found->records : TypeID();
+    }
+    /** What Link says of any value, where it is checked at run time. */
+    TypeID claimOf(FunctionID function, ValueID site) const
+    {
+        const LinkedResultOfRead* found = findListedUnder(claims.span(), placeOfSite(function, site), [](const LinkedResultOfRead& claim) {
+            return placeOfSite(claim.function, claim.site);
+        });
+        return found ? found->proven : TypeID();
     }
     TypeID resultOfReadByKey(FunctionID function, ValueID site) const
     {
