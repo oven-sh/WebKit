@@ -850,12 +850,7 @@ static ALWAYS_INLINE JSCell* findAwaiterBelow(EntryFrame* entryFrame)
     return Options::useAsyncStackTrace() && entryFrame ? JSC::Interpreter::asyncFunctionIn(vmEntryRecord(entryFrame)->m_context) : nullptr;
 }
 
-static NEVER_INLINE bool tryFindAwaitingCallers(VM& vm, JSCell* owner, WTF::Vector<StackFrame>& frames, JSCell* awaiter, size_t maxStackSize, AwaitingCallers& callers)
-{
-    size_t limit = std::min<size_t>(maxStackSize, ReturnAddressTrace::maxAwaitingCallers);
-    vm.interpreter.getAsyncStackTrace(owner, frames, awaiter, limit, &callers);
-    return !callers.areIncomplete && callers.size < limit;
-}
+static bool tryFindAwaitingCallers(JSCell* awaiter, size_t maxStackSize, AwaitingCallers&);
 
 static void reserveFramesBelow(WTF::Vector<StackFrame>& results, size_t maxStackSize)
 {
@@ -897,7 +892,7 @@ static ALWAYS_INLINE ReturnAddressTrace* tryMakeTrace(VM& vm, JSCell* owner, siz
     AwaitingCallers awaitingCallers;
     JSCell* awaiter = mayHaveFramesOnStack ? nullptr : findAwaiterBelow(entryFrameOfFramesAbove);
     if (awaiter) [[unlikely]] {
-        if (tryFindAwaitingCallers(vm, owner, otherFrames, awaiter, maxStackSize, awaitingCallers))
+        if (tryFindAwaitingCallers(awaiter, maxStackSize, awaitingCallers))
             awaiter = nullptr;
         else
             awaitingCallers.size = 0;
@@ -1586,24 +1581,9 @@ static ALWAYS_INLINE void appendFrames(CallSiteCache& cache, const void* returnA
         results.constructAndAppend(TraceFrame { entry->code, entry->innermostFunction, entry->site.callSite, false, false }, true);
 }
 
-static ALWAYS_INLINE void appendAddress(AwaitingCallers& callers, const void* address)
+static ALWAYS_INLINE void appendFrames(CallSiteCache& cache, const SuspendedAsyncFunction& suspended, WTF::Vector<StackFrame>& results)
 {
-    uintptr_t codeStart = imageCodeStart();
-    uintptr_t offset = std::bit_cast<uintptr_t>(address) - codeStart;
-    if (callers.size == callers.addresses.size() || offset >= ReturnAddressTrace::encodableCodeSize || offset % codeOffsetUnit) [[unlikely]] {
-        callers.areIncomplete = true;
-        return;
-    }
-    callers.addresses[callers.size++] = ReturnAddressTrace::encode(address, codeStart);
-}
-
-static ALWAYS_INLINE void appendFrames(CallSiteCache& cache, const SuspendedAsyncFunction& suspended, WTF::Vector<StackFrame>& results, AwaitingCallers* callers)
-{
-    if (!suspended.coroutine)
-        return;
-    if (callers)
-        appendAddress(*callers, suspended.coroutine->resumeAddress());
-    else
+    if (suspended.coroutine)
         appendFrames(cache, suspended.coroutine->resumeAddress(), results);
 }
 
@@ -1643,7 +1623,11 @@ static ReturnAddresses findAwaitingCallsOnStack(const SavedFrame& saved)
 static ALWAYS_INLINE bool isModuleBody(VM& vm, const SavedFrame& saved)
 {
     const Image& image = *Image::current();
-    if (const CallSiteCache::Entry* entry = vm.aotState().callSiteCache->resolve(image, saved.resumeAddress()))
+    CallSiteCache& cache = *vm.aotState().callSiteCache;
+    const CallSiteCache::Entry* entry = cache.find(saved.resumeAddress());
+    if (!entry) [[unlikely]]
+        entry = cache.resolve(image, saved.resumeAddress());
+    if (entry)
         return entry->isInModuleBody;
     CodeLocation location = image.locate(saved.resumeAddress());
     return location.kind == CodeKind::Function && FunctionDescription(image.rootFunctionOf(location.function)).codeType() == ModuleCode;
@@ -1692,12 +1676,12 @@ Vector<JSPromise*, 4> promisesSettledBy(JSCell* coroutine)
     return promises;
 }
 
-void appendSuspendedAsyncFunction(VM& vm, JSCell*, WTF::Vector<StackFrame>& results, JSCell* coroutine, AwaitingCallers* callers)
+void appendSuspendedAsyncFunction(VM& vm, JSCell*, WTF::Vector<StackFrame>& results, JSCell* coroutine)
 {
-    appendFrames(*vm.aotState().callSiteCache, findSuspendedAsyncFunction(coroutine), results, callers);
+    appendFrames(*vm.aotState().callSiteCache, findSuspendedAsyncFunction(coroutine), results);
 }
 
-JSCell* appendDirectAsyncCallers(VM& vm, JSCell*, WTF::Vector<StackFrame>& results, JSCell* coroutine, size_t maxStackSize, AwaitingCallers* callers)
+static ALWAYS_INLINE bool isAwaitedByCompiledCode(uint16_t flagsOfPromise)
 {
     constexpr uint16_t mask = JSPromise::stateMask | JSPromise::inlineReactionKindMask | JSPromise::inlineReactionMicrotaskMask;
     constexpr auto isAwaitedWith = [](InternalMicrotask task) {
@@ -1705,16 +1689,23 @@ JSCell* appendDirectAsyncCallers(VM& vm, JSCell*, WTF::Vector<StackFrame>& resul
             | static_cast<uint16_t>(JSPromise::InlineReactionKind::InternalMicrotask) << JSPromise::inlineReactionKindShift
             | static_cast<uint16_t>(task) << JSPromise::inlineReactionMicrotaskShift);
     };
+    flagsOfPromise &= mask;
+    return flagsOfPromise == isAwaitedWith(InternalMicrotask::CompiledAsyncFunctionResume) || flagsOfPromise == isAwaitedWith(InternalMicrotask::CompiledModuleBodyResume);
+}
+
+static ALWAYS_INLINE bool hasNoAwaiters(JSPromise& promise)
+{
+    uint16_t flags = promise.flags();
+    return (flags & JSPromise::stateMask) != static_cast<uint16_t>(JSPromise::Status::Pending) || (!(flags & JSPromise::inlineReactionKindMask) && !promise.payloadCell());
+}
+
+JSCell* appendDirectAsyncCallers(VM& vm, JSCell*, WTF::Vector<StackFrame>& results, JSCell* coroutine, size_t maxStackSize)
+{
     SuspendedAsyncFunction current = findSuspendedAsyncFunction(coroutine);
     if (!current.coroutine)
         return coroutine;
     CallSiteCache& cache = *vm.aotState().callSiteCache;
-    auto isFull = [&] { return callers ? callers->areIncomplete || callers->size >= maxStackSize : results.size() >= maxStackSize; };
     if (ReturnAddresses awaitingCalls = findAwaitingCallsOnStack(*current.coroutine); !awaitingCalls.isEmpty()) [[unlikely]] {
-        if (callers) {
-            callers->areIncomplete = true;
-            return nullptr;
-        }
         for (const void* returnAddress : awaitingCalls) {
             if (results.size() >= maxStackSize)
                 return nullptr;
@@ -1728,7 +1719,7 @@ JSCell* appendDirectAsyncCallers(VM& vm, JSCell*, WTF::Vector<StackFrame>& resul
     for (;;) {
         SuspendedAsyncFunction caller;
         if (current.waiter) {
-            if (isFull())
+            if (results.size() >= maxStackSize)
                 return nullptr;
             caller = describeSuspendedAsyncFunction(current.waiter);
         } else {
@@ -1737,12 +1728,8 @@ JSCell* appendDirectAsyncCallers(VM& vm, JSCell*, WTF::Vector<StackFrame>& resul
             // The elements of a combinator share its promise. The caller keeps the list of the promises it has followed.
             if (current.coroutine->continuation() == SavedFrame::Continuation::CombinatorElement)
                 return current.coroutine;
-            uint16_t flags = current.promise->flags();
-            bool isAwaitedByCompiledCode = (flags & mask) == isAwaitedWith(InternalMicrotask::CompiledAsyncFunctionResume) || (flags & mask) == isAwaitedWith(InternalMicrotask::CompiledModuleBodyResume);
-            if (!isAwaitedByCompiledCode || isFull()) {
-                bool hasNoAwaiters = (flags & JSPromise::stateMask) != static_cast<uint16_t>(JSPromise::Status::Pending) || (!(flags & JSPromise::inlineReactionKindMask) && !current.promise->payloadCell());
-                return hasNoAwaiters ? nullptr : current.coroutine;
-            }
+            if (!isAwaitedByCompiledCode(current.promise->flags()) || results.size() >= maxStackSize)
+                return hasNoAwaiters(*current.promise) ? nullptr : current.coroutine;
             JSValue context = current.promise->inlineReactionContext();
             if (!context || !context.isCell())
                 return current.coroutine;
@@ -1751,10 +1738,61 @@ JSCell* appendDirectAsyncCallers(VM& vm, JSCell*, WTF::Vector<StackFrame>& resul
         if (!caller.coroutine)
             return current.coroutine;
         current = caller;
-        appendFrames(cache, current, results, callers);
-        if (!callers && results.size() > maxStackSize)
+        appendFrames(cache, current, results);
+        if (results.size() > maxStackSize)
             results.shrink(maxStackSize);
     }
+}
+
+static NEVER_INLINE bool tryFindAwaitingCallers(JSCell* awaiter, size_t maxStackSize, AwaitingCallers& callers)
+{
+    size_t limit = std::min<size_t>(maxStackSize, ReturnAddressTrace::maxAwaitingCallers);
+    uintptr_t codeStart = imageCodeStart();
+    auto tryAppend = [&](const SavedFrame& saved) ALWAYS_INLINE_LAMBDA {
+        uintptr_t offset = std::bit_cast<uintptr_t>(saved.resumeAddress()) - codeStart;
+        if (callers.size + 1 >= limit || offset >= ReturnAddressTrace::encodableCodeSize || offset % codeOffsetUnit) [[unlikely]]
+            return false;
+        callers.addresses[callers.size++] = ReturnAddressTrace::encode(saved.resumeAddress(), codeStart);
+        return true;
+    };
+
+    SuspendedAsyncFunction current = findSuspendedAsyncFunction(awaiter);
+    while (current.coroutine) {
+        if (current.coroutine->isOnStack() && frameWithAwaitingCallers(*Instance::owning(current.coroutine))) [[unlikely]]
+            return false;
+        JSCell* last = nullptr;
+        for (;;) {
+            SuspendedAsyncFunction caller;
+            if (current.waiter)
+                caller = describeSuspendedAsyncFunction(current.waiter);
+            else if (!current.promise)
+                break;
+            else if (current.coroutine->continuation() != SavedFrame::Continuation::CombinatorElement) {
+                if (!isAwaitedByCompiledCode(current.promise->flags())) {
+                    if (!hasNoAwaiters(*current.promise))
+                        last = current.coroutine;
+                    break;
+                }
+                JSValue context = current.promise->inlineReactionContext();
+                if (context && context.isCell())
+                    caller = findSuspendedAsyncFunction(context.asCell());
+            }
+            if (!caller.coroutine) {
+                last = current.coroutine;
+                break;
+            }
+            current = caller;
+            if (!tryAppend(*current.coroutine))
+                return false;
+        }
+        JSCell* next = last ? JSC::Interpreter::findAsyncCaller(last) : nullptr;
+        if (!next)
+            return true;
+        current = findSuspendedAsyncFunction(next);
+        if (!current.coroutine || !tryAppend(*current.coroutine))
+            return false;
+    }
+    return false;
 }
 
 } } // namespace JSC::AOT

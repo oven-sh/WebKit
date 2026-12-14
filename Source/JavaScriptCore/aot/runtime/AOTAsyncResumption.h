@@ -28,7 +28,6 @@ enum class InternalMicrotask : uint8_t;
 namespace AOT {
 
 class SavedFrame;
-struct AwaitingCallers;
 struct Instance;
 
 JS_EXPORT_PRIVATE void resumeAsyncFunction(JSGlobalObject*, VM&, JSValue context, JSValue resolution, bool isRejected, bool isEnteredByJobLoop);
@@ -79,8 +78,8 @@ JS_EXPORT_PRIVATE bool isSuspendedAsyncFunction(JSCell*);
 JS_EXPORT_PRIVATE bool isSuspendedModuleBody(VM&, JSValue coroutine);
 JS_EXPORT_PRIVATE JSPromise* asyncFunctionPromise(JSCell* coroutine);
 JS_EXPORT_PRIVATE Vector<JSPromise*, 4> promisesSettledBy(JSCell* coroutine);
-JS_EXPORT_PRIVATE void appendSuspendedAsyncFunction(VM&, JSCell* owner, WTF::Vector<StackFrame>&, JSCell* coroutine, AwaitingCallers* = nullptr);
-JS_EXPORT_PRIVATE JSCell* appendDirectAsyncCallers(VM&, JSCell* owner, WTF::Vector<StackFrame>&, JSCell* coroutine, size_t maxStackSize, AwaitingCallers* = nullptr);
+JS_EXPORT_PRIVATE void appendSuspendedAsyncFunction(VM&, JSCell* owner, WTF::Vector<StackFrame>&, JSCell* coroutine);
+JS_EXPORT_PRIVATE JSCell* appendDirectAsyncCallers(VM&, JSCell* owner, WTF::Vector<StackFrame>&, JSCell* coroutine, size_t maxStackSize);
 
 } // namespace AOT
 } // namespace JSC

@@ -101,7 +101,6 @@ struct AwaitingCallers {
 
     std::array<uint32_t, ReturnAddressTrace::maxAwaitingCallers> addresses;
     unsigned size { 0 };
-    bool areIncomplete { false };
 };
 
 enum class TopFramePolicy : bool { Include, Skip };

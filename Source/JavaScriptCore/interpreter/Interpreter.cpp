@@ -725,31 +725,24 @@ JSPromise* Interpreter::asyncFunctionPromise(JSCell* awaiter)
 #endif
 }
 
-JSCell* Interpreter::appendDirectAsyncCallers(VM& vm, JSCell* owner, Vector<StackFrame>& results, JSCell* awaiter, size_t maxStackSize, AOT::AwaitingCallers* callers)
+JSCell* Interpreter::appendDirectAsyncCallers(VM& vm, JSCell* owner, Vector<StackFrame>& results, JSCell* awaiter, size_t maxStackSize)
 {
     if (dynamicDowncast<JSAsyncFunctionGenerator>(awaiter))
         return awaiter;
 #if ENABLE(AOT)
-    return AOT::appendDirectAsyncCallers(vm, owner, results, awaiter, maxStackSize, callers);
+    return AOT::appendDirectAsyncCallers(vm, owner, results, awaiter, maxStackSize);
 #else
     UNUSED_PARAM(vm);
     UNUSED_PARAM(owner);
     UNUSED_PARAM(results);
     UNUSED_PARAM(maxStackSize);
-    UNUSED_PARAM(callers);
     return awaiter;
 #endif
 }
 
-void Interpreter::getAsyncStackTrace(JSCell* owner, Vector<StackFrame>& results, JSCell* awaiter, size_t maxStackSize, AOT::AwaitingCallers* callers)
+template<typename IsFirstVisitOfPromise, typename IsFirstVisitOfCombinator>
+static ALWAYS_INLINE JSCell* findAsyncCallerOf(JSCell* awaiter, const IsFirstVisitOfPromise& isFirstVisitOfPromise, const IsFirstVisitOfCombinator& isFirstVisitOfCombinator)
 {
-    RELEASE_ASSERT(Options::useAsyncStackTrace());
-    ASSERT(awaiter);
-
-    AssertNoGC assertNoGC;
-
-    VM& vm = this->vm();
-
     auto getContextValueFromPromise = [&](JSPromise* promise) -> JSValue {
         if (!promise)
             return { };
@@ -765,63 +758,72 @@ void Interpreter::getAsyncStackTrace(JSCell* owner, Vector<StackFrame>& results,
         return context;
     };
 
-    SmallSet<JSCell*> visitedCombinators;
-    SmallSet<JSCell*> visitedPromises;
-    auto getParentGenerator = [&](JSCell* gen) -> JSCell* {
-        JSPromise* awaitedPromise = asyncFunctionPromise(gen);
-        if (!awaitedPromise || !visitedPromises.add(awaitedPromise).isNewEntry)
-            return nullptr;
-        JSValue promiseContext = getContextValueFromPromise(awaitedPromise);
+    JSPromise* awaitedPromise = Interpreter::asyncFunctionPromise(awaiter);
+    if (!awaitedPromise || !isFirstVisitOfPromise(awaitedPromise))
+        return nullptr;
+    JSValue promiseContext = getContextValueFromPromise(awaitedPromise);
 
-        if (!promiseContext)
-            return nullptr;
+    if (!promiseContext)
+        return nullptr;
 
-        // handle simple `await`
-        if (auto* generator = asyncFunctionIn(promiseContext))
-            return generator;
+    // handle simple `await`
+    if (auto* generator = Interpreter::asyncFunctionIn(promiseContext))
+        return generator;
 
-        if (!promiseContext.isCell() || !visitedCombinators.add(promiseContext.asCell()).isNewEntry)
-            return nullptr;
+    if (!promiseContext.isCell() || !isFirstVisitOfCombinator(promiseContext.asCell()))
+        return nullptr;
 
-        // handle `Promise.all`, `Promise.allSettled`, and `Promise.any`
-        if (auto* globalContext = dynamicDowncast<JSPromiseCombinatorsGlobalContext>(promiseContext)) {
-            JSValue promiseValue = globalContext->promise();
-            ASSERT(promiseValue);
-            if (auto* promise = dynamicDowncast<JSPromise>(promiseValue)) {
-                if (JSValue promiseContext = getContextValueFromPromise(promise)) {
-                    if (auto* generator = asyncFunctionIn(promiseContext))
-                        return generator;
-                }
-            }
-        }
-
-        // handle and `Promise.race`
-        if (auto* contextPromise = dynamicDowncast<JSPromise>(promiseContext)) {
-            if (JSValue parentContext = getContextValueFromPromise(contextPromise)) {
-                if (auto* generator = asyncFunctionIn(parentContext))
+    // handle `Promise.all`, `Promise.allSettled`, and `Promise.any`
+    if (auto* globalContext = dynamicDowncast<JSPromiseCombinatorsGlobalContext>(promiseContext)) {
+        JSValue promiseValue = globalContext->promise();
+        ASSERT(promiseValue);
+        if (auto* promise = dynamicDowncast<JSPromise>(promiseValue)) {
+            if (JSValue promiseContext = getContextValueFromPromise(promise)) {
+                if (auto* generator = Interpreter::asyncFunctionIn(promiseContext))
                     return generator;
             }
         }
+    }
 
-        return nullptr;
+    // handle and `Promise.race`
+    if (auto* contextPromise = dynamicDowncast<JSPromise>(promiseContext)) {
+        if (JSValue parentContext = getContextValueFromPromise(contextPromise)) {
+            if (auto* generator = Interpreter::asyncFunctionIn(parentContext))
+                return generator;
+        }
+    }
+
+    return nullptr;
+}
+
+JSCell* Interpreter::findAsyncCaller(JSCell* awaiter)
+{
+    auto isFirstVisit = [](JSCell*) { return true; };
+    return findAsyncCallerOf(awaiter, isFirstVisit, isFirstVisit);
+}
+
+void Interpreter::getAsyncStackTrace(JSCell* owner, Vector<StackFrame>& results, JSCell* awaiter, size_t maxStackSize)
+{
+    RELEASE_ASSERT(Options::useAsyncStackTrace());
+    ASSERT(awaiter);
+
+    AssertNoGC assertNoGC;
+
+    VM& vm = this->vm();
+
+    SmallSet<JSCell*> visitedCombinators;
+    SmallSet<JSCell*> visitedPromises;
+    auto getParentGenerator = [&](JSCell* awaiter) -> JSCell* {
+        auto isFirstVisitOfPromise = [&](JSCell* promise) { return visitedPromises.add(promise).isNewEntry; };
+        auto isFirstVisitOfCombinator = [&](JSCell* combinator) { return visitedCombinators.add(combinator).isNewEntry; };
+        return findAsyncCallerOf(awaiter, isFirstVisitOfPromise, isFirstVisitOfCombinator);
     };
 
     auto next = [&](JSCell* current) -> JSCell* {
-        JSCell* last = appendDirectAsyncCallers(vm, owner, results, current, maxStackSize, callers);
+        JSCell* last = appendDirectAsyncCallers(vm, owner, results, current, maxStackSize);
         return last ? getParentGenerator(last) : nullptr;
     };
     JSCell* currentGenerator = next(awaiter);
-#if ENABLE(AOT)
-    if (callers) {
-        for (; currentGenerator && !callers->areIncomplete; currentGenerator = next(currentGenerator)) {
-            if (dynamicDowncast<JSAsyncFunctionGenerator>(currentGenerator))
-                callers->areIncomplete = true;
-            else
-                AOT::appendSuspendedAsyncFunction(vm, owner, results, currentGenerator, callers);
-        }
-        return;
-    }
-#endif
     while (currentGenerator && results.size() < maxStackSize) {
         appendAsyncStackFrame(vm, owner, results, currentGenerator);
         currentGenerator = next(currentGenerator);
