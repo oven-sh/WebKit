@@ -520,7 +520,9 @@ void GuardEmitter::generateHasStructureOfClass(const ValueContext& value)
         if (!isInstance)
             return;
         m_out.appendTo(*isInstance);
-        CellPointer prototype = unboxCell(loadField<Boxed>(loadStructure(cell), m_heaps.Structure_prototype));
+        // Another thread may have given the cell a null prototype since its structure was tested.
+        Pointer structure = m_program.usesThreads ? decodeStructureID(structureID) : loadStructure(cell);
+        CellPointer prototype = unboxCell(loadField<Boxed>(structure, m_heaps.Structure_prototype));
         Word32 withoutElements(m_out.load32(subclassStructuresWord(m_heaps.collectorState, classLayout, StructuresOfHeir::offsetOfPrototypeWithoutElements())));
         LBasicBlock mayHoldElements = newBlock();
         branch(equal(loadStructureID(prototype), withoutElements), { end.taken, rareEdge(mayHoldElements) });
