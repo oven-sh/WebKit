@@ -3609,7 +3609,9 @@ static void validateFlatProgram(BytecodePattern* bytecode, const FlatProgram& pr
     if (auto droppingResult = matchDroppingFrames(bytecode, input, start, droppingOutput.mutableSpan().data()))
         validateFlatProgramResult(program, input, start, { *droppingResult, droppingOutput.span().data() }, { bytecodeResult, bytecodeOutput.span().data() });
 
-    if (const FlatProgram* second = program.programThatFindsEndsOfRuns.get()) {
+    for (const FlatProgram* second : { program.programThatFindsEndsOfRuns.get(), program.programThatStepsBackwardByCharacter.get() }) {
+        if (!second)
+            continue;
         for (FlatMatchPolicy policy : { FlatMatchPolicy::HandsOverEarly, FlatMatchPolicy::RemembersFromStart }) {
             Vector<unsigned, 32> secondOutput(FillWith { }, bytecode->m_offsetsSize, offsetNoMatch);
             JSRegExpResult secondResult = matchFlatProgramWithSurrogates(*second, input, start, secondOutput.mutableSpan().data(), policy);

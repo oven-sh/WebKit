@@ -109,7 +109,7 @@ namespace JSC { namespace Yarr {
 
 // The steps of a lookbehind that is read backward are made where a machine leaves its loop, as the enclosure by .* is. They have its kind, so that a machine that never meets one has nothing of them.
 // So is the search for the next place where a run can end in front of a back reference, which goes forward for a lazy run.
-enum class FlatStepBackward : uint16_t { None, Set, NeedsInput, BackReference, LazyRunBeforeReference, GreedyRunBeforeReference, ShorterGreedyRunBeforeReference };
+enum class FlatStepBackward : uint16_t { None, Set, NeedsInput, PossessiveRun, GreedyRun, ShorterGreedyRun, LazyRun, BackReference, LazyRunBeforeReference, GreedyRunBeforeReference, ShorterGreedyRunBeforeReference };
 
 struct FlatOp {
     enum class Kind : uint8_t {
@@ -329,6 +329,11 @@ public:
     // FlatProgramForm::Fast: whether the pattern has a program of the form FindsEndsOfRuns, and that program. A search that has taken the steps above is made again with it.
     bool hasRunBeforeReference { false };
     std::unique_ptr<FlatProgram> programThatFindsEndsOfRuns;
+    // FlatProgramForm::Fast: a run of a lookbehind, (?<=a.*), is read in one step. That takes time in proportion to its length, and no entry of the table says that it has failed before, so a search that has
+    // taken many steps is made again with a program of the form StepsBackwardByCharacter, whose table keeps the time in proportion to the subject.
+    bool readsRunsBackward { false };
+    std::unique_ptr<FlatProgram> programThatStepsBackwardByCharacter;
+    static constexpr unsigned charactersReadBackwardPerStep = 16;
     bool needsFullMachine { false };
     bool isEnteredOutOfLine { false };
     // The pattern is one set, or a run of at least one of its members: [aeiou], \d+. A match needs no machine.
@@ -413,8 +418,9 @@ public:
 // CountsTurns: makes the same search as the bytecode, which tests for input where the JIT does, and takes one off matchLimit where the JIT does: see jitCountsTurnsOf(). Where no turn is left there is no match.
 // It still gives up at matchLimit steps between two turns.
 // FindsEndsOfRuns: Fast, but for a run in front of a back reference: see FlatProgramBuilder::tryEmitRunBeforeReference(). It needs the full machine, which costs a short search more than the form saves.
+// StepsBackwardByCharacter: Fast, but a run of a lookbehind is read a character at a time: see FlatProgram::readsRunsBackward.
 // DropsEmptyTurnFrames: Fast, but a loop at the end of the pattern whose turns may take nothing keeps no frames for the turns it has made. It takes more ops a turn, so it is for a match that Fast has given up for want of frames.
-enum class FlatProgramForm : uint8_t { Fast, CountsTurns, FindsEndsOfRuns, DropsEmptyTurnFrames };
+enum class FlatProgramForm : uint8_t { Fast, CountsTurns, FindsEndsOfRuns, StepsBackwardByCharacter, DropsEmptyTurnFrames };
 
 // A search that goes back far more often than its subject is long is making the same searches again. From an op that has a memoRow the search depends on the position alone, so where it has failed once
 // it fails again: a table of rows by positions says where, and how many turns the failed search began. With the table a match takes time in proportion to ops times positions.

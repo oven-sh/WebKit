@@ -934,6 +934,57 @@ struct Enclosure {
         return canLeaveGroupEmpty ? least : cannotReadBackward;
     }
 
+    // The next place where a run of a lookbehind can end, and what stands in front of the run in the pattern can come to an end too. A step reads one unit: the pattern decodes no surrogate pairs.
+    unsigned endOfRunReadBackward(const FlatProgram& program, const FlatOp& op, const CharType* input, unsigned position, uint32_t* registers)
+    {
+        const CharacterSetBits& members = program.characterSets[op.set];
+        auto isMember = [&](CharType unit) ALWAYS_INLINE_LAMBDA {
+            return unit > 0xff ? wideRangesContain(program.wideRanges.span(), members, unit) : contains(members, program.wideRanges.span(), static_cast<Latin1Character>(unit));
+        };
+        auto canEndAt = [&](unsigned at) ALWAYS_INLINE_LAMBDA {
+            const FirstSetBits& preceding = program.firstSets[op.firstSet];
+            if (preceding.atEnd)
+                return true;
+            return at && (input[at - 1] > 0xff || isInFirstSet(preceding, input[at - 1]));
+        };
+        unsigned begin = position;
+        switch (static_cast<FlatStepBackward>(op.registerIndex)) {
+        case FlatStepBackward::PossessiveRun:
+        case FlatStepBackward::GreedyRun:
+            while (position && isMember(input[position - 1]))
+                --position;
+            charactersReadBackward = begin - position;
+            if (static_cast<FlatStepBackward>(op.registerIndex) == FlatStepBackward::PossessiveRun)
+                return position;
+            registers[op.argument] = begin;
+            for (; position <= begin; ++position) {
+                if (canEndAt(position))
+                    return position;
+            }
+            return cannotReadBackward;
+        case FlatStepBackward::ShorterGreedyRun:
+            for (unsigned greatest = registers[op.argument]; position < greatest;) {
+                if (canEndAt(++position)) {
+                    charactersReadBackward = position - begin;
+                    return position;
+                }
+            }
+            charactersReadBackward = position - begin;
+            return cannotReadBackward;
+        case FlatStepBackward::LazyRun:
+            while (position && isMember(input[position - 1])) {
+                if (canEndAt(--position)) {
+                    charactersReadBackward = begin - position;
+                    return position;
+                }
+            }
+            charactersReadBackward = begin - position;
+            return cannotReadBackward;
+        default:
+            RELEASE_ASSERT_NOT_REACHED();
+        }
+    }
+
     unsigned positionBehindStepBackward(const FlatProgram& program, const FlatOp& op, const CharType* input, unsigned position, const unsigned* output, uint32_t* registers)
     {
         switch (static_cast<FlatStepBackward>(op.registerIndex)) {
@@ -941,6 +992,11 @@ struct Enclosure {
         case FlatStepBackward::GreedyRunBeforeReference:
         case FlatStepBackward::ShorterGreedyRunBeforeReference:
             return endOfRunBeforeReference(program, op, input, position, output, registers);
+        case FlatStepBackward::PossessiveRun:
+        case FlatStepBackward::GreedyRun:
+        case FlatStepBackward::ShorterGreedyRun:
+        case FlatStepBackward::LazyRun:
+            return endOfRunReadBackward(program, op, input, position, registers);
         case FlatStepBackward::NeedsInput:
             return position >= op.needed ? position : cannotReadBackward;
         case FlatStepBackward::Set: {
@@ -992,6 +1048,7 @@ struct Enclosure {
     const unsigned length;
     const unsigned steps;
     unsigned noNewlineBefore { startSearch.startOffset };
+    unsigned charactersReadBackward { 0 };
     struct Nothing { };
     NO_UNIQUE_ADDRESS std::conditional_t<sizeof(CharType) == 1, Nothing, bool> hasMetSurrogate { }; // See FlatProgram::decodesSurrogatePairs.
     NO_UNIQUE_ADDRESS std::conditional_t<sizeof(CharType) == 1, Nothing, WideNeighbors> neighbors { };
@@ -1099,6 +1156,10 @@ struct Machine {
         if constexpr (isFull) {
             if (op->registerIndex) {
                 enclosure.readBackward(program, *op, input, output, registers(), top[-1]);
+                if (unsigned read = std::exchange(enclosure.charactersReadBackward, 0)) {
+                    // Whoever goes back next takes one step.
+                    remainingSteps -= std::min(remainingSteps - 1, read / FlatProgram::charactersReadBackwardPerStep);
+                }
                 return false;
             }
         }
@@ -2662,6 +2723,8 @@ static NEVER_INLINE JSRegExpResult matchBehindLimit(const FlatProgram& program, 
         return matchIfSubjectHoldsText(program, std::span { input, enclosure.length }, enclosure.startOffset(), output);
     if (enclosure.steps == matchLimit || program.jitCountsTurns)
         return JSRegExpResult::ErrorHitLimit;
+    if (program.programThatStepsBackwardByCharacter)
+        return matchByPolicy<CharType, true>(*program.programThatStepsBackwardByCharacter, std::span { input, enclosure.length }, enclosure.startOffset(), output, FlatMatchPolicy::HandsOverEarly);
     if (program.programThatFindsEndsOfRuns)
         return matchByPolicy<CharType, true>(*program.programThatFindsEndsOfRuns, std::span { input, enclosure.length }, enclosure.startOffset(), output, FlatMatchPolicy::HandsOverEarly);
     if (isFull || program.captureKeyedMemoRows)
