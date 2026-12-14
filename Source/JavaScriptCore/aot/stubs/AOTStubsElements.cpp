@@ -623,7 +623,7 @@ void loadKeptTextOfIndex(StubAssembler& jit, GPRReg key, GPRReg storage, GPRReg 
     hasNoText.append(jit.branchTestPtr(CCallHelpers::Zero, text));
 }
 
-static void replaceImmediateKeyWithString(StubAssembler& jit, GPRReg key, GPRReg string, JumpList& isNoImmediate)
+void replaceImmediateKeyWithString(StubAssembler& jit, GPRReg key, GPRReg string, JumpList& isNoImmediate)
 {
     isNoImmediate.append(jit.branch64(CCallHelpers::AboveOrEqual, key, TrustedImm32(RealmWords::numberOfImmediates)));
     jit.loadPtr(BaseIndex(instanceGPR, key, CCallHelpers::TimesEight, AOT_INSTANCE_OFFSET(realm.stringsOfImmediates)), string);

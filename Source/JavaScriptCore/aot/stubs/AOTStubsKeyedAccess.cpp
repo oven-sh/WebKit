@@ -1895,7 +1895,7 @@ void generateGetSuperByVal(StubAssembler& jit)
     jit.callOperationAndReturn(Entry::operationAOTGetByValWithThis, { .secondArgumentIn = base, .thirdArgumentIn = receiver, .fourthArgumentIn = key });
 }
 
-static void returnPresenceOfElement(StubAssembler& jit, PresenceQuestion question, const KeyedProbeRegisters& registers, JumpList& isUnknown, JumpList* isProxy = nullptr)
+static void returnPresenceOfElement(StubAssembler& jit, PresenceQuestion question, const KeyedProbeRegisters& registers, JumpList& isUnknown, JumpList* isProxy = nullptr, JumpList* keyIsNoInt32 = nullptr)
 {
     const GPRReg base = registers.base;
     const GPRReg key = registers.key;
@@ -1940,7 +1940,7 @@ static void returnPresenceOfElement(StubAssembler& jit, PresenceQuestion questio
 
     JumpList isAbsentInOwnStorage;
     JumpList hasNoSuchStorage;
-    isUnknown.append(jit.branchIfNotInt32(key));
+    (keyIsNoInt32 ? *keyIsNoInt32 : isUnknown).append(jit.branchIfNotInt32(key));
     isUnknown.append(jit.branchIfNotCell(base));
     returnTrueForElementOf(base, true, isAbsentInOwnStorage, hasNoSuchStorage);
 
@@ -2028,9 +2028,10 @@ void generateInByValCached(StubAssembler& jit)
 
     Jump keyIsCell = jit.branchIfCell(key);
     Label asksForIndex = jit.label();
+    JumpList keyIsNoInt32;
     if (asksIn) {
         JumpList isProxy;
-        returnPresenceOfElement(jit, question, registers, needsOperation, &isProxy);
+        returnPresenceOfElement(jit, question, registers, needsOperation, &isProxy, &keyIsNoInt32);
 
         isProxy.link(&jit);
         checkStubOperands(throughProxy(TrapOfProxy::Has), { base, registers.payload, header });
@@ -2040,6 +2041,10 @@ void generateInByValCached(StubAssembler& jit)
     } else
         returnPresenceOfElement(jit, question, registers, needsOperation);
 
+    if (asksIn) {
+        keyIsNoInt32.link(&jit);
+        replaceImmediateKeyWithString(jit, key, registers.uid, needsOperation);
+    }
     keyIsCell.link(&jit);
     needsOperation.append(jit.branchIfNotCell(base));
     needsOperation.append(jit.branchIfNotObject(base));
