@@ -823,7 +823,7 @@ that sleeps is woken to free its dead cells. An eden collection skips the roots 
 since the last collection, so no other thread may store a cell there, except in `actAsEachVM()`. Cells are never
 allocated in the heap of another thread, not even there: an allocation can run finalizers.
 
-The debugger and the sampling profiler see one thread. Heap snapshots and the control flow profiler see all. There is no type profiler.
+The debugger and the sampling profiler see one thread. An attached debugger is not told of a script that another thread loads. Heap snapshots and the control flow profiler see all. There is no type profiler.
 
 ## Small heaps
 
@@ -849,8 +849,9 @@ woken in the first pause. That may last `minimumGCPauseMS` for each of them, up 
 All heaps of a group take their blocks from one cage, so a narrow reference means the same on every thread. Allocators, the
 remembered set and the `StoredCellLog` are per thread. Nothing that threads share may hold a `LocalAllocator`.
 
-When the cage is full, each thread that needs a block gets a share of one reserve and its own `RangeError`. The collection
-before that frees the empty blocks of every heap, since their threads may be blocked.
+When the cage is full, each thread that needs a block gets a share of one reserve, and its own `RangeError` if that share lasts until its next poll. The collection
+before that frees the empty blocks of every heap, since their threads may be blocked. An operation that holds a lock or defers collections cannot collect
+first, and cannot use the garbage of other heaps. So it can get the error with little alive, and ends the process if it needs more than the reserve has for it.
 
 With `BUSE(HARDENED_MALLOC)` freed memory stays with its kind of cell, in lists that all heaps of the group share (`RetiredMemoryOfGroup`).
 So a cage that one kind has filled has room for that kind on any thread afterwards, and none for a new heap.
