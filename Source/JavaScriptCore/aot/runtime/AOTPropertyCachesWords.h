@@ -196,6 +196,13 @@ struct NameOfText {
     UniquedStringImpl* uid;
 };
 
+struct NameOfLongText {
+    static constexpr unsigned numberOfPairs = 1024;
+    static constexpr unsigned pairShift = 64 - 10;
+    static constexpr uint32_t minLength = 8;
+    static constexpr uint32_t maxLength = 128;
+};
+
 struct FirstElementTransition {
     static constexpr unsigned numberOfEntries = 64;
     static constexpr uint32_t maxIndex = 15;

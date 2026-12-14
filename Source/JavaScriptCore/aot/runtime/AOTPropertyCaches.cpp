@@ -1108,11 +1108,16 @@ VMPropertyCaches::~VMPropertyCaches()
         if (entry.uid)
             entry.uid->deref();
     }
+    for (UniquedStringImpl* uid : m_tables.namesOfLongTexts) {
+        if (uid)
+            uid->deref();
+    }
     m_vm.aotState().pages->release(&m_tables, sizeof(Tables));
 }
 
 void VMPropertyCaches::rememberNameOfText(UniquedStringImpl* uid)
 {
+    rememberNameOfLongText(uid);
     uint32_t length = uid->length();
     if (uid->isSymbol() || !uid->is8Bit() || length < NameOfText::minLength || length > NameOfText::maxLength)
         return;
@@ -1138,6 +1143,43 @@ void VMPropertyCaches::rememberNameOfText(const NameOfText& name)
     if (entry.uid)
         entry.uid->deref();
     entry = name;
+}
+
+static unsigned firstIndexOfLongText(std::span<const Latin1Character> characters)
+{
+    const Latin1Character* start = characters.data();
+    const size_t length = characters.size();
+    uint64_t first = WTF::unalignedLoad<uint64_t>(start);
+    uint64_t middle = WTF::unalignedLoad<uint64_t>(start + length / 2 - sizeof(uint64_t) / 2);
+    uint64_t last = WTF::unalignedLoad<uint64_t>(start + length - sizeof(uint64_t));
+    uint64_t mixed = (first ^ std::rotl(middle, 23) ^ std::rotl(last, 41)) * NameOfText::multiplier + length;
+    return static_cast<unsigned>((mixed ^ mixed >> 32) * NameOfText::multiplier >> NameOfLongText::pairShift) * 2;
+}
+
+void VMPropertyCaches::rememberNameOfLongText(UniquedStringImpl* uid)
+{
+    if (uid->isSymbol() || !uid->is8Bit() || uid->length() < NameOfLongText::minLength || uid->length() > NameOfLongText::maxLength)
+        return;
+    UniquedStringImpl** pair = &m_tables.namesOfLongTexts[firstIndexOfLongText(uid->span8())];
+    if (pair[0] == uid || pair[1] == uid)
+        return;
+    uid->ref();
+    if (UniquedStringImpl* replaced = std::exchange(pair[1], std::exchange(pair[0], uid)))
+        replaced->deref();
+}
+
+UniquedStringImpl* VMPropertyCaches::findNameOfLongText(std::span<const Latin1Character> characters)
+{
+    const unsigned firstIndex = firstIndexOfLongText(characters);
+    for (unsigned index : { firstIndex, firstIndex + 1 }) {
+        UniquedStringImpl* uid = m_tables.namesOfLongTexts[index];
+        if (uid && uid->length() == characters.size() && equalSpans(uid->span8(), characters)) {
+            m_tables.missesOfLongTextsInARow = 0;
+            return uid;
+        }
+    }
+    ++m_tables.missesOfLongTextsInARow;
+    return nullptr;
 }
 
 void VMPropertyCaches::rememberNameOfWideText(UniquedStringImpl* uid)

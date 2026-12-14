@@ -444,6 +444,14 @@ public:
     const AbsenceFilter& absenceFilterFor(StructureID id) const { return m_absenceFilters[AbsenceFilter::indexFor(id.bits())]; }
     void rememberNameOfText(UniquedStringImpl*);
     void rememberNameOfWideText(UniquedStringImpl*);
+    UniquedStringImpl* findNameOfLongText(std::span<const Latin1Character>);
+
+    bool shouldLookForNameOfLongText()
+    {
+        constexpr uint32_t numberOfMissesInARowThatTire = 64;
+        constexpr uint32_t oneOf = 8;
+        return m_tables.missesOfLongTextsInARow < numberOfMissesInARowThatTire || !(++m_tables.missesOfLongTextsInARow % oneOf);
+    }
     const JSCell*& lastKeyWithoutAtomLike(const JSCell* key) { return m_tables.keysThatCameWithoutAtom[std::bit_cast<uintptr_t>(key) / MarkedBlock::atomSize % std::tuple_size_v<decltype(Tables::keysThatCameWithoutAtom)>]; }
 
     void dropChainDependent(VM&, uint32_t structureIDBits, UniquedStringImpl* uidOrNull) final;
@@ -465,6 +473,7 @@ private:
     void didChangeFilteredObject(JSObject* changed, UniquedStringImpl* uidOrNull);
     void forgetCreations();
     void rememberNameOfText(const NameOfText&);
+    void rememberNameOfLongText(UniquedStringImpl*);
 
     NameShapesOfStructure shapesBeforeListing(JSGlobalObject*, Structure*) const;
     NameShapes listOwnNames(Structure*) const;
@@ -477,6 +486,8 @@ private:
         std::array<uint8_t, MissesOfPairs::numberOfCounters> missesOfPairs;
         std::array<NameOfText, NameOfText::numberOfEntries> namesOfTexts;
         std::array<uint8_t, NameOfText::numberOfPairs> numbersOfNamesRemembered;
+        std::array<UniquedStringImpl*, 2 * NameOfLongText::numberOfPairs> namesOfLongTexts;
+        uint32_t missesOfLongTextsInARow;
         std::array<const JSCell*, 256> keysThatCameWithoutAtom;
         std::array<NameShapesOfStructure, NameShapesOfStructure::numberOfEntries> nameShapes;
         NameShapes nameShapesOfObjectPrototypes;

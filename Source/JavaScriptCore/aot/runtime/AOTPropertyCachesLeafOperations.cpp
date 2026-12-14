@@ -27,6 +27,7 @@
 #include "AOTBuiltinOperationSupport.h"
 #include "AOTPropertyCachesKeys.h"
 #include "AOTPropertyCachesStringKeys.h"
+#include "AOTRopeCharacters.h"
 #include "AOTRuntimeReporter.h"
 #include "AOTState.h"
 #include "ArrayStorage.h"
@@ -475,6 +476,35 @@ static JSValue readSparseElement(JSObject* object, uint32_t index)
     return entry->get();
 }
 
+static NEVER_INLINE UniquedStringImpl* findNameEqualToLongRope(Instance* instance, const JSRopeString* rope)
+{
+    VMPropertyCaches& tables = instance->state->propertyCaches->tables();
+    if (!tables.shouldLookForNameOfLongText())
+        return nullptr;
+    const unsigned length = rope->length();
+    std::array<Latin1Character, NameOfLongText::maxLength> buffer;
+    unsigned lengthInPlace;
+    const Latin1Character* characters = latin1CharactersInPlace(rope, lengthInPlace);
+    if (!characters) {
+        if (!tryWriteRope(rope, buffer.data(), std::to_address(buffer.end())))
+            return nullptr;
+        characters = buffer.data();
+    }
+    UniquedStringImpl* name = tables.findNameOfLongText(unsafeMakeSpan(characters, length));
+    if (name)
+        rope->resolveBySharing(*name);
+    return name;
+}
+
+static ALWAYS_INLINE UniquedStringImpl* findNameOfLongKey(Instance* instance, const JSCell* key)
+{
+    if (!key->isString() || !uncheckedDowncast<JSString>(key)->isRope())
+        return nullptr;
+    auto* rope = uncheckedDowncast<JSRopeString>(key);
+    const unsigned length = rope->length();
+    return length >= NameOfLongText::minLength && length <= NameOfLongText::maxLength && rope->is8Bit() ? findNameEqualToLongRope(instance, rope) : nullptr;
+}
+
 static KeyName nameOfKeyForLeaf(Instance* instance, JSCell* key, KeyAtomization atomization)
 {
     bool wasAtom = atomOfKey(key);
@@ -558,8 +588,9 @@ static StructuralRead readByKey(Instance* instance, JSCell* base, JSCell* key, L
     JSObject* object = asObject(base);
     if (key->isString() && !object->structure()->isDictionary() && isExpensiveToAtomize(*asString(key)) && !instance->state->propertyCaches->tables().mayHaveNameEqualTo(instance->globalObject, object, *asString(key)))
         return { jsUndefined(), LeafPresence::Absent };
+    UniquedStringImpl* longName = findNameOfLongKey(instance, key);
     const JSCell*& lastKeyWithoutAtom = instance->state->propertyCaches->tables().lastKeyWithoutAtomLike(key);
-    KeyName name = nameOfKeyForLeaf(instance, key, lastKeyWithoutAtom == key ? KeyAtomization::Atomize : KeyAtomization::OnlyExisting);
+    KeyName name = longName ? KeyName { KeyNameKind::Name, longName } : nameOfKeyForLeaf(instance, key, lastKeyWithoutAtom == key ? KeyAtomization::Atomize : KeyAtomization::OnlyExisting);
     switch (name.kind) {
     case KeyNameKind::NotAName:
         return { };
@@ -768,7 +799,11 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTPutByValGeneric, size_t, (Instance
     LeafOperationScope leaf(*instance->vm);
     JSValue value = JSValue::decode(encodedValue);
     LeafAnswer answer = LeafAnswer::TakeSlowPath;
-    KeyName name = base->isObject() ? nameOfKeyForLeaf(instance, key, KeyAtomization::Atomize) : KeyName { };
+    KeyName name;
+    if (base->isObject()) {
+        UniquedStringImpl* longName = findNameOfLongKey(instance, key);
+        name = longName ? KeyName { KeyNameKind::Name, longName } : nameOfKeyForLeaf(instance, key, KeyAtomization::Atomize);
+    }
     if (name.kind == KeyNameKind::Index && asObject(base)->trySetIndexQuickly(*instance->vm, name.index, value))
         answer = LeafAnswer::Yes;
     else if (name.kind == KeyNameKind::Name && base->type() == FinalObjectType)
