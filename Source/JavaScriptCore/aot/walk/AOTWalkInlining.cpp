@@ -2107,6 +2107,64 @@ static bool passesCallbackOfStub(const Walker& walker, FunctionID callee, const 
     return stubCanRunCallback(walker.program(), walker.facts(), callee, function, hasInitialValue);
 }
 
+static bool passesEnvironmentMadeHere(const Walker& walker, std::span<const Reference> passedOperands)
+{
+    return std::ranges::any_of(passedOperands, [&](Reference operand) {
+        if (!operand || !operand.isValue())
+            return false;
+        ValueID cell = underlyingCellOf(walker.code(), operand.id());
+        if (walker.code().isConstant(cell) || walker.code().at(cell).opcode != Opcode::NewObject || !walker.state().isFresh(Reference::value(cell)))
+            return false;
+        LayoutID layout = walker.code().at(cell).layout();
+        return layout && walker.program().at(layout).kind == LayoutKind::Environment;
+    });
+}
+
+static bool isForwarderNoLargerThanItsCall(const ThinSummary& summary, size_t numberOfOperands)
+{
+    static constexpr size_t callAndReadOfCallee = 2;
+    return summary.numberOfOwnCalls == 1 && summary.numberOfOperations + summary.numberOfArgumentsOfOwnCalls <= callAndReadOfCallee + numberOfOperands;
+}
+
+static bool callsClosureMadeHere(const Walker& walker, const Draft& site)
+{
+    if (site.opcode != Opcode::Call && site.opcode != Opcode::Construct)
+        return false;
+    Reference closure = closureCalledAtInlining(site);
+    if (!closure || !closure.isValue())
+        return false;
+    ValueID made = underlyingCellOf(walker.code(), closure.id());
+    return !walker.code().isConstant(made) && walker.code().at(made).opcode == Opcode::NewClosure && !walker.program().at(walker.code().at(made).function()).captures.isEmpty();
+}
+
+static bool constructsWhatLoopMayUse(const Walker& walker, const Draft& site)
+{
+    if (!constructionsOfInlining.contains(site.opcode) && (site.opcode != Opcode::CallDirect || !site.isConstruction()))
+        return false;
+    auto hasLoops = [&](FunctionID function) {
+        return function && walker.facts().summaries().at(function).has(SummaryTrait::HasLoops);
+    };
+    return hasLoops(walker.unit().function) || hasLoops(walker.currentFunction());
+}
+
+static bool isOrdinaryCopyFarFromLoops(const Walker& walker, const Draft& site, FunctionID callee, const PlaceOfCall& place, size_t numberOfOperands, const OperandsInSightAtInlining* inSight)
+{
+    if (place.isInLoop || walker.isInLoop() || walker.unrolledLoopHeader() || constructsWhatLoopMayUse(walker, site))
+        return false;
+    const BitVector& functionsNearLoops = walker.facts().linked().functionsNearLoops;
+    auto isNearLoops = [&](FunctionID function) {
+        return function && functionsNearLoops.get(function.index());
+    };
+    if (isNearLoops(walker.unit().function) || isNearLoops(walker.currentFunction()))
+        return false;
+    const ThinSummary& summary = walker.facts().summaries().at(callee);
+    if (summary.has(SummaryTrait::HasLoops) || isNoLargerThanCallWithItsOwnCallsAtInlining(summary, numberOfOperands) || isForwarderNoLargerThanItsCall(summary, numberOfOperands))
+        return false;
+    if (walker.facts().linked().function(callee).weightAsLeaf <= inlineLimitOfLeavesOutsideLoops + numberOfOperands)
+        return false;
+    return !inSight || (!callsClosureMadeHere(walker, site) && !passesEnvironmentMadeHere(walker, inSight->passedOperands));
+}
+
 static bool callAdmitsCopyAtInlining(const Walker& walker, const Draft& site, FunctionID callee, const PlaceOfCall& place, const OperandsInSightAtInlining* inSight)
 {
     auto copyPays = [&](size_t numberOfOperands) {
@@ -2118,7 +2176,7 @@ static bool callAdmitsCopyAtInlining(const Walker& walker, const Draft& site, Fu
             return false;
         if (isFetchedSoonerAsCall(walker, callee, numberOfOperands, place))
             return false;
-        return ((!inSight || !inSight->calleeStandsBehindBuiltin) && copyPaysAtInlining(walker, callee, numberOfOperands, place, inSight ? &inSight->passedOperands : nullptr))
+        return ((!inSight || !inSight->calleeStandsBehindBuiltin) && !isOrdinaryCopyFarFromLoops(walker, site, callee, place, numberOfOperands, inSight) && copyPaysAtInlining(walker, callee, numberOfOperands, place, inSight ? &inSight->passedOperands : nullptr))
             || isProfitableForPassedClosure(walker, callee, place, inSight ? &inSight->passedOperands : nullptr)
             || copyPaysForClosureThatCalleeOnlyCallsAtInlining(walker, callee, place, inSight ? &inSight->passedOperands : nullptr)
             || copyOfNakedConstructorPaysAtInlining(walker, callee, place, inSight ? &inSight->passedOperands : nullptr)

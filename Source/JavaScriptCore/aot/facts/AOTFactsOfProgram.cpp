@@ -3388,6 +3388,42 @@ FunctionsDoneInIterations findFunctionsFinishedInIterations(const Program& progr
     return found;
 }
 
+BitVector functionsNearLoopsIn(const Program& program, const LinkTables& linked)
+{
+    static constexpr unsigned levelsBelowLoops = 2;
+    const uint32_t numberOfFunctions = static_cast<uint32_t>(program.functions.size());
+    const uint32_t numberOfNodes = linked.numberOfNodesOfReferrers();
+    BitVector near(numberOfNodes);
+    for (uint32_t index = 0; index < numberOfFunctions; ++index) {
+        FunctionID function(index);
+        const LinkedFunction& link = linked.function(function);
+        if (!link.isReached || program.at(function).isModuleBody())
+            continue;
+        bool isRepeated = link.isIterationCallback || linked.isCalledInLoops(function) || linked.functionsDoneInIterations.get(index) || linked.functionsCalledByValueInLoops.get(index);
+        if (isRepeated || link.isNamedInItsCycle || linked.functionsReachedByRecursion.get(index))
+            near.quickSet(index);
+    }
+    Vector<uint32_t> below;
+    for (unsigned level = 0; level < levelsBelowLoops && linked.firstReferrer.size() == numberOfNodes + 1; ++level) {
+        below.shrink(0);
+        for (uint32_t node = 0; node < numberOfNodes; ++node) {
+            auto isNear = [&](FunctionID referrer) {
+                return near.quickGet(referrer.index());
+            };
+            if (!near.quickGet(node) && std::ranges::any_of(linked.referrersOf(FunctionID(node)), isNear))
+                below.append(node);
+        }
+        for (uint32_t node : below)
+            near.quickSet(node);
+    }
+    for (uint32_t index = 0; index < numberOfFunctions; ++index) {
+        FunctionID function(index);
+        if (program.at(function).isModuleBody() || linked.function(function).runsAtMostOnce)
+            near.quickSet(index);
+    }
+    return near;
+}
+
 void markLiteralsStoredByCallees(ThinSummaries& summaries, const LinkTables& linked, const LinkTables& held)
 {
     ThinSummaries::ElementStores stores = summaries.takeElementStores();

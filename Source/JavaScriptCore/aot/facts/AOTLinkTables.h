@@ -744,6 +744,7 @@ struct LinkTables : LinkedFirstStores {
     BitVector functionsInElements;
     bool isCalledInLoops(FunctionID function) const { return functionsCalledInLoops.get(function.index()) || functionsInElements.get(function.index()); }
     BitVector functionsCalledByValueInLoops;
+    BitVector functionsNearLoops;
     BitVector functionsCalledByComparators;
     BitVector constructorsCalledInLoops;
     BitVector constructorsCalledInNestedIterations;
