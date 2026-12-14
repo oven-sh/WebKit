@@ -258,12 +258,19 @@ private:
         }
     }
 
+    void emitStoreEndOfSearch()
+    {
+        move(TrustedImmPtr(&m_automaton.m_matcher.endOfSearch()), tempGPR);
+        store32(positionGPR, Address(tempGPR));
+    }
+
     void emitReturn(auto start)
     {
-        // The end of a failed search becomes lastIndex.
-        if (m_automaton.m_goal == Goal::Search)
+        if (m_automaton.m_goal == Goal::Search) {
+            emitStoreEndOfSearch();
+            // The end of a failed search becomes lastIndex.
             move(TrustedImm32(0), GPRInfo::returnValueGPR2);
-        else
+        } else
             move(positionGPR, GPRInfo::returnValueGPR2);
         move(TrustedImm64(static_cast<int64_t>(start)), GPRInfo::returnValueGPR);
         emitFunctionEpilogue();
@@ -297,6 +304,7 @@ private:
             return goTo({ Target::Kind::Advance, action.operand });
         if (m_automaton.m_goal != Goal::Search)
             return emitReturn(0);
+        emitStoreEndOfSearch();
         load32(Address(outputGPR), GPRInfo::returnValueGPR);
         load32(Address(outputGPR, sizeof(int)), GPRInfo::returnValueGPR2);
         emitFunctionEpilogue();

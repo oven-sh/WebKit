@@ -138,8 +138,10 @@ MatchResult LinearAutomaton::interpretInDirection(std::span<const CharType> subj
     unsigned row = startRow(readSymbol<direction == Forward ? Backward : Forward>(pattern, subject, position).symbol);
     auto transitions = m_transitions.mutableSpan();
     int64_t timeUntilTierUp = m_timeUntilTierUp - timeOfCall;
-    auto saveTime = makeScopeExit([&] {
+    auto saveProgress = makeScopeExit([&] {
         m_timeUntilTierUp = timeUntilTierUp;
+        if (m_goal == Goal::Search)
+            m_matcher.endOfSearch() = position;
     });
 
     while (true) {

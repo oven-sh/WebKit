@@ -27,17 +27,20 @@ private:
 
 // The non-backtracking engine for one RegExp. Only the thread of its VM may use it. See LinearEngine.md.
 //
-// Everything but following built transitions through the subject costs credit, in steps of backtracking.
-// A match that runs out of it is given up. What was built for it stays.
+// Work costs credit, in steps of backtracking. A match that runs out of it is given up. What was built for it stays.
+// Reading the subject is paid for afterwards, which can leave a debt for the next match.
 class LinearMatcher : public DoublyLinkedListNode<LinearMatcher> {
     WTF_MAKE_TZONE_ALLOCATED(LinearMatcher);
     WTF_MAKE_NONCOPYABLE(LinearMatcher);
 public:
-    explicit LinearMatcher(unsigned sourceLength);
+    LinearMatcher(StringView source, OptionSet<Flags>);
     ~LinearMatcher();
 
     enum class Status : uint8_t { Ready, NeedsCredit, Unsupported };
     Status prepare(StringView source, OptionSet<Flags>, int64_t credit);
+    void limitDebtForReading(unsigned maxSteps);
+    // Whether a search by backtracking can cost more than in proportion to how far it moves the start.
+    bool mayBeatRestarts(StringView source, OptionSet<Flags>);
 
     // Without an output it finds only the bounds. The start of the result is JSRegExpResult::ErrorHitLimit when out of credit.
     ALWAYS_INLINE MatchResult match(StringView subject, unsigned start, int* output)
@@ -49,15 +52,20 @@ public:
             if (U16_IS_LEAD(subject[start - 1]))
                 --start;
         }
-        if (m_needsMoreThanSearch) [[unlikely]]
-            return matchSlow(subject, start, output);
-        return search(subject, start, output);
+        constexpr unsigned charactersPerStep = 4;
+        m_stepsSpentOnReading = 0;
+        m_endOfSearch = start;
+        MatchResult result = m_needsMoreThanSearch ? matchSlow(subject, start, output) : search(subject, start, output);
+        spendOnReading((m_endOfSearch - start) / charactersPerStep);
+        return result;
     }
 
     size_t estimatedSizeInBytes() const;
 
     // For LinearAutomaton.
     const LinearPattern& pattern() const LIFETIME_BOUND { return *m_pattern; }
+    // Where an automaton with Goal::Search leaves how far it has read.
+    unsigned& endOfSearch() LIFETIME_BOUND { return m_endOfSearch; }
     JSRegExpResult testLookaround(unsigned index, unsigned position);
     bool spend(uint64_t work)
     {
@@ -100,6 +108,12 @@ private:
         return captureByRetracing(automaton, subject, start, output);
     }
 
+    bool spendOnReading(uint64_t steps)
+    {
+        m_stepsSpentOnReading += steps;
+        return spend(steps);
+    }
+
     void payForCompiling(uint64_t instructions);
     void forgetPattern();
     MatchResult captureByRetracing(LinearAutomaton&, StringView, unsigned start, int* output);
@@ -118,10 +132,13 @@ private:
     size_t m_sizeInPool { 0 };
     StringView m_subject;
     int64_t m_credit { 0 };
+    int64_t m_stepsSpentOnReading { 0 };
     size_t m_patternSizeInBytes { 0 };
     unsigned m_instructionsPaidFor { 0 };
     std::array<int, 2> m_bounds { };
     unsigned m_maxDistanceFromEnd { 0 };
+    unsigned m_endOfSearch { 0 };
+    std::optional<bool> m_mayBeatRestarts;
     bool m_needsMoreThanSearch { false };
     bool m_isUnsupported { false };
 };

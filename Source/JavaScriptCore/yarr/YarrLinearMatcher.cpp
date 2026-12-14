@@ -1,7 +1,9 @@
 #include "config.h"
 #include "YarrLinearMatcher.h"
 
+#include "AOTRemovableFeature.h"
 #include "Options.h"
+#include "YarrBacktrackingBudget.h"
 #include "YarrJIT.h"
 #include <wtf/DataLog.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -60,9 +62,13 @@ void LinearMatcherPool::evictLeastRecentlyUsed()
 static constexpr unsigned maxLinearInstructions = 1 << 18;
 
 // It begins in debt for compiling, so that a RegExp that overruns its budget once by a little is never compiled.
-LinearMatcher::LinearMatcher(unsigned sourceLength)
+LinearMatcher::LinearMatcher(StringView source, OptionSet<Flags> flags)
 {
-    payForCompiling(64 + 2 * static_cast<uint64_t>(sourceLength));
+    payForCompiling(64 + 2 * static_cast<uint64_t>(source.length()));
+
+    // The code of an image runs without the tables of Unicode properties. Parsing its source would end the process.
+    if (isFeatureRemoved(RemovableFeature::RegExpUnicodeProperties) && flags.containsAny({ Flags::Unicode, Flags::UnicodeSets }))
+        m_isUnsupported = source.containsIgnoringASCIICase("\\p{"_s);
 }
 
 LinearMatcher::~LinearMatcher()
@@ -87,6 +93,29 @@ void LinearMatcher::payForCompiling(uint64_t instructions)
     constexpr unsigned stepsPerInstruction = 64;
     m_instructionsPaidFor = std::min<uint64_t>(instructions, maxLinearInstructions);
     spend(stepsPerInstruction * instructions);
+}
+
+void LinearMatcher::limitDebtForReading(unsigned maxSteps)
+{
+    int64_t debt = std::min(-m_credit, m_stepsSpentOnReading);
+    if (debt <= maxSteps)
+        return;
+    m_credit += debt - maxSteps;
+    m_stepsSpentOnReading = maxSteps;
+}
+
+bool LinearMatcher::mayBeatRestarts(StringView source, OptionSet<Flags> flags)
+{
+    if (m_isUnsupported)
+        return false;
+    if (!m_mayBeatRestarts) {
+        ErrorCode error = ErrorCode::NoError;
+        YarrPattern pattern(source, flags, error);
+        if (hasError(error))
+            return false;
+        m_mayBeatRestarts = needsBacktrackingBudget(pattern, { .repeatsOnceThroughAlternatives = true });
+    }
+    return *m_mayBeatRestarts;
 }
 
 auto LinearMatcher::prepare(StringView source, OptionSet<Flags> flags, int64_t credit) -> Status
@@ -202,7 +231,7 @@ JSRegExpResult LinearMatcher::testLookaround(unsigned index, unsigned position)
         return JSRegExpResult::ErrorHitLimit;
     uint64_t charactersRead = std::abs(static_cast<int64_t>(result.end) - position) + 1;
     lookaround.charactersRead += charactersRead;
-    if (!spend(charactersRead))
+    if (!spendOnReading(charactersRead))
         return JSRegExpResult::ErrorHitLimit;
     return result ? JSRegExpResult::Match : JSRegExpResult::NoMatch;
 }
@@ -222,7 +251,7 @@ NEVER_INLINE bool LinearMatcher::markPositions(unsigned index)
         lookaround.marks.clear();
         return false;
     }
-    return spend(m_subject.length());
+    return spendOnReading(m_subject.length());
 }
 
 // Each iteration clears the captures of the one before, so a lookaround's captures are those of the last place where it held.

@@ -135,14 +135,14 @@ ALWAYS_INLINE MatchResult RegExp::matchOverBudget(JSGlobalObject* nullOrGlobalOb
 }
 
 template<Yarr::MatchFrom matchFrom>
-ALWAYS_INLINE std::optional<MatchResult> RegExp::tryMatchWithoutRestarts(VM& vm, StringView s, unsigned startOffset, int* offsetVector)
+ALWAYS_INLINE std::optional<MatchResult> RegExp::tryMatchWithoutRestarts(VM& vm, StringView s, unsigned startOffset, int* offsetVector, unsigned restarts)
 {
+    if (restarts < restartsBeforeLinearTurn || !hasOneBitSet(restarts)) [[likely]]
+        return std::nullopt;
     if constexpr (matchFrom == Yarr::MatchFrom::CompilerThread)
         return MatchResult { static_cast<size_t>(Yarr::JSRegExpResult::JITCodeFailure), 0 };
-    else {
-        auto result = takeLinearTurn(vm, s, startOffset, offsetVector, creditOfLastLinearTurn);
-        return result ? std::optional { *result } : std::nullopt;
-    }
+    else
+        return takeLinearTurnAfterRestarts(vm, s, startOffset, offsetVector, restarts);
 }
 
 template<Yarr::MatchFrom matchFrom>
@@ -153,10 +153,8 @@ NEVER_INLINE int RegExp::matchInlineAtCodePointBoundaries(JSGlobalObject* nullOr
     int result = matchInlineOnce<matchFrom>(nullOrGlobalObject, vm, s, startOffset, ovector);
     for (unsigned restarts = 0; result > static_cast<int>(startOffset) && splitsSurrogatePair(s, result); ++restarts) {
         startOffset = result + 1;
-        if (restarts == restartsBeforeLinearTurn) [[unlikely]] {
-            if (auto bounds = tryMatchWithoutRestarts<matchFrom>(vm, s, startOffset, ovector.data()))
-                return bounds->start;
-        }
+        if (auto bounds = tryMatchWithoutRestarts<matchFrom>(vm, s, startOffset, ovector.data(), restarts))
+            return bounds->start;
         result = matchInlineOnce<matchFrom>(nullOrGlobalObject, vm, s, startOffset, ovector);
     }
     return result;
@@ -337,10 +335,8 @@ NEVER_INLINE MatchResult RegExp::matchInlineAtCodePointBoundaries(JSGlobalObject
     MatchResult result = matchInlineOnce<matchFrom>(nullOrGlobalObject, vm, s, startOffset);
     for (unsigned restarts = 0; result && result.start > startOffset && splitsSurrogatePair(s, result.start); ++restarts) {
         startOffset = result.start + 1;
-        if (restarts == restartsBeforeLinearTurn) [[unlikely]] {
-            if (auto bounds = tryMatchWithoutRestarts<matchFrom>(vm, s, startOffset, nullptr))
-                return *bounds;
-        }
+        if (auto bounds = tryMatchWithoutRestarts<matchFrom>(vm, s, startOffset, nullptr, restarts))
+            return *bounds;
         result = matchInlineOnce<matchFrom>(nullOrGlobalObject, vm, s, startOffset);
     }
     return result;

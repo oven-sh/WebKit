@@ -40,9 +40,10 @@ a match to begin, skip 16 characters at a time. At a transition that was not com
    each of the many matches of a global search could spend the budget of the whole.
 3. Over budget, the engines take turns (`RegExp::matchWithBothEngines`). The linear one is credited with the steps that
    backtracking wasted. It pays for compiling, building states and lookarounds, and keeps what it built. If that is not enough,
-   backtracking starts over with four times the steps.
+   backtracking starts over with four times the steps. Reading is paid for afterwards, since backtracking may skip what an automaton
+   reads. Of that debt a later match owes no more than the length of its own subject.
 4. With the `u` or `v` flag, backtracking starts over with a new budget behind a match that begins inside a surrogate pair. After 16
-   such restarts the linear engine gets one long turn.
+   such restarts, and whenever their number has doubled, the linear engine gets a turn if the pattern needs a budget.
 
 So a pattern whose DFA explodes, but which backtracks little, is still answered by backtracking. No subject changes the engine on
 which later matches begin. When the matchers of a VM exceed `regExpLinearMemoryLimit`, the least recently used are emptied.
@@ -70,9 +71,14 @@ turns to flat programs after 64 MB of code, so a fuzzer needs a new process ever
 ## What it does not protect
 
 - Patterns with backreferences, of more than 2^18 instructions, or beyond the limits of `LinearCompiler`. They run as before.
-- `Yarr::RegularExpression`, which still gives up at `Yarr::matchLimit`.
+- Patterns with `\p{...}` in an executable from which the tables of Unicode properties were removed by name.
+- `Yarr::RegularExpression` and other callers of `Yarr::interpret()`, such as the filters of Bun's bundler plugins. They still give
+  up at `Yarr::matchLimit`.
+- A fixed count of one character or class is not counted: `/\w{1000,}=/` can read 1000 characters from each position.
 - The sum over many matches. `/a*b|a/g` reads to the end of `aaa...` for each match, which is quadratic in either engine.
-  So is trying a sticky pattern at every position.
+  So is trying a sticky pattern at every position. Two such sums take longer than with backtracking alone:
+  - `/(\w+\s?)+:|\w+/g` would be given up at its first match. Now each match spends its budget on the rest of the subject.
+  - `/\s(?![^<]*>)/g` is quadratic within a tag. If that costs less than two passes over the subject, the engines take turns in vain.
 - Patterns that are hard for both engines. Where the DFA explodes, a character can cost the size of the unrolled pattern, and the
   turns of backtracking multiply that: `/(?:.{0,50},){4}x/` can take seconds for 100 KB.
 - The answer, for those patterns. When backtracking reaches `Yarr::matchLimit` or runs out of memory, the linear engine has one last

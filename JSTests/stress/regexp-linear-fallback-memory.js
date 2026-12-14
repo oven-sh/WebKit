@@ -32,6 +32,19 @@ let growth = growthOf(subject => {
 if (growth)
     throw new Error(`lookbehind grew by ${growth} bytes`);
 
+// Restarts inside surrogate pairs build no automaton for a pattern that needs no budget.
+const bounded = /\B|a.{30}x/u;
+growth = growthOf(subject => bounded.test(subject), "c\u{1f600}c", "c\u{1f600}".repeat(500) + "c");
+if (growth > 2000)
+    throw new Error(`restarts grew by ${growth} bytes`);
+
+// The lookahead leaves a debt of the long subject's length. The short one still gets to the automaton with captures, which grows.
+const indebted = /(?:a|c)a*b|(xy!)|x(?=[^]*zz)y/;
+indebted.test("a".repeat(2000) + "-xy!b");
+indebted.test("a".repeat(100) + "-xy!b" + " ".repeat(3000000));
+if (!growthOf(subject => indebted.exec(subject), "xy!", "a".repeat(200) + "-xy!b"))
+    throw new Error("a short subject paid for a long one");
+
 // Small matchers count toward the limit, and one that was emptied is built again.
 const regExps = Array.from({ length: 40 }, (_, i) => new RegExp(`(?:a|c)a*b|!{1,${300 + i}}`));
 growth = growthOf(subject => {

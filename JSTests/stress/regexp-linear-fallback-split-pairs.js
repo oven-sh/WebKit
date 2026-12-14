@@ -14,8 +14,8 @@ const subject = "a\u{1f600}".repeat(180000) + "aa";
 check(/(?=.*)x|(\B)/u, subject, subject.length - 1);
 
 for (let count = 15; count < 20; ++count) {
-    // The non-backtracking engine declines the second.
-    for (const regExp of [/\B/u, /(x)\1|\B/u]) {
+    // Only the first gives the non-backtracking engine a turn.
+    for (const regExp of [/.*x|\B/u, /\B/u, /(x)\1|\B/u]) {
         check(regExp, "a\u{1f600}".repeat(count), 3 * count);
         check(regExp, "a\u{1f600}".repeat(count) + "a", -1);
     }

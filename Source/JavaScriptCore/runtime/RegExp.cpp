@@ -671,7 +671,7 @@ void RegExp::setLinearMatcher(std::unique_ptr<Yarr::LinearMatcher>&& matcher)
 Yarr::LinearMatcher& RegExp::ensureLinearMatcher()
 {
     if (!linearMatcher())
-        setLinearMatcher(makeUnique<Yarr::LinearMatcher>(m_patternString.length()));
+        setLinearMatcher(makeUnique<Yarr::LinearMatcher>(m_patternString, m_flags));
     return *linearMatcher();
 }
 
@@ -726,13 +726,18 @@ MatchResult RegExp::matchByBacktracking(JSGlobalObject* nullOrGlobalObject, VM& 
     return resultOf(Yarr::interpret(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsets.data()), allowance));
 }
 
-NEVER_INLINE auto RegExp::takeLinearTurn(VM& vm, StringView s, unsigned startOffset, int* offsetVector, int64_t credit) -> std::expected<MatchResult, LinearTurnFailure>
+auto RegExp::takeLinearTurn(VM& vm, StringView s, unsigned startOffset, int* offsetVector, int64_t credit) -> std::expected<MatchResult, LinearTurnFailure>
 {
-    JSC_REMOVABLE_DEFINITION(RegExp, &RegExp::takeLinearTurn);
     using Status = Yarr::LinearMatcher::Status;
 
     // The code of an image has its budget whatever the option says.
-    Status status = Options::useRegExpLinearFallback() ? ensureLinearMatcher().prepare(m_patternString, m_flags, credit) : Status::Unsupported;
+    if (!Options::useRegExpLinearFallback())
+        return std::unexpected(LinearTurnFailure::Unsupported);
+
+    auto& matcher = ensureLinearMatcher();
+    // A short subject does not pay for a long one before it.
+    matcher.limitDebtForReading(s.length());
+    Status status = matcher.prepare(m_patternString, m_flags, credit);
     if (status != Status::Ready)
         return std::unexpected(status == Status::Unsupported ? LinearTurnFailure::Unsupported : LinearTurnFailure::NeedsCredit);
 #if ENABLE(AOT)
@@ -740,10 +745,22 @@ NEVER_INLINE auto RegExp::takeLinearTurn(VM& vm, StringView s, unsigned startOff
         AOT::countEvent(vm, AOT::RuntimeCounterID::RegExpLongSearchesInterpreted);
 #endif
     MatchResult result = matchWithLinearCode(vm, s, startOffset, offsetVector);
-    vm.regExpCache()->ensureLinearMatcherPool().didUse(*linearMatcher());
+    vm.regExpCache()->ensureLinearMatcherPool().didUse(matcher);
     if (result.start == static_cast<size_t>(Yarr::JSRegExpResult::ErrorHitLimit))
         return std::unexpected(LinearTurnFailure::NeedsCredit);
     return result;
+}
+
+NEVER_INLINE std::optional<MatchResult> RegExp::takeLinearTurnAfterRestarts(VM& vm, StringView s, unsigned startOffset, int* offsetVector, unsigned restarts)
+{
+    JSC_REMOVABLE_DEFINITION(RegExp, &RegExp::takeLinearTurnAfterRestarts);
+    if (!Options::useRegExpLinearFallback() || !ensureLinearMatcher().mayBeatRestarts(m_patternString, m_flags))
+        return std::nullopt;
+
+    // What the restarts have cost is not known. Each may have read all of the subject.
+    int64_t credit = static_cast<int64_t>(restarts) * s.length() / 4;
+    auto result = takeLinearTurn(vm, s, startOffset, offsetVector, credit);
+    return result ? std::optional { *result } : std::nullopt;
 }
 
 // Either engine can be the slower one by any factor, so they take turns. The linear one gets as many steps as
@@ -753,11 +770,14 @@ NEVER_INLINE MatchResult RegExp::matchWithBothEngines(JSGlobalObject* nullOrGlob
     JSC_REMOVABLE_DEFINITION(RegExp, &RegExp::matchWithBothEngines);
     constexpr auto overBudget = static_cast<size_t>(Yarr::JSRegExpResult::ErrorHitLimit);
     constexpr int64_t growth = 4;
+    constexpr int64_t creditOfLastTurn = 4LL * Yarr::matchLimit;
 
     int64_t allowance = std::max(Options::regExpBacktrackingAllowance(), 1);
     while (true) {
         bool isLastTurn = furthestOffset == Yarr::offsetNoMatch;
-        int64_t credit = isLastTurn ? creditOfLastLinearTurn : allowance + (static_cast<int64_t>(furthestOffset - startOffset) << Options::regExpBacktrackingStepsPerCharacterLog2());
+        if (isLastTurn && linearMatcher())
+            linearMatcher()->limitDebtForReading(0);
+        int64_t credit = isLastTurn ? creditOfLastTurn : allowance + (static_cast<int64_t>(furthestOffset - startOffset) << Options::regExpBacktrackingStepsPerCharacterLog2());
         auto linearResult = takeLinearTurn(vm, s, startOffset, offsetVector, credit);
         if (linearResult)
             return *linearResult;
