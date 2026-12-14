@@ -1041,9 +1041,10 @@ BitVector StateOfLinkReach::findFilesThatHaveRunToTheirEndWhereOthersNameThem() 
     };
     uint32_t numberOfModules = static_cast<uint32_t>(m_program.modules.size());
     BitVector found(numberOfModules);
+    const bool codeOutsideImageMayAskCache = !refusedCodeOf(m_program).codeOutsideImage;
     for (uint32_t index = 0; index < numberOfModules; ++index) {
         const Module& module = m_program.modules[index];
-        bool isFoundInCache = module.flags.contains(ModuleFlags::IsListedInCache) && !module.requests.isEmpty();
+        bool isFoundInCache = codeOutsideImageMayAskCache && module.flags.contains(ModuleFlags::IsListedInCache) && !module.requests.isEmpty();
         if (module.kind == ModuleKind::CommonJs && module.body && module.flags.contains(ModuleFlags::CachesEvaluationError) && !isFoundInCache && !module.flags.containsAny(flagsOfModulesThatOthersMayFindUnfinished))
             found.quickSet(index);
     }
@@ -1082,7 +1083,7 @@ BitVector StateOfLinkReach::findFilesThatHaveRunToTheirEndWhereOthersNameThem() 
         noteThatRequestersWait(toVisit.takeLast());
 
     static constexpr OptionSet<ModuleFlags> flagsOfModulesEvaluatedOutOfOrder {
-        ModuleFlags::IsFoundByName, ModuleFlags::MayBeMocked, ModuleFlags::MayBeEvicted, ModuleFlags::MayBeReevaluated, ModuleFlags::LoaderReturnsNamespace, ModuleFlags::IsListedInCache,
+        ModuleFlags::IsFoundByName, ModuleFlags::MayBeMocked, ModuleFlags::MayBeEvicted, ModuleFlags::MayBeReevaluated, ModuleFlags::LoaderReturnsNamespace,
         ModuleFlags::IsExposedByRequireCache, ModuleFlags::IsExposedByTestRunner, ModuleFlags::IsImportableDuringEvaluation, ModuleFlags::IsLoadedByLoader, ModuleFlags::IsRequiredDuringLoad,
         ModuleFlags::IsChangedOnDiskByRun, ModuleFlags::IsReloadable,
     };
@@ -1106,7 +1107,8 @@ BitVector StateOfLinkReach::findFilesThatHaveRunToTheirEndWhereOthersNameThem() 
     while (!toVisit.isEmpty()) {
         ModuleID id = toVisit.takeLast();
         const Module& module = m_program.at(id);
-        bool isFoundUnfinished = isRequired.quickGet(id.index()) || module.flags.containsAny(flagsOfModulesEvaluatedOutOfOrder);
+        bool isFoundInCache = codeOutsideImageMayAskCache && module.flags.contains(ModuleFlags::IsListedInCache);
+        bool isFoundUnfinished = isFoundInCache || isRequired.quickGet(id.index()) || module.flags.containsAny(flagsOfModulesEvaluatedOutOfOrder);
         if (isFoundUnfinished)
             continue;
         if (module.kind == ModuleKind::SourceText && module.body && !isModuleOfBundle(m_program, id) && module.flags.contains(ModuleFlags::CachesEvaluationError) && !waitsForOthers.quickGet(id.index()))
