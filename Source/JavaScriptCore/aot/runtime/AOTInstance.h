@@ -434,6 +434,7 @@ struct Instance : InstanceHeader {
     static constexpr ptrdiff_t offsetOfAnswerHandlers(AnswerHandlerTable);
 
     std::span<BoxedCallEntry, StubWords::numberOfBoxedCallEntries> boxedCalls() { return std::span<BoxedCallEntry, StubWords::numberOfBoxedCallEntries> { reinterpret_cast<BoxedCallEntry*>(reinterpret_cast<uint8_t*>(this) + offsetOfBoxedCalls()), StubWords::numberOfBoxedCallEntries }; }
+    std::span<BoxedCallEntry, StubWords::numberOfBoxedCallRows> boxedCallRows() { return std::span<BoxedCallEntry, StubWords::numberOfBoxedCallRows> { boxedCalls().data() - 1, StubWords::numberOfBoxedCallRows }; }
     static constexpr ptrdiff_t offsetOfBoxedCalls();
     std::span<const MappedCopy*, AllocationWords::numberOfCopiesWithoutFrame> copiesWithoutFrame() { return std::span<const MappedCopy*, AllocationWords::numberOfCopiesWithoutFrame> { reinterpret_cast<const MappedCopy**>(reinterpret_cast<uint8_t*>(this) + InstanceLayout::offsetOfCopiesWithoutFrame), AllocationWords::numberOfCopiesWithoutFrame }; }
     std::span<KeyedValuePlace, KeyedValuePlace::numberOfPlaces> keyedValuePlaces() { return std::span<KeyedValuePlace, KeyedValuePlace::numberOfPlaces> { reinterpret_cast<KeyedValuePlace*>(reinterpret_cast<uint8_t*>(this) + InstanceLayout::offsetOfKeyedValuePlaces), KeyedValuePlace::numberOfPlaces }; }
@@ -489,9 +490,9 @@ constexpr ptrdiff_t Instance::offsetOfAnswerHandlers(AnswerHandlerTable table)
 constexpr ptrdiff_t Instance::offsetOfBoxedCalls()
 {
 #if AOT_BOXED_CALLS_LIE_OUTSIDE_INSTANCE
-    return InstanceLayout::offsetOfBoxedCalls;
+    return InstanceLayout::offsetOfBoxedCalls + static_cast<ptrdiff_t>(sizeof(BoxedCallEntry));
 #else
-    return AOT_INSTANCE_OFFSET(stubs.boxedCalls);
+    return AOT_INSTANCE_OFFSET(stubs.boxedCallRows) + static_cast<ptrdiff_t>(sizeof(BoxedCallEntry));
 #endif
 }
 
@@ -509,7 +510,7 @@ static_assert(AOT_INSTANCE_OFFSET(defaultCollator) < InstanceLayout::offsetOfWor
 static_assert(!OBJECT_OFFSETOF(InstanceHeader, runtimeTable));
 #endif
 #if AOT_BOXED_CALLS_LIE_OUTSIDE_INSTANCE
-static_assert(UINT8_MAX * sizeof(BoxedCallEntry) <= InstanceLayout::bytesReservedForBoxedCalls);
+static_assert((UINT8_MAX + 1) * sizeof(BoxedCallEntry) <= InstanceLayout::bytesReservedForBoxedCalls);
 static_assert(InstanceLayout::offsetOfBoxedCalls < 0
     ? InstanceLayout::offsetOfBoxedCalls + static_cast<ptrdiff_t>(InstanceLayout::bytesReservedForBoxedCalls + sizeof(InstancePrefix)) <= 0
     : static_cast<ptrdiff_t>(sizeof(Instance)) <= InstanceLayout::offsetOfBoxedCalls);

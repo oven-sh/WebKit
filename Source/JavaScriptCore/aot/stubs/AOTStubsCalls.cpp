@@ -89,6 +89,7 @@ StubSignature signatureOfCallValueWithoutThis(StubKey)
 StubSignature signatureOfCallValueCell(StubKey) { return callConventionSignature({ }); }
 StubSignature signatureOfCallValueCellWithoutThis(StubKey) { return callConventionSignature({ }); }
 StubSignature signatureOfCallValueFunctionOfEngine(StubKey) { return callConventionSignature({ }); }
+StubSignature signatureOfCallValueCellBehindSlimTest(StubKey) { return callConventionSignature({ }); }
 StubSignature signatureOfCallValueLending(StubKey) { return callConventionSignature({ }); }
 StubSignature signatureOfCallValueWithCount(StubKey) { return callConventionSignatureWithCount(); }
 StubSignature signatureOfCallCellWithCount(StubKey) { return callConventionSignatureWithCount(); }
@@ -275,8 +276,12 @@ static JumpList emitEnterClosureCell(StubAssembler& jit, const CallRegisters& re
         emitEnterCodeOfWordAt(jit, registers, offsetOfSlimClosureWord, count);
         notCommonCase.link(&jit);
         uncommonCase = jit.label();
+        if (jit.callPosition() == CallPosition::Ordinary)
+            jit.bindEntry(callValueCellBehindSlimTest(count));
         isNotSlim = branchIfTopByteRefusesCount(jit, offsetOfSlimClosureWord, ClosureWord::maxNumberOfParameters);
     } else {
+        if (jit.callPosition() == CallPosition::Ordinary)
+            jit.bindEntry(callValueCellBehindSlimTest(count));
         jit.load32(Address(calleeGPR, JSCell::structureIDOffset()), registers.word);
         isNotSlim = jit.branch32(CCallHelpers::NotEqual, registers.word, Address(instanceGPR, AOT_INSTANCE_OFFSET(slimClosureHeaders[0])));
         Jump notCommonCase = branchIfTopByteRefusesCount(jit, offsetOfSlimClosureWord, count);
@@ -479,7 +484,7 @@ static void emitCallValueCopy(StubAssembler& jit)
         notCommonCase.link(&jit);
     }
     Label uncommonCase = jit.label();
-    jit.jumpToStub(callValueCell(count));
+    jit.jumpToStub(!isDelegated && jit.options().hasOneInstance ? callValueCellBehindSlimTest(count) : callValueCell(count));
 
     jit.bindEntryBehindItsHead(entry(callValueWithoutThis(count)));
     isNoCell.append(jit.branchIfNotCell(calleeGPR));

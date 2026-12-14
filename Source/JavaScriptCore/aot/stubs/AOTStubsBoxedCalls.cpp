@@ -72,15 +72,14 @@ static constexpr JSTypeRange arrayTypes { ArrayType, DerivedArrayType };
 static_assert(DerivedArrayType == ArrayType + 1);
 static constexpr JSTypeRange typedArrayTypes { static_cast<JSType>(FirstTypedArrayType), static_cast<JSType>(LastTypedArrayTypeExcludingDataView) };
 
-constexpr int32_t hasNoBoxedCallEntry = UINT8_MAX;
-static_assert(StubWords::numberOfBoxedCallEntries < hasNoBoxedCallEntry);
+static_assert(!StubWords::rowOfBoxedCallToLookUp && StubWords::numberOfBoxedCallRows <= UINT8_MAX);
 constexpr int32_t offsetOfBoxedCallTable = Instance::offsetOfBoxedCalls();
 constexpr StubRegister boxedCallEntryRegister = StubRegister::T9;
 constexpr int32_t mostValuesMovedByShiftInStub = 16;
 constexpr int32_t mostValuesMovedBySpliceInStub = 256;
 constexpr int32_t mostWordsSearchedInStub = 64;
 
-void emitBoxedCallDispatch(StubAssembler& jit, const CallRegisters& registers, unsigned count, JumpList& hasNoBoxedCall)
+void emitBoxedCallDispatch(StubAssembler& jit, const CallRegisters& registers, unsigned count)
 {
     if (count < BoxedCallEntry::minArgumentCount || count > BoxedCallEntry::maxArgumentCount)
         return;
@@ -92,9 +91,7 @@ void emitBoxedCallDispatch(StubAssembler& jit, const CallRegisters& registers, u
 
     const Address indexOfBoxedCall(executable, NativeExecutable::offsetOfIndexOfBoxedCall());
     Label isLookedUp = jit.label();
-    hasNoBoxedCall.append(jit.branch8(CCallHelpers::Equal, indexOfBoxedCall, TrustedImm32(hasNoBoxedCallEntry)));
     jit.load8(indexOfBoxedCall, entry);
-    Jump isNotLookedUp = jit.branchTest32(CCallHelpers::Zero, entry);
     std::array<StubKey, numberOfForms> handlers;
     for (unsigned form = 0; form < numberOfForms; ++form)
         handlers[form] = callBoxedBuiltin(static_cast<BoxedCallForm>(form), count);
@@ -102,7 +99,7 @@ void emitBoxedCallDispatch(StubAssembler& jit, const CallRegisters& registers, u
     jit.jumpThroughHandlerTable(BaseIndex(instanceGPR, entry, CCallHelpers::TimesOne, offsetOfBoxedCallTable - static_cast<int32_t>(sizeof(BoxedCallEntry)) + static_cast<int32_t>(BoxedCallEntry::offsetOfTarget(count))), handlers);
 
     jit.addOutOfLinePart([=](StubAssembler& jit) {
-        isNotLookedUp.link(&jit);
+        jit.bindEntry(callHostFunctionLookingUpBoxedCall(count));
         jit.emitFunctionPrologue();
         jit.callStub(findBoxedCall());
         jit.emitFunctionEpilogue();
@@ -136,7 +133,7 @@ void generateFindBoxedCall(StubAssembler& jit)
     jit.add32(TrustedImm32(1), entry);
     Jump remember = jit.jump();
     isFree.link(&jit);
-    jit.move(TrustedImm32(hasNoBoxedCallEntry), entry);
+    jit.move(TrustedImm32(StubWords::rowWithoutBoxedCall), entry);
     remember.link(&jit);
     jit.store8(entry, Address(executable, NativeExecutable::offsetOfIndexOfBoxedCall()));
     jit.returnToCaller();

@@ -94,6 +94,15 @@ void initializeStubWords(Instance& instance)
     std::span<const StubAddressInImage> handlers = image.stubAddressesOf(StubFamily::CallBoxedBuiltin);
     RELEASE_ASSERT_WITH_MESSAGE(handlers.size() == descriptorOf(StubFamily::CallBoxedBuiltin).numberOfForms * numberOfCounts, "The AOT image has no such stub.");
 
+    auto setTargetsOfRow = [&](unsigned row, StubFamily family) {
+        std::span<const StubAddressInImage> addresses = image.stubAddressesOf(family);
+        RELEASE_ASSERT_WITH_MESSAGE(addresses.size() == numberOfCounts, "The AOT image has no such stub.");
+        for (unsigned index = 0; index < numberOfCounts; ++index)
+            instance.boxedCallRows()[row].targets[index] = sharedCode + addresses[index].offset;
+    };
+    setTargetsOfRow(StubWords::rowOfBoxedCallToLookUp, StubFamily::CallHostFunctionLookingUpBoxedCall);
+    setTargetsOfRow(StubWords::rowWithoutBoxedCall, StubFamily::CallHostFunctionWithExecutable);
+
     unsigned numberOfUsedEntries = 0;
     for (const BuiltinBoxedCall& call : BuiltinTable::singleton().boxedCalls()) {
         std::optional<BuiltinNativeFunction> binding = BuiltinBindings::nativeFunctionOf(call.builtin);
