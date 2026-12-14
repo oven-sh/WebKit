@@ -87,7 +87,6 @@ bool addendMayBeGuessedInt32(const Walker&, Reference);
 BitVector namesOfInnerLoopCounters(Walker&, BlockID inputHead, const LoopPreview&);
 BitVector findParametersCheckedForBits(Walker&, BlockID inputHead, const LoopPreview&, std::span<const Reference> entering);
 Vector<HoistedCounterCheck, 2> findHoistedCounterChecks(Walker&, BlockID inputHead, const LoopPreview&, std::span<const Reference> entering, Vector<HoistedSpeculation, 4>& guesses);
-std::optional<HoistedCounterCheck> findCounterOfAnyKind(Walker&, BlockID inputHead, const LoopPreview&, std::span<const Reference> entering);
 bool isNumberCarriedBesideTextOrBigInt(const Walker&, Reference enters, TypeID carried);
 TypeID findCarriedNumberType(Walker&, BlockID inputHead, const LoopPreview&, Reference enters, uint32_t position);
 

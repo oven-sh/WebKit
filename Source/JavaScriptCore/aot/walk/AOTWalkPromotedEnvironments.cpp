@@ -12,6 +12,7 @@
 #include "AOTBodyIndex.h"
 #include "AOTIRProgram.h"
 #include "AOTPlan.h"
+#include "AOTSweep.h"
 #include <algorithm>
 
 namespace JSC { namespace AOT { namespace Typed {
@@ -40,6 +41,10 @@ Reference wordInPlaceOfRemovedCapture(Walker& walker, FunctionID function, uint3
 static std::optional<uint32_t> findLoopForPromotedCapture(const Walker& walker, FunctionID function, Reference closure)
 {
     if (!closure || !closure.isValue() || walker.isUnreachable() || !walker.has(Mechanism::LoopInvariants))
+        return std::nullopt;
+    // A closure out of the closure table stands in front of a loop whether its class was defined or not.
+    const Operation& made = walker.code().at(underlyingCellOf(walker.code(), closure.id()));
+    if (made.opcode == Opcode::NewClosure && made.isHeldByClosureTable())
         return std::nullopt;
     const Type& type = walker.types().at(walker.typeOf(closure));
     if (type.primitives || singleFunctionOf(walker.types(), type) != function || walker.code().at(walker.currentBlock()).frequency == BlockFrequency::Rare)

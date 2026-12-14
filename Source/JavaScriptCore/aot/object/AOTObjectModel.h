@@ -210,8 +210,7 @@ private:
     const ProgramTables& m_tables;
     EnvironmentShapes m_environmentShapes;
     uint32_t* m_structures { nullptr };
-    Vector<uint32_t> m_shapesWithStructure;
-    BitVector m_shapeHasStructure;
+    BitVector m_shapesOfDerivedLayouts;
     uint32_t m_numberOfAllocationSiteRecords { 0 };
     size_t m_numberOfStructuresMade { 0 };
     AllocatorWithoutRoom m_allocatorWithoutRoom { };
