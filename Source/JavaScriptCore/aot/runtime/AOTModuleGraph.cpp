@@ -195,6 +195,7 @@ LinkRequestsOfModules contractLinkRequests(std::span<ModuleData> modulesAndEndRe
         if (!graph[module].linkFollowsRequests())
             continue;
         lastLeaderThatCameTo[module] = module;
+        bool goesPastRequestsOfModule = false;
         path.append(Frame { graph[module].firstRequest, graph[module + 1].firstRequest });
         while (!path.isEmpty()) {
             Frame& frame = path.last();
@@ -210,8 +211,12 @@ LinkRequestsOfModules contractLinkRequests(std::span<ModuleData> modulesAndEndRe
                 continue;
             }
             RELEASE_ASSERT(leaderOf[target] == module);
+            goesPastRequestsOfModule = true;
             path.append(Frame { graph[target].firstRequest, graph[target + 1].firstRequest });
         }
+        // A module without link requests goes by its requests, of which those that need no link are settled.
+        if (!goesPastRequestsOfModule)
+            result.requests.shrink(result.firstRequestOf[module]);
     }
     result.firstRequestOf[numberOfModules] = static_cast<uint32_t>(result.requests.size());
     return result;
