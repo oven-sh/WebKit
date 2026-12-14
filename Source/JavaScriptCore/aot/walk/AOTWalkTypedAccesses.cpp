@@ -60,38 +60,39 @@ struct ReceiversOfTypedAccess {
 enum class CoverageOfTypedAccess : uint8_t { NoReceiver, SomeReceivers, EveryReceiver };
 
 struct FieldOfTypedAccess {
-    CoverageOfTypedAccess coverage { CoverageOfTypedAccess::NoReceiver };
     FieldReference place;
-    bool liesInOneSlot { false };
-    bool liesInOneSlotOfReceiversThatHaveIt { false };
-    bool isMovedOutByNoStore { false };
-    bool isNeverRedefined { true };
-    bool isNeverDeleted { true };
-    bool isRequired { true };
-    bool isStoredByProgram { true };
-    bool takesStoredValue { true };
-    bool isNamedAbove { false };
-    bool mayBeDefinedAbove { false };
-    bool isFilledByEveryConstruction { true };
-    bool isFilledAtEveryRead { true };
-    bool mayBeListedWithoutStorage { false };
-    bool isAppended { false };
-    bool isAppendedByConstructors { true };
-    bool isLaidLate { false };
-    bool holdsNumbersStoredLate { true };
-    bool isOfBirth { true };
-    bool isFilledByConstructors { true };
-    bool isDeclaredByStores { true };
-    bool isFilledByInitializer { true };
-    bool markAnswersForSlot { true };
-    bool markAnswersForValue { true };
-    bool liesInFormWithMarks { true };
-    bool liesInFormOfNumbersOrBooleans { true };
-    bool liesInOptionalBoolean { true };
-    bool isWrittenWithoutUndefinedAndNull { true };
     LayoutID lastReceiverThatListsIt;
-    bool severalReceiversListIt { false };
+    CoverageOfTypedAccess coverage : 2 { CoverageOfTypedAccess::NoReceiver };
+    bool liesInOneSlot : 1 { false };
+    bool liesInOneSlotOfReceiversThatHaveIt : 1 { false };
+    bool isMovedOutByNoStore : 1 { false };
+    bool isNeverRedefined : 1 { true };
+    bool isNeverDeleted : 1 { true };
+    bool isRequired : 1 { true };
+    bool isStoredByProgram : 1 { true };
+    bool takesStoredValue : 1 { true };
+    bool isNamedAbove : 1 { false };
+    bool mayBeDefinedAbove : 1 { false };
+    bool isFilledByEveryConstruction : 1 { true };
+    bool isFilledAtEveryRead : 1 { true };
+    bool mayBeListedWithoutStorage : 1 { false };
+    bool isAppended : 1 { false };
+    bool isAppendedByConstructors : 1 { true };
+    bool isLaidLate : 1 { false };
+    bool holdsNumbersStoredLate : 1 { true };
+    bool isOfBirth : 1 { true };
+    bool isFilledByConstructors : 1 { true };
+    bool isDeclaredByStores : 1 { true };
+    bool isFilledByInitializer : 1 { true };
+    bool markAnswersForSlot : 1 { true };
+    bool markAnswersForValue : 1 { true };
+    bool liesInFormWithMarks : 1 { true };
+    bool liesInFormOfNumbersOrBooleans : 1 { true };
+    bool liesInOptionalBoolean : 1 { true };
+    bool isWrittenWithoutUndefinedAndNull : 1 { true };
+    bool severalReceiversListIt : 1 { false };
 };
+static_assert(sizeof(FieldOfTypedAccess) == 16);
 
 class WordsListedOnce {
 public:
@@ -141,7 +142,7 @@ private:
 };
 
 struct KeptByTypedAccesses final : Walker::KeptForBuild {
-    Vector<std::optional<std::optional<ReceiversOfTypedAccess>>> receiversOfFamilies;
+    Vector<std::unique_ptr<std::optional<ReceiversOfTypedAccess>>> receiversOfFamilies;
     struct ReceiversOfSet {
         size_t size { 0 };
         FamilyID familyAround;
@@ -356,13 +357,13 @@ static const std::optional<ReceiversOfTypedAccess>& receiversOfFamilyForTypedAcc
     auto& receiversOfFamilies = keptByTypedAccesses(walker).receiversOfFamilies;
     if (receiversOfFamilies.isEmpty())
         receiversOfFamilies.grow(familiesForTypedAccesses(walker).size());
-    std::optional<std::optional<ReceiversOfTypedAccess>>& known = receiversOfFamilies[family.index()];
+    std::unique_ptr<std::optional<ReceiversOfTypedAccess>>& known = receiversOfFamilies[family.index()];
     if (!known) {
         ReceiversOfTypedAccess receivers;
         receivers.set = familiesForTypedAccesses(walker).layoutsOf(family);
         receivers.family = family;
         bool someIsInUse = addMembersInUseForTypedAccess(walker, receivers);
-        known = someIsInUse ? std::optional<ReceiversOfTypedAccess>(WTF::move(receivers)) : std::nullopt;
+        known = makeUniqueWithoutFastMallocCheck<std::optional<ReceiversOfTypedAccess>>(someIsInUse ? std::optional<ReceiversOfTypedAccess>(WTF::move(receivers)) : std::nullopt);
     }
     return *known;
 }
@@ -593,9 +594,10 @@ static FieldOfTypedAccess describeFieldAnewForTypedAccess(Walker& walker, const 
     bool staysInSlot = true;
     Vector<uint32_t, 16> places;
     bool asksListedMembers = listMembersThatMayHaveKeyForTypedAccess(walker, receivers, key, places);
-    size_t numberAsked = asksListedMembers ? places.size() : receivers.members.size();
+    std::span<const LayoutID> members = receivers.members.span();
+    size_t numberAsked = asksListedMembers ? places.size() : members.size();
     for (size_t asked = 0; asked < numberAsked; ++asked) {
-        LayoutID member = receivers.members[asksListedMembers ? places[asked] : asked];
+        LayoutID member = members[asksListedMembers ? places[asked] : asked];
         std::optional<FieldIndex> index = slots.findField(program, member, key);
         bool isDeclared = !index && findField(program, member, key);
         if (index || isDeclared) {
@@ -617,7 +619,8 @@ static FieldOfTypedAccess describeFieldAnewForTypedAccess(Walker& walker, const 
         bool mayBeListedWithoutStorage = slot.hasStorage() && slot.isOutOfLine() && slot.mayExistWithoutStorage;
         field.mayBeListedWithoutStorage |= mayBeListedWithoutStorage;
         bool mayLackStorage = !slot.hasStorage() || (mayBeListedWithoutStorage && !goesByKeyOrder);
-        if (OptionSet<FieldForm> form = walker.facts().field(reference).formOfValue; !form.isEmpty())
+        FieldFacts facts = walker.facts().field(reference);
+        if (OptionSet<FieldForm> form = facts.formOfValue; !form.isEmpty())
             holdsPlainValue &= !stored && !form.contains(FieldForm::IsAccessor);
         holdsPlainValue &= (!recordOrNull || recordOrNull->form.isEmpty() || (!stored && !recordOrNull->form.contains(FieldForm::IsAccessor))) && !slot.holdsAccessor && !mayLackStorage && (slot.representation != SlotRepresentation::DeferredClosure || !stored || (slot.type && types.isSubset(stored, slot.type)));
 
@@ -628,8 +631,8 @@ static FieldOfTypedAccess describeFieldAnewForTypedAccess(Walker& walker, const 
         field.liesInFormOfNumbersOrBooleans &= holdsBoxedNumbers || !traitsOf(slot.representation).holdsCell;
         field.liesInOptionalBoolean &= slot.representation == SlotRepresentation::OptionalBoolean;
         staysInSlot &= fieldStaysInSlot(program, slot) && (!recordOrNull || recordOrNull->form.isEmpty());
-        field.isNeverRedefined &= walker.facts().field(reference).stability.contains(FieldStability::IsNeverRedefined);
-        field.isNeverDeleted &= walker.facts().field(reference).stability.contains(FieldStability::IsNeverDeleted);
+        field.isNeverRedefined &= facts.stability.contains(FieldStability::IsNeverRedefined);
+        field.isNeverDeleted &= facts.stability.contains(FieldStability::IsNeverDeleted);
         field.isFilledByEveryConstruction &= cell.isFilled;
         field.isFilledAtEveryRead &= cell.isFilledAtEveryRead;
         field.markAnswersForSlot &= slot.isFilledAtBirth;
@@ -662,13 +665,13 @@ static FieldOfTypedAccess describeFieldAnewForTypedAccess(Walker& walker, const 
 
         bool isMethodOfClass = layout.kind == LayoutKind::Instance && record.flags.contains(FieldFlags::IsMethod);
         field.isStoredByProgram &= !isMethodOfClass && !record.flags.contains(FieldFlags::IsNeverWritten);
-        bool isRequiredByWrittenType = record.originLayout && record.originField && fieldAt(program, { record.originLayout, *record.originField }).flags.contains(FieldFlags::IsRequired);
-        const auto& declared = (record.originLayout && record.originField ? fieldAt(program, { record.originLayout, *record.originField }) : record).declared;
+        const Field& origin = record.originLayout && record.originField ? fieldAt(program, { record.originLayout, *record.originField }) : record;
+        const auto& declared = origin.declared;
         TypeID written = declared.written();
         field.isWrittenWithoutUndefinedAndNull &= isWrittenWithoutUndefinedAndNull(types, declared);
         field.isFilledByInitializer = field.isFilledByInitializer && !cell.isOfBirth && layout.kind == LayoutKind::Instance && walker.facts().linked().fieldsFilledByInitializers.names(program, member, key) && isBornWithoutFields(walker, member);
         field.isDeclaredByStores &= layout.kind == LayoutKind::Instance && (!written || types.at(written).isAnything() || !declared.isGuarded());
-        bool isRequired = record.flags.contains(FieldFlags::IsRequired) || isRequiredByWrittenType || layout.kind == LayoutKind::Container;
+        bool isRequired = record.flags.contains(FieldFlags::IsRequired) || origin.flags.contains(FieldFlags::IsRequired) || layout.kind == LayoutKind::Container;
         if (!isRequired && field.isRequired && layout.kind == LayoutKind::Instance && isRequiredByParentForTypedAccess(program, member, key)) {
             isRequired = true;
             walker.count(StatisticID::FieldsRequiredByParents);
