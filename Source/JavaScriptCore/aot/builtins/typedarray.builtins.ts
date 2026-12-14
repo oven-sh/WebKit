@@ -183,39 +183,27 @@ const sortingWithComparator = (returns: b.TableType, receiverUses: readonly b.Us
     implementation: b.hostCall,
   }) satisfies b.FunctionField;
 
-const typedArrayOfNumbers = b.union(
-  b.instance("Int8Array"),
-  b.instance("Uint8Array"),
-  b.instance("Uint8ClampedArray"),
-  b.instance("Int16Array"),
-  b.instance("Uint16Array"),
-  b.instance("Int32Array"),
-  b.instance("Uint32Array"),
-  b.instance("Float16Array"),
-  b.instance("Float32Array"),
-  b.instance("Float64Array"),
-);
-
-const sortingOfNumbers = {
+const sortingOfElements = {
   ...sortingWithComparator(self, changesElements),
-  this: typedArrayOfNumbers,
   implementation: b.compiled("prelude/array-sort", "sortTypedArray"),
 } satisfies b.FunctionField;
 
-const sorting = (nativeSymbol: string, returns: b.TableType, receiverUses: readonly b.UseSpec[]) =>
-  [
-    {
-      args: { comparator: b.undefined.optional },
-      returns,
-      capability: "heap",
-      throws: true,
-      uses: { this: receiverUses },
-      usesFeature: "TypedArraySort",
-      nativeSymbols: [nativeSymbol],
-      implementation: b.hostCall,
-    },
-    sortingWithComparator(returns, receiverUses),
-  ] satisfies b.FunctionField[];
+const sortingOfCopy = {
+  ...sortingWithComparator(b.sameElementType.fresh, [readsElements]),
+  implementation: b.compiled("prelude/array-sort", "toSortedTypedArray"),
+} satisfies b.FunctionField;
+
+const sortingByValue = (nativeSymbol: string, returns: b.TableType, receiverUses: readonly b.UseSpec[]) =>
+  ({
+    args: { comparator: b.undefined.optional },
+    returns,
+    capability: "heap",
+    throws: true,
+    uses: { this: receiverUses },
+    usesFeature: "TypedArraySort",
+    nativeSymbols: [nativeSymbol],
+    implementation: b.hostCall,
+  }) satisfies b.FunctionField;
 
 const copyOfRange = {
   args: range,
@@ -427,7 +415,7 @@ export default b.declarations(
           writes: [elements],
         },
       ],
-      sort: [sortingOfNumbers, ...sorting("typedArrayViewProtoFuncSort", self, changesElements)],
+      sort: [sortingOfElements, sortingByValue("typedArrayViewProtoFuncSort", self, changesElements)],
       subarray: [
         {
           ...viewOfRange,
@@ -461,7 +449,7 @@ export default b.declarations(
         uses: { this: [readsElements] },
         implementation: b.hostCall,
       },
-      toSorted: sorting("typedArrayViewProtoFuncToSorted", b.sameElementType.fresh, [readsElements]),
+      toSorted: [sortingOfCopy, sortingByValue("typedArrayViewProtoFuncToSorted", b.sameElementType.fresh, [readsElements])],
       with: {
         ...operandCodeEffects,
         args: { index: relativeIndex, value: b.any },
