@@ -1541,6 +1541,12 @@ void Heap::sweepSynchronously()
     }
     m_objectSpace.sweepBlocks();
     m_objectSpace.shrink();
+#if BUSE(HARDENED_MALLOC)
+    // Not all of them: when memory is short this runs after every collection. The rest is left to the timer that sweepBlocks() has stopped.
+    m_objectSpace.retiredPages().releaseSurplus();
+    if (!m_objectSpace.retiredPages().isEmpty())
+        m_sweeper->startSweeping(*this);
+#endif
     // collectNow() can get here after the mutator, conducting, has already begun the next collection.
     // trimPooledWeakBlocksAfterMarking() trims the pool once those markers stop.
     if (!m_objectSpace.isMarking()) {
@@ -2056,6 +2062,9 @@ void Heap::collectNow(Synchronousness synchronousness, GCRequest request)
             dataLogIf(Options::logGC(), "]\n");
         }
         m_objectSpace.assertNoUnswept();
+#if BUSE(HARDENED_MALLOC)
+        m_objectSpace.retiredPages().releaseAll();
+#endif
         return;
     } }
     RELEASE_ASSERT_NOT_REACHED();
