@@ -1578,12 +1578,12 @@ NEVER_INLINE Exception* VM::throwException(JSGlobalObject* globalObject, Excepti
 NEVER_INLINE static Exception* createExceptionWithCompiledCode(VM& vm, JSGlobalObject* globalObject, JSValue thrownValue)
 {
     using Action = Exception::StackCaptureAction;
+    std::optional<HandlerType> nearest = AOT::takeFoundHandler(vm);
     if (globalObject->debugger())
         return Exception::create(vm, thrownValue, Action::CaptureStack);
     if (vm.topCallFrame && vm.interpreter.isCaughtByInterpretedTopFrame())
         return Exception::create(vm, thrownValue, Action::DoNotCaptureStack);
-    std::optional<HandlerType> nearest;
-    if (globalObject->aotInstance() && vm.topCallFrame)
+    if (!nearest && globalObject->aotInstance() && vm.topCallFrame)
         nearest = AOT::findNearestHandler(vm, vm.topCallFrame);
     // Nothing lists the frames of an exception that a `catch` handles.
     if (nearest == HandlerType::SynthesizedCatch || nearest == HandlerType::Catch)

@@ -74,6 +74,7 @@ Exception::StackCaptureAction stackCaptureActionOfThrow(VM&, const Instance&, JS
 // Also where a `finally` stands in front of the `catch` and throws what it caught again.
 bool noHandlerSeesValue(VM&, const Instance&, CallFrame* stubFrame);
 std::optional<HandlerType> findNearestHandler(VM&, CallFrame* stubFrame);
+std::optional<HandlerType> takeFoundHandler(VM&);
 bool isCaughtAboveCleanup(VM&, const ReturnSiteInRun& siteOfCleanup);
 bool beginsInTopCompiledFrame(VM&, const ReturnAddressTrace&);
 

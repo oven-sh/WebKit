@@ -416,7 +416,7 @@ bool isCaughtByCompiledCode(VM&, CompiledFrameIterator frames)
 enum class HandlerSearch : uint8_t { Nearest, NearestThatEndsThrow, NearestThatSeesValue };
 
 template<HandlerSearch search>
-static ALWAYS_INLINE std::optional<HandlerType> findHandlerInRun(VM& vm, CallFrame* callee, void* stackPointer, void* framePointer, EntryFrame* entryFrame)
+static ALWAYS_INLINE std::optional<HandlerType> findHandlerInRun(VM& vm, CallFrame* callee, void* stackPointer, void* framePointer, EntryFrame* entryFrame, std::optional<HandlerType>* nearest = nullptr)
 {
     const VMState& state = vm.aotState();
     CallSiteCache& cache = *state.callSiteCache;
@@ -445,6 +445,8 @@ static ALWAYS_INLINE std::optional<HandlerType> findHandlerInRun(VM& vm, CallFra
                 return HandlerType::Catch;
             const HandlerRecord* handler = site->exceptionHandler(*state.image, cache);
             bool passesOver = handler && (search == HandlerSearch::NearestThatEndsThrow ? kindOf(handler->type()) == CompiledHandlerKind::Finally : search == HandlerSearch::NearestThatSeesValue && handler->type() == HandlerType::SynthesizedFinally);
+            if (passesOver && nearest && !*nearest)
+                *nearest = handler->type();
             if (handler && !passesOver)
                 return handler->type();
             if (site->rejectsOnThrow)
@@ -461,7 +463,7 @@ static ALWAYS_INLINE std::optional<HandlerType> findHandlerInRun(VM& vm, CallFra
 }
 
 template<HandlerSearch search>
-static std::optional<HandlerType> findHandlerAbove(VM& vm, CallFrame* stubFrame)
+static ALWAYS_INLINE std::optional<HandlerType> findHandlerAbove(VM& vm, CallFrame* stubFrame, std::optional<HandlerType>* nearest = nullptr)
 {
     EntryFrame* entryFrame = vm.topEntryFrame;
     if (stubFrame->callerFrameOrEntryFrame() == entryFrame && !isOperationFrameRecord(vm, stubFrame)) {
@@ -473,7 +475,7 @@ static std::optional<HandlerType> findHandlerAbove(VM& vm, CallFrame* stubFrame)
             return std::nullopt;
         entryFrame = entry->prevTopEntryFrame();
     }
-    return findHandlerInRun<search>(vm, stubFrame, callerStackPointer(stubFrame), stubFrame->callerFrameOrEntryFrame(), entryFrame);
+    return findHandlerInRun<search>(vm, stubFrame, callerStackPointer(stubFrame), stubFrame->callerFrameOrEntryFrame(), entryFrame, nearest);
 }
 
 std::optional<HandlerType> findNearestHandler(VM& vm, CallFrame* stubFrame)
@@ -486,12 +488,31 @@ bool noHandlerSeesValue(VM& vm, const Instance&, CallFrame* stubFrame)
     return findHandlerAbove<HandlerSearch::NearestThatSeesValue>(vm, stubFrame) == HandlerType::SynthesizedCatch;
 }
 
+std::optional<HandlerType> takeFoundHandler(VM& vm)
+{
+    VMState& state = vm.aotState();
+    CallFrame* frame = std::exchange(state.frameWithFoundHandler, nullptr);
+    return frame && frame == vm.topCallFrame ? std::optional(state.foundHandler) : std::nullopt;
+}
+
 bool tryThrowWithoutError(JSGlobalObject* globalObject)
 {
     VM& vm = globalObject->vm();
     Instance* instance = globalObject->aotInstance();
-    if (!instance || !vm.topCallFrame || needsExceptionForEveryThrow(*instance) || !noHandlerSeesValue(vm, *instance, vm.topCallFrame))
+    if (!instance || !vm.topCallFrame || needsExceptionForEveryThrow(*instance))
         return false;
+    std::optional<HandlerType> nearest;
+    std::optional<HandlerType> found = findHandlerAbove<HandlerSearch::NearestThatSeesValue>(vm, vm.topCallFrame, &nearest);
+    if (found != HandlerType::SynthesizedCatch) {
+        if (!nearest)
+            nearest = found;
+        if (nearest) {
+            VMState& state = vm.aotState();
+            state.frameWithFoundHandler = vm.topCallFrame;
+            state.foundHandler = *nearest;
+        }
+        return false;
+    }
     auto scope = DECLARE_THROW_SCOPE(vm);
     throwException(globalObject, scope, Exception::create(vm, jsUndefined(), Exception::StackCaptureAction::DoNotCaptureStack));
     return true;

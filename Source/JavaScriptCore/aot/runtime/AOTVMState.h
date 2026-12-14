@@ -23,6 +23,8 @@
 
 namespace JSC {
 
+enum class HandlerType : uint8_t;
+
 class CallFrame;
 class IdentifierArena;
 class JSGlobalObject;
@@ -194,6 +196,9 @@ public:
     InstanceOfRun instanceOfRecentRun;
     CallFrame* classCalledWithoutNew { nullptr };
     void* exceptionCatcherStackPointer { nullptr };
+    // Set by a native function that is about to throw, for the throw.
+    CallFrame* frameWithFoundHandler { nullptr };
+    HandlerType foundHandler { };
     const void* returnAddressOfCallThatCollected { nullptr };
     void* stackPointerOfImport { nullptr };
     CallFrame* importFrameInLoader { nullptr };
