@@ -28,6 +28,7 @@
 #include "JSCJSValue.h"
 #include "Microtask.h"
 #include "SlotVisitorMacros.h"
+#include "ThreadsEnabled.h"
 #include <wtf/CompactPointerTuple.h>
 #include <wtf/Compiler.h>
 #include <wtf/Deque.h>
