@@ -2372,10 +2372,10 @@ JSC_DEFINE_JIT_OPERATION(operationAOTCodeURIOfAnyValue, EncodedJSValue, (Instanc
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTCodeURIOfAnyValue);
     JSValue value = JSValue::decode(encodedValue);
-    if (value.isString()) {
+    if (value.isString() && !isFeatureRemoved(RemovableFeature::URICoding)) {
         auto view = asString(value)->view(globalObject);
         OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
-        if (JSString* coded = callRemovable<RemovableFeature::URICoding, RemovedFeatureStub::ReturnDefault, tryCodeAsURI>(vm, asString(value), view, static_cast<URICoding>(coding)))
+        if (JSString* coded = tryCodeAsURI(vm, asString(value), view, static_cast<URICoding>(coding)))
             OPERATION_RETURN(scope, JSValue::encode(coded));
     }
     OPERATION_RETURN(scope, encodedJSValue());
