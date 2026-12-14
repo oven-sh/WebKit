@@ -112,7 +112,7 @@ export default b.declarations(
   b.intrinsic("throwTypeError", "Call", { intrinsic: "Throw", error: "TypeError" }),
   b.intrinsic("ifAbruptCloseIterator", "Call", { intrinsic: "IfAbruptCloseIterator" }),
 
-  symbolKeys("asyncDispose", "asyncIterator", "dispose", "iterator"),
+  symbolKeys("asyncDispose", "asyncIterator", "dispose", "iterator", "species"),
   intrinsics("Member", { intrinsic: "PrivateName" }, ["create", "getOwnPropertyDescriptor"]),
 
   operation(
@@ -226,6 +226,7 @@ export default b.declarations(
     "everyFrom",
     "filterFrom",
     "filterTruthy",
+    "filteredViewOfOtherClass",
     "findFrom",
     "findIndexFrom",
     "findLastFrom",

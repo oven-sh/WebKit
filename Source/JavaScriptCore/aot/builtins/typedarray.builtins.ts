@@ -139,7 +139,10 @@ const copyingTraversal = (result: b.CallbackResultUse, speciesLookup: SpeciesLoo
     ...traversal(typedArray.freshUnlessSpecies, result, b.runs("Species")),
     writes: [elements],
   };
-  if (speciesLookup === "AfterCallbacks") return [intoSpeciesResult];
+  if (speciesLookup === "AfterCallbacks") {
+    const readingClassBehindCallbacks = { ...intoSpeciesResult, this: typedArrayWithDefaultSpecies };
+    return [textOfDefaultSpecies ? { ...readingClassBehindCallbacks, implementation: b.compiled("TypedArrayPrototype", textOfDefaultSpecies) } : readingClassBehindCallbacks, intoSpeciesResult];
+  }
   const withDefaultSpecies = { ...traversal(b.sameClass.fresh, result), this: typedArrayWithDefaultSpecies };
   return [textOfDefaultSpecies ? { ...withDefaultSpecies, implementation: b.compiled("TypedArrayPrototype", textOfDefaultSpecies) } : withDefaultSpecies, intoSpeciesResult];
 };
@@ -355,7 +358,7 @@ export default b.declarations(
         uses: { this: changesElements, value: [convertedToElement] },
         implementation: b.hostCall,
       },
-      filter: copyingTraversal("Tested", "AfterCallbacks"),
+      filter: copyingTraversal("Tested", "AfterCallbacks", "filterOfView"),
       find: compiledTraversal("find", elementOrUndefined, "Tested"),
       findIndex: compiledTraversal("findIndex", indexOrNotFound, "Tested"),
       findLast: compiledTraversal("findLast", elementOrUndefined, "Tested"),
