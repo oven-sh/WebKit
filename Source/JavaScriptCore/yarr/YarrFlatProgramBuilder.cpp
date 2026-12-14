@@ -120,8 +120,10 @@ public:
         program->isEnteredOutOfLine = m_countsTurns || program->needsFullMachine || program->isOneSetOrRun || program->wholeTexts;
         if (!program->needsFullMachine && !program->wholeTexts)
             program->stepsPerCharacterBeforeStopping = program->stepsPerCharacterBeforeStoppingOnFullMachine;
-        if (!m_countsTurns)
+        if (!m_countsTurns) {
             computeStartScan(alternatives.span().first(count));
+            findFirstUnits(alternatives.span().first(count));
+        }
         findStepsAndRunsAtStart();
         findStartPair();
         if (!m_countsTurns)
@@ -1497,6 +1499,21 @@ private:
         m_program->precedingUnits = units;
         if (m_program->startScan == FlatStartScan::None)
             m_program->startScan = FlatStartScan::PrecedingUnitOnly;
+    }
+
+    void findFirstUnits(Alternatives alternatives)
+    {
+        if (!m_program->triesOnlyOnce)
+            return;
+        FirstSetBits first;
+        bool mayBeWide = false;
+        for (auto& alternative : alternatives) {
+            auto known = firstBits(*alternative, mayBeWide);
+            if (!known)
+                return;
+            addAll(first, *known);
+        }
+        m_program->firstUnits = { first.bits, mayBeWide, true };
     }
 
     void computeStartScan(Alternatives alternatives)

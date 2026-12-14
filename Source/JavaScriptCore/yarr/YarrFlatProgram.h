@@ -300,6 +300,21 @@ public:
     Latin1Character onlyStartCharacter { 0 };
     // The first character of every match, if there is only one. Unlike onlyStartCharacter it can be wide, and the table may be deeper than one place.
     std::optional<char32_t> onlyStart;
+    // Of a program that makes one attempt, as that of a sticky pattern: the units that a match which is not empty, or stands in front of the end of the input, can begin with.
+    struct FirstUnits {
+        std::array<uint64_t, 4> latin1 { };
+        bool mayBeWide { false };
+        bool isKnown { false };
+
+        template<typename CharType>
+        ALWAYS_INLINE bool contains(CharType unit) const
+        {
+            if (sizeof(CharType) > 1 && unit > 0xff)
+                return mayBeWide;
+            return latin1[static_cast<uint8_t>(unit) >> 6] >> (unit & 63) & 1;
+        }
+    };
+    FirstUnits firstUnits;
     unsigned numSubpatterns { 0 };
     unsigned numRegisters { 0 };
     unsigned framesOfRegisters { 0 }; // The registers lie below the frames, in as many frames' room.

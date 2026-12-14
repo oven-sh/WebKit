@@ -1132,10 +1132,14 @@ struct Machine {
             setFrames(frameStorage.inlineStorage, framesOfRegisters);
 
         // Whoever finds a match sets the first two.
-        for (unsigned i = 2; i < slots; i += 2) {
-            output[i] = offsetNoMatch;
-            output[i + 1] = offsetNoMatch;
+        unsigned slot = 2;
+        for (; slot + 4 <= slots; slot += 4) {
+            SIMD::store(SIMD::splat<uint32_t>(offsetNoMatch), output + slot);
             WTF::compilerFence();
+        }
+        if (slot < slots) {
+            output[slot] = offsetNoMatch;
+            output[slot + 1] = offsetNoMatch;
         }
 
         // The size is in code units: a pattern in unicode mode has one only where every step takes a known number of them. The bytecode interpreter and the JIT begin at the same place.
@@ -2914,6 +2918,9 @@ template<typename CharType>
 static ALWAYS_INLINE JSRegExpResult match(const FlatProgram& program, std::span<const CharType> input, unsigned start, unsigned* output, FlatMatchPolicy policy)
 {
     unsigned length = input.size();
+    // Most expressions of a lexer fail here.
+    if (program.firstUnits.isKnown && start < length && !program.firstUnits.contains(input[start]))
+        return JSRegExpResult::NoMatch;
     if (policy == FlatMatchPolicy::HandsOverEarly && program.stepsPerCharacterBeforeStopping) [[likely]]
         return matchForgetting(program, input.data(), length, start, output, static_cast<unsigned>(std::min<uint64_t>(matchLimit, program.stepsPerCharacterBeforeStopping * (static_cast<uint64_t>(length) + 32))));
     if (policy != FlatMatchPolicy::HandsOverEarly || program.isEnteredOutOfLine)
