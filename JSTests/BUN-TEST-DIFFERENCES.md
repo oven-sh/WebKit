@@ -274,6 +274,7 @@ Not upstream's: a sync neither brings nor changes them. Most are named `stress/b
 | file | what it holds the engine to |
 |---|---|
 | `stress/bun-async-context-propagation.js` | the embedder's async-context slot is captured when a job is scheduled and current while it runs |
+| `stress/with-binding-deleted-by-unscopables-getter.js` | a binding of `with` that its `@@unscopables` getter deletes reads as undefined in sloppy code |
 | `stress/for-of-and-for-in-check-tdz-of-assigned-variable.js` | `for (x of ...)` and `for (x in ...)` throw where `x` is not initialized yet |
 | `stress/object-literal-duplicate-accessors-keep-key-order.js` | two accessors of one kind and name in a literal or class keep the place of the first one |
 | `stress/object-literal-computed-key-is-converted-before-value.js` | a computed key in a literal becomes a property key before its value is evaluated |

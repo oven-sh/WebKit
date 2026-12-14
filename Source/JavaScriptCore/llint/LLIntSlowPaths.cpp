@@ -3099,7 +3099,7 @@ LLINT_SLOW_PATH_DECL(slow_path_get_from_scope)
 
     LLINT_RETURN(CommonSlowPaths::getPropertySlotForGetFromScope(globalObject, scope, ident, [&] (bool found, PropertySlot& slot) -> JSValue {
         if (!found) {
-            if (metadata.m_getPutInfo.resolveMode() == ThrowIfNotFound)
+            if (CommonSlowPaths::shouldThrowForMissingVariable(scope, metadata.m_getPutInfo))
                 return throwException(globalObject, throwScope, createUndefinedVariableError(globalObject, ident));
             return jsUndefined();
         }
