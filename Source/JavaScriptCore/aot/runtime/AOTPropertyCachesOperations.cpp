@@ -1250,7 +1250,8 @@ static JSValue ownDataValue(JSObject* holder, UniquedStringImpl* name)
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTOwnValueByKeyOrEmpty, EncodedJSValue, (EncodedJSValue encodedBase, EncodedJSValue encodedProperty, uint32_t findsOnlyFields))
 {
-    SharedCellLocker locker { cellToLock(JSValue::decode(encodedBase)) };
+    const JSCell* cell = cellToLock(JSValue::decode(encodedBase));
+    SharedCellLocker locker { cell && cell->type() == GlobalProxyType ? uncheckedDowncast<JSGlobalProxy>(cell)->target() : cell };
     JSValue base = JSValue::decode(encodedBase);
     if (!base.isObject())
         return JSValue::encode(JSValue());
