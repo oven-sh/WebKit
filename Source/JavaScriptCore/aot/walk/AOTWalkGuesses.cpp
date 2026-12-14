@@ -21436,6 +21436,7 @@ Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker& walker, 
         return !reads->value.isReadInEveryIteration && reads->value.readInSomeIterations == access.id();
     };
     Vector<HoistedSpeculation, 4> variableSpeculations;
+    bool holdsLoops = index.loop(loop).numberOfLoopsWithin > 1;
     HashSet<ValueID> holdersReadInEveryIteration;
     BackEdgeDominators backEdgeDominators(index, loop);
     for (BlockID member : index.membersOf(loop)) {
@@ -21454,6 +21455,9 @@ Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker& walker, 
             std::optional<HoistedSpeculation::FieldInPreheader> field = value ? std::nullopt : fieldHoldingCharacters(access);
             ValueID readOfVariable = value || field ? ValueID() : moduleVariableToSpeculateOn(access);
             if (!value && !field && !readOfVariable)
+                continue;
+            bool isAccessedInSomeIterations = index.loopOf(member) == loop && !backEdgeDominators.contains(member);
+            if (value && holdsLoops && isAccessedInSomeIterations && !holdersReadInEveryIteration.contains(valueBehindCastsOfLoopForGuesses(index, access.objectOperand(), firstValueOfLoop)))
                 continue;
             bool readsCharacters = readOfVariable && access.opcode() == Opcode::ElemGet && text.comparesElementsWithCharacters(walker, valueBehindCastsAndTestsForGuesses(index, access.objectOperand()));
             bool isLeftWithoutGuess = readOfVariable && access.opcode() == Opcode::ElemGet && !readsCharacters && (hasNonArrayPropertyUse(usesOfValues(walker, index), access.objectOperand()) || !isReadToSpeculateOn(access, index.value(readOfVariable).variable()));
