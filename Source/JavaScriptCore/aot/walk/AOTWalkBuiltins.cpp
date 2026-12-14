@@ -2042,6 +2042,8 @@ bool CallInWalkBuiltins::chooseForm()
             m_inlineForm = InlineForm::Call;
         bool stubDoesSameWork = !m_walker.isInLoop() && implementation.inlineBuiltin == InlineBuiltin::ArrayAt;
         bool pushesSeveralOnce = implementation.inlineBuiltin == InlineBuiltin::ArrayPush && m_arguments.size() > 1 && !m_walker.isInRepeatedCode();
+        if (implementation.inlineBuiltin == InlineBuiltin::GetPrototypeOf && !m_walker.isInRepeatedCode() && (m_arguments.isEmpty() || !m_types.at(m_arguments[0].type).isObject()))
+            return false;
         if (stubDoesSameWork || pushesSeveralOnce || (m_inlineForm != InlineForm::TwoWay && hostReadsMembersFirstIn(m_table, *m_overload)))
             m_inlineForm = InlineForm::Call;
     }
