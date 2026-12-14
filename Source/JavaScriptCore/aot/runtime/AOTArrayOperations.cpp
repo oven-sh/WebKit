@@ -1178,13 +1178,11 @@ static void startWindow(ArrayAllocationProfile& profile)
     std::ranges::fill(profile.largestLengths, 0);
 }
 
-RecentArrays& RecentArrays::ensure(State& state)
+RecentArrays& RecentArrays::create(State& state)
 {
-    RecentArrays*& recentArrays = state.instance.arrays.recentArrays;
-    if (!recentArrays) [[unlikely]] {
-        recentArrays = static_cast<RecentArrays*>(state.pages.allocate(sizeof(RecentArrays)));
-        state.caches->addClearedEachCollection("recent arrays"_s, asMutableByteSpan(recentArrays->m_entries));
-    }
+    auto* recentArrays = static_cast<RecentArrays*>(state.pages.allocate(sizeof(RecentArrays)));
+    state.caches->addClearedEachCollection("recent arrays"_s, asMutableByteSpan(recentArrays->m_entries));
+    state.instance.arrays.recentArrays = recentArrays;
     return *recentArrays;
 }
 
@@ -1254,9 +1252,8 @@ JSC_DEFINE_JIT_OPERATION(operationAOTNewArrayAtReviewedSite, JSCell*, (Instance*
     auto& profile = *reinterpret_cast<ArrayAllocationProfile*>(address);
     ASSERT(profile.isDueForReview());
 
-    RecentArrays& recentArrays = RecentArrays::ensure(*instance->state);
-    reviewArrayAllocationProfile(profile, recentArrays.find(profile));
-    profile.startInterval();
+    RecentArrays& recentArrays = RecentArrays::ensure(*instance);
+    recentArrays.review(profile);
 
     IndexingType shape = std::max<IndexingType>(profile.shape(), seedIndexingType & IndexingShapeMask);
     JSArray* array = JSArray::tryCreate(vm, globalObject->arrayStructureForIndexingTypeDuringAllocation(IsArray | shape), 0, capacityInUse(profile));
@@ -1282,9 +1279,8 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTNewArrayWithLengthAtReviewedSite, 
     auto& profile = *reinterpret_cast<ArrayAllocationProfile*>(address);
     ASSERT(profile.isDueForReview());
 
-    RecentArrays& recentArrays = RecentArrays::ensure(*instance->state);
-    reviewArrayAllocationProfile(profile, recentArrays.find(profile));
-    profile.startInterval();
+    RecentArrays& recentArrays = RecentArrays::ensure(*instance);
+    recentArrays.review(profile);
     if (globalObject->isHavingABadTime())
         OPERATION_RETURN(scope, nullptr);
 

@@ -154,16 +154,14 @@ JSC_DEFINE_JIT_OPERATION(operationAOTNewArrayWithHolesAtSite, JSCell*, (Instance
 
     bool isReviewed = !(profile.word & ArrayAllocationProfile::countMask);
     profile.word -= ArrayAllocationProfile::oneAllocation;
-    if (isReviewed) {
-        reviewArrayAllocationProfile(profile, RecentArrays::ensure(*instance->state).find(profile));
-        profile.startInterval();
-    }
+    if (isReviewed)
+        RecentArrays::ensure(*instance).review(profile);
     IndexingType shape = std::max<IndexingType>(profile.shape(), seedIndexingType & IndexingShapeMask);
     if (shape == UndecidedShape)
         shape = Int32Shape;
     JSArray* array = bearArrayWithHoles(globalObject, vm, scope, source, length, IsArray | shape, 0);
     if (isReviewed && array)
-        RecentArrays::ensure(*instance->state).set(profile, array);
+        RecentArrays::ensure(*instance).set(profile, array);
     OPERATION_RETURN(scope, array);
 }
 
@@ -175,9 +173,8 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTReviewArraySite, void, (Instance* 
     RELEASE_ASSERT(address >= statics && address + sizeof(ArrayAllocationProfile) <= statics + instance->tables().instanceSizes.sizeOfStatics);
     auto& profile = *reinterpret_cast<ArrayAllocationProfile*>(address);
     ASSERT(profile.isDueForReview());
-    RecentArrays& recentArrays = RecentArrays::ensure(*instance->state);
-    reviewArrayAllocationProfile(profile, recentArrays.find(profile));
-    profile.startInterval();
+    RecentArrays& recentArrays = RecentArrays::ensure(*instance);
+    recentArrays.review(profile);
     recentArrays.set(profile, cellArgument<JSArray>(array, Entry::operationAOTReviewArraySite));
 }
 

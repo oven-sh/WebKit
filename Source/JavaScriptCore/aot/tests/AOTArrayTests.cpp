@@ -286,6 +286,17 @@ static void testRecentArrays()
     recentArrays->set(profiles[0], nullptr);
     AOT_TEST_CHECK(!recentArrays->find(profiles[0]));
 
+    ArrayAllocationProfile& profile = profiles[2];
+    recentArrays->set(profile, second);
+    profile.word -= ArrayAllocationProfile::oneAllocation;
+    AOT_TEST_CHECK(profile.isNew());
+    recentArrays->review(profile);
+    AOT_TEST_CHECK(!profile.isNew() && !profile.shape() && !profile.isDueForReview());
+    profile.word -= ArrayAllocationProfile::oneAllocation;
+    AOT_TEST_CHECK(!profile.isNew() && profile.isDueForReview());
+    recentArrays->review(profile);
+    AOT_TEST_CHECK(profile.shape() == Int32Shape && !profile.isDueForReview() && hasWindow(profile, 1, 2, 0, 0));
+
     recentArrays->set(profiles[0], first);
     AOT_TEST_CHECK(!recentArrays->find(profiles.last()));
     recentArrays->set(profiles.last(), second);

@@ -10,6 +10,7 @@
 #include "ArrayConventions.h"
 #include "IndexingType.h"
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <type_traits>
 #include <wtf/Assertions.h>
@@ -39,6 +40,14 @@ struct ArrayAllocationProfile {
 
     unsigned capacity() const { return word & capacityMask; }
     bool isDueForReview() const { return (word & countMask) == countMask; }
+    // Due for its first review, which has no array to look at.
+    bool isNew() const { return std::bit_cast<uint64_t>(*this) == countMask; }
+    void finishFirstReview()
+    {
+        *this = { };
+        reviews = 1;
+        ASSERT(!isNew());
+    }
     uint32_t interval() const { return shape() ? shortestInterval << intervalDoublings : 1; }
     void startInterval() { word = (word & ~countMask) | (interval() - 1 - (interval() > reviewsInWindow ? reviews : 0)) << allocationCountShift; }
     IndexingType shape() const { return static_cast<IndexingType>((word & shapeMask) >> shapeShift); }
@@ -66,7 +75,22 @@ void reviewArrayAllocationProfile(ArrayAllocationProfile&, JSArray* lastArrayOrN
 // so a site may find none.
 class RecentArrays {
 public:
-    static RecentArrays& ensure(State&);
+    static RecentArrays& ensure(auto& instance)
+    {
+        if (RecentArrays* recentArrays = instance.arrays.recentArrays) [[likely]]
+            return *recentArrays;
+        return create(*instance.state);
+    }
+
+    void review(ArrayAllocationProfile& profile)
+    {
+        if (profile.isNew()) {
+            profile.finishFirstReview();
+            return;
+        }
+        reviewArrayAllocationProfile(profile, find(profile));
+        profile.startInterval();
+    }
 
     JSArray* find(const ArrayAllocationProfile& profile) const
     {
@@ -78,6 +102,8 @@ public:
     static constexpr size_t numberOfEntries = 1024;
 
 private:
+    static RecentArrays& create(State&);
+
     struct Entry {
         const ArrayAllocationProfile* profile;
         JSArray* array;
