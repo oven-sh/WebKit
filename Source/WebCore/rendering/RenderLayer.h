@@ -88,6 +88,7 @@ class HitTestingTransformState;
 class Region;
 namespace Paint {
 class ClipPathScope;
+class ReplicaPainter;
 }
 class RegionContext;
 class RenderFragmentedFlow;
@@ -181,7 +182,7 @@ class RenderLayer final : public UniquelyOwned<RenderLayer> {
 #endif
 public:
     friend class WTF::RefCountedWithInlineWeakPtr<RenderLayer>;
-    friend class RenderReplica;
+    friend class Paint::ReplicaPainter;
     friend class RenderLayerFilters;
     friend class RenderLayerBacking;
     friend class RenderLayerCompositor;
@@ -1300,7 +1301,7 @@ private:
     void paintTransformedLayerIntoFragments(GraphicsContext&, const LayerPaintingInfo&, OptionSet<PaintLayerFlag>);
     void collectEventRegionForFragments(const LayerFragments&, GraphicsContext&, const LayerPaintingInfo&, OptionSet<PaintBehavior>);
     void collectAccessibilityRegionsForFragments(const LayerFragments&, GraphicsContext&, const LayerPaintingInfo&, OptionSet<PaintBehavior>);
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     void collectAXCustomColorBackdropsForFragments(PaintPhase, const LayerFragments&, GraphicsContext&, const LayerPaintingInfo&, OptionSet<PaintBehavior>);
 #endif
 
@@ -1330,9 +1331,9 @@ private:
         const LayoutSize& translationOffset = LayoutSize()) const;
 #if ENABLE(SPATIAL_PORTAL)
     bool isHostedInSpatialPortalScene() const;
+    bool depthSortsSpatialPortalScene() const;
+    bool ignoresParentPerspectiveInSpatialPortalScene() const;
     std::optional<TransformationMatrix> hostedPortalContentProjection(const RenderLayer& space) const;
-    HitLayer hitTestFrontmostHostedChild(RenderLayer* rootLayer, const HitTestRequest&, HitTestResult&,
-        const LayoutRect& hitTestRect, const HitTestLocation&, const HitTestingTransformState*);
 #endif
     
     bool hitTestContents(const HitTestRequest&, HitTestResult&, const LayoutRect& layerBounds, const HitTestLocation&, HitTestFilter) const;
@@ -1366,6 +1367,7 @@ private:
 
     bool isInsideSVGForeignObject() const { return m_insideSVGForeignObject; }
     bool isInsideDrawableCanvas() const { return m_insideDrawableCanvas; }
+    bool isCanvasDrawable() const { return m_canvasDrawable; }
 
     void createReflection();
     void removeReflection();
@@ -1503,6 +1505,7 @@ private:
 
     bool m_insideSVGForeignObject : 1;
     bool m_insideDrawableCanvas : 1 { false };
+    bool m_canvasDrawable : 1 { false };
     bool m_isHiddenByOverflowTruncation : 1 { false };
 
     bool m_hasDescendantNeedingEventRegionUpdate : 1 { false };

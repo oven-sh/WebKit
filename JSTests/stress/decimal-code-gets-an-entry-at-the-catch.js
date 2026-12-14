@@ -5,6 +5,8 @@
 // Only in these modes: others compile at other times.
 // The errors begin once the DFG has compiled the loop.
 
+load("./resources/decimal-rounds.js", "caller relative");
+
 function run(list, n) {
     let total = new Decimal(0), isOptimized = 0, turnsOutside = 0;
     for (let i = 0; i < n; ++i) {
@@ -37,5 +39,5 @@ for (let i = 0; i < 500; ++i)
     parse("1");
 for (let i = 0; i < 500; ++i)
     parse("");
-if (canEnter ? !parse("") : reoptimizationRetryCount(parse))
-    throw new Error(`the catch is not optimized, the function ${reoptimizationRetryCount(parse)} times more`);
+if (canEnter ? !parse("") : roundsOf(parse))
+    throw new Error(`the catch is not optimized, the function ${roundsOf(parse)} times more`);

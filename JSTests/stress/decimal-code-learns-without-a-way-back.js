@@ -4,6 +4,8 @@
 // Only in these modes: others compile again on purpose.
 // Where an exit in a loop cannot lead back to the code that there is, the code that follows knows of it.
 
+load("./resources/decimal-rounds.js", "caller relative");
+
 const turns = testLoopCount * 5;
 const nothing = () => { };
 noInline(nothing);
@@ -23,8 +25,8 @@ function loop(body) {
         const [isBack, total] = run(new Decimal(1), list, turns * 2, call);
         if (total.toString() != turns * 2 + 1)
             throw new Error(`${body}: ${total}`);
-        if ($vm.useFTLJIT() && (!isBack || reoptimizationRetryCount(run) > limit))
-            throw new Error(`${body}: ${isBack}, optimized again ${reoptimizationRetryCount(run)} times`);
+        if ($vm.useFTLJIT() && (!isBack || roundsOf(run) > limit))
+            throw new Error(`${body}: ${isBack}, optimized again ${roundsOf(run)} times`);
     };
 }
 
@@ -100,8 +102,8 @@ const makeGarbage = () => [1, 2, 3, 4].forEach(i => Function(`// ${i}`)());
     const x = new Decimal(1);
     for (let i = 0; i < turns && !run(x, [2, -2], 9, -1); ++i) { }
     run(x, [2, -2], turns, 5);
-    if ($vm.useFTLJIT() && (!run(x, [2, -2], 9, 5) || reoptimizationRetryCount(run) != 1))
-        throw new Error(`no entry: optimized again ${reoptimizationRetryCount(run)} times`);
+    if ($vm.useFTLJIT() && (!run(x, [2, -2], 9, 5) || roundsOf(run) != 1))
+        throw new Error(`no entry: optimized again ${roundsOf(run)} times`);
 }
 
 // DFG code without a replacement counts, so the next wait is longer.
@@ -136,6 +138,6 @@ loadString(`{
         for (let i = 0; i < 1000; ++i)
             run(x, list, 1);
     }
-    if ($vm.useFTLJIT() && reoptimizationRetryCount(run) != 1)
-        throw new Error(`optimized again ${reoptimizationRetryCount(run)} times`);
+    if ($vm.useFTLJIT() && roundsOf(run) != 1)
+        throw new Error(`optimized again ${roundsOf(run)} times`);
 }

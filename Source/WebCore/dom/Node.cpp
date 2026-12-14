@@ -209,6 +209,8 @@ static ASCIILiteral stringForRareDataUseType(NodeRareData::UseType useType)
         return "UserInfo"_s;
     case NodeRareData::UseType::InvokedPopover:
         return "InvokedPopover"_s;
+    case NodeRareData::UseType::DirtyPresentationalHintAttributes:
+        return "DirtyPresentationalHintAttributes"_s;
     }
     return { };
 }
@@ -806,7 +808,25 @@ Ref<Node> Node::cloneNode(CloneSubtree subtree) const
 {
     ASSERT(!isShadowRoot());
     RefPtr registry = CustomElementRegistry::registryForNodeOrTreeScope(*this, treeScope());
-    return cloneNodeInternal(protect(document()), subtree == CloneSubtree::Yes ? CloningOperation::Everything : CloningOperation::SelfOnly, registry.get());
+    return cloneNodeInternal(protect(document()), subtree == CloneSubtree::Yes ? CloningOperation::Everything : CloningOperation::SelfWithShadowTree, registry.get());
+}
+
+Ref<Node> Node::cloneNodeWithSubtree(ShouldCloneChild shouldCloneChild) const
+{
+    ASSERT(!isShadowRoot());
+    ASSERT(!isDocumentNode());
+    ASSERT(shouldCloneChild);
+    Ref document = this->document();
+    RefPtr registry = CustomElementRegistry::registryForNodeOrTreeScope(*this, treeScope());
+    Ref clone = cloneNodeInternal(document, CloningOperation::SelfWithTemplateContent, registry.get());
+    if (RefPtr element = dynamicDowncast<Element>(*this)) {
+        Ref clonedElement = downcast<Element>(clone);
+        ScriptDisallowedScope::EventAllowedScope eventAllowedScope { clonedElement };
+        element->cloneShadowTreeIfPossible(clonedElement, shouldCloneChild);
+        element->cloneChildNodes(document, registry.get(), clonedElement, shouldCloneChild);
+    } else if (RefPtr container = dynamicDowncast<ContainerNode>(*this))
+        container->cloneChildNodes(document, registry.get(), downcast<ContainerNode>(clone), shouldCloneChild);
+    return clone;
 }
 
 ExceptionOr<Ref<Node>> Node::cloneNodeForBindings(bool subtree) const
@@ -2183,7 +2203,7 @@ static unsigned traverseSubtreeToUpdateTreeScope(Node& root, NOESCAPE const Move
     return count;
 }
 
-NODELETE static ALWAYS_INLINE bool isDocumentEligibleForFastAdoption(Document& oldDocument, Document& newDocument)
+NODELETE static ALWAYS_INLINE bool isDocumentEligibleForFastAdoption(Document& oldDocument)
 {
     return !oldDocument.hasNodeIterators()
         && !oldDocument.hasRanges()
@@ -2192,8 +2212,7 @@ NODELETE static ALWAYS_INLINE bool isDocumentEligibleForFastAdoption(Document& o
         && !oldDocument.textManipulationControllerIfExists()
         && !oldDocument.shouldInvalidateNodeListAndCollectionCaches()
         && !oldDocument.numberOfIntersectionObservers()
-        && (!AXObjectCache::accessibilityEnabled() || !oldDocument.existingAXObjectCache())
-        && oldDocument.inQuirksMode() == newDocument.inQuirksMode();
+        && (!AXObjectCache::accessibilityEnabled() || !oldDocument.existingAXObjectCache());
 }
 
 static ALWAYS_INLINE void adoptCustomElementRegistryIfNotKeptNull(ShadowRoot& shadowRoot, Document& newDocument)
@@ -2214,7 +2233,7 @@ static ALWAYS_INLINE RefPtr<CustomElementRegistry> scopedCustomElementRegistry(T
 
 inline unsigned Node::moveShadowTreeToNewDocumentFastCase(ShadowRoot& shadowRoot, Document& oldDocument, Document& newDocument)
 {
-    ASSERT_WITH_SECURITY_IMPLICATION(isDocumentEligibleForFastAdoption(oldDocument, newDocument));
+    ASSERT_WITH_SECURITY_IMPLICATION(isDocumentEligibleForFastAdoption(oldDocument));
     adoptCustomElementRegistryIfNotKeptNull(shadowRoot, newDocument);
     RefPtr scopedRegistry = scopedCustomElementRegistry(shadowRoot);
     return traverseSubtreeToUpdateTreeScope(shadowRoot, [&](Node& node) -> unsigned {
@@ -2260,7 +2279,7 @@ void Node::moveTreeToNewScope(Node& root, TreeScope& oldScope, TreeScope& newSco
     if (&oldDocument.get() != &newDocument.get()) {
         oldDocument->incrementReferencingNodeCount();
         RefPtr oldScopeScopedRegistry = scopedCustomElementRegistry(oldScope);
-        bool isFastCase = isDocumentEligibleForFastAdoption(oldDocument, newDocument) && !newScopeIsUAShadowTree;
+        bool isFastCase = isDocumentEligibleForFastAdoption(oldDocument) && !newScopeIsUAShadowTree;
         if (isFastCase) {
             unsigned nodeCount = traverseSubtreeToUpdateTreeScope(root, [&](Node& node) -> unsigned {
                 ASSERT(!node.isTreeScope());
@@ -2389,12 +2408,16 @@ void Node::moveNodeToNewDocumentFastCase(Document& oldDocument, Document& newDoc
 
     adoptCustomElementRegistry(*this, scopedRegistryOfOldTreeScope, newDocument);
 
-    if (!hasTypeFlag(TypeFlag::HasDidMoveToNewDocument) && !hasEventTargetFlag(EventTargetFlag::HasLangAttr) && !hasEventTargetFlag(EventTargetFlag::HasXMLLangAttr)
-        && !isDefinedCustomElement() && !isCustomElementUpgradeCandidate())
+    auto* element = dynamicDowncast<Element>(*this);
+    if (!element)
         return;
 
-    if (auto* element = dynamicDowncast<Element>(*this))
-        element->didMoveToNewDocument(oldDocument, newDocument);
+    if (!hasTypeFlag(TypeFlag::HasDidMoveToNewDocument) && !hasEventTargetFlag(EventTargetFlag::HasLangAttr) && !hasEventTargetFlag(EventTargetFlag::HasXMLLangAttr)
+        && !isDefinedCustomElement() && !isCustomElementUpgradeCandidate()
+        && (oldDocument.inQuirksMode() == newDocument.inQuirksMode() || !element->idOrClassMayNeedCaseFoldingUpdate()))
+        return;
+
+    element->didMoveToNewDocument(oldDocument, newDocument);
 }
 
 void Node::moveNodeToNewDocumentSlowCase(Document& oldDocument, Document& newDocument, CustomElementRegistry* scopedRegistryOfOldTreeScope)

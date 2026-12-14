@@ -34,7 +34,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 struct PureFunction {
     uint64_t id;
@@ -127,7 +127,7 @@ bool isSamePureCall(const PatchpointValue* a, const PatchpointValue* b, const Fu
     return true;
 }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

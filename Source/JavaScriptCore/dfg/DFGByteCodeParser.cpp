@@ -127,7 +127,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 namespace DFGByteCodeParserInternal {
 #ifdef NDEBUG
@@ -625,6 +625,7 @@ private:
 
     void handleIteratorOpen(const JSInstruction* pc, BytecodeIndex osrExitIndex);
     void handleIteratorNext(const JSInstruction* pc, BytecodeIndex osrExitIndex, std::optional<FusedBranch>);
+    bool isIteratorSavedAcrossSuspensions();
     void handleAsyncIteratorOpen(const JSInstruction* pc, BytecodeIndex osrExitIndex);
     void handleAsyncIteratorNext(const JSInstruction* pc, BytecodeIndex osrExitIndex);
 
@@ -1316,7 +1317,7 @@ private:
             if (opcodeID == op_call_ignore_result)
                 return SpecFullTop;
 
-            JSValue* specFailValue = inlineStackEntry->m_specFailValueProfileBuckets.get(bytecodeIndex);
+            JSValue* specFailValue = inlineStackEntry->m_specFailValueProfileBuckets.get(codeOrigin.bytecodeIndex());
             SpeculatedType prediction = codeBlock->valueProfilePredictionForBytecodeIndex(codeOrigin.bytecodeIndex(), specFailValue);
             return fuzzPrediction(codeBlock, codeOrigin, prediction);
         };
@@ -1346,9 +1347,20 @@ private:
             if (!inlineCallFrame())
                 return SpecFullTop;
 
-            CodeOrigin* codeOrigin = inlineCallFrame()->getCallerSkippingTailCalls();
+            InlineCallFrame::Kind callerCallKind;
+            CodeOrigin* codeOrigin = inlineCallFrame()->getCallerSkippingTailCalls(&callerCallKind);
             if (!codeOrigin)
                 return SpecFullTop;
+
+            switch (callerCallKind) {
+            case InlineCallFrame::SetterCall:
+            case InlineCallFrame::ProxyObjectStoreCall:
+            case InlineCallFrame::ProxyObjectInCall:
+            case InlineCallFrame::ArraySortComparatorCall:
+                return SpecFullTop;
+            default:
+                break;
+            }
 
             InlineStackEntry* stack = m_inlineStackTop;
             while (stack->m_inlineCallFrame != codeOrigin->inlineCallFrame())
@@ -1670,7 +1682,10 @@ private:
         
         // Pointers to the argument position trackers for this slice of code.
         Vector<ArgumentPosition*> m_argumentPositions;
-        
+
+        // Indexed by bytecode offset. Computed on first use.
+        std::optional<BitVector> m_iteratorOpensSavedAcrossSuspensions;
+
         InlineStackEntry* const m_caller;
         
         InlineStackEntry(
@@ -9075,17 +9090,10 @@ void ByteCodeParser::parseBlock(unsigned limit)
             NEXT_OPCODE(op_new_promise);
         }
 
-        case op_new_generator: {
-            auto bytecode = currentInstruction->as<OpNewGenerator>();
-            JSGlobalObject* globalObject = m_graph.globalObjectFor(currentNodeOrigin().semantic);
-            set(bytecode.m_dst, addToGraph(NewInternalFieldObject, OpInfo(m_graph.registerStructure(globalObject->generatorStructure()))));
-            NEXT_OPCODE(op_new_generator);
-        }
-
         case op_new_async_function_generator: {
             auto bytecode = currentInstruction->as<OpNewAsyncFunctionGenerator>();
             JSGlobalObject* globalObject = m_graph.globalObjectFor(currentNodeOrigin().semantic);
-            set(bytecode.m_dst, addToGraph(NewInternalFieldObject, OpInfo(m_graph.registerStructure(globalObject->asyncFunctionGeneratorStructure()))));
+            set(bytecode.m_dst, addToGraph(NewInternalFieldObject, OpInfo(m_graph.registerStructure(globalObject->asyncFunctionGeneratorStructure())), OpInfo(bytecode.m_numberOfFrameSlots)));
             NEXT_OPCODE(op_new_async_function_generator);
         }
 
@@ -11569,28 +11577,30 @@ void ByteCodeParser::parseBlock(unsigned limit)
 
         case op_save_generator_locals: {
             auto bytecode = currentInstruction->as<OpSaveGeneratorLocals>();
-            Node* scopeNode = get(bytecode.m_scope);
-            forEachLiveGeneratorLocal(codeBlock, bytecode, [&](VirtualRegister local, ScopeOffset offset) {
-                addToGraph(PutClosureVar, OpInfo(offset.offset()), scopeNode, get(local));
+            Node* frameNode = get(bytecode.m_frame);
+            NodeType putOp = codeBlock->codeType() == ModuleCode ? PutClosureVar : PutInternalField;
+            forEachLiveGeneratorLocal(codeBlock, bytecode, [&](VirtualRegister local, unsigned slot) {
+                addToGraph(putOp, OpInfo(slot), frameNode, get(local));
                 emitExitOK();
             });
-            forEachClearedGeneratorSlot(codeBlock, bytecode, [&](ScopeOffset offset) {
-                addToGraph(PutClosureVar, OpInfo(offset.offset()), scopeNode, jsConstant(jsUndefined()));
+            forEachClearedGeneratorSlot(codeBlock, bytecode, [&](unsigned slot) {
+                addToGraph(putOp, OpInfo(slot), frameNode, jsConstant(jsUndefined()));
                 emitExitOK();
             });
-            addToGraph(Phantom, scopeNode);
+            addToGraph(Phantom, frameNode);
             NEXT_OPCODE(op_save_generator_locals);
         }
 
         case op_restore_generator_locals: {
             auto bytecode = currentInstruction->as<OpRestoreGeneratorLocals>();
-            Node* scopeNode = get(bytecode.m_scope);
-            addToGraph(Phantom, scopeNode);
+            Node* frameNode = get(bytecode.m_frame);
+            addToGraph(Phantom, frameNode);
+            NodeType getOp = codeBlock->codeType() == ModuleCode ? GetClosureVar : GetInternalField;
             unsigned valueProfile = bytecode.m_valueProfile;
-            forEachLiveGeneratorLocal(codeBlock, bytecode, [&](VirtualRegister local, ScopeOffset offset) {
+            forEachLiveGeneratorLocal(codeBlock, bytecode, [&](VirtualRegister local, unsigned slot) {
                 SpeculatedType prediction = m_inlineStackTop->m_profiledBlock->valueProfileForOffset(valueProfile++).computeUpdatedPrediction();
                 prediction = resolvedClosureVarPrediction(fuzzPrediction(m_inlineStackTop->m_profiledBlock, currentCodeOrigin(), prediction));
-                set(local, addToGraph(GetClosureVar, OpInfo(offset.offset()), OpInfo(prediction), scopeNode), ImmediateSetWithFlush);
+                set(local, addToGraph(getOp, OpInfo(slot), OpInfo(prediction), frameNode), ImmediateSetWithFlush);
                 emitExitOK();
             });
             NEXT_OPCODE(op_restore_generator_locals);
@@ -12647,7 +12657,7 @@ void ByteCodeParser::handleCreateInternalFieldObject(const ClassInfo* classInfo,
                     m_graph.freeze(globalObject);
                     m_graph.watchpoints().addLazily(globalObject->structureCacheClearedWatchpointSet());
 
-                    set(VirtualRegister(bytecode.m_dst), addToGraph(newOp, OpInfo(m_graph.registerStructure(structure))));
+                    set(VirtualRegister(bytecode.m_dst), addToGraph(newOp, OpInfo(m_graph.registerStructure(structure)), OpInfo(bytecode.m_numberOfFrameSlots)));
                     // The callee is still live up to this point.
                     addToGraph(Phantom, callee);
                     return;
@@ -12656,7 +12666,40 @@ void ByteCodeParser::handleCreateInternalFieldObject(const ClassInfo* classInfo,
         }
     }
 
-    set(VirtualRegister(bytecode.m_dst), addToGraph(createOp, callee));
+    set(VirtualRegister(bytecode.m_dst), addToGraph(createOp, OpInfo(bytecode.m_numberOfFrameSlots), callee));
+}
+
+// Answers whether the iterator of the current iterator_open is saved to the generator frame, following
+// bytecode order rather than control flow.
+// Heuristic only, if this is wrong it's only a performance problem not correctness.
+bool ByteCodeParser::isIteratorSavedAcrossSuspensions()
+{
+    CodeBlock* codeBlock = m_inlineStackTop->m_codeBlock;
+    if (!isGeneratorOrAsyncFunctionBodyParseMode(codeBlock->unlinkedCodeBlock()->parseMode()))
+        return false;
+
+    auto& saved = m_inlineStackTop->m_iteratorOpensSavedAcrossSuspensions;
+    if (!saved) {
+        saved.emplace();
+        // A later loop may reuse a register for its own iterator, so a save belongs to the latest iterator_open of that register.
+        HashMap<VirtualRegister, unsigned> latestIteratorOpen;
+        auto& instructions = codeBlock->instructions();
+        for (auto offset = 0u; offset < instructions.size(); offset = instructions.at(offset).next().offset()) {
+            auto instruction = instructions.at(offset);
+            if (instruction->is<OpIteratorOpen>())
+                latestIteratorOpen.set(instruction->as<OpIteratorOpen>().m_iterator, offset);
+            else if (instruction->is<OpAsyncIteratorOpen>())
+                latestIteratorOpen.remove(instruction->as<OpAsyncIteratorOpen>().m_iterator);
+            else if (instruction->is<OpSaveGeneratorLocals>()) {
+                forEachLiveGeneratorLocal(codeBlock, instruction->as<OpSaveGeneratorLocals>(), [&](VirtualRegister local, unsigned) {
+                    auto iterator = latestIteratorOpen.find(local);
+                    if (iterator != latestIteratorOpen.end())
+                        saved->set(iterator->value);
+                });
+            }
+        }
+    }
+    return saved->get(m_currentIndex.offset());
 }
 
 void ByteCodeParser::handleIteratorOpen(const JSInstruction* currentInstruction, BytecodeIndex osrExitIndex)
@@ -13017,6 +13060,42 @@ void ByteCodeParser::handleIteratorOpen(const JSInstruction* currentInstruction,
         generatedCase = true;
     };
 
+    // Only share the exhausted iterator when it is saved across suspensions; otherwise the merge
+    // prevents ObjectAllocationSinking from eliminating the fresh iterator.
+    auto emitStorageWithExhaustedIteratorShortcut = [&](JSCell* exhaustedIterator, UseKind useKind, JSSentinel* sentinelCell) -> std::pair<Node*, Node*> {
+        Node* iterated = get(bytecode.m_iterable);
+        Node* storage = addToGraph(MapStorage, Edge(iterated, useKind));
+        if (!bytecode.m_isImmediatelyStepped || m_graph.hasDebuggerEnabled() || !exhaustedIterator || !isIteratorSavedAcrossSuspensions())
+            return { iterated, storage };
+
+        BasicBlock* noStorageBlock = allocateUntargetableBlock();
+        BasicBlock* hasStorageBlock = allocateUntargetableBlock();
+        BranchData* branchData = m_graph.m_branchData.add();
+        branchData->taken = BranchTarget(noStorageBlock);
+        branchData->notTaken = BranchTarget(hasStorageBlock);
+        emitExitOK();
+        addToGraph(Branch, OpInfo(branchData), addToGraph(IsEmpty, storage));
+        flushForTerminal();
+
+        m_currentBlock = noStorageBlock;
+        clearCaches();
+        keepUsesOfCurrentInstructionAlive(currentInstruction, m_currentIndex.checkpoint());
+        set(bytecode.m_iterator, weakJSConstant(exhaustedIterator));
+        set(bytecode.m_next, jsConstant(sentinelCell));
+        m_currentIndex = osrExitIndex;
+        m_exitOK = true;
+        processSetLocalQueue();
+        addToGraph(Jump, OpInfo(continuation));
+        m_currentIndex = startIndex;
+
+        m_currentBlock = hasStorageBlock;
+        clearCaches();
+        keepUsesOfCurrentInstructionAlive(currentInstruction, m_currentIndex.checkpoint());
+        emitExitOK();
+        iterated = get(bytecode.m_iterable);
+        return { iterated, addToGraph(MapStorage, Edge(iterated, useKind)) };
+    };
+
     if (seenModes & IterationMode::FastMap) {
         auto& mapIteratorProtocolWatchpointSet = globalObject->mapIteratorProtocolWatchpointSet();
         m_graph.watchpoints().addLazily(mapIteratorProtocolWatchpointSet);
@@ -13053,10 +13132,9 @@ void ByteCodeParser::handleIteratorOpen(const JSInstruction* currentInstruction,
             keepUsesOfCurrentInstructionAlive(currentInstruction, m_currentIndex.checkpoint());
         }
 
+        auto [iterated, storage] = emitStorageWithExhaustedIteratorShortcut(globalObject->exhaustedMapIteratorConcurrently(), MapObjectUse, m_vm->fastMapEntriesSentinel());
         Node* kindNode = jsConstant(jsNumber(static_cast<uint32_t>(IterationKind::Entries)));
         Node* next = jsConstant(m_vm->fastMapEntriesSentinel());
-        Node* iterated = get(bytecode.m_iterable);
-        Node* storage = addToGraph(MapStorage, Edge(iterated, MapObjectUse));
         Node* iterator = addToGraph(NewInternalFieldObject, OpInfo(m_graph.registerStructure(globalObject->mapIteratorStructure())));
         addToGraph(PutInternalField, OpInfo(static_cast<uint32_t>(JSMapIterator::Field::IteratedObject)), iterator, iterated);
         addToGraph(PutInternalField, OpInfo(static_cast<uint32_t>(JSMapIterator::Field::Storage)), iterator, storage);
@@ -13125,10 +13203,9 @@ void ByteCodeParser::handleIteratorOpen(const JSInstruction* currentInstruction,
             keepUsesOfCurrentInstructionAlive(currentInstruction, m_currentIndex.checkpoint());
         }
 
+        auto [iterated, storage] = emitStorageWithExhaustedIteratorShortcut(globalObject->exhaustedSetIteratorConcurrently(), SetObjectUse, m_vm->fastSetValuesSentinel());
         Node* kindNode = jsConstant(jsNumber(static_cast<uint32_t>(IterationKind::Values)));
         Node* next = jsConstant(m_vm->fastSetValuesSentinel());
-        Node* iterated = get(bytecode.m_iterable);
-        Node* storage = addToGraph(MapStorage, Edge(iterated, SetObjectUse));
         Node* iterator = addToGraph(NewInternalFieldObject, OpInfo(m_graph.registerStructure(globalObject->setIteratorStructure())));
         addToGraph(PutInternalField, OpInfo(static_cast<uint32_t>(JSSetIterator::Field::IteratedObject)), iterator, iterated);
         addToGraph(PutInternalField, OpInfo(static_cast<uint32_t>(JSSetIterator::Field::Storage)), iterator, storage);
@@ -15124,7 +15201,7 @@ bool parse(Graph& graph)
     return ByteCodeParser(graph).parse();
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

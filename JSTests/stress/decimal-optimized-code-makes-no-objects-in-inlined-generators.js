@@ -1,6 +1,9 @@
 //@ requireOptions("--useDecimal=1", "--useConcurrentJIT=0", "--thresholdForOptimizeAfterWarmUp=200", "--thresholdForOptimizeAfterLongWarmUp=200", "--thresholdForOptimizeSoon=200", "--thresholdForFTLOptimizeAfterWarmUp=1000", "--thresholdForFTLOptimizeSoon=200")
 //@ runDefault
+//@ runDefault("--useDecimalReuse=0")
 // next() inlines the only generator it has seen, and hands it either its argument or undefined.
+
+load("./resources/decimal-rounds.js", "caller relative");
 
 const one = new Decimal(1), rounds = 3000, bytes = new Float64Array(rounds);
 let turns = 1;
@@ -38,5 +41,5 @@ for (let i = 0; i < rounds; ++i) {
     if (resume(0, null) !== null || resume(0, one) !== one || resume(1, one).toString() !== "2" || resume(1, other) !== one || resume(3, other).toString() !== "3")
         throw new Error(`round ${i}`);
 }
-if (reoptimizationRetryCount(sum().next) > 1)
-    throw new Error(`compiled again ${reoptimizationRetryCount(sum().next)} times`);
+if (roundsOf(sum().next) > 1)
+    throw new Error(`compiled again ${roundsOf(sum().next)} times`);

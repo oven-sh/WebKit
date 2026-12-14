@@ -1,6 +1,7 @@
 //@ requireOptions("--useDecimal=1", "--useConcurrentJIT=0", "--maximumInliningDepth=1", "--thresholdForOptimizeAfterWarmUp=200", "--thresholdForOptimizeAfterLongWarmUp=200", "--thresholdForOptimizeSoon=200", "--thresholdForFTLOptimizeAfterWarmUp=1000", "--thresholdForFTLOptimizeSoon=200")
 //@ runDefault
-// Only in this mode: in others the code may not have reached the FTL. One object in each turn takes 32 bytes. The heap counts in blocks, of up to 64 KB.
+//@ runDefault("--useDecimalReuse=0")
+// Only in these modes: in others the code may not have reached the FTL. One object in each turn takes 32 bytes. The heap counts in blocks, of up to 64 KB.
 
 function test(what, body) {
     const run = Function("x", "one", "n", body);

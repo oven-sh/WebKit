@@ -678,6 +678,8 @@ void WebProcessProxy::setIsInProcessCache(bool value, WillShutDown willShutDown)
         RELEASE_ASSERT(m_provisionalPages.computeIsEmpty());
         m_previouslyApprovedFilePaths.clear();
         m_isCOOPCacheOriginUnconfirmed = false;
+        m_audibleMediaActivity = std::nullopt;
+        m_mediaStreamingActivity = std::nullopt;
     }
 
     ASSERT(m_isInProcessCache != value);
@@ -825,6 +827,7 @@ void WebProcessProxy::addRemotePageProxy(RemotePageProxy& remotePage)
     m_remotePages.add(remotePage);
     updateRegistrationWithDataStore();
     initializePreferencesForGPUAndNetworkProcesses(*protect(remotePage.page()));
+    updateNearSuspendedAssertionPolicy();
 }
 
 void WebProcessProxy::removeRemotePageProxy(RemotePageProxy& remotePage)
@@ -833,7 +836,10 @@ void WebProcessProxy::removeRemotePageProxy(RemotePageProxy& remotePage)
         page->processDidBecomeResponsive(*this);
     WEBPROCESSPROXY_RELEASE_LOG(Loading, "removeRemotePageProxy: remotePage=%p", &remotePage);
     m_remotePages.remove(remotePage);
+    updateAudibleMediaAssertions();
+    updateMediaStreamingActivity();
     updateRegistrationWithDataStore();
+    updateNearSuspendedAssertionPolicy();
     if (m_remotePages.computeIsEmpty())
         maybeShutDown();
 }
@@ -1124,33 +1130,45 @@ Ref<WebPageProxy> WebProcessProxy::createWebPage(PageClient& pageClient, Ref<API
     return webPage;
 }
 
+static bool pageWantsNearSuspendedAssertion(WebPageProxy& page)
+{
+    Ref preferences = page.preferences();
+    return preferences->shouldTakeNearSuspendedAssertions() || !preferences->pageVisibilityBasedProcessSuppressionEnabled();
+}
+
+static bool pageWantsNearSuspendedAssertionDroppedAfterDelay(WebPageProxy& page)
+{
+    Ref preferences = page.preferences();
+    return preferences->shouldDropNearSuspendedAssertionAfterDelay() && preferences->pageVisibilityBasedProcessSuppressionEnabled();
+}
+
 bool WebProcessProxy::shouldTakeNearSuspendedAssertion() const
 {
 #if USE(RUNNINGBOARD)
-    if (m_pageMap.isEmpty()) {
-        // The setting come from pages but this process has no page, we thus use the default
-        // setting value.
+    auto pages = this->pages();
+    if (pages.isEmpty())
         return defaultShouldTakeNearSuspendedAssertion();
-    }
-
-    for (auto& page : m_pageMap.values()) {
-        Ref preferences = page->preferences();
-        bool processSuppressionEnabled = preferences->pageVisibilityBasedProcessSuppressionEnabled();
-        bool nearSuspendedAssertionsEnabled = preferences->shouldTakeNearSuspendedAssertions();
-        if (nearSuspendedAssertionsEnabled || !processSuppressionEnabled)
-            return true;
-    }
-#endif
+    return std::ranges::any_of(pages, pageWantsNearSuspendedAssertion);
+#else
     return false;
+#endif
 }
 
 bool WebProcessProxy::shouldDropNearSuspendedAssertionAfterDelay() const
 {
-    if (m_pageMap.isEmpty()) {
-        // The setting come from pages but this process has no page, we thus use the default setting value.
+    auto pages = this->pages();
+    if (pages.isEmpty())
         return defaultShouldDropNearSuspendedAssertionAfterDelay();
-    }
-    return std::ranges::any_of(m_pageMap.values(), [](auto& page) { return protect(page->preferences())->shouldDropNearSuspendedAssertionAfterDelay(); });
+    return std::ranges::all_of(pages, [](auto& page) {
+        return !pageWantsNearSuspendedAssertion(page) || pageWantsNearSuspendedAssertionDroppedAfterDelay(page);
+    });
+}
+
+void WebProcessProxy::updateNearSuspendedAssertionPolicy()
+{
+    Ref throttler = this->throttler();
+    throttler->setShouldTakeNearSuspendedAssertion(shouldTakeNearSuspendedAssertion());
+    throttler->setShouldDropNearSuspendedAssertionAfterDelay(shouldDropNearSuspendedAssertionAfterDelay());
 }
 
 void WebProcessProxy::addExistingWebPage(WebPageProxy& webPage, BeginsUsingDataStore beginsUsingDataStore)
@@ -1180,9 +1198,7 @@ void WebProcessProxy::addExistingWebPage(WebPageProxy& webPage, BeginsUsingDataS
 
     logger().setEnabled(this, isAlwaysOnLoggingAllowed());
 
-    Ref protectedThrottler = throttler();
-    protectedThrottler->setShouldTakeNearSuspendedAssertion(shouldTakeNearSuspendedAssertion());
-    protectedThrottler->setShouldDropNearSuspendedAssertionAfterDelay(shouldDropNearSuspendedAssertionAfterDelay());
+    updateNearSuspendedAssertionPolicy();
 
     updateRegistrationWithDataStore();
     updateBackgroundResponsivenessTimer();
@@ -1235,6 +1251,7 @@ void WebProcessProxy::removeWebPage(WebPageProxy& webPage, EndsUsingDataStore en
 
     removeVisitedLinkStoreUser(webPage.visitedLinkStore(), webPage.identifier());
     updateRegistrationWithDataStore();
+    updateNearSuspendedAssertionPolicy();
     updateAudibleMediaAssertions();
     updateMediaStreamingActivity();
     updateBackgroundResponsivenessTimer();
@@ -1978,17 +1995,19 @@ void WebProcessProxy::processDidTerminateOrFailedToLaunch(ProcessTerminationReas
     for (auto& provisionalPage : provisionalPages)
         provisionalPage->processDidTerminate();
 
-    for (const auto& termination : borrow(affectedPages)) {
+    for (auto& termination : borrow(affectedPages)) {
         Ref page = termination.page;
         if (termination.scope == ProcessTerminationScope::MainFrame) {
             page->mainFrameProcessDidTerminate(*this);
             continue;
         }
-        for (Ref remotePage : termination.remotePages) {
+        page->nonMainFrameProcessDidTerminate(*this);
+        // Clear termination.remotePages now so disconnected RemotePageProxy objects are destroyed
+        // before client callbacks run.
+        for (Ref remotePage : std::exchange(termination.remotePages, { })) {
             if (!remotePage->isDisconnected())
                 remotePage->processDidTerminate();
         }
-        page->nonMainFrameProcessDidTerminate(*this);
     }
 
     // Notify clients only after updating every affected page, because a callback can reload or
@@ -2135,9 +2154,7 @@ void WebProcessProxy::didFinishLaunching(ProcessLauncher* launcher, IPC::Connect
     }
 #endif // USE(RUNNINGBOARD) && PLATFORM(MAC)
 
-    Ref protectedThrottler = throttler();
-    protectedThrottler->setShouldTakeNearSuspendedAssertion(shouldTakeNearSuspendedAssertion());
-    protectedThrottler->setShouldDropNearSuspendedAssertionAfterDelay(shouldDropNearSuspendedAssertionAfterDelay());
+    updateNearSuspendedAssertionPolicy();
 
 #if PLATFORM(COCOA)
     unblockAccessibilityServerIfNeeded();
@@ -2557,7 +2574,7 @@ void WebProcessProxy::sendPrepareToSuspend(IsSuspensionImminent isSuspensionImmi
     WEBPROCESSPROXY_RELEASE_LOG(ProcessSuspension, "sendPrepareToSuspend: isSuspensionImminent=%d", isSuspensionImminent == IsSuspensionImminent::Yes);
     sendWithAsyncReply(Messages::WebProcess::PrepareToSuspend(isSuspensionImminent == IsSuspensionImminent::Yes, MonotonicTime::now() + Seconds(remainingRunTime)), WTF::move(completionHandler), 0, { }, ShouldStartProcessThrottlerActivity::No);
 
-    for (Ref page : pages()) {
+    for (Ref page : mainPages()) {
         if (RefPtr drawingArea = page->drawingArea())
             drawingArea->hideContentUntilPendingUpdate();
     }
@@ -2621,7 +2638,7 @@ void WebProcessProxy::didChangeThrottleState(ProcessThrottleState type)
         m_backgroundToken = nullptr;
 #if PLATFORM(IOS_FAMILY)
         for (Ref page : pages())
-            page->processWillBecomeSuspended();
+            page->processWillBecomeSuspended(protect(*this));
 #endif
         break;
 
@@ -2637,7 +2654,7 @@ void WebProcessProxy::didChangeThrottleState(ProcessThrottleState type)
         m_backgroundToken = nullptr;
 #if PLATFORM(IOS_FAMILY)
         for (Ref page : pages())
-            page->processWillBecomeForeground();
+            page->processWillBecomeForeground(protect(*this));
 #endif
         break;
     }
@@ -2679,12 +2696,12 @@ void WebProcessProxy::prepareToDropLastAssertion(CompletionHandler<void()>&& com
 
 void WebProcessProxy::updateAudibleMediaAssertions()
 {
-    bool hasAudibleMainPage = std::ranges::any_of(pages(), [](auto& page) {
+    bool hasAudibleMainPage = std::ranges::any_of(mainPages(), [](auto& page) {
 #if ENABLE(EXTENSION_CAPABILITIES)
         if (page->preferences().mediaCapabilityGrantsEnabled())
             return false;
 #endif
-        return page->isPlayingAudio();
+        return page->mainFrameMediaState().contains(MediaProducerMediaState::IsPlayingAudio);
     });
     bool hasAudibleRemotePage = std::ranges::any_of(remotePages(), [](auto& remotePage) {
 #if ENABLE(EXTENSION_CAPABILITIES)
@@ -2695,7 +2712,7 @@ void WebProcessProxy::updateAudibleMediaAssertions()
 #endif
         return remotePage ? remotePage->mediaState().contains(MediaProducerMediaState::IsPlayingAudio) : false;
     });
-    bool hasAudibleWebPage = hasAudibleMainPage || hasAudibleRemotePage;
+    bool hasAudibleWebPage = canSendMessage() && (hasAudibleMainPage || hasAudibleRemotePage);
 
     if (!!m_audibleMediaActivity == hasAudibleWebPage)
         return;
@@ -2714,13 +2731,13 @@ void WebProcessProxy::updateAudibleMediaAssertions()
 
 void WebProcessProxy::updateMediaStreamingActivity()
 {
-    bool hasMediaStreamingMainPage = std::ranges::any_of(pages(), [](auto& page) {
-        return page->hasMediaStreaming();
+    bool hasMediaStreamingMainPage = std::ranges::any_of(mainPages(), [](auto& page) {
+        return page->mainFrameMediaState().contains(MediaProducerMediaState::HasStreamingActivity);
     });
     bool hasMediaStreamingRemotePage = std::ranges::any_of(remotePages(), [](auto& remotePage) {
         return remotePage ? remotePage->mediaState().contains(MediaProducerMediaState::HasStreamingActivity) : false;
     });
-    bool hasMediaStreamingWebPage = hasMediaStreamingMainPage || hasMediaStreamingRemotePage;
+    bool hasMediaStreamingWebPage = canSendMessage() && (hasMediaStreamingMainPage || hasMediaStreamingRemotePage);
 
     if (isSuspended())
         hasMediaStreamingWebPage = false;
@@ -3408,6 +3425,7 @@ void WebProcessProxy::establishRemoteWorkerContext(RemoteWorkerType workerType, 
     updateSharedPreferences(store);
     WEBPROCESSPROXY_RELEASE_LOG(Loading, "establishRemoteWorkerContext: Started (workerType=%" PUBLIC_LOG_STRING ")", workerType == RemoteWorkerType::ServiceWorker ? "service" : "shared");
     auto& remoteWorkerInformation = workerType == RemoteWorkerType::ServiceWorker ? m_serviceWorkerInformation : m_sharedWorkerInformation;
+    remoteWorkerInformation->didRequestContext = true;
     sendWithAsyncReply(Messages::WebProcess::EstablishRemoteWorkerContextConnectionToNetworkProcess { workerType, processPool().defaultPageGroup().pageGroupID(), remoteWorkerInformation->remoteWorkerPageProxyID, remoteWorkerInformation->remoteWorkerPageID, store, site, serviceWorkerPageIdentifier, remoteWorkerInformation->initializationData, workerCrossOriginEmbedderPolicy }, [weakThis = WeakPtr { *this }, workerType, completionHandler = WTF::move(completionHandler)]() mutable {
 #if RELEASE_LOG_DISABLED
         UNUSED_PARAM(workerType);
@@ -3420,9 +3438,9 @@ void WebProcessProxy::establishRemoteWorkerContext(RemoteWorkerType workerType, 
 
 void WebProcessProxy::setRemoteWorkerUserAgent(const String& userAgent)
 {
-    if (m_serviceWorkerInformation)
+    if (m_serviceWorkerInformation && m_serviceWorkerInformation->didRequestContext)
         send(Messages::WebSWContextManagerConnection::SetUserAgent { userAgent }, 0);
-    if (m_sharedWorkerInformation)
+    if (m_sharedWorkerInformation && m_sharedWorkerInformation->didRequestContext)
         send(Messages::WebSharedWorkerContextManagerConnection::SetUserAgent { userAgent }, 0);
 }
 
@@ -3430,9 +3448,9 @@ void WebProcessProxy::updateRemoteWorkerPreferencesStore(const WebPreferencesSto
 {
     updateSharedPreferences(store);
 
-    if (m_serviceWorkerInformation)
+    if (m_serviceWorkerInformation && m_serviceWorkerInformation->didRequestContext)
         send(Messages::WebSWContextManagerConnection::UpdatePreferencesStore { store }, 0);
-    if (m_sharedWorkerInformation)
+    if (m_sharedWorkerInformation && m_sharedWorkerInformation->didRequestContext)
         send(Messages::WebSharedWorkerContextManagerConnection::UpdatePreferencesStore { store }, 0);
 }
 
@@ -3493,6 +3511,15 @@ void WebProcessProxy::unregisterRemoteWorkerClientProcess(RemoteWorkerType worke
     WEBPROCESSPROXY_RELEASE_LOG(Worker, "unregisterWorkerClientProcess: workerType=%" PUBLIC_LOG_STRING ", clientProcess=%p, clientPID=%d", workerType == RemoteWorkerType::SharedWorker ? "shared" : "service", &proxy, proxy.processID());
     workerInformation->clientProcesses.remove(proxy);
     updateRemoteWorkerProcessAssertion(workerType);
+}
+
+bool WebProcessProxy::hasSharedWorkerClientProcessWithPages() const
+{
+    if (!m_sharedWorkerInformation)
+        return false;
+    return std::ranges::any_of(m_sharedWorkerInformation->clientProcesses, [](auto& process) {
+        return process.pageCount() || process.provisionalPageCount();
+    });
 }
 
 bool WebProcessProxy::hasServiceWorkerForegroundActivityForTesting() const
@@ -3598,8 +3625,10 @@ void WebProcessProxy::systemBeep()
 }
 #endif
 
-void WebProcessProxy::getNotifications(const URL& registrationURL, const String& tag, CompletionHandler<void(Vector<NotificationData>&&)>&& callback)
+void WebProcessProxy::getNotifications(IPC::Untrusted<URL>&& untrustedRegistrationURL, const String& tag, CompletionHandler<void(Vector<NotificationData>&&)>&& callback)
 {
+    auto registrationURL = WTF::move(untrustedRegistrationURL).unsafeExtractWithoutValidation(IPC::UnvalidatedReason::NeedsReview);
+
     if (RefPtr websiteDataStore = m_websiteDataStore; websiteDataStore->hasClientGetDisplayedNotifications()) {
         auto callbackHandlingTags = [tag, callback = WTF::move(callback)] (Vector<NotificationData>&& notifications) mutable {
             if (tag.isEmpty()) {

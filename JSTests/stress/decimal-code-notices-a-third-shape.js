@@ -3,6 +3,8 @@
 // Only in this mode: others compile again on purpose.
 // Behind a second shape or callee, code that is entered in a loop is not generic. So it notices a third.
 
+load("./resources/decimal-rounds.js", "caller relative");
+
 const closure = () => () => 1;
 const replace = (second, third) => (list, isThird) => list[0] = isThird ? third : second;
 const shapes = replace({ second: 1, value: 1 }, { third: 1, value: 1 });
@@ -40,7 +42,7 @@ for (const [loop, body, first, change] of [
         if (i == testLoopCount * 5)
             change(list, false);
         if (i == testLoopCount * 15) {
-            before = reoptimizationRetryCount(sum);
+            before = roundsOf(sum);
             change(list, true);
         }
         return list[i & 1];
@@ -49,6 +51,6 @@ for (const [loop, body, first, change] of [
     const sum = Function("total", "x", "next", "n", `let count = 0; ${loop(body)} return count + total.isNaN();`);
     noInline(sum);
     sum(new Decimal(1), new Decimal(1), next, testLoopCount * 20);
-    if ($vm.useFTLJIT() && reoptimizationRetryCount(sum) == before)
+    if ($vm.useFTLJIT() && roundsOf(sum) == before)
         throw new Error(`${loop(body)}: generic`);
 }

@@ -515,13 +515,13 @@ void VideoPresentationModelContext::didExitExternalPlayback()
 }
 #endif
 
-void VideoPresentationModelContext::requestRouteSharingPolicyAndContextUID(CompletionHandler<void(WebCore::RouteSharingPolicy, String)>&& completionHandler)
+void VideoPresentationModelContext::requestRouteSharingPolicyAndContextUID(CompletionHandler<void(WebCore::RouteSharingPolicy, String&&)>&& completionHandler)
 {
     ALWAYS_LOG_IF_POSSIBLE(LOGIDENTIFIER);
     if (RefPtr manager = m_manager.get())
         manager->requestRouteSharingPolicyAndContextUID(m_contextId, WTF::move(completionHandler));
     else
-        completionHandler(WebCore::RouteSharingPolicy::Default, emptyString());
+        completionHandler(WebCore::RouteSharingPolicy::Default, String { emptyString() });
 }
 
 void VideoPresentationModelContext::didEnterPictureInPicture()
@@ -726,7 +726,7 @@ void VideoPresentationManagerProxy::applicationDidBecomeActive()
         interface->applicationDidBecomeActive();
 }
 
-void VideoPresentationManagerProxy::requestRouteSharingPolicyAndContextUID(PlaybackSessionContextIdentifier contextId, CompletionHandler<void(WebCore::RouteSharingPolicy, String)>&& callback)
+void VideoPresentationManagerProxy::requestRouteSharingPolicyAndContextUID(PlaybackSessionContextIdentifier contextId, CompletionHandler<void(WebCore::RouteSharingPolicy, String&&)>&& callback)
 {
     RefPtr page = m_page.get();
     if (!page)
@@ -753,6 +753,8 @@ static Ref<PlatformVideoPresentationInterface> videoPresentationInterface(WebPag
     return VideoPresentationInterfaceAVKitLegacy::create(playbackSessionInterface);
 #elif PLATFORM(APPLETV)
     return VideoPresentationInterfaceTVOS::create(playbackSessionInterface);
+#elif PLATFORM(MAC)
+    return VideoPresentationInterfaceMac::create(downcast<PlaybackSessionInterfaceMac>(playbackSessionInterface));
 #else
     return PlatformVideoPresentationInterface::create(playbackSessionInterface);
 #endif
@@ -1651,7 +1653,7 @@ void VideoPresentationManagerProxy::setVideoLayerFrame(PlaybackSessionContextIde
         sendRightAnnotated.sendRight = MachSendRight::adopt(xpc_dictionary_copy_mach_send(xpcRepresentationHostingCoordinator.get(), machPortKey));
 #endif
         RELEASE_LOG(Media, "VideoPresentationManagerProxy::setVideoLayerFrame: x=%f y=%f w=%f h=%f send right %d, fence data size %lu", frame.x(), frame.y(), frame.width(), frame.height(), sendRightAnnotated.sendRight.sendRight(), sendRightAnnotated.data.size());
-        sendToWebProcess(contextId, Messages::VideoPresentationManager::SetVideoLayerFrameFenced(contextId.object(), frame, WTF::move(sendRightAnnotated)));
+        sendToWebProcess(contextId, Messages::VideoPresentationManager::SetVideoLayerFrameFenced(contextId.object(), frame, interface->captionsLayerIsLaidOutExternally(), WTF::move(sendRightAnnotated)));
         [hostingUpdateCoordinator commit];
         return;
     }
@@ -1663,7 +1665,7 @@ void VideoPresentationManagerProxy::setVideoLayerFrame(PlaybackSessionContextIde
         sendRightAnnotated.sendRight = drawingArea->createFence();
 #endif
 
-    sendToWebProcess(contextId, Messages::VideoPresentationManager::SetVideoLayerFrameFenced(contextId.object(), frame, WTF::move(sendRightAnnotated)));
+    sendToWebProcess(contextId, Messages::VideoPresentationManager::SetVideoLayerFrameFenced(contextId.object(), frame, interface->captionsLayerIsLaidOutExternally(), WTF::move(sendRightAnnotated)));
 }
 
 void VideoPresentationManagerProxy::setVideoLayerGravity(PlaybackSessionContextIdentifier contextId, WebCore::MediaPlayerEnums::VideoGravity gravity)

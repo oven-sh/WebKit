@@ -3,6 +3,8 @@
 // Only in this mode: others compile again on purpose.
 // No profile shows the failure of a check that was moved away from what it is for. Code that is entered in a loop learns of it too.
 
+load("./resources/decimal-rounds.js", "caller relative");
+
 const usual = { a: 1, b: 1, c: 1 }, rare = { };
 const pick = (list, isRare) => list[+isRare];
 function change(options, isRare) {
@@ -27,8 +29,8 @@ for (const [limit, body, ...list] of [
     const run = Function("x", "list", "n", `let total = x, count = 0, isBack; ${body} return [isBack, total, count];`);
     noInline(run);
     const [isBack] = run(new Decimal(1), list, testLoopCount * 40);
-    if ($vm.useFTLJIT() && (!isBack || reoptimizationRetryCount(run) > limit))
-        throw new Error(`${body}: ${isBack}, optimized again ${reoptimizationRetryCount(run)} times`);
+    if ($vm.useFTLJIT() && (!isBack || roundsOf(run) > limit))
+        throw new Error(`${body}: ${isBack}, optimized again ${roundsOf(run)} times`);
 }
 
 // In an argument that held a number, the total is not known to be a cell.
@@ -50,6 +52,6 @@ for (const [limit, body, ...list] of [
     noInline(run);
     const x = new Decimal(1);
     const isBack = run(x, [x, null, x, null], testLoopCount * 40, 0);
-    if ($vm.useFTLJIT() && (!isBack || reoptimizationRetryCount(run) > 1))
-        throw new Error(`argument: ${isBack}, optimized again ${reoptimizationRetryCount(run)} times`);
+    if ($vm.useFTLJIT() && (!isBack || roundsOf(run) > 1))
+        throw new Error(`argument: ${isBack}, optimized again ${roundsOf(run)} times`);
 }

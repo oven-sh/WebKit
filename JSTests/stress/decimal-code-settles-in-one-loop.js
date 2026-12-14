@@ -1,7 +1,10 @@
 //@ requireOptions("--useDecimal=1", "--useGC=0", "--useConcurrentJIT=0", "--quickDFGTierUpThresholdFactor=0.2", "--thresholdForOptimizeAfterWarmUp=100", "--thresholdForFTLOptimizeAfterWarmUp=1000", "--thresholdForOptimizeAfterLongWarmUp=100", "--thresholdForOptimizeSoon=100")
 //@ runDefault
-// Only in this mode: others compile again on purpose.
+//@ runDefault("--useDecimalReuse=0")
+// Only in these modes: others compile again on purpose.
 // Code that is entered in a loop learns of its wrong guesses too.
+
+load("./resources/decimal-rounds.js", "caller relative");
 
 class Sub extends Decimal { }
 const sub = new Sub(1);
@@ -60,8 +63,8 @@ for (const body of [
     noInline(run);
     const turns = testLoopCount * 10;
     const [bytes] = run(new Decimal(1), [1, true], turns, "");
-    if ($vm.useFTLJIT() && (bytes >= 8 * turns || reoptimizationRetryCount(run) != 1))
-        throw new Error(`${bytes} bytes in ${turns} turns, optimized again ${reoptimizationRetryCount(run)} times`);
+    if ($vm.useFTLJIT() && (bytes >= 8 * turns || roundsOf(run) != 1))
+        throw new Error(`${bytes} bytes in ${turns} turns, optimized again ${roundsOf(run)} times`);
 }
 
 // Errors do not make the call an ordinary one, whose result takes 32 bytes.
@@ -85,6 +88,6 @@ for (const [call, good, bad, isBad] of [
     noInline(run);
     const turns = testLoopCount * 10;
     const [bytes] = run(new Decimal(1), [good, bad], turns);
-    if ($vm.useFTLJIT() && (bytes >= 8 * turns || reoptimizationRetryCount(run) > 1))
-        throw new Error(`${call}: ${bytes} bytes in ${turns} turns, optimized again ${reoptimizationRetryCount(run)} times`);
+    if ($vm.useFTLJIT() && (bytes >= 8 * turns || roundsOf(run) > 1))
+        throw new Error(`${call}: ${bytes} bytes in ${turns} turns, optimized again ${roundsOf(run)} times`);
 }

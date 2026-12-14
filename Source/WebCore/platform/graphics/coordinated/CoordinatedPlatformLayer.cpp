@@ -177,7 +177,7 @@ void CoordinatedPlatformLayer::setPosition(const FloatPoint& position)
     addPendingChange(Change::Position);
     {
         Locker locker { m_scrollingPosition.lock };
-        m_scrollingPosition.currentPosition = std::nullopt;
+        m_scrollingPosition.layerPositionSequence = m_scrollingPosition.sequence;
     }
 }
 
@@ -189,11 +189,19 @@ void CoordinatedPlatformLayer::setPositionForScrolling(const FloatPoint& positio
         notifyScrollingPositionChanged();
 }
 
+bool CoordinatedPlatformLayer::isScrollingPositionNewer(uint64_t layerSequence) const
+{
+    assertIsHeld(m_scrollingPosition.lock);
+    return m_scrollingPosition.currentPosition && m_scrollingPosition.currentPositionSequence > layerSequence;
+}
+
 FloatPoint CoordinatedPlatformLayer::effectivePositionForScrolling() const
 {
     assertIsHeld(m_lock);
     Locker locker { m_scrollingPosition.lock };
-    return m_scrollingPosition.currentPosition.value_or(m_position);
+    if (isScrollingPositionNewer(m_scrollingPosition.layerPositionSequence))
+        return *m_scrollingPosition.currentPosition;
+    return m_position;
 }
 
 void CoordinatedPlatformLayer::setTopLeftPositionForScrolling(const FloatPoint& position)
@@ -223,7 +231,7 @@ void CoordinatedPlatformLayer::setBoundsOrigin(const FloatPoint& origin)
     addPendingChange(Change::BoundsOrigin);
     {
         Locker locker { m_scrollingPosition.lock };
-        m_scrollingPosition.currentBoundsOrigin = std::nullopt;
+        m_scrollingPosition.layerBoundsOriginSequence = m_scrollingPosition.sequence;
     }
 }
 
@@ -235,11 +243,19 @@ void CoordinatedPlatformLayer::setBoundsOriginForScrolling(const FloatPoint& ori
         notifyScrollingPositionChanged();
 }
 
+bool CoordinatedPlatformLayer::isScrollingBoundsOriginNewer(uint64_t layerSequence) const
+{
+    assertIsHeld(m_scrollingPosition.lock);
+    return m_scrollingPosition.currentBoundsOrigin && m_scrollingPosition.currentBoundsOriginSequence > layerSequence;
+}
+
 FloatPoint CoordinatedPlatformLayer::effectiveBoundsOriginForScrolling() const
 {
     assertIsHeld(m_lock);
     Locker locker { m_scrollingPosition.lock };
-    return m_scrollingPosition.currentBoundsOrigin.value_or(m_boundsOrigin);
+    if (isScrollingBoundsOriginNewer(m_scrollingPosition.layerBoundsOriginSequence))
+        return *m_scrollingPosition.currentBoundsOrigin;
+    return m_boundsOrigin;
 }
 
 void CoordinatedPlatformLayer::setAnchorPoint(const FloatPoint3D& point)
@@ -573,21 +589,28 @@ void CoordinatedPlatformLayer::discardVideoContentsBuffer()
     m_videoContents.buffer = std::nullopt;
 }
 
-void CoordinatedPlatformLayer::setOffscreenCanvasContentsBuffer(std::unique_ptr<CoordinatedPlatformLayerBuffer>&& buffer)
+void CoordinatedPlatformLayer::setOffscreenCanvasContentsBuffer(std::unique_ptr<CoordinatedPlatformLayerBuffer>&& buffer, PlaceholderFrameIdentifier frame, const std::optional<IntRect>& dirtyRect)
 {
     ASSERT(buffer);
-    bool waitsForRenderingUpdate;
+    bool needsComposition;
     {
         Locker locker { m_offscreenCanvasContents.lock };
         auto size = buffer->size();
-        m_offscreenCanvasContents.lastFrameSize = size;
+        // The dirty rect only applies on top of the previous frame and a replaced pending frame keeps its damage.
+        auto& pendingDirtyRect = m_offscreenCanvasContents.dirtyRect;
+        if (dirtyRect && pendingDirtyRect && m_offscreenCanvasContents.lastFrameID && frame == m_offscreenCanvasContents.lastFrameID.next() && size == m_offscreenCanvasContents.lastBufferSize)
+            pendingDirtyRect->unite(*dirtyRect);
+        else
+            pendingDirtyRect = std::nullopt;
+        m_offscreenCanvasContents.lastFrameID = frame;
+        m_offscreenCanvasContents.lastBufferSize = size;
         m_offscreenCanvasContents.buffer = WTF::move(buffer);
         // The rendering update that brings the new size requests the composition that shows the frame.
-        auto& frameSize = m_offscreenCanvasContents.frameSize;
-        waitsForRenderingUpdate = !frameSize.isEmpty() && size != frameSize;
+        auto& committedBufferSize = m_offscreenCanvasContents.committedBufferSize;
+        needsComposition = committedBufferSize.isEmpty() || size == committedBufferSize;
     }
 
-    if (!waitsForRenderingUpdate)
+    if (needsComposition)
         requestComposition(CompositionReason::OffscreenCanvas);
 }
 
@@ -595,23 +618,24 @@ void CoordinatedPlatformLayer::discardOffscreenCanvasContentsBuffer()
 {
     Locker locker { m_offscreenCanvasContents.lock };
     m_offscreenCanvasContents.buffer = std::nullopt;
+    m_offscreenCanvasContents.dirtyRect = std::nullopt;
 }
 
-void CoordinatedPlatformLayer::commitOffscreenCanvasFrameSize()
+void CoordinatedPlatformLayer::commitOffscreenCanvasBufferSize()
 {
     assertIsMainThread();
     IntSize size;
     {
         Locker locker { m_offscreenCanvasContents.lock };
-        size = m_offscreenCanvasContents.lastFrameSize;
+        size = m_offscreenCanvasContents.lastBufferSize;
     }
     if (size.isEmpty())
         return;
-    if (m_offscreenCanvasFrameSize == size)
+    if (m_offscreenCanvasBufferSize == size)
         return;
 
-    m_offscreenCanvasFrameSize = size;
-    addPendingChange(Change::OffscreenCanvasFrameSize);
+    m_offscreenCanvasBufferSize = size;
+    addPendingChange(Change::OffscreenCanvasBufferSize);
 }
 
 #if ENABLE(VIDEO) && USE(GSTREAMER_GL)
@@ -1055,31 +1079,33 @@ void CoordinatedPlatformLayer::waitUntilPaintingFinished()
 
 void CoordinatedPlatformLayer::commitPendingScrollingPosition()
 {
-    bool needsComposition = false;
     {
         Locker scrollingLocker { m_scrollingPosition.lock };
-        if (m_scrollingPosition.pendingPosition) {
-            auto pendingPosition = std::exchange(m_scrollingPosition.pendingPosition, std::nullopt);
-            if (pendingPosition != m_scrollingPosition.currentPosition) {
-                m_scrollingPosition.committedPosition = pendingPosition;
-                m_scrollingPosition.currentPosition = pendingPosition;
-                needsComposition = true;
-            }
+        m_scrollingPosition.didNotifyPositionChange = false;
+
+        auto pendingPosition = std::exchange(m_scrollingPosition.pendingPosition, std::nullopt);
+        auto pendingBoundsOrigin = std::exchange(m_scrollingPosition.pendingBoundsOrigin, std::nullopt);
+        bool pendingPositionChanged = pendingPosition && (pendingPosition != m_scrollingPosition.currentPosition || !isScrollingPositionNewer(m_scrollingPosition.layerPositionSequence));
+        bool pendingBoundsOriginChanged = pendingBoundsOrigin && (pendingBoundsOrigin != m_scrollingPosition.currentBoundsOrigin || !isScrollingBoundsOriginNewer(m_scrollingPosition.layerBoundsOriginSequence));
+        if (!pendingPositionChanged && !pendingBoundsOriginChanged)
+            return;
+
+        m_scrollingPosition.sequence++;
+
+        if (pendingPositionChanged) {
+            m_scrollingPosition.committedPosition = pendingPosition;
+            m_scrollingPosition.currentPosition = pendingPosition;
+            m_scrollingPosition.currentPositionSequence = m_scrollingPosition.sequence;
         }
 
-        if (m_scrollingPosition.pendingBoundsOrigin) {
-            auto pendingBoundsOrigin = std::exchange(m_scrollingPosition.pendingBoundsOrigin, std::nullopt);
-            if (pendingBoundsOrigin != m_scrollingPosition.currentBoundsOrigin) {
-                m_scrollingPosition.committedBoundsOrigin = pendingBoundsOrigin;
-                m_scrollingPosition.currentBoundsOrigin = pendingBoundsOrigin;
-                needsComposition = true;
-            }
+        if (pendingBoundsOriginChanged) {
+            m_scrollingPosition.committedBoundsOrigin = pendingBoundsOrigin;
+            m_scrollingPosition.currentBoundsOrigin = pendingBoundsOrigin;
+            m_scrollingPosition.currentBoundsOriginSequence = m_scrollingPosition.sequence;
         }
-        m_scrollingPosition.didNotifyPositionChange = false;
     }
 
-    if (needsComposition)
-        notifyCompositionRequired();
+    notifyCompositionRequired();
 }
 
 void CoordinatedPlatformLayer::flushScrollingPositionChanges(const OptionSet<CompositionReason>& reasons)
@@ -1118,10 +1144,16 @@ bool CoordinatedPlatformLayer::commitPendingRenderingUpdateProperties()
     auto changes = std::exchange(m_pendingChanges, { });
     if (changes.containsAny({ Change::Position, Change::BoundsOrigin, Change::AnchorPoint, Change::Size, Change::Transform, Change::MasksToBounds, Change::Mask, Change::Children })) {
         Locker locker { m_lock };
-        if (changes.contains(Change::Position))
+        if (changes.contains(Change::Position)) {
             properties.position = m_position;
-        if (changes.contains(Change::BoundsOrigin))
+            Locker scrollingLocker { m_scrollingPosition.lock };
+            properties.positionScrollingSequence = m_scrollingPosition.layerPositionSequence;
+        }
+        if (changes.contains(Change::BoundsOrigin)) {
             properties.boundsOrigin = m_boundsOrigin;
+            Locker scrollingLocker { m_scrollingPosition.lock };
+            properties.boundsOriginScrollingSequence = m_scrollingPosition.layerBoundsOriginSequence;
+        }
         if (changes.contains(Change::AnchorPoint))
             properties.anchorPoint = m_anchorPoint;
         if (changes.contains(Change::Size))
@@ -1170,8 +1202,8 @@ bool CoordinatedPlatformLayer::commitPendingRenderingUpdateProperties()
         properties.imageBackingStore = m_imageBackingStore;
     if (changes.contains(Change::ContentsBuffer))
         properties.contentsBuffer = WTF::move(m_contentsBuffer);
-    if (changes.contains(Change::OffscreenCanvasFrameSize))
-        properties.offscreenCanvasFrameSize = m_offscreenCanvasFrameSize;
+    if (changes.contains(Change::OffscreenCanvasBufferSize))
+        properties.offscreenCanvasBufferSize = m_offscreenCanvasBufferSize;
     if (changes.contains(Change::BackingStore)) {
         properties.hasBackingStore = !!m_backingStoreProxy;
         if (properties.hasBackingStore)
@@ -1248,11 +1280,15 @@ void CoordinatedPlatformLayer::flushCompositingStateProperties(const OptionSet<C
     const auto& changes = properties->changes;
     if (changes.contains(Change::Position)) {
         Locker locker { m_scrollingPosition.lock };
-        layer.setPosition(m_scrollingPosition.currentPosition.value_or(properties->position));
+        bool scrollingIsNewer = isScrollingPositionNewer(properties->positionScrollingSequence);
+        layer.setPosition(scrollingIsNewer ? *m_scrollingPosition.currentPosition : properties->position);
+        m_scrollingPosition.committedPosition = std::nullopt;
     }
     if (changes.contains(Change::BoundsOrigin)) {
         Locker locker { m_scrollingPosition.lock };
-        layer.setBoundsOrigin(m_scrollingPosition.currentBoundsOrigin.value_or(properties->boundsOrigin));
+        bool scrollingIsNewer = isScrollingBoundsOriginNewer(properties->boundsOriginScrollingSequence);
+        layer.setBoundsOrigin(scrollingIsNewer ? *m_scrollingPosition.currentBoundsOrigin : properties->boundsOrigin);
+        m_scrollingPosition.committedBoundsOrigin = std::nullopt;
     }
     if (changes.contains(Change::AnchorPoint))
         layer.setAnchorPoint(properties->anchorPoint);
@@ -1301,9 +1337,9 @@ void CoordinatedPlatformLayer::flushCompositingStateProperties(const OptionSet<C
         layer.setImageBackingStore(properties->imageBackingStore);
     if (changes.contains(Change::ContentsBuffer))
         layer.setContentsBuffer(WTF::move(properties->contentsBuffer));
-    if (changes.contains(Change::OffscreenCanvasFrameSize)) {
+    if (changes.contains(Change::OffscreenCanvasBufferSize)) {
         Locker locker { m_offscreenCanvasContents.lock };
-        m_offscreenCanvasContents.frameSize = properties->offscreenCanvasFrameSize;
+        m_offscreenCanvasContents.committedBufferSize = properties->offscreenCanvasBufferSize;
     }
     if (changes.contains(Change::BackingStore))
         layer.setUseBackingStore(properties->hasBackingStore, properties->animatedBackingStoreClient);
@@ -1402,14 +1438,19 @@ void CoordinatedPlatformLayer::flushCompositingStateOffscreenCanvasContents(cons
         return;
 
     // A frame of another size waits for the rendering update that brings the contents rect for that size.
-    auto& frameSize = m_offscreenCanvasContents.frameSize;
-    if (!frameSize.isEmpty() && (*m_offscreenCanvasContents.buffer)->size() != frameSize)
+    auto& committedBufferSize = m_offscreenCanvasContents.committedBufferSize;
+    if (!committedBufferSize.isEmpty() && (*m_offscreenCanvasContents.buffer)->size() != committedBufferSize)
         return;
 
     auto& layer = ensureTarget();
-    auto buffer = std::exchange(m_offscreenCanvasContents.buffer, std::nullopt);
-    layer.setContentsBuffer(WTF::move(*buffer));
-    layer.damageWholeLayer();
+    auto buffer = *std::exchange(m_offscreenCanvasContents.buffer, std::nullopt);
+    auto dirtyRect = std::exchange(m_offscreenCanvasContents.dirtyRect, IntRect { });
+    auto* currentBuffer = layer.contentsBuffer();
+    if (dirtyRect && currentBuffer && currentBuffer->size() == buffer->size())
+        layer.addContentsDamage(*dirtyRect, buffer->size());
+    else
+        layer.damageWholeLayer();
+    layer.setContentsBuffer(WTF::move(buffer));
 }
 
 bool CoordinatedPlatformLayer::hasPendingBackingStoreTileUpdates() const

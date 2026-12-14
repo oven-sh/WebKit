@@ -4,6 +4,8 @@
 // Only in these modes: others compile again on purpose.
 // Frames that come back to DFG code lose in a loop that is inlined. What they spend in other loops is weighed against that.
 
+load("./resources/decimal-rounds.js", "caller relative");
+
 if (!$vm.useFTLJIT())
     quit();
 
@@ -49,8 +51,8 @@ function compile(name, body) {
         let stayed = 0;
         for (let i = 0; i < calls; ++i)
             stayed += call(i & 1 ? turnsInLoop : 0, i & 1 ? 0 : turnsInLoop, inlined, 1).isOptimized & stayed == i;
-        if (!isRight(stayed, reoptimizationRetryCount(run)))
-            throw new Error(`${name}: ${stayed} of ${calls} stayed, optimized again ${reoptimizationRetryCount(run)} times`);
+        if (!isRight(stayed, roundsOf(run)))
+            throw new Error(`${name}: ${stayed} of ${calls} stayed, optimized again ${roundsOf(run)} times`);
     };
 
     for (let i = 0; i < 9; ++i)

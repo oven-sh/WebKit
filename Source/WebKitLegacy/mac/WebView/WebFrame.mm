@@ -324,9 +324,7 @@ WebView *getWebView(WebFrame *webFrame)
     auto effectiveSandboxFlags = ownerElement.sandboxFlags();
     if (RefPtr parentLocalFrame = ownerElement.document().frame())
         effectiveSandboxFlags.add(parentLocalFrame->effectiveSandboxFlags());
-    auto effectiveReferrerPolicy = ownerElement.referrerPolicy();
-    if (RefPtr localTopDocument = page.localTopDocument())
-        effectiveReferrerPolicy = WebCore::resolveEmptyReferrerPolicy(effectiveReferrerPolicy, localTopDocument->referrerPolicy());
+    auto effectiveReferrerPolicy = WebCore::resolveEmptyReferrerPolicy(ownerElement.referrerPolicy(), protect(ownerElement.document())->referrerPolicy());
 
     auto coreFrame = WebCore::LocalFrame::createSubframe(page, [frame] (auto&, auto& frameLoader) {
         return makeUniqueRefWithoutRefCountedCheck<WebFrameLoaderClient>(frameLoader, frame.get());
@@ -758,7 +756,7 @@ static RetainPtr<NSURL> createUniqueWebDataURL();
 - (NSRect)_firstRectForDOMRange:(DOMRange *)range
 {
     if (!range)
-        return NSZeroRect;
+        return CGRectZero;
     return protect(protect(_private->coreFrame.get())->editor())->firstRectForRange(makeSimpleRange(protect(*core(range))));
 }
 
@@ -786,7 +784,11 @@ static RetainPtr<NSURL> createUniqueWebDataURL();
 - (void)_scrollDOMRangeToVisible:(DOMRange *)range withInset:(CGFloat)inset
 {
     bool insideFixed = false; // FIXME: get via firstRectForRange().
-    NSRect rangeRect = NSInsetRect([self _firstRectForDOMRange:range], inset, inset);
+    NSRect rangeRect = [self _firstRectForDOMRange:range];
+    rangeRect.origin.x += inset;
+    rangeRect.origin.y += inset;
+    rangeRect.size.width -= 2 * inset;
+    rangeRect.size.height -= 2 * inset;
     RefPtr startNode = core([range startContainer]);
 
     if (CheckedPtr renderer = startNode ? startNode->renderer() : nullptr) {

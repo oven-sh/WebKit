@@ -37,7 +37,7 @@
 #include "InlineCallFrame.h"
 #include "JSCellButterfly.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 // The independently cached pieces of a Date, used to keep their heap locations apart.
 enum class DateField : int64_t {
@@ -2015,16 +2015,18 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
     }
 
     case GetInternalField: {
+        auto location = node->hasDoubleResult() ? InternalFieldObjectDoubleLoc : InternalFieldObjectLoc;
         AbstractHeap heap(JSInternalFields, node->internalFieldIndex());
         read(heap);
-        def(HeapLocation(InternalFieldObjectLoc, heap, node->child1()), LazyNode(node));
+        def(HeapLocation(location, heap, node->child1()), LazyNode(node));
         return;
     }
 
     case PutInternalField: {
+        auto location = node->child2().useKind() == DoubleRepUse ? InternalFieldObjectDoubleLoc : InternalFieldObjectLoc;
         AbstractHeap heap(JSInternalFields, node->internalFieldIndex());
         write(heap);
-        def(HeapLocation(InternalFieldObjectLoc, heap, node->child1()), LazyNode(node->child2().node()));
+        def(HeapLocation(location, heap, node->child1()), LazyNode(node->child2().node()));
         return;
     }
 
@@ -3005,6 +3007,6 @@ void clobberize(Graph& graph, Node* node, Adaptor& adaptor)
     clobberize(graph, node, read, write, def);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

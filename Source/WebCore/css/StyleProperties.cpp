@@ -415,7 +415,7 @@ static_assert(sizeof(StyleProperties) == sizeof(SameSizeAsStyleProperties), "sty
 #ifndef NDEBUG
 void StyleProperties::showStyle()
 {
-    SAFE_FPRINTF(stderr, "%s\n", asText(CSS::defaultSerializationContext()).ascii());
+    SAFE_FPRINTF(stderr, "%s\n", makeLossyASCIICString(asText(CSS::defaultSerializationContext())));
 }
 #endif
 
@@ -435,3 +435,13 @@ String StyleProperties::PropertyReference::cssText(const CSS::SerializationConte
 }
 
 } // namespace WebCore
+
+void refStyleProperties(WebCore::StyleProperties* properties)
+{
+    properties->ref();
+}
+
+void derefStyleProperties(WebCore::StyleProperties* properties)
+{
+    properties->deref();
+}

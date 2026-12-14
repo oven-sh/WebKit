@@ -376,7 +376,7 @@ inline IntlMathematicalValue toIntlMathematicalValue(JSGlobalObject* globalObjec
         // The steps answer the Decimal value itself, which is not an Intl mathematical value.
         if (decimalValue.isZero())
             return IntlMathematicalValue { decimalValue.isNegative() ? -0.0 : 0.0 };
-        return IntlMathematicalValue { IntlMathematicalValue::NumberType::Integer, decimalValue.isNegative(), decimalValue.toExponentialString().ascii() };
+        return IntlMathematicalValue { IntlMathematicalValue::NumberType::Integer, decimalValue.isNegative(), makeLossyASCIICString(decimalValue.toExponentialString()) };
     }
 
     JSValue primitive = value.toPrimitive(globalObject, PreferredPrimitiveType::PreferNumber);
@@ -395,7 +395,7 @@ inline IntlMathematicalValue toIntlMathematicalValue(JSGlobalObject* globalObjec
         return IntlMathematicalValue {
             IntlMathematicalValue::NumberType::Integer,
             bigInt->sign(),
-            string.ascii(),
+            makeLossyASCIICString(string),
         };
     };
 
