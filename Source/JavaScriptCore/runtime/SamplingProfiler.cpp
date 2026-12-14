@@ -44,6 +44,7 @@
 #include "NativeExecutable.h"
 #include "TopExceptionScope.h"
 #include "VM.h"
+#include "VMGroup.h"
 #include "VMTrapsInlines.h"
 #include "WasmCallee.h"
 #include "WasmCapabilities.h"
@@ -794,7 +795,8 @@ static HashSet<JSCell*> liveCalleesInHeapsOfGroup(VM& vm, const Vector<SamplingP
 
 static void processUnverifiedStackTracesOnMutator(SamplingProfiler& profiler, VM& vm) WTF_IGNORES_THREAD_SAFETY_ANALYSIS
 {
-    // A pause would wait for the profiler's lock.
+    // The caller stops the other threads before it takes the profiler's lock, for which a pause would wait, and before it defers collections.
+    ASSERT(!vm.group() || vm.group()->currentThreadHasStoppedOthers());
     DeferGCForAWhile deferGC(vm);
     std::optional<HeapIterationScope> heapIterationScope;
     if (!threadsEnabled())
@@ -1470,10 +1472,12 @@ static String tierName(SamplingProfiler::StackFrame& frame)
 
 Ref<JSON::Value> SamplingProfiler::stackTracesAsJSON()
 {
+    std::optional<StopOtherThreadsScope> stopOtherThreads { std::in_place, m_vm };
     DeferGC deferGC(m_vm);
     Locker locker { m_lock };
 
     processUnverifiedStackTracesOnMutator(*this, m_vm);
+    stopOtherThreads.reset();
 
     HashMap<SourceID, Ref<SourceProvider>> sources;
 
@@ -1614,10 +1618,12 @@ void SamplingProfiler::reportTopFunctions()
 
 void SamplingProfiler::reportTopFunctions(PrintStream& out)
 {
+    std::optional<StopOtherThreadsScope> stopOtherThreads { std::in_place, m_vm };
     Locker locker { m_lock };
     DeferGCForAWhile deferGC(m_vm);
 
     processUnverifiedStackTracesOnMutator(*this, m_vm);
+    stopOtherThreads.reset();
 
     size_t totalSamples = 0;
     HashMap<String, size_t> functionCounts;
@@ -1677,10 +1683,12 @@ void SamplingProfiler::reportTopBytecodes()
 
 void SamplingProfiler::reportTopBytecodes(PrintStream& out)
 {
+    std::optional<StopOtherThreadsScope> stopOtherThreads { std::in_place, m_vm };
     Locker locker { m_lock };
     DeferGCForAWhile deferGC(m_vm);
 
     processUnverifiedStackTracesOnMutator(*this, m_vm);
+    stopOtherThreads.reset();
 
     size_t totalSamples = 0;
     HashMap<String, size_t> bytecodeCounts;

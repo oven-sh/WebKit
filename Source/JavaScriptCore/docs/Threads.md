@@ -760,6 +760,7 @@ pause, a thread that has just been allocating gets up to 200 microseconds to sto
 A thread in native code that does not say so is a straggler. It may be waiting for another thread, so only whoever
 wants the stop waits for it: the others are let go, the stragglers are gathered first, and the stop is tried again. Nothing is collected meanwhile. Threads
 that allocate are slowed down more and more, and a synchronous collection gives up after three seconds. "Any change" never gives up.
+So stop the others before deferring collections. In the other order, a thread that waits for a collection holds up the stop until it gives up.
 
 ## Collection
 
