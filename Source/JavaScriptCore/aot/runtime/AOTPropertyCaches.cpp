@@ -3234,7 +3234,7 @@ void ErrorsWithMessage::keepIfRead(Structure* structure, UniquedStringImpl* uid)
         return;
     unsigned attributes = 0;
     std::optional<PropertyOffset> offset = structure->getWithoutMaterializing(uid, attributes);
-    if (offset && *offset == firstOutOfLineOffset && !(attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue))
+    if (offset && !*offset && !(attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue))
         place = structure->id().bits();
 }
 

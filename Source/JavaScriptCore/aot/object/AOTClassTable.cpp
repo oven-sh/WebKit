@@ -484,9 +484,9 @@ bool ClassTable::structureTellsInstancesOf(const LayoutData& classLayout, JSCell
         }
         unsigned attributes = 0;
         std::optional<PropertyOffset> own = structure->getWithoutMaterializing(identifiers.uid(name), attributes);
-        if (!own || !isOutOfLineOffset(*own) || attributes & PropertyAttribute::ReadOnlyOrAccessorOrCustomAccessorOrValue || mayLieOutsideStructure(identifiers.uid(name)))
+        if (!own || !isValidOffset(*own) || (isInlineOffset(*own) && !isError) || attributes & PropertyAttribute::ReadOnlyOrAccessorOrCustomAccessorOrValue || mayLieOutsideStructure(identifiers.uid(name)))
             return false;
-        int32_t displacement = static_cast<int32_t>(offsetInButterfly(*own) * static_cast<intptr_t>(sizeof(EncodedJSValue)));
+        int32_t displacement = isInlineOffset(*own) ? static_cast<int32_t>(offsetRelativeToBase(*own)) : static_cast<int32_t>(offsetInButterfly(*own) * static_cast<intptr_t>(sizeof(EncodedJSValue)));
         int32_t learned = displacementsOfFields[displacementsInStructure.size()];
         if (learned && learned != displacement)
             return false;

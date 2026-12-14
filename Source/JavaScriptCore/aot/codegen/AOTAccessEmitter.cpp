@@ -337,8 +337,7 @@ Boxed AccessEmitter::loadErrorMessage(Boxed receiver, ValueID receiverID, LBasic
     TypedPointer kept = instanceField(m_heaps.collectorState, AOT_INSTANCE_OFFSET(propertyCaches.errorsWithMessage));
     Word32 structureKept(m_out.load32(m_out.baseIndex(*kept.heap(), kept.base(), place, ScaleFour, kept.offset())));
     branchUnless(equal(structureKept, structure), whenNotKept);
-    Pointer butterfly = loadField<Pointer>(object, m_heaps.JSObject_butterfly);
-    return Boxed(m_out.load64(m_out.address(m_heaps.properties.atAnyNumber(), butterfly.value(), offsetInButterfly(firstOutOfLineOffset) * sizeof(EncodedJSValue))));
+    return Boxed(m_out.load64(m_out.address(m_heaps.properties.atAnyNumber(), object.value(), JSObject::offsetOfInlineStorage())));
 }
 
 std::optional<StubKey> AccessEmitter::findStubForOwnSlot(ValueID receiverID, PropertyKeyID key)
@@ -1534,8 +1533,11 @@ TypedPointer AccessEmitter::locationOfPropertyOfHeir(const ValueContext& value, 
     Word32 learned(m_out.load32(emitter<GuardEmitter>().subclassStructuresWord(m_heaps.AOTInstance_fieldsFilledOnce, value->layout(), StructuresOfHeir::offsetOfDisplacementOfField(value->field()))));
     if (AOT::hasFlag(build().options().testing, Wire::TestingSwitch::CheckProofsAtRunTime))
         emitter<ThrowEmitter>().requireOrCrash(value, notEqual(learned, word32(0)), std::nullopt, ProofSource::RememberedFact);
-    Pointer butterfly = loadField<Pointer>(object, m_heaps.JSObject_butterfly);
-    return m_out.baseIndex(m_heaps.entire(AbstractHeap::NamedProperties), butterfly.value(), signExtended(learned).value(), ScaleOne);
+    LValue displacement = signExtended(learned).value();
+    LValue storage = loadField<Pointer>(object, m_heaps.JSObject_butterfly).value();
+    if (m_program.builtins().isSameOrSubclassOf(builtinClassOfInstances(m_program.at(value->layout())), BuiltinClasses::Error))
+        storage = m_out.select(m_out.lessThan(displacement, m_out.int64Zero), storage, object.value());
+    return m_out.baseIndex(m_heaps.entire(AbstractHeap::NamedProperties), storage, displacement, ScaleOne);
 }
 
 void AccessEmitter::generateGetPropertyOfHeir(const ValueContext& value)
