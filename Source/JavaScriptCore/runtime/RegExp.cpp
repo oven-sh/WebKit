@@ -420,6 +420,8 @@ std::optional<Yarr::CharacterSetView> RegExp::specificCharacterClass() const
     case Yarr::SpecificPattern::LeadingSpacesPlus:
     case Yarr::SpecificPattern::TrailingSpacesStar:
     case Yarr::SpecificPattern::TrailingSpacesPlus:
+    case Yarr::SpecificPattern::LeadingOrTrailingSpacesStar:
+    case Yarr::SpecificPattern::LeadingOrTrailingSpacesPlus:
     case Yarr::SpecificPattern::Newlines:
     case Yarr::SpecificPattern::OptionalCRThenLF:
         return std::nullopt;

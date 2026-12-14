@@ -73,7 +73,6 @@
 #import "_WKHitTestResultInternal.h"
 #import "_WKThumbnailView.h"
 #import <WebCore/AlternativeTextUIController.h>
-#import <WebCore/BitmapImage.h>
 #import <WebCore/ColorMac.h>
 #import <WebCore/Cursor.h>
 #import <WebCore/DictionaryLookup.h>
@@ -94,6 +93,7 @@
 #import <pal/spi/mac/NSApplicationSPI.h>
 #import <wtf/ProcessPrivilege.h>
 #import <wtf/RetainPtr.h>
+#import <wtf/cf/TypeCastsCF.h>
 #import <wtf/cocoa/SpanCocoa.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
 #import <wtf/text/CString.h>
@@ -506,11 +506,9 @@ void PageClientImpl::startDrag(const WebCore::DragItem& item, ShareableBitmap::H
     protect(m_impl)->startDrag(item, WTF::move(image), frameID);
 }
 
-void PageClientImpl::setPromisedDataForImage(const String& pasteboardName, Ref<FragmentedSharedBuffer>&& imageBuffer, const String& filename, const String& extension, const String& title, const String& url, const String& visibleURL, RefPtr<FragmentedSharedBuffer>&& archiveBuffer, const String& originIdentifier)
+void PageClientImpl::setPromisedDataForImage(const String& pasteboardName, Ref<FragmentedSharedBuffer>&& imageBuffer, const String& imageUTI, RefPtr<SharedBuffer>&& tiffData, const String& filename, const String& extension, const String& title, const String& url, const String& visibleURL, RefPtr<FragmentedSharedBuffer>&& archiveBuffer, const String& originIdentifier)
 {
-    Ref image = BitmapImage::create();
-    image->setData(WTF::move(imageBuffer), true);
-    protect(m_impl)->setPromisedDataForImage(WTF::move(image), filename, extension, title, url, visibleURL, WTF::move(archiveBuffer), pasteboardName, originIdentifier);
+    protect(m_impl)->setPromisedDataForImage(WTF::move(imageBuffer), imageUTI, WTF::move(tiffData), filename, extension, title, url, visibleURL, WTF::move(archiveBuffer), pasteboardName, originIdentifier);
 }
 
 void PageClientImpl::updateSecureInputState()
@@ -1117,14 +1115,12 @@ WebCore::WebMediaSessionManager& PageClientImpl::mediaSessionManager()
 
 void PageClientImpl::refView()
 {
-    if (RetainPtr view = m_view.get())
-        CFRetain((__bridge CFTypeRef)view.get());
+    safeCFRetain(bridgeCFCast(m_view.get()));
 }
 
 void PageClientImpl::derefView()
 {
-    if (RetainPtr view = m_view.get())
-        CFRelease((__bridge CFTypeRef)view.get());
+    safeCFRelease(bridgeCFCast(m_view.get()));
 }
 
 void PageClientImpl::startWindowDrag()

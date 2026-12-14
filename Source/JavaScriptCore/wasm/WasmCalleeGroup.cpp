@@ -38,7 +38,7 @@
 #include "WasmModuleInformation.h"
 #include "WasmWorklist.h"
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 Ref<CalleeGroup> CalleeGroup::createFromIPInt(VM& vm, MemoryMode mode, ModuleInformation& moduleInformation, Ref<IPIntCallees>&& ipintCallees)
 {
@@ -795,6 +795,6 @@ void CalleeGroup::ensureOptimizedCalleesSlow(const AbstractLocker&)
     m_optimizedCallees = WTF::move(vector);
 }
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 #endif // ENABLE(WEBASSEMBLY)

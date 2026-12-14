@@ -52,6 +52,7 @@
 #import "WebProcessProxy.h"
 #import <WebCore/LocalizedStrings.h>
 #import <wtf/BlockPtr.h>
+#import <wtf/Borrow.h>
 #import <wtf/darwin/DispatchExtras.h>
 
 #if PLATFORM(IOS_FAMILY)
@@ -694,7 +695,7 @@ void WebExtensionAction::propertiesDidChange()
         }
 
         auto callDelegateForTabs = [=](auto&& tabs) {
-            for (Ref tab : tabs) {
+            for (Ref tab : borrow(tabs)) {
                 Ref tabAction = extensionContext->getAction(tab.ptr());
 
                 // Skip tabs with no custom action (i.e., default or window action).
@@ -849,7 +850,7 @@ String WebExtensionAction::popupPath() const
     return protect(extensionContext->extension())->actionPopupPath();
 }
 
-void WebExtensionAction::setPopupPath(String path)
+void WebExtensionAction::setPopupPath(const String& path)
 {
     if (m_customPopupPath == path)
         return;
@@ -1217,7 +1218,7 @@ String WebExtensionAction::label(FallbackWhenEmpty fallback) const
     return extension->displayName();
 }
 
-void WebExtensionAction::setLabel(String label)
+void WebExtensionAction::setLabel(const String& label)
 {
     if (m_customLabel == label)
         return;
@@ -1245,7 +1246,7 @@ String WebExtensionAction::badgeText() const
     return emptyString();
 }
 
-void WebExtensionAction::setBadgeText(String badgeText)
+void WebExtensionAction::setBadgeText(const String& badgeText)
 {
     if (m_customBadgeText == badgeText)
         return;

@@ -528,15 +528,19 @@ TEST_F(WGSLMetalCompilationTests, If)
 
 TEST_F(WGSLMetalCompilationTests, LargeStruct)
 {
-    expectPrepareError(file("large-struct.wgsl"_s), "The combined byte size of all variables in this function exceeds 8192 bytes"_s);
+    expectPrepareError(file("large-struct.wgsl"_s), "The combined byte size of all variables in this function exceeds 32768 bytes"_s);
 }
 
 TEST_F(WGSLMetalCompilationTests, Limits)
 {
-    expectPrepareError(file("limits-function-vars.wgsl"_s), "The combined byte size of all variables in this function exceeds 8192 bytes"_s);
+    expectPrepareError(file("limits-function-vars.wgsl"_s), "The combined byte size of all variables in this function exceeds 32768 bytes"_s);
+    testCompilation("@compute @workgroup_size(1) fn main() { var a: array<i32, 8192>; _ = a[0]; }"_s);
+    expectPrepareError("@compute @workgroup_size(1) fn main() { var a: array<i32, 8193>; _ = a[0]; }"_s, "The combined byte size of all variables in this function exceeds 32768 bytes"_s);
 
     // These can depend on overrides, so they are only checked at generation time
-    expectGenerateError(file("limits-private-vars.wgsl"_s), "The combined byte size of all variables in the private address space exceeds 8192 bytes"_s);
+    expectGenerateError(file("limits-private-vars.wgsl"_s), "The combined byte size of all variables in the private address space exceeds 32768 bytes"_s);
+    testCompilation("var<private> a: array<i32, 8192>; @compute @workgroup_size(1) fn main() { _ = a[0]; }"_s);
+    expectGenerateError("var<private> a: array<i32, 8193>; @compute @workgroup_size(1) fn main() { _ = a[0]; }"_s, "The combined byte size of all variables in the private address space exceeds 32768 bytes"_s);
     expectGenerateError(file("limits-workgroup-vars.wgsl"_s), "The combined byte size of all variables in the workgroup address space exceeds 16384 bytes"_s);
 }
 
@@ -1101,6 +1105,72 @@ TEST_F(WGSLMetalCompilationTests, ConcurrentStaticCheck)
     for (auto& worker : workers)
         worker.join();
     EXPECT_EQ(failures.load(), 0u);
+}
+
+TEST_F(WGSLMetalCompilationTests, FragDepthModes)
+{
+    testCompilation(
+        "@fragment fn fragLess() -> @builtin(frag_depth, less) f32 { return 0.5; }\n"_s,
+        checkLiteral("[[depth(less)]]"_s));
+
+    testCompilation(
+        "@fragment fn fragGreater() -> @builtin(frag_depth, greater) f32 { return 0.5; }\n"_s,
+        checkLiteral("[[depth(greater)]]"_s));
+}
+
+TEST_F(WGSLMetalCompilationTests, TextureAndSamplerLet)
+{
+    testCompilation(
+        "requires texture_and_sampler_let;\n"
+        "@group(0) @binding(0) var tex: texture_2d<f32>;\n"
+        "@group(0) @binding(1) var samp: sampler;\n"
+        "fn sampleHelper(t: texture_2d<f32>, s: sampler) -> vec4f {\n"
+        "    let tl = t;\n"
+        "    let sl = s;\n"
+        "    return textureSample(tl, sl, vec2f(0.5));\n"
+        "}\n"
+        "@fragment fn main() -> @location(0) vec4f {\n"
+        "    let t = tex;\n"
+        "    let s = samp;\n"
+        "    return textureSample(t, s, vec2f(0.25)) + sampleHelper(t, s);\n"
+        "}\n"_s,
+        check("function\\d+\\("_s),
+        checkLiteral(".sample("_s));
+}
+
+TEST_F(WGSLMetalCompilationTests, SwizzleCompoundAssignment)
+{
+    testCompilation(
+        "requires swizzle_assignment;\n"
+        "struct StorageVec3 { v: vec3<i32> }\n"
+        "@group(0) @binding(0) var<storage, read_write> buf: StorageVec3;\n"
+        "@compute @workgroup_size(1)\n"
+        "fn main() {\n"
+        "    var v = vec4<i32>(1, 2, 3, 4);\n"
+        "    v.zx = vec2<i32>(9, 8);\n"
+        "    buf.v.zx = vec2<i32>(7, 6);\n"
+        "    let idx = u32(v.x) & 1u;\n"
+        "    v.zyx[idx] = 11;\n"
+        "    buf.v.zyx[idx] = 12;\n"
+        "    v.x += 1;\n"
+        "    v.yz += vec2<i32>(10, 20);\n"
+        "    v.xw -= vec2<i32>(3, 4);\n"
+        "    v.zy *= vec2<i32>(2, 3);\n"
+        "    v.xy /= vec2<i32>(2, 1);\n"
+        "    v.zw %= vec2<i32>(5, 3);\n"
+        "    var f = vec3<f32>(4.0, 5.0, 6.0);\n"
+        "    f.xz %= vec2<f32>(1.5, 2.5);\n"
+        "    buf.v.y *= 2;\n"
+        "    buf.v.xz += vec2<i32>(v.x, i32(f.x));\n"
+        "}\n"_s,
+        checkLiteral("__wgslSwizzleTarget"_s),
+        checkLiteral("array<unsigned, 3>"_s),
+        checkLiteral("__wgslAddInt"_s),
+        checkLiteral("__wgslSubInt"_s),
+        checkLiteral("__wgslMulInt"_s),
+        checkLiteral("__wgslDiv"_s),
+        checkLiteral("__wgslMod"_s),
+        checkLiteral("fmod"_s));
 }
 
 }

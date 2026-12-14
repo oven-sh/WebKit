@@ -696,6 +696,7 @@ animation/AnimationMalloc.cpp
 animation/AnimationPlaybackEvent.cpp
 animation/AnimationTimeline.cpp
 animation/AnimationTimelinesController.cpp
+animation/AnimationTrigger.cpp
 animation/BlendingKeyframes.cpp @header:RenderStyleGetters
 animation/CSSAnimation.cpp
 animation/CSSAnimationEvent.cpp
@@ -2099,6 +2100,7 @@ layout/formattingContexts/grid/BaselineAlignmentResolver.cpp
 layout/formattingContexts/grid/ExplicitGridResolver.cpp @header:RenderStyleGetters
 layout/formattingContexts/grid/ExtraSpaceDistributor.cpp
 layout/formattingContexts/grid/GridFormattingContext.cpp @header:RenderStyleGetters
+layout/formattingContexts/grid/GridItemAligner.cpp @header:RenderStyleGetters
 layout/formattingContexts/grid/GridItemPlacer.cpp @header:RenderStyleGetters
 layout/formattingContexts/grid/GridItemSizer.cpp @header:RenderStyleGetters
 layout/formattingContexts/grid/GridItemSizingFunctions.cpp
@@ -3001,10 +3003,10 @@ platform/network/HTTPHeaderMap.cpp
 platform/network/HTTPHeaderValues.cpp
 platform/network/HTTPParsers.cpp
 platform/network/MIMEHeader.cpp
+platform/network/MIMEType.cpp
 platform/network/NetworkLoadMetrics.cpp
 platform/network/NetworkStateNotifier.cpp
 platform/network/ParsedContentRange.cpp
-platform/network/ParsedContentType.cpp
 platform/network/PendingStreamState.cpp
 platform/network/ProtectionSpaceBase.cpp
 platform/network/RFC7230.cpp
@@ -3190,19 +3192,25 @@ rendering/paint/BlockPainter.cpp @header:RenderStyleGetters @cost:8
 rendering/paint/BorderPainter.cpp @header:RenderStyleGetters @cost:6
 rendering/paint/BorderShapePainter.cpp @header:RenderStyleGetters @cost:5
 rendering/paint/BoxDecorationPainter.cpp @header:RenderStyleGetters @cost:5
+rendering/paint/BoxHitTester.cpp
 rendering/paint/ContentfulPaintChecker.cpp
 rendering/paint/EllipsisBoxPainter.cpp @header:RenderStyleGetters @cost:5
+rendering/paint/FormControlHitTester.cpp
+rendering/paint/FormControlPainter.cpp @header:RenderStyleGetters
 rendering/paint/FrameSetPainter.cpp
 rendering/paint/InlineBoxPainter.cpp @header:RenderStyleGetters @cost:6
 rendering/paint/MaskPainter.cpp @header:RenderStyleGetters @cost:4
+rendering/paint/MathMLPainter.cpp
 rendering/paint/NinePieceImagePainter.cpp @header:RenderStyleGetters @cost:5
 rendering/paint/OutlinePainter.cpp @header:RenderStyleGetters @cost:6
 rendering/paint/PaintClipPathScope.cpp
+rendering/paint/PaintContentsClip.cpp @header:RenderStyleGetters
 rendering/paint/PaintDispatcher.cpp
 rendering/paint/PaintOrderIterator.cpp @header:RenderStyleGetters @cost:3
 rendering/paint/PaintTextStyle.cpp @header:RenderStyleGetters
 rendering/paint/ReplacedHitTester.cpp
 rendering/paint/ReplacedPainter.cpp @header:RenderStyleGetters @cost:4
+rendering/paint/ReplicaPainter.cpp
 rendering/paint/TableHitTester.cpp
 rendering/paint/TablePainter.cpp @header:RenderStyleGetters @cost:6
 rendering/paint/TextBoxPainter.cpp @header:RenderStyleGetters
@@ -3976,6 +3984,9 @@ JSAnimationFrameRatePreset.cpp
 JSAnimationPlaybackEvent.cpp
 JSAnimationPlaybackEventInit.cpp
 JSAnimationTimeline.cpp
+JSAnimationTrigger.cpp
+JSAnimationTriggerBehavior.cpp
+JSAnimationTriggerOptions.cpp
 JSAriaNotifyOptions.cpp
 JSAttestationConveyancePreference.cpp
 JSAttr.cpp

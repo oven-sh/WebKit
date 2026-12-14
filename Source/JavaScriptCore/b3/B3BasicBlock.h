@@ -39,7 +39,7 @@
 #include <wtf/TZoneMalloc.h>
 #include <wtf/Vector.h>
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 class BlockInsertionSet;
 class InsertionSet;
@@ -212,6 +212,6 @@ inline DeepBasicBlockDump deepDump(const Procedure& proc, const BasicBlock* bloc
     return DeepBasicBlockDump(proc, block);
 }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)

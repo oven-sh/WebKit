@@ -353,6 +353,18 @@ public:
         JSObject* prototype = tryReadPrototypePropertyAtRememberedPlace(callee);
         return prototype && remembered.structure->storedPrototype() == prototype ? remembered.structure : nullptr;
     }
+    struct LocationOfPrivateName {
+        JSCell* token;
+        uint32_t structureID;
+        uint32_t field;
+        int32_t locationOfValue;
+        int32_t locationOfBrand;
+    };
+    ALWAYS_INLINE LocationOfPrivateName& placeOfLocationOfPrivateName(const JSCell* token, uint32_t structureID, uint32_t field)
+    {
+        uint32_t bits = static_cast<uint32_t>(std::bit_cast<uintptr_t>(token) >> 4) ^ structureID;
+        return m_locationsOfPrivateNames[((bits + field) * multiplierOfPlaceOfPrototypeProperty) >> (32 - numberOfLocationsOfPrivateNamesLog2)];
+    }
     void rememberPlaceOfPrototypeProperty(VM&, Closure* function, JSObject* prototype);
     void rememberPlaceOfPrototypeProperty(Structure*, PropertyOffset);
     JSObject* prototypeOfClassObject(VM&, Closure* classObject);
@@ -444,8 +456,9 @@ private:
         JSCell* callee;
         Structure* structure;
     };
-    static constexpr size_t numberOfCalleesWithThisBeside = 64;
-    static size_t indexOfCalleeWithThisBeside(const JSCell* callee) { return productOfClassObject(std::bit_cast<uintptr_t>(callee)) >> classObjectProductShift & (numberOfCalleesWithThisBeside - 1); }
+    // Compilers to JavaScript write hundreds of small constructors, and a program may construct all of them in turns.
+    static constexpr unsigned numberOfCalleesWithThisBesideLog2 = 10;
+    static size_t indexOfCalleeWithThisBeside(const JSCell* callee) { return productOfClassObject(std::bit_cast<uintptr_t>(callee)) >> (32 - numberOfCalleesWithThisBesideLog2); }
     void rememberThisBesideCallee(VM&, JSObject* callee, Structure* structureOfThis);
     struct InstanceBelowObject {
         JSCell* newTarget;
@@ -454,11 +467,13 @@ private:
     static constexpr size_t numberOfInstancesBelowObject = 16;
     static size_t indexOfInstanceBelowObject(const JSCell* newTarget) { return std::bit_cast<uintptr_t>(newTarget) >> 4 & (numberOfInstancesBelowObject - 1); }
     std::array<InstanceBelowObject, numberOfInstancesBelowObject> m_instancesBelowObject { };
-    std::array<ThisBesideCallee, numberOfCalleesWithThisBeside> m_thisBesideCallees { };
-    std::array<JSCell*, numberOfCalleesWithThisBeside> m_calleesConstructedOnce { };
+    std::array<ThisBesideCallee, size_t { 1 } << numberOfCalleesWithThisBesideLog2> m_thisBesideCallees { };
+    std::array<JSCell*, size_t { 1 } << numberOfCalleesWithThisBesideLog2> m_calleesConstructedOnce { };
     bool mayGainLayoutAbove(VM&, JSObject* prototype) const;
     HashMap<uint32_t, Vector<uint64_t, 0, CrashOnOverflow, 16, StorageMalloc>, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_wordsOfObjectsWithoutFields;
     std::array<PrivateFieldPlace, numberOfPrivateFieldPlaces> m_privateFieldPlaces { };
+    static constexpr unsigned numberOfLocationsOfPrivateNamesLog2 = 9;
+    std::array<LocationOfPrivateName, size_t { 1 } << numberOfLocationsOfPrivateNamesLog2> m_locationsOfPrivateNames { };
     Vector<InstanceBelowPrototype> m_instancesBelowPrototypes;
     size_t m_numberOfInstancesBelowPrototypes { 0 };
     Vector<Vector<uint64_t>> m_wordsOfInstancesWithoutFields;

@@ -35,6 +35,7 @@
 #include "CoordinatedTileBuffer.h"
 #include "FilterOperations.h"
 #include "FontCache.h"
+#include "GeometryUtilities.h"
 #include "PlatformDisplay.h"
 #include "Region.h"
 #include "SkiaBackingStore.h"
@@ -318,6 +319,25 @@ void SkiaCompositingLayer::addDamage(Damage&& damage)
         m_layerDamage->add(damage);
     else
         m_layerDamage = WTF::move(damage);
+}
+
+void SkiaCompositingLayer::addContentsDamage(const IntRect& rect, const IntSize& bufferSize)
+{
+    if (!damagePropagationEnabled() || m_rect.isEmpty() || rect.isEmpty())
+        return;
+
+    // When the buffer is scaled, bilinear filtering lets a changed texel affect the pixels up to one texel away therefore damage one more texel around the rect.
+    IntRect bufferRect { { }, bufferSize };
+    auto rectInBuffer = rect;
+    rectInBuffer.inflate(1);
+    rectInBuffer.intersect(bufferRect);
+    if (rectInBuffer.isEmpty())
+        return;
+    auto rectInLayer = mapRect(rectInBuffer, bufferRect, m_contentsRect);
+
+    if (!m_layerDamage)
+        m_layerDamage.emplace(m_rect.size(), Damage::Mode::Rectangles, Damage::MaxRectanglesForHighResolution);
+    m_layerDamage->add(rectInLayer);
 }
 
 void SkiaCompositingLayer::LayerRectTracker::recordVisit(uint64_t id, const FloatRect& rectInFrame, Coverage coverage, FullyDamaged fullyDamaged)
@@ -814,9 +834,22 @@ void SkiaCompositingLayer::paintContents(SkCanvas& canvas, PaintContext& context
         return paint;
     };
 
-    if (m_backingStore)
+    if (m_backingStore) {
+        if (m_backgroundColor.isValid() && m_backgroundColor.isVisible()) {
+            auto uncoveredArea = m_backingStore->uncoveredArea(canvas, SkM44(transform).asM33());
+            if (!uncoveredArea.isEmpty()) {
+                ScopedFlush autoFlush(canvas, context.imageSetBatch, ScopedFlush::Mode::FlushBefore);
+                canvas.concat(transform);
+                canvas.scale(1 / m_backingStore->scale(), 1 / m_backingStore->scale());
+                SkPaint paint = setupPaint();
+                paint.setColor(SkColor(m_backgroundColor.colorWithAlphaMultipliedBy(context.opacity)));
+                for (SkRegion::Iterator it(uncoveredArea); !it.done(); it.next())
+                    drawRectRestricted(canvas, context.damageRegionOrNull(), SkRect::Make(it.rect()), paint);
+            }
+        }
+
         context.imageSetBatch.addImageSet(canvas, *m_backingStore, transform, context.opacity, enableAntialias, context.damageRegionOrNull(), setupPaint());
-    else if (m_backgroundColor.isValid() && m_backgroundColor.isVisible()) {
+    } else if (m_backgroundColor.isValid() && m_backgroundColor.isVisible()) {
         ScopedFlush autoFlush(canvas, context.imageSetBatch, ScopedFlush::Mode::FlushBefore);
         canvas.concat(transform);
         SkPaint paint = setupPaint();
@@ -1118,7 +1151,7 @@ void SkiaCompositingLayer::paintRepaintCounter(SkCanvas& canvas, PaintContext& c
 
     if (m_repaintCountOverlay.count != m_repaintCount) {
         m_repaintCountOverlay.count = m_repaintCount;
-        m_repaintCountOverlay.string = String::number(*m_repaintCount).ascii();
+        m_repaintCountOverlay.string = makeLossyASCIICString(String::number(*m_repaintCount));
         SkRect textBounds;
         font.measureText(m_repaintCountOverlay.string.data(), m_repaintCountOverlay.string.length(), SkTextEncoding::kUTF8, &textBounds);
         m_repaintCountOverlay.backgroundWidth = textBounds.width() + padding * 2;

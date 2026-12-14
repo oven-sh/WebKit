@@ -30,8 +30,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC {
-namespace DOMJIT {
+namespace JSC::DOMJIT {
 
 struct Effect {
     constexpr static Effect forWrite(HeapRange writeRange)
@@ -100,7 +99,6 @@ struct Effect {
     DFG::AbstractHeapKind writes[4] { DFG::InvalidAbstractHeap };
 };
 
-}
 }
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END

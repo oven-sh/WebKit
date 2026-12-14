@@ -55,7 +55,7 @@
 #include <wtf/StringPrintStream.h>
 #include <wtf/text/CString.h>
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 namespace {
 
@@ -1432,6 +1432,6 @@ std::optional<ValidationRule> findViolatedRule(Procedure& procedure)
     return validater.violatedRule();
 }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)

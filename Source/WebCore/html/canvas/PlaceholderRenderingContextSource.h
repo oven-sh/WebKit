@@ -29,6 +29,7 @@
 
 #include <WebCore/PlaceholderFrameIdentifier.h>
 #include <WebCore/PlaceholderRenderingContextIdentifier.h>
+#include <memory>
 #include <wtf/Forward.h>
 #include <wtf/Function.h>
 #include <wtf/Noncopyable.h>
@@ -37,7 +38,12 @@
 namespace WebCore {
 
 class ImageBuffer;
+class IntRect;
 class IntSize;
+#if USE(COORDINATED_GRAPHICS)
+class CoordinatedPlatformLayerBuffer;
+class GraphicsLayerContentsDisplayDelegate;
+#endif
 struct ImageBufferTransferHandle;
 enum class ContentsFormat : uint8_t;
 
@@ -53,11 +59,15 @@ public:
     // How another process names this source's placeholder, should the OffscreenCanvas be transferred on.
     const RemotePlaceholderRenderingContextIdentifier& remoteIdentifier() const LIFETIME_BOUND { return m_identifier; }
 
-    // Called by the offscreen context to submit the frame.
-    virtual void setPlaceholderBuffer(ImageBuffer&, bool originClean, bool opaque) = 0;
+    // Called by the offscreen context to submit the frame. A null dirty rect means everything changed.
+    virtual void setPlaceholderBuffer(ImageBuffer&, bool originClean, bool opaque, const std::optional<IntRect>& dirtyRect) = 0;
 
 #if PLATFORM(COCOA)
     virtual bool setPlaceholderSurface(const MachSendRight&, ContentsFormat, const IntSize&, bool, bool) { return false; }
+#elif USE(COORDINATED_GRAPHICS)
+    virtual void prepareContentsDisplayDelegate(GraphicsLayerContentsDisplayDelegate&) { }
+    virtual bool acceptsDisplayBuffer() const { return false; }
+    virtual bool setPlaceholderDisplayBuffer(std::unique_ptr<CoordinatedPlatformLayerBuffer>&&, const IntSize&, bool, bool, const std::optional<IntRect>&) { return false; }
 #endif
 
     virtual void setRecommitHandler(Function<void()>&&) { }
