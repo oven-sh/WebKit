@@ -89,6 +89,7 @@ void walkModulesToLink(const World& world, uint32_t root, Steps& steps)
         bool resolvesNames;
     };
 
+    ModuleNumbers linkRequests = world.linkRequests();
     struct RequestsToFollow {
         uint32_t first;
         uint32_t end;
@@ -98,7 +99,8 @@ void walkModulesToLink(const World& world, uint32_t root, Steps& steps)
         const ModuleData& moduleData = world.data(module);
         uint32_t firstLinkRequest = moduleData.firstLinkRequest;
         uint32_t endOfLinkRequests = world.endOfLinkRequests(module);
-        if (goesByAllRequests || (firstLinkRequest == endOfLinkRequests && moduleData.linkFollowsRequests()))
+        bool namesItself = endOfLinkRequests - firstLinkRequest == 1 && linkRequests[firstLinkRequest] == module;
+        if (goesByAllRequests || namesItself)
             return RequestsToFollow { moduleData.firstRequest, world.endOfRequests(module), true };
         return RequestsToFollow { firstLinkRequest, endOfLinkRequests, false };
     };
@@ -126,7 +128,6 @@ void walkModulesToLink(const World& world, uint32_t root, Steps& steps)
         return;
 
     bool leavesOutModulesWithNothingToDo = !world.loadsModulesIndividually() && !world.data(root).reachesUncompiledCode();
-    ModuleNumbers linkRequests = world.linkRequests();
     std::span<const ModuleRequestData> allRequests = world.requests();
     Vector<uint64_t> passedOver;
     std::span<const uint64_t> modulesPassedOver = world.modulesSettledForLinks();

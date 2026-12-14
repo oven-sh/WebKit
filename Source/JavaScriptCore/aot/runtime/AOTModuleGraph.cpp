@@ -214,9 +214,13 @@ LinkRequestsOfModules contractLinkRequests(std::span<ModuleData> modulesAndEndRe
             goesPastRequestsOfModule = true;
             path.append(Frame { graph[target].firstRequest, graph[target + 1].firstRequest });
         }
-        // A module without link requests goes by its requests, of which those that need no link are settled.
-        if (!goesPastRequestsOfModule)
+        // A list that is most of the requests of its module is left out for the number of the module itself. Its link goes by the requests, and passes over those that need no link.
+        size_t numberOfLinkRequests = result.requests.size() - result.firstRequestOf[module];
+        size_t numberOfRequests = graph.requestsOf(module).size();
+        if (!goesPastRequestsOfModule && numberOfLinkRequests > 1 && numberOfLinkRequests >= numberOfRequests - numberOfRequests / 4) {
             result.requests.shrink(result.firstRequestOf[module]);
+            result.requests.append(module);
+        }
     }
     result.firstRequestOf[numberOfModules] = static_cast<uint32_t>(result.requests.size());
     return result;
