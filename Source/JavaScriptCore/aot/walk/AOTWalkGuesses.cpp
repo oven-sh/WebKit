@@ -3832,6 +3832,12 @@ static NEVER_INLINE TypeID kindRequestedByNamesSlow(Walker& walker, ValueID inpu
 {
     TypeArena& types = walker.types();
     TypeID part = types.withOnlyObjects(expected);
+    if (types.overlap(expected, TypeTable::number) && !(types.recordOf(expected).primitives & Primitive::AnyString)) {
+        const BodyIndex& index = walker.currentBodyIndex();
+        ValueID user = index.onlyUsingValue(input);
+        if (user && !index.isParameter(user) && (index.opcodeOf(user) == Opcode::StrictEq || index.opcodeOf(user) == Opcode::Eq))
+            return types.intersectionOf(expected, TypeTable::number);
+    }
     if (part == expected || !(types.recordOf(expected).primitives & Primitive::AnyString))
         return part;
     std::span<const PropertyKeyID> names = walker.namesUsedOff(input);
