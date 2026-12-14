@@ -11,6 +11,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 namespace JSC { namespace Yarr {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(LinearMatcher);
+WTF_MAKE_TZONE_ALLOCATED_IMPL(LinearMatcherPool);
 
 #if ENABLE(YARR_JIT)
 YarrCodeBlock::YarrCodeBlock(RegExp* regExp)
@@ -21,6 +22,41 @@ YarrCodeBlock::YarrCodeBlock(RegExp* regExp)
 YarrCodeBlock::~YarrCodeBlock() = default;
 #endif
 
+LinearMatcherPool::~LinearMatcherPool()
+{
+    while (!m_matchers.isEmpty())
+        evictLeastRecentlyUsed();
+}
+
+void LinearMatcherPool::didUse(LinearMatcher& matcher)
+{
+    if (matcher.m_pool)
+        remove(matcher);
+    size_t size = matcher.estimatedSizeInBytes();
+    while (!m_matchers.isEmpty() && m_sizeInBytes + size > Options::regExpLinearMemoryLimit())
+        evictLeastRecentlyUsed();
+
+    matcher.m_pool = this;
+    matcher.m_sizeInPool = size;
+    m_sizeInBytes += size;
+    m_matchers.append(&matcher);
+}
+
+void LinearMatcherPool::remove(LinearMatcher& matcher)
+{
+    ASSERT(matcher.m_pool == this);
+    matcher.m_pool = nullptr;
+    m_sizeInBytes -= matcher.m_sizeInPool;
+    m_matchers.remove(&matcher);
+}
+
+void LinearMatcherPool::evictLeastRecentlyUsed()
+{
+    LinearMatcher& matcher = *m_matchers.head();
+    remove(matcher);
+    matcher.forgetPattern();
+}
+
 static constexpr unsigned maxLinearInstructions = 1 << 18;
 
 // It begins in debt for compiling, so that a RegExp that overruns its budget once by a little is never compiled.
@@ -29,7 +65,22 @@ LinearMatcher::LinearMatcher(unsigned sourceLength)
     payForCompiling(64 + 2 * static_cast<uint64_t>(sourceLength));
 }
 
-LinearMatcher::~LinearMatcher() = default;
+LinearMatcher::~LinearMatcher()
+{
+    if (m_pool)
+        m_pool->remove(*this);
+}
+
+void LinearMatcher::forgetPattern()
+{
+    m_lookarounds.clear();
+    m_capturingSearcher = nullptr;
+    m_searcher = nullptr;
+    m_pattern = nullptr;
+    m_patternSizeInBytes = 0;
+    m_credit = std::min<int64_t>(m_credit, 0);
+    payForCompiling(m_instructionsPaidFor);
+}
 
 void LinearMatcher::payForCompiling(uint64_t instructions)
 {
@@ -105,6 +156,24 @@ MatchResult LinearMatcher::matchSlow(StringView subject, unsigned start, int* ou
     return result;
 }
 
+NEVER_INLINE MatchResult LinearMatcher::captureByRetracing(LinearAutomaton& automaton, StringView subject, unsigned start, int* output)
+{
+    // The body of a lookaround is known to match at the start.
+    MatchResult bounds { start, subject.length() };
+    if (&automaton == m_capturingSearcher.get()) {
+        bounds = run(*m_searcher, subject, start, m_bounds.data());
+        if (static_cast<int>(bounds.start) < 0)
+            return bounds;
+    }
+
+    // Retracing tries every copy of a counted repetition where a state keeps one, so the automaton can still be the faster by far.
+    int64_t creditOfAutomaton = m_credit / 2;
+    m_credit -= creditOfAutomaton;
+    bool didRetrace = automaton.retrace(subject, bounds.start, bounds.end, output);
+    m_credit += creditOfAutomaton;
+    return didRetrace ? bounds : run(automaton, subject, bounds.start, output);
+}
+
 ALWAYS_INLINE LinearAutomaton& LinearMatcher::ensureAutomaton(std::unique_ptr<LinearAutomaton>& automaton, unsigned index, LinearAutomaton::Goal goal)
 {
     if (!automaton) [[unlikely]] {
@@ -148,7 +217,12 @@ NEVER_INLINE bool LinearMatcher::markPositions(unsigned index)
     lookaround.marks.fill(0);
     unsigned start = m_pattern->lookarounds[index].reversedBody.direction == Forward ? 0 : m_subject.length();
     MatchResult result = run(ensureAutomaton(lookaround.marker, index, LinearAutomaton::Goal::MarkEnds), m_subject, start, lookaround.marks.mutableSpan().data());
-    return result.start != static_cast<size_t>(JSRegExpResult::ErrorHitLimit) && spend(m_subject.length());
+    if (result.start == static_cast<size_t>(JSRegExpResult::ErrorHitLimit)) {
+        // captureByRetracing() goes on with more credit.
+        lookaround.marks.clear();
+        return false;
+    }
+    return spend(m_subject.length());
 }
 
 // Each iteration clears the captures of the one before, so a lookaround's captures are those of the last place where it held.
@@ -160,7 +234,7 @@ bool LinearMatcher::captureInLookarounds(const LinearProgram& program, int* outp
         if (position < 0)
             continue;
         RELEASE_ASSERT(static_cast<unsigned>(position) <= m_subject.length());
-        MatchResult result = run(ensureAutomaton(m_lookarounds[index].capturer, index, LinearAutomaton::Goal::Capture), m_subject, position, output);
+        MatchResult result = capture(ensureAutomaton(m_lookarounds[index].capturer, index, LinearAutomaton::Goal::Capture), m_subject, position, output);
         RELEASE_ASSERT(result.start != notFound);
         if (result.start == static_cast<size_t>(JSRegExpResult::ErrorHitLimit) || !captureInLookarounds(lookaround.body, output))
             return false;

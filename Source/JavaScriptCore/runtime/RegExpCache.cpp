@@ -41,6 +41,10 @@ namespace JSC {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RegExpCache);
 
+RegExpCache::RegExpCache() = default;
+
+RegExpCache::~RegExpCache() = default;
+
 RegExp* RegExpCache::lookup(VM& vm, const WTF::String& patternString, OptionSet<Yarr::Flags> flags)
 {
     return lookup(vm, patternString.impl(), flags);
@@ -182,25 +186,17 @@ void RegExpCache::addToStrongCache(RegExp* regExp)
         m_nextEntryInStrongCache = 0;
 }
 
-// A subject can grow a matcher to megabytes that the collector does not know of, so only a few RegExps keep a large one.
-void RegExpCache::didGrowLinearMatcher(RegExp* regExp)
+Yarr::LinearMatcherPool& RegExpCache::ensureLinearMatcherPool()
 {
-    constexpr size_t maxSmallMatcherSize = 128 * KB;
-    if (regExp->linearMatcher()->estimatedSizeInBytes() <= maxSmallMatcherSize || std::ranges::contains(m_ownersOfLargeLinearMatchers, regExp))
-        return;
-    RegExp* oldest = std::exchange(m_ownersOfLargeLinearMatchers[m_nextOwnerOfLargeLinearMatcher++ % m_ownersOfLargeLinearMatchers.size()], regExp);
-    if (oldest && oldest->m_state != RegExp::LinearCode)
-        oldest->setLinearMatcher(nullptr);
+    if (!m_linearMatcherPool)
+        m_linearMatcherPool = makeUnique<Yarr::LinearMatcherPool>();
+    return *m_linearMatcherPool;
 }
 
 void RegExpCache::deleteAllCode()
 {
-    // A literal of an image is not in the weak cache.
-    for (RegExp* owner : m_ownersOfLargeLinearMatchers) {
-        if (owner && owner->m_state != RegExp::LinearCode)
-            owner->setLinearMatcher(nullptr);
-    }
-    m_ownersOfLargeLinearMatchers.fill(nullptr);
+    // Also empties the matchers of the literals of an image, which are not in the weak cache.
+    m_linearMatcherPool = nullptr;
     m_strongCache.fill(nullptr);
     m_nextEntryInStrongCache = 0;
 #if ENABLE(AOT)
@@ -235,8 +231,6 @@ void RegExpCache::deleteCodeNotUsedInCurrentFullCollectionCycle(VM& vm)
 template<typename Visitor>
 void RegExpCache::visitAggregateImpl(Visitor& visitor)
 {
-    for (auto cell : m_ownersOfLargeLinearMatchers)
-        visitor.appendUnbarriered(cell);
     for (auto cell : m_strongCache)
         visitor.appendUnbarriered(cell);
 #if ENABLE(AOT)

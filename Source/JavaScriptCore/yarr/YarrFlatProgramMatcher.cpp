@@ -28,6 +28,7 @@
 
 #include "Options.h"
 #include "SuperSampler.h"
+#include "YarrBacktrackingBudget.h"
 #include "YarrCanonicalize.h"
 #include <algorithm>
 #include <bit>
@@ -991,11 +992,14 @@ struct Enclosure {
     unsigned startOffset() const { return startSearch.startOffset; }
 
     // The backtracking budget: see LinearEngine.md. A run only pays. The machine stops where it next goes back or around a loop.
+    template<bool mayReadBackward = false>
     ALWAYS_INLINE bool charge(unsigned count, unsigned position)
     {
         budget -= count;
         if (budget >= 0) [[likely]]
             return true;
+        if constexpr (mayReadBackward)
+            position = positionForBudget(position, startOffset());
         if (position > furthestPosition) {
             budget += static_cast<int64_t>(position - furthestPosition) << Options::regExpBacktrackingStepsPerCharacterLog2();
             furthestPosition = position;
@@ -1115,7 +1119,7 @@ struct Machine {
         }
     }
 
-    ALWAYS_INLINE bool chargeStep() { return enclosure.charge(1, position); }
+    ALWAYS_INLINE bool chargeStep() { return enclosure.template charge<isFull>(1, position); }
     ALWAYS_INLINE void chargeForUnitsSince(unsigned begin) { enclosure.charge(position - begin, position); }
 
     // A greedy run has paid for giving its units back when it took them, unless it was a known run.

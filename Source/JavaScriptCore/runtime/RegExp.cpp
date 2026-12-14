@@ -677,6 +677,8 @@ Yarr::LinearMatcher& RegExp::ensureLinearMatcher()
 
 bool RegExp::compileToLinearCode(const Yarr::YarrPattern& pattern)
 {
+    // One that has had a turn is in the pool, which may empty it.
+    setLinearMatcher(nullptr);
     if (ensureLinearMatcher().prepare(m_patternString, m_flags, Yarr::unlimitedSteps) != Yarr::LinearMatcher::Status::Ready)
         return false;
     m_state = LinearCode;
@@ -721,12 +723,27 @@ MatchResult RegExp::matchByBacktracking(JSGlobalObject* nullOrGlobalObject, VM& 
     if (m_state == ImageCode)
         return resultOf(matchWithImageCode(nullOrGlobalObject, vm, s, startOffset, offsets.data(), allowance));
 #endif
-
-    // An allowance stands for time, and the steps of the bytecode take longer.
-    constexpr int64_t costOfBytecodeStep = 4;
-    if (allowance != Yarr::unlimitedSteps && !m_regExpBytecode->m_flatProgram)
-        allowance /= costOfBytecodeStep;
     return resultOf(Yarr::interpret(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsets.data()), allowance));
+}
+
+NEVER_INLINE auto RegExp::takeLinearTurn(VM& vm, StringView s, unsigned startOffset, int* offsetVector, int64_t credit) -> std::expected<MatchResult, LinearTurnFailure>
+{
+    JSC_REMOVABLE_DEFINITION(RegExp, &RegExp::takeLinearTurn);
+    using Status = Yarr::LinearMatcher::Status;
+
+    // The code of an image has its budget whatever the option says.
+    Status status = Options::useRegExpLinearFallback() ? ensureLinearMatcher().prepare(m_patternString, m_flags, credit) : Status::Unsupported;
+    if (status != Status::Ready)
+        return std::unexpected(status == Status::Unsupported ? LinearTurnFailure::Unsupported : LinearTurnFailure::NeedsCredit);
+#if ENABLE(AOT)
+    if (m_state == ImageCode)
+        AOT::countEvent(vm, AOT::RuntimeCounterID::RegExpLongSearchesInterpreted);
+#endif
+    MatchResult result = matchWithLinearCode(vm, s, startOffset, offsetVector);
+    vm.regExpCache()->ensureLinearMatcherPool().didUse(*linearMatcher());
+    if (result.start == static_cast<size_t>(Yarr::JSRegExpResult::ErrorHitLimit))
+        return std::unexpected(LinearTurnFailure::NeedsCredit);
+    return result;
 }
 
 // Either engine can be the slower one by any factor, so they take turns. The linear one gets as many steps as
@@ -734,32 +751,21 @@ MatchResult RegExp::matchByBacktracking(JSGlobalObject* nullOrGlobalObject, VM& 
 NEVER_INLINE MatchResult RegExp::matchWithBothEngines(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, int* offsetVector, unsigned furthestOffset)
 {
     JSC_REMOVABLE_DEFINITION(RegExp, &RegExp::matchWithBothEngines);
-    using Status = Yarr::LinearMatcher::Status;
     constexpr auto overBudget = static_cast<size_t>(Yarr::JSRegExpResult::ErrorHitLimit);
     constexpr int64_t growth = 4;
-    constexpr int64_t creditOfLastTurn = 4LL * Yarr::matchLimit;
 
     int64_t allowance = std::max(Options::regExpBacktrackingAllowance(), 1);
     while (true) {
         bool isLastTurn = furthestOffset == Yarr::offsetNoMatch;
-        int64_t credit = isLastTurn ? creditOfLastTurn : allowance + (static_cast<int64_t>(furthestOffset - startOffset) << Options::regExpBacktrackingStepsPerCharacterLog2());
-        // The code of an image has its budget whatever the option says.
-        Status status = Options::useRegExpLinearFallback() ? ensureLinearMatcher().prepare(m_patternString, m_flags, credit) : Status::Unsupported;
-        if (status == Status::Ready) {
-#if ENABLE(AOT)
-            if (m_state == ImageCode)
-                AOT::countEvent(vm, AOT::RuntimeCounterID::RegExpLongSearchesInterpreted);
-#endif
-            MatchResult result = matchWithLinearCode(vm, s, startOffset, offsetVector);
-            vm.regExpCache()->didGrowLinearMatcher(this);
-            if (result.start != overBudget)
-                return result;
-        }
+        int64_t credit = isLastTurn ? creditOfLastLinearTurn : allowance + (static_cast<int64_t>(furthestOffset - startOffset) << Options::regExpBacktrackingStepsPerCharacterLog2());
+        auto linearResult = takeLinearTurn(vm, s, startOffset, offsetVector, credit);
+        if (linearResult)
+            return *linearResult;
         // Backtracking alone reports no match here. Going on could take minutes for a pattern with a huge NFA.
         if (isLastTurn)
             return MatchResult::failed();
 
-        allowance = status == Status::Unsupported ? Yarr::unlimitedSteps : std::min(growth * credit, Yarr::unlimitedSteps);
+        allowance = linearResult.error() == LinearTurnFailure::Unsupported ? Yarr::unlimitedSteps : std::min(growth * credit, Yarr::unlimitedSteps);
         MatchResult result = matchByBacktracking(nullOrGlobalObject, vm, s, startOffset, offsetVector, allowance);
         if (result.start != overBudget)
             return result;

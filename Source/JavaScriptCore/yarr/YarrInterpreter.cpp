@@ -1403,7 +1403,6 @@ public:
 
         BackTrackInfoParentheticalAssertion* backTrack = reinterpret_cast<BackTrackInfoParentheticalAssertion*>(context->frame + term.frameLocation);
 
-        m_remainingSteps -= std::abs(static_cast<int64_t>(input.getPos()) - static_cast<int64_t>(backTrack->begin));
         input.setPos(backTrack->begin);
 
         // We've reached the end of the parens; if they are inverted, this is failure.
@@ -2186,6 +2185,8 @@ public:
                 MATCH_NEXT();
             BACKTRACK();
         case ByteTerm::Type::ParentheticalAssertionEnd:
+            if (!chargeForAssertion(currentTerm(), context)) [[unlikely]]
+                return JSRegExpResult::ErrorHitLimit;
             if (matchParentheticalAssertionEnd(currentTerm(), context))
                 MATCH_NEXT();
             BACKTRACK();
@@ -2445,7 +2446,10 @@ public:
         if (backtrackingAllowance == unlimitedSteps)
             return interpret();
 
-        m_remainingSteps = backtrackingAllowance;
+        // The allowance of a later turn stands for time, and the steps of the bytecode take longer than those of the other engines.
+        constexpr int64_t costOfStep = 4;
+        bool isLaterTurn = backtrackingAllowance > Options::regExpBacktrackingAllowance();
+        m_remainingSteps = isLaterTurn ? backtrackingAllowance / costOfStep : backtrackingAllowance;
         m_furthestPosition = startOffset;
         unsigned matchStart = interpret();
         if (m_result != JSRegExpResult::ErrorHitLimit && m_result != JSRegExpResult::ErrorNoMemory) [[likely]]
@@ -2481,11 +2485,20 @@ private:
     {
         if (--m_remainingSteps >= 0) [[likely]]
             return true;
-        if (input.getPos() > m_furthestPosition) {
-            m_remainingSteps += static_cast<int64_t>(input.getPos() - m_furthestPosition) << Options::regExpBacktrackingStepsPerCharacterLog2();
-            m_furthestPosition = input.getPos();
+        unsigned position = positionForBudget(input.getPos(), startOffset);
+        if (position > m_furthestPosition) {
+            m_remainingSteps += static_cast<int64_t>(position - m_furthestPosition) << Options::regExpBacktrackingStepsPerCharacterLog2();
+            m_furthestPosition = position;
         }
         return m_remainingSteps >= 0;
+    }
+
+    // What an assertion that has matched has read is never given back step by step.
+    ALWAYS_INLINE bool chargeForAssertion(ByteTerm& term, DisjunctionContext* context)
+    {
+        auto* backTrack = reinterpret_cast<BackTrackInfoParentheticalAssertion*>(context->frame + term.frameLocation);
+        m_remainingSteps -= std::abs(static_cast<int64_t>(input.getPos()) - static_cast<int64_t>(backTrack->begin));
+        return chargeStep();
     }
 
     // False: no match can begin here or farther on.

@@ -4,6 +4,7 @@
 #include "YarrLinearJIT.h"
 #include "YarrLinearPattern.h"
 #include <wtf/HashMap.h>
+#include <wtf/text/StringView.h>
 
 namespace JSC { namespace Yarr {
 
@@ -77,6 +78,13 @@ public:
         return interpret(subject, start, output);
     }
 
+    // Whether it tracks captures and has filled its cache. The run that first fills it stops as if out of credit.
+    bool hasTooManyStatesForCaptures() const { return m_hasTooManyStatesForCaptures; }
+
+    // Finds the tags of a match that is known to begin at `start` and to end no later than `end`, without states.
+    // Returns false when out of credit or memory.
+    bool retrace(StringView subject, unsigned start, unsigned end, int* output);
+
     size_t estimatedSizeInBytes() const;
 
 private:
@@ -110,6 +118,7 @@ private:
 
     template<typename CharType> MatchResult interpret(std::span<const CharType>, unsigned start, int* output);
     template<MatchDirection, typename CharType> MatchResult interpretInDirection(std::span<const CharType>, unsigned start, int* output);
+    template<MatchDirection, typename CharType> bool retraceInDirection(std::span<const CharType>, unsigned start, unsigned end, int* output);
     Edge resolve(unsigned row, unsigned symbol, unsigned position);
     void perform(const Action&, unsigned position, int* output);
 
@@ -161,6 +170,7 @@ private:
     Vector<Move> m_moves;
     Vector<Edge> m_startRowOfContext;
     HashMap<uint64_t, unsigned> m_lastStateOfHash;
+    bool m_hasTooManyStatesForCaptures { false };
 
     Vector<int> m_registers;
 

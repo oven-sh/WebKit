@@ -49,7 +49,5 @@ for (const regExp of [/(?:a+)+b|a*!/g, /(?:a+)+b|a*!/y]) {
 check(/(a+)+b|(!)\2/, a.slice(0, 14) + "!!", ["!!", undefined, "!"]);
 check(/(a+)+b|!{1,1000000}/, a.slice(0, 16) + "!!", ["!!", undefined]);
 
-// More large matchers than a VM keeps.
-const large = Array.from({ length: 18 }, (_, i) => new RegExp(`(?:a+)+b|!{1,${1200 + i}}`));
-for (const regExp of [...large, large[0]])
-    check(regExp, a + "!!", ["!!"]);
+// A loop that ends the pattern never goes back, so only its lookahead can find it over budget.
+shouldBe(/(?:\w(?=.*$))+/.exec("a".repeat(400000))[0].length, 400000, "lookahead in the last loop");

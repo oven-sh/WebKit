@@ -17,4 +17,10 @@ struct SearchStrategy {
 // non-backtracking one. Not where its shape alone bounds the steps, nor where there is nothing to hand it to. See LinearEngine.md.
 bool needsBacktrackingBudget(const YarrPattern&, const SearchStrategy& = { });
 
+// A match earns steps by its distance from where the search began, on either side: a lookbehind reads in front of that.
+constexpr unsigned positionForBudget(unsigned position, unsigned start)
+{
+    return position >= start ? position : 2 * start - position;
+}
+
 } } // namespace JSC::Yarr

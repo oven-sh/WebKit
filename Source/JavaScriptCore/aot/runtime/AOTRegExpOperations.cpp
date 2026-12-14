@@ -422,7 +422,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTRegExpMatchFlatProgram16, int64_t,
     const auto& flatProgram = *static_cast<const Yarr::FlatProgram*>(program);
     StringView subject(std::span { characters, length });
     unsigned start = 0;
-    while (true) {
+    for (unsigned restarts = 0; restarts <= RegExp::restartsBeforeLinearTurn; ++restarts) {
         Yarr::JSRegExpResult result = Yarr::matchFlatProgram(flatProgram, subject, start, output, Yarr::FlatMatchPolicy::HandsOverEarly, flatProgram.firstAllowance);
         if (result == Yarr::JSRegExpResult::JITCodeFailure) [[unlikely]]
             result = Yarr::matchFlatProgramBehindSurrogate(flatProgram, subject, start, output, Yarr::FlatMatchPolicy::HandsOverEarly, flatProgram.firstAllowance);
@@ -430,6 +430,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTRegExpMatchFlatProgram16, int64_t,
             return answerOfFlatProgram(result, output);
         start = output[0] + 1;
     }
+    return static_cast<int64_t>(Yarr::JSRegExpResult::JITCodeFailure);
 }
 
 static JSValue valueOfFailedMatch(RegExpMatchForm form)

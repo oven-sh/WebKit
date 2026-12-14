@@ -87,7 +87,10 @@ struct LinearInstruction {
     bool needsContext { false };
     unsigned next { 0 };
     unsigned operand { 0 };
-    unsigned endTag { 0 };
+    union {
+        unsigned endTag { 0 };
+        unsigned splitNumber;
+    };
     // Shared by the copies of an instruction in the optional iterations of a counted repetition. The copy
     // at a higher pc has more iterations left, so it matches whatever one at a lower pc does.
     unsigned family { 0 };
@@ -101,6 +104,7 @@ struct LinearProgram {
 
     Vector<LinearInstruction> instructions;
     unsigned start { matchPC };
+    unsigned splitCount { 0 };
     MatchDirection direction { Forward };
     // The lowest symbol that the program treats alike when it looks behind.
     Vector<uint16_t> contextOfSymbol;

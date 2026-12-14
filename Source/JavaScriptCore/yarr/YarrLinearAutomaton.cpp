@@ -77,7 +77,8 @@ LinearAutomaton::~LinearAutomaton() = default;
 size_t LinearAutomaton::estimatedSizeInBytes() const
 {
     auto capacityOf = [](auto&... vectors) { return (... + (vectors.capacity() * sizeof(vectors[0]))); };
-    size_t size = sizeof(*this) + capacityOf(m_transitions, m_states, m_words, m_actions, m_moves, m_newWords, m_stamps);
+    size_t size = sizeof(*this) + capacityOf(m_transitions, m_states, m_words, m_actions, m_moves, m_startRowOfContext) + m_lastStateOfHash.capacity() * 2 * sizeof(uint64_t);
+    size += capacityOf(m_registers, m_answers, m_jobs, m_tags, m_newWords, m_newMoves, m_newRegisterOf, m_stamps);
 #if ENABLE(YARR_LINEAR_JIT)
     for (auto& code : m_code)
         size += code.code.size() + code.data.size();
@@ -180,6 +181,120 @@ MatchResult LinearAutomaton::interpretInDirection(std::span<const CharType> subj
     }
 }
 
+bool LinearAutomaton::retrace(StringView subject, unsigned start, unsigned end, int* output)
+{
+    auto retraceIn = [&](auto characters) {
+        return m_program.direction == Forward ? retraceInDirection<Forward>(characters, start, end, output) : retraceInDirection<Backward>(characters, start, end, output);
+    };
+    return subject.is8Bit() ? retraceIn(subject.span8()) : retraceIn(subject.span16());
+}
+
+// Backtracks, but as in follow() only the first thread to get to a Split at a position goes on. The value of a job that visits is its position.
+template<MatchDirection direction, typename CharType>
+bool LinearAutomaton::retraceInDirection(std::span<const CharType> subject, unsigned start, unsigned end, int* output)
+{
+    using Op = LinearInstruction::Op;
+
+    const size_t maxBytesPerVector = Options::maxRegExpStackSize() / 2;
+    Vector<uint64_t, 32> visited;
+    Vector<Job, 32> jobs { Job { Job::Kind::Visit, m_program.start, start } };
+    auto tryPush = [&](Job job) {
+        return jobs.sizeInBytes() < maxBytesPerVector && jobs.tryAppend(job);
+    };
+    auto trySetTags = [&](unsigned beginTag, unsigned endTag, int value) {
+        m_matcher.spend(endTag - beginTag);
+        for (unsigned tag = std::max(beginTag, m_firstTag); tag < std::min(endTag, m_firstTag + m_tagCount); ++tag) {
+            int previous = std::exchange(output[tag], value);
+            if (previous != value && !tryPush({ Job::Kind::RestoreTag, tag, static_cast<unsigned>(previous) }))
+                return false;
+        }
+        return true;
+    };
+
+    std::fill_n(output + m_firstTag, m_tagCount, -1);
+    if (m_goal == Goal::Search)
+        output[0] = start;
+
+    while (!jobs.isEmpty()) {
+        Job job = jobs.takeLast();
+        if (job.kind == Job::Kind::RestoreTag) {
+            output[job.index] = job.value;
+            continue;
+        }
+
+        unsigned position = job.value;
+        auto isAhead = [&](unsigned set) { return m_pattern.setContains(set, readSymbol<direction>(m_pattern, subject, position).symbol); };
+        auto isBehind = [&](unsigned set) { return m_pattern.setContains(set, readSymbol<direction == Forward ? Backward : Forward>(m_pattern, subject, position).symbol); };
+
+        bool isInEmptyIteration = job.kind == Job::Kind::VisitInEmptyIteration;
+        bool goesOn = true;
+        for (unsigned pc = job.index; goesOn;) {
+            if (!m_matcher.spend(1))
+                return false;
+            auto& instruction = m_program.instructions[pc];
+            switch (instruction.op) {
+            case Op::Match:
+                return true;
+            case Op::Consume: {
+                auto [symbol, nextPosition] = readSymbol<direction>(m_pattern, subject, position);
+                goesOn = nextPosition <= end && m_pattern.setContains(instruction.operand, symbol);
+                position = nextPosition;
+                isInEmptyIteration = false;
+                break;
+            }
+            case Op::Split: {
+                uint64_t distance = direction == Forward ? position - start : start - position;
+                uint64_t bit = 2 * (distance * m_program.splitCount + instruction.splitNumber) + isInEmptyIteration;
+                if (size_t oldSize = visited.size(); bit / 64 >= oldSize) {
+                    if (bit / 8 >= maxBytesPerVector || !visited.tryGrow(bit / 64 + 1))
+                        return false;
+                    zeroSpan(visited.mutableSpan().subspan(oldSize));
+                    m_matcher.spend(visited.size() - oldSize);
+                }
+                uint64_t mask = 1ULL << (bit % 64);
+                goesOn = !(visited[bit / 64] & mask);
+                visited[bit / 64] |= mask;
+                if (goesOn && !tryPush({ isInEmptyIteration ? Job::Kind::VisitInEmptyIteration : Job::Kind::Visit, instruction.operand, position }))
+                    return false;
+                break;
+            }
+            case Op::Save:
+                if (!trySetTags(instruction.operand, instruction.operand + 1, position))
+                    return false;
+                break;
+            case Op::Clear:
+                if (!trySetTags(instruction.operand, instruction.endTag, -1))
+                    return false;
+                break;
+            case Op::BeginIteration:
+                isInEmptyIteration = true;
+                break;
+            case Op::EndIteration:
+                goesOn = !isInEmptyIteration;
+                break;
+            case Op::PeekAhead:
+                goesOn = isAhead(instruction.operand) != instruction.invert;
+                break;
+            case Op::PeekBehind:
+                goesOn = isBehind(instruction.operand) != instruction.invert;
+                break;
+            case Op::WordBoundary:
+                goesOn = (isBehind(instruction.operand) != isAhead(instruction.operand)) != instruction.invert;
+                break;
+            case Op::Lookaround: {
+                JSRegExpResult answer = m_matcher.testLookaround(instruction.operand, position);
+                if (answer == JSRegExpResult::ErrorHitLimit)
+                    return false;
+                goesOn = (answer == JSRegExpResult::Match) != instruction.invert;
+                break;
+            }
+            }
+            pc = instruction.next;
+        }
+    }
+    RELEASE_ASSERT_NOT_REACHED();
+}
+
 auto LinearAutomaton::edgeBehindAnswers(unsigned row, unsigned symbol) -> Edge&
 {
     if (m_answers.isEmpty())
@@ -190,8 +305,12 @@ auto LinearAutomaton::edgeBehindAnswers(unsigned row, unsigned symbol) -> Edge&
 // Answers the queries of a transition and builds what is missing of it. May clear the cache. Returns unknownEdge when out of credit.
 NEVER_INLINE auto LinearAutomaton::resolve(unsigned row, unsigned symbol, unsigned position) -> Edge
 {
-    if (cacheSizeInBytes() > m_cacheLimit) [[unlikely]]
+    if (cacheSizeInBytes() > m_cacheLimit) [[unlikely]] {
+        bool tracksCaptures = m_goal == Goal::Capture || m_tagCount > 2;
+        if (tracksCaptures && !std::exchange(m_hasTooManyStatesForCaptures, true))
+            return unknownEdge;
         row = clearCacheKeeping(row);
+    }
 
     m_answers.shrink(0);
     while (true) {

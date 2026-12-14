@@ -217,6 +217,8 @@ private:
         require(++m_instructionCount <= m_maxInstructions);
         unsigned pc = m_program->instructions.size();
         m_program->instructions.append(LinearInstruction { .op = op, .invert = invert, .next = next, .operand = operand, .family = pc });
+        if (op == Op::Split)
+            m_program->instructions[pc].splitNumber = m_program->splitCount++;
         return pc;
     }
 
@@ -674,9 +676,11 @@ std::expected<std::unique_ptr<LinearPattern>, LinearCompileFailure> LinearPatter
 
 size_t LinearPattern::estimatedSizeInBytes() const
 {
-    size_t size = sizeof(*this) + body.instructions.sizeInBytes() + alphabet.pageIndices.sizeInBytes() + alphabet.pages.sizeInBytes() + alphabet.intervals.sizeInBytes();
+    auto capacityOf = [](auto&... vectors) { return (... + (vectors.capacity() * sizeof(vectors[0]))); };
+    auto sizeOf = [&](const LinearProgram& program) { return capacityOf(program.instructions, program.contextOfSymbol); };
+    size_t size = sizeof(*this) + sizeOf(body) + capacityOf(lookarounds, sets, alphabet.pageIndices, alphabet.pages, alphabet.representatives, alphabet.intervals);
     for (auto& lookaround : lookarounds)
-        size += lookaround.body.instructions.sizeInBytes() + lookaround.reversedBody.instructions.sizeInBytes();
+        size += sizeOf(lookaround.body) + sizeOf(lookaround.reversedBody);
     for (auto& set : sets)
         size += set.ranges().sizeInBytes();
     return size;

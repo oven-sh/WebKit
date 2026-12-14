@@ -28,6 +28,7 @@
 #include "Weak.h"
 #include "Yarr.h"
 #include <JavaScriptCore/YarrErrorCode.h>
+#include <expected>
 #include <wtf/Atomics.h>
 #include <wtf/BitSet.h>
 #include <wtf/FixedVector.h>
@@ -138,6 +139,10 @@ public:
     int matchInline(JSGlobalObject* nullOrGlobalObject, VM&, StringView, unsigned startOffset, std::span<int> ovector);
     template<Yarr::MatchFrom thread = Yarr::MatchFrom::VMThread>
     MatchResult matchInline(JSGlobalObject* nullOrGlobalObject, VM&, StringView, unsigned startOffset);
+
+    // Backtracking can find a match that begins inside a surrogate pair, and then starts over behind it with a new
+    // budget. After this many restarts the non-backtracking engine, which never begins there, gets a turn.
+    static constexpr unsigned restartsBeforeLinearTurn = 16;
 
     static bool splitsSurrogatePair(StringView s, unsigned offset)
     {
@@ -312,6 +317,10 @@ private:
     JS_EXPORT_PRIVATE MatchResult matchWithBothEngines(JSGlobalObject* nullOrGlobalObject, VM&, StringView, unsigned startOffset, int* offsetVector, unsigned furthestOffset);
     JS_EXPORT_PRIVATE MatchResult matchWithLinearCode(VM&, StringView, unsigned startOffset, int* offsetVector);
     MatchResult matchByBacktracking(JSGlobalObject* nullOrGlobalObject, VM&, StringView, unsigned startOffset, int* offsetVector, int64_t allowance);
+    template<Yarr::MatchFrom> std::optional<MatchResult> tryMatchWithoutRestarts(VM&, StringView, unsigned startOffset, int* offsetVector);
+    enum class LinearTurnFailure : bool { NeedsCredit, Unsupported };
+    JS_EXPORT_PRIVATE std::expected<MatchResult, LinearTurnFailure> takeLinearTurn(VM&, StringView, unsigned startOffset, int* offsetVector, int64_t credit);
+    static constexpr int64_t creditOfLastLinearTurn = 4LL * Yarr::matchLimit;
 
     void throwCompilationError(JSGlobalObject* nullOrGlobalObject, VM&);
     Yarr::LinearMatcher* linearMatcher() const;

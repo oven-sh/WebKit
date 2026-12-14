@@ -2949,11 +2949,13 @@ class YarrGenerator final : public YarrJITInfo {
     }
 
 #endif
-    // The backtracking budget (see LinearEngine.md) has two slots at the top of the frame.
-    static constexpr unsigned budgetSizeInBytes = 2 * sizeof(int64_t);
-    MacroAssembler::Address remainingStepsAddress() { return frameAddress().withOffset(m_callFrameSizeInBytes - budgetSizeInBytes); }
+    // The backtracking budget (see LinearEngine.md) has two slots at the top of the frame, and two more with lookbehinds.
+    unsigned budgetSizeInBytes() const { return (m_pattern.m_containsLookbehinds ? 4 : 2) * sizeof(int64_t); }
+    MacroAssembler::Address remainingStepsAddress() { return frameAddress().withOffset(m_callFrameSizeInBytes - budgetSizeInBytes()); }
     MacroAssembler::Address furthestIndexAddress() { return remainingStepsAddress().withOffset(sizeof(int64_t)); }
     MacroAssembler::Address overdraftNumberAddress() { return furthestIndexAddress().withOffset(sizeof(uint32_t)); }
+    MacroAssembler::Address firstIndexAddress() { return remainingStepsAddress().withOffset(2 * sizeof(int64_t)); }
+    MacroAssembler::Address savedIndexAddress() { return remainingStepsAddress().withOffset(3 * sizeof(int64_t)); }
     // An inlined test earns the steps for its whole subject at the start, and has this use for the second slot.
     MacroAssembler::Address savedRegT1Address() { return furthestIndexAddress(); }
 
@@ -3018,7 +3020,7 @@ class YarrGenerator final : public YarrJITInfo {
     {
         m_hasBudget = m_pattern.m_body->m_callFrameSize && needsBudget();
         if (m_hasBudget)
-            m_callFrameSizeInBytes += budgetSizeInBytes;
+            m_callFrameSizeInBytes += budgetSizeInBytes();
     }
 
     void generateBudgetInitialization()
@@ -3034,6 +3036,8 @@ class YarrGenerator final : public YarrJITInfo {
         } else {
             m_jit.load64(MacroAssembler::Address(GPRInfo::argumentGPR4, MatchingContextHolder::offsetOfBacktrackingAllowance()), m_regs.regT0);
             m_jit.store32(m_regs.index, furthestIndexAddress());
+            if (m_pattern.m_containsLookbehinds)
+                m_jit.store32(m_regs.index, firstIndexAddress());
         }
         m_jit.store64(m_regs.regT0, remainingStepsAddress());
         m_budgetCodeSize += MacroAssembler::differenceBetween(begin, m_jit.label());
@@ -3068,6 +3072,15 @@ class YarrGenerator final : public YarrJITInfo {
             }
             earn.link(&m_jit);
             m_jit.store64(m_regs.regT0, remainingStepsAddress());
+            if (m_pattern.m_containsLookbehinds) {
+                // positionForBudget(), in the index for want of another register.
+                m_jit.store64(m_regs.index, savedIndexAddress());
+                m_jit.load32(firstIndexAddress(), m_regs.regT0);
+                MacroAssembler::Jump isAhead = m_jit.branch32(MacroAssembler::AboveOrEqual, m_regs.index, m_regs.regT0);
+                m_jit.add32(m_regs.regT0, m_regs.regT0);
+                m_jit.sub32(m_regs.regT0, m_regs.index, m_regs.index);
+                isAhead.link(&m_jit);
+            }
             m_jit.load32(furthestIndexAddress(), m_regs.regT0);
             exhausted.append(m_jit.branch32(MacroAssembler::BelowOrEqual, m_regs.index, m_regs.regT0));
             m_jit.store32(m_regs.index, furthestIndexAddress());
@@ -3075,6 +3088,8 @@ class YarrGenerator final : public YarrJITInfo {
             m_jit.lshift64(MacroAssembler::TrustedImm32(stepsPerCharacterLog2()), m_regs.regT0);
             m_jit.add64(remainingStepsAddress(), m_regs.regT0);
             exhausted.append(m_jit.branchTest64(MacroAssembler::Signed, m_regs.regT0));
+            if (m_pattern.m_containsLookbehinds)
+                m_jit.load64(savedIndexAddress(), m_regs.index);
             for (size_t i = 1; i < overdrafts.size(); ++i)
                 m_jit.branch8(MacroAssembler::Equal, overdraftNumberAddress(), MacroAssembler::TrustedImm32(i)).linkTo(overdrafts[i].resume, &m_jit);
             m_jit.jump(overdrafts[0].resume);
@@ -13304,7 +13319,7 @@ public:
         }
 
         // An inlined test decides about a budget from a pattern that is optimized for another mode, so there is always room for one.
-        unsigned inlineFrameSizeInBytes = m_callFrameSizeInBytes ? m_callFrameSizeInBytes + budgetSizeInBytes : 0;
+        unsigned inlineFrameSizeInBytes = m_callFrameSizeInBytes ? m_callFrameSizeInBytes + budgetSizeInBytes() : 0;
         allocateBudget();
 #else
         if (m_failureReason)

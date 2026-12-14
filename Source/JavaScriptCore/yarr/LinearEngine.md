@@ -21,6 +21,11 @@ character cost nothing when it is taken. A full cache is cleared: at worst each 
 ECMAScript rejects an optional iteration that is empty, and clears captures at each iteration. The first takes one bit per thread
 (Barrière and Pit-Claudel, "Linear Matching of JavaScript Regular Expressions", PLDI 2024).
 
+States also differ by which tags are equal, so `/(.*),(.*),(.*),...x/` has few states without its captures and exponentially many with
+them, each of threads times tags words. An automaton with captures that fills its cache is therefore set aside. The one without finds
+the bounds, and `retrace()` backtracks through the match alone, taking each branch once per position. If that needs more than half
+the credit, or more memory than `maxRegExpStackSize` (a `.*` over 8 million characters), the automaton does it after all.
+
 Any other **lookaround** is a query on the transition. It is answered by running the body's own automaton, until that has read
 twice the subject. Then one pass of the reversed body answers it for all positions. Its captures are found after the match.
 
@@ -31,14 +36,16 @@ a match to begin, skip 16 characters at a time. At a transition that was not com
 
 1. `needsBacktrackingBudget()` bounds the steps of a pattern by its shape. Where that is linear, nothing is counted.
 2. Otherwise the JIT and the bytecode interpreter count steps, in a `test()` that the DFG or FTL inlined too. A match may take
-   256 steps, plus 8 for each character it has got into the subject. By the length of the subject instead, each of the many
-   matches of a global search could spend the budget of the whole.
+   256 steps, plus 8 for each character it has got from its start, forward or in a lookbehind. By the length of the subject instead,
+   each of the many matches of a global search could spend the budget of the whole.
 3. Over budget, the engines take turns (`RegExp::matchWithBothEngines`). The linear one is credited with the steps that
    backtracking wasted. It pays for compiling, building states and lookarounds, and keeps what it built. If that is not enough,
    backtracking starts over with four times the steps.
+4. With the `u` or `v` flag, backtracking starts over with a new budget behind a match that begins inside a surrogate pair. After 16
+   such restarts the linear engine gets one long turn.
 
 So a pattern whose DFA explodes, but which backtracks little, is still answered by backtracking. No subject changes the engine on
-which later matches begin. Only 16 `RegExp`s of a VM keep a matcher of more than 128 KB.
+which later matches begin. When the matchers of a VM exceed `regExpLinearMemoryLimit`, the least recently used are emptied.
 
 A new way to repeat work in `YarrJIT.cpp` or `YarrFlatProgramMatcher.cpp` has to be charged for, and needs a line in
 `JSTests/stress/regexp-linear-fallback.js`.
@@ -66,9 +73,11 @@ turns to flat programs after 64 MB of code, so a fuzzer needs a new process ever
 - `Yarr::RegularExpression`, which still gives up at `Yarr::matchLimit`.
 - The sum over many matches. `/a*b|a/g` reads to the end of `aaa...` for each match, which is quadratic in either engine.
   So is trying a sticky pattern at every position.
-- Huge NFAs. A character can cost the size of the unrolled pattern, as in `/(?:a+){5000}b/`. When backtracking reaches
-  `Yarr::matchLimit` or runs out of memory, the linear engine has one last turn, and then the answer is still "no match".
-  That takes a few times as long as backtracking alone.
+- Patterns that are hard for both engines. Where the DFA explodes, a character can cost the size of the unrolled pattern, and the
+  turns of backtracking multiply that: `/(?:.{0,50},){4}x/` can take seconds for 100 KB.
+- The answer, for those patterns. When backtracking reaches `Yarr::matchLimit` or runs out of memory, the linear engine has one last
+  turn of a fixed length, and then the answer is still "no match". That takes a few times as long as backtracking alone. It needs
+  a huge NFA, as in `/(?:a+){5000}b/`, or a long subject: a few megabytes for `/(?:a|b)*a[ab]{20}c/`.
 
 ## Options
 
@@ -80,6 +89,7 @@ turns to flat programs after 64 MB of code, so a fuzzer needs a new process ever
 | `regExpBacktrackingAllowance` | 256 | |
 | `regExpBacktrackingStepsPerCharacterLog2` | 3 | |
 | `regExpLinearCacheSize` | 2 MB | For each search automaton (with and without captures). Divided among lookarounds |
+| `regExpLinearMemoryLimit` | 32 MB | For all matchers of a VM. The one used last stays even if it is larger |
 | `thresholdForRegExpLinearJIT` | 32768 | Characters |
 
 `PerformanceTests/RegExpLinear` has the benchmarks, and `JSTests/stress/resources/regexp-differential.js` is the fuzzer.

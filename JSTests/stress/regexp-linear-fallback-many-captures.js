@@ -1,0 +1,24 @@
+//@ runDefault("--regExpLinearCacheSize=100000")
+//@ run("image", "--useRegExpImageMode=1", "--regExpLinearCacheSize=100000")
+
+// An automaton with these captures has a state for each combination of empty fields. It takes minutes to get through the subject.
+
+function shouldBe(actual, expected, what) {
+    if (JSON.stringify(actual) !== JSON.stringify(expected))
+        throw new Error(`${what}: expected ${JSON.stringify(expected)} but got ${JSON.stringify(actual)}`);
+}
+
+let seed = 1;
+const fields = Array.from({ length: 20000 }, () => (seed = Math.imul(seed, 1103515245) + 12345 >>> 0) >>> 31 ? "a" : "");
+const line = fields.join(",");
+const decoy = ",".repeat(20);
+const count = 100;
+
+const forward = "(.*),".repeat(count) + "P";
+const lastFields = [fields.slice(0, 1 - count).join(","), ...fields.slice(1 - count)];
+shouldBe(new RegExp(`^${forward}`).exec(`${line},aP`), null, "no match");
+shouldBe(new RegExp(forward).exec(`a,\n${line},P${decoy}`), [`${line},P`, ...lastFields], "match");
+shouldBe(new RegExp(`^(?=${forward})`).exec(`${line},P${decoy}`), ["", ...lastFields], "lookahead");
+
+const firstFields = [...fields.slice(0, count - 1), fields.slice(count - 1).join(",")];
+shouldBe(new RegExp(`$(?<=P${",(.*)".repeat(count)})`).exec(`${decoy}P,${line}`), ["", ...firstFields], "lookbehind");
