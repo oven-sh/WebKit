@@ -185,7 +185,7 @@ public:
         JS_EXPORT_PRIVATE virtual void didRequestTermination(VM&);
         // For a client that calls resumeThread().
         virtual JSGlobalObject* realmToResumeIn(VM&) { return nullptr; }
-        // For a client that calls requestThread().
+        // For a client that calls requestThread() or resumeThread(). The function has to call willUseEventLoop().
         virtual JSObject* functionOfRequestedThread(VM&) { return nullptr; }
         // The ID of an earlier Thread of the VM whose objects the current one has taken over. Otherwise its own, or 0.
         virtual uint64_t inheritedOwner(VM&) { return 0; }
@@ -193,6 +193,8 @@ public:
         JS_EXPORT_PRIVATE virtual void postTask(VM&, void (*)(VM&));
         // On the root VM's thread.
         JS_EXPORT_PRIVATE virtual void reportUncaughtException(JSGlobalObject*, Exception*);
+        // Whether the client drops the work of a ticket that the current thread has taken in this async context.
+        virtual bool dropsWorkOf(JSGlobalObject*, JSValue /* asyncContext */) { return false; }
     };
 
     explicit ThreadScheduler(VMGroup&);

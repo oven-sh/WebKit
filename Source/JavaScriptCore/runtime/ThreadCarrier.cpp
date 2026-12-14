@@ -1485,13 +1485,23 @@ NEVER_INLINE ThreadFiber* ThreadCarrier::handleRequests()
     return m_requestsToResume.load() ? resumeForLateTasks() : nullptr;
 }
 
-// Nothing says which Thread the tasks are for. Any event loop runs them, and one is started if no Thread is in the middle of a turn.
+// Nothing says which Thread the tasks are for. Any event loop runs them, and one is started if none is waiting.
 ThreadFiber* ThreadCarrier::resumeForLateTasks()
 {
     if (auto* waiter = static_cast<ThreadFiber*>(m_firstWaiterForEvents); waiter && waiter->isParked)
         makeReady(*waiter);
-    if (m_numberOfFibersWithFrames || m_numberOfLoopUsers || m_numberOfOwnLoops)
+    if (m_numberOfFibersWithFrames || m_numberOfLoopUsers || m_numberOfOwnLoops) {
+        if (m_firstWaiterForEvents || m_numberOfLoopUsers || m_numberOfReservations || m_pool.isTerminating())
+            return nullptr;
+        // A task can be the rejection of a promise that a Thread made in an earlier turn, and handles in this one. Each switch looks again.
+        constexpr size_t mostFibersToLookAt = 64;
+        if (m_fibers.size() > mostFibersToLookAt || m_fibers.containsIf([](ThreadFiber* fiber) { return fiber->stack && fiber->job != Job::CallFunction; }))
+            return nullptr;
+        // Those in the middle of a turn may be blocked for good.
+        for (unsigned count = m_requestsToResume.exchange(0); count--;)
+            requestThread();
         return nullptr;
+    }
     if (m_fibers.size() == 1) {
         if (m_fibers[0]->isParked)
             makeReady(*m_fibers[0]);

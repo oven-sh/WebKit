@@ -127,7 +127,8 @@ Otherwise Threads share a carrier when more than `jsThreadCarriers` are blocked,
 To test code against that: `--jsThreadCarriers=1 --jsThreadSpareCarriers=0 --jsThreadTimeSlice=50 --jsThreadsPreemptAtPolls=1000`.
 
 - In the shell, a Thread that uses the event loop can use the WebAssembly objects of all Threads of its carrier, whose callbacks it may have to run.
-- A task for the thread that made a cell goes to any event loop of that cell's VM, unless the embedder has noted the Thread.
+- A task for the thread that made a cell goes to any event loop of that cell's VM, unless the embedder has noted the Thread. If none is waiting, a Thread is requested for it.
+  That is put off while the carrier is reserved or dedicated, has more than 64 Threads or only one that computes, or has one that is in a turn after its function has returned.
 - An unhandled rejection waits for a Thread that may have made the promise in its current turn (`PromisesOfTurns`). That can be one that has not, and
   that is blocked for good. The rejection of an older promise is reported by any Thread of its VM.
 - Native code that neither parks nor polls keeps the others waiting: one search of a regular expression, or an FFI call that is given a `JSValue` or WebAssembly memory that can move.
