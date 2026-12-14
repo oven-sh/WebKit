@@ -3835,19 +3835,26 @@ bool LinkFlow::letGoOfCopiesThatMaySkipFields()
         }
     }
     bool letsGo = false;
-    for (auto [function, record] : *m_copiesThatMakeObjects) {
+    m_copiesThatMakeObjects->removeAllMatching([&](const std::pair<FunctionID, uint32_t>& copy) {
+        auto [function, record] = copy;
+        if (!reached.get(function.index()))
+            return false;
         const SummaryChange& change = summaries.at(function).changes[record];
-        if (!reached.get(function.index()) || !copyKeepsLayouts(function, change))
-            continue;
+        const LinkType made = typeAt(nodeOf(function, change.subject));
+        if (made.isNever())
+            return false;
+        if (!copyKeepsLayouts(function, change))
+            return true;
         bool maySkipField = false;
-        forEachLayoutOf(typeAt(nodeOf(function, change.subject)), [&](LayoutID layout) {
+        forEachLayoutOf(made, [&](LayoutID layout) {
             maySkipField |= canCopySkipField(layout);
         });
         if (!maySkipField)
-            continue;
+            return false;
         arriveFromSource(nodeOf(function, change.subject), TypeID(TypeTable::object));
         letsGo = true;
-    }
+        return true;
+    });
     return letsGo;
 }
 

@@ -1831,6 +1831,7 @@ public:
     bool copyKeepsLayouts(FunctionID, const SummaryChange&) const;
     void passedToBeNamedObserved(const FlowObserver&, const LinkType&);
     void keyOfMemberObserved(const FlowObserver&, const LinkType&);
+    void listHeirs();
     void prototypeHelperCallObserved(const FlowObserver&);
     bool isPlainClosureMadeWith(FunctionID, PropertyKeyID) const;
     bool isClassObjectMadeWith(FunctionID, PropertyKeyID) const;
@@ -2921,6 +2922,8 @@ private:
     BitVector m_staticSidesBelowIncompleteNamesBesideConstructorFunctions;
     void findSidesBelowIncompleteNames();
     BitVector m_layoutsBelowMembersUnderNumbers;
+    Vector<LayoutID> m_firstHeirs;
+    Vector<LayoutID> m_nextHeirs;
     void findLayoutsBelowMembersUnderNumbers();
     BitVector m_layoutsWithFieldsUnderComputedKeys;
     struct KeysThatRowOfConstructorsFills {

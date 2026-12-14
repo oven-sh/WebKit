@@ -1334,13 +1334,27 @@ void LinkFlow::keyOfMemberObserved(const FlowObserver& observer, const LinkType&
     if (!holdsObjects && !(now.primitives & ~primitivesOfFollowedKeys))
         return;
     LayoutID classLayout = summaries.at(observer.function).members[observer.record].classLayout;
-    for (uint32_t index = 0; index < program.layouts.size(); ++index) {
-        for (RowOfBasesInLinkFlow row(program, LayoutID(index)); row.current(); row.advance()) {
-            if (row.current() != classLayout)
-                continue;
-            escape(LayoutID(index));
-            break;
+    if (m_firstHeirs.isEmpty())
+        listHeirs();
+    Vector<LayoutID, 16> rows { classLayout };
+    for (size_t place = 0; place < rows.size(); ++place) {
+        for (LayoutID heir = m_firstHeirs[rows[place].index()]; heir; heir = m_nextHeirs[heir.index()]) {
+            if (heir != classLayout)
+                rows.append(heir);
         }
+    }
+    std::ranges::sort(rows, { }, &LayoutID::index);
+    for (LayoutID layout : rows)
+        escape(layout);
+}
+
+void LinkFlow::listHeirs()
+{
+    m_firstHeirs.fill(LayoutID(), program.layouts.size());
+    m_nextHeirs.fill(LayoutID(), program.layouts.size());
+    for (uint32_t index = 0; index < program.layouts.size(); ++index) {
+        if (LayoutID base = program.layouts[index].base)
+            m_nextHeirs[index] = std::exchange(m_firstHeirs[base.index()], LayoutID(index));
     }
 }
 
