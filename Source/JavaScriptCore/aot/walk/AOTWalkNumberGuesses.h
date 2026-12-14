@@ -31,6 +31,7 @@ bool isZeroSignUnused(Walker&, ValueID input);
 bool isOnlyCalculatedWith(Walker&, ValueID input);
 ExpectationOfNumber expectedIndexAddend(Walker&, const BodyValue& operation, ValueID operand, ExpectationOfNumber found);
 TypeID integersExpectedOfIndexAddend(Walker&, const BodyValue& operation, TypeID held);
+TypeID int32ExpectedOfLoopBound(Walker&, const BodyValue& comparison, uint32_t operandIndex, BlockID inputHead, TypeID held, const ScopedLambda<FunctionID(const BodyValue&)>& findCallee);
 ExpectationOfNumber numbersExpectedOfSlotThatTurnsStep(Walker&, ValueID input, ExpectationOfNumber found);
 bool readsFieldOfIntegers(Walker&, ValueID operand);
 ExpectationOfNumber expectedIntegerField(Walker&, const BodyValue& operation, ValueID operand, ExpectationOfNumber found);

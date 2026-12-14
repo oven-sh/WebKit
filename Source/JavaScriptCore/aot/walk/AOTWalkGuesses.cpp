@@ -75,6 +75,7 @@ static constexpr OpcodeSet readsOfDeclaredPlacesForGuesses {
 };
 static constexpr OpcodeSet callsWithExpectedResultsForGuesses { Opcode::Call, Opcode::CallList };
 static constexpr OpcodeSet accessesUnderPrivateNamesForGuesses = opcodesOfFamily(OperationFamily::PrivateAccess);
+static Vector<FunctionID, 4> helpersThatCallMayReachForGuesses(Walker&, const BodyValue& call);
 static constexpr OpcodeSet accessesToSlotsForGuesses = OpcodeSet { Opcode::PropGet, Opcode::PropSet, Opcode::PropHas, Opcode::PropDefine } | accessesUnderPrivateNamesForGuesses;
 static constexpr OpcodeSet storesIntoSlotsForGuesses { Opcode::PropSet, Opcode::PropDefine };
 static constexpr OpcodeSet readsOutOfSlotsForGuesses { Opcode::PropGet, Opcode::PrivateGet };
@@ -18347,6 +18348,18 @@ Vector<HoistedSpeculation, 4> findHoistedSpeculations(Walker& walker, BlockID in
                 if (!expectation.type && !readOfVariable && !hoistedField) {
                     expectation.type = integersExpectedOfIndexAddend(walker, operation, walker.typeOf(value));
                     isIndexAddend = !!expectation.type;
+                }
+                if (member == inputHead && !readOfVariable && !hoistedField && (!expectation.type || types.isSubset(walker.typeOf(value), expectation.type))) {
+                    auto findCallee = [&](const BodyValue& call) {
+                        if (FunctionID callee = singleFunctionOf(types, types.at(typeInLook(call.calleeOperand()))))
+                            return callee;
+                        Vector<FunctionID, 4> helpers = helpersThatCallMayReachForGuesses(walker, call);
+                        return helpers.size() == 1 ? helpers.first() : FunctionID();
+                    };
+                    if (TypeID int32s = int32ExpectedOfLoopBound(walker, operation, operandIndex, inputHead, walker.typeOf(value), scopedLambda<FunctionID(const BodyValue&)>(findCallee))) {
+                        expectation.type = int32s;
+                        isIndexAddend = true;
+                    }
                 }
                 if (expectation.type && !expectation.isHeld && allBitwiseOperators.contains(operation.opcode()) && types.at(types.withoutNullish(expectation.type)).isInt32() && isOnlyTruncated(walker, operand))
                     expectation.type = TypeTable::number;
