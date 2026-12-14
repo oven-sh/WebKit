@@ -4799,6 +4799,8 @@ private:
     void takeNamesOf(FunctionID);
 
     void noteObjectsMayExist(BuiltinClassID);
+    void noteObjectsOfAnyClassMayExist();
+    bool hasMembersNobodyListed(BuiltinID canonicalObject) const;
     void noteTypeIsMade(BuiltinTypeID, BuiltinOrigin);
     bool hostMakesInstancesOf(BuiltinClassID) const;
     bool objectsMayExist(BuiltinClassID) const;
@@ -5476,10 +5478,26 @@ void BuilderOfProgramFacts::noteObjectsMayExist(BuiltinClassID builtinClass)
         if (m_classesWithObjects.at(current.index()))
             return;
         m_classesWithObjects.set(current.index(), true);
+        BuiltinID prototype = m_builtins.at(current).prototype;
+        if (m_builtins.at(current).origin == BuiltinOrigin::Host && (!prototype || hasMembersNobodyListed(m_builtins.canonicalID(prototype))))
+            noteObjectsOfAnyClassMayExist();
         if (isMarked(current, BuiltinMark::InstancesShowWhatTheirMethodAnswersToFormatters))
             noteHalfOfWhatShowsAnswersOfMethods(m_objectsThatShowWhatTheirMethodAnswersMayExist);
         m_classesWithObjectsHaveGrown = true;
     }
+}
+
+void BuilderOfProgramFacts::noteObjectsOfAnyClassMayExist()
+{
+    if (!std::exchange(m_objectsOfAnyClassMayExist, true))
+        m_classesWithObjectsHaveGrown = true;
+}
+
+// A member of the host that has no row may make anything.
+bool BuilderOfProgramFacts::hasMembersNobodyListed(BuiltinID canonicalObject) const
+{
+    const Builtin& object = m_builtins.at(canonicalObject);
+    return object.origin == BuiltinOrigin::Host && !object.flags.contains(BuiltinFlag::ListsAllMembers);
 }
 
 bool BuilderOfProgramFacts::hostMakesInstancesOf(BuiltinClassID builtinClass) const
@@ -5507,8 +5525,8 @@ void BuilderOfProgramFacts::noteTypeIsMade(BuiltinTypeID type, BuiltinOrigin ori
     if (isKnown && isKnownOutOfSight)
         return;
     const BuiltinType& made = m_builtins.at(type);
-    if (origin == BuiltinOrigin::Host && made.flags.containsAny({ BuiltinTypeFlag::IsAnything, BuiltinTypeFlag::HasAnyObject }) && !made.flags.contains(BuiltinTypeFlag::IsMadeOfListedClasses) && !std::exchange(m_objectsOfAnyClassMayExist, true))
-        m_classesWithObjectsHaveGrown = true;
+    if (origin == BuiltinOrigin::Host && made.flags.containsAny({ BuiltinTypeFlag::IsAnything, BuiltinTypeFlag::HasAnyObject }) && !made.flags.contains(BuiltinTypeFlag::IsMadeOfListedClasses))
+        noteObjectsOfAnyClassMayExist();
     for (const BuiltinTypePart& part : made.parts) {
         if (part.builtinClass)
             noteObjectsMayExist(part.builtinClass);
@@ -5674,6 +5692,8 @@ void BuilderOfProgramFacts::noteWhatRowsMake(BuiltinID canonical)
     };
     if (entry.instanceClass && (anyRow || uses.containsAny(callingUsesInProgramFacts)))
         noteObjectsMayExist(entry.instanceClass);
+    if (origin == BuiltinOrigin::Host && (entry.kind == BuiltinKind::Function || entry.kind == BuiltinKind::Method) && hasMembersNobodyListed(canonical))
+        noteObjectsOfAnyClassMayExist();
     BuiltinOrigin originOfBuiltin = origin;
     bool exposesOnlyDescribedObjects = m_builtins.exposesOnlyDescribedObjects(canonical);
     for (BuiltinOverloadID row : m_builtins.overloadIDsOf(canonical)) {
@@ -5703,8 +5723,8 @@ void BuilderOfProgramFacts::noteWhatRowsMake(BuiltinID canonical)
             noteKeysThatRowNames(overload);
         origin = codeOfRowIsInSight ? BuiltinOrigin::Engine : originOfBuiltin;
         bool constructsOperand = std::ranges::any_of(overload.flow.callbacks, &BuiltinCallback::constructs);
-        if (overload.isUndeclared() && !constructsOperand && !exposesOnlyDescribedObjects && !std::exchange(m_objectsOfAnyClassMayExist, true))
-            m_classesWithObjectsHaveGrown = true;
+        if (overload.isUndeclared() && !constructsOperand && !exposesOnlyDescribedObjects)
+            noteObjectsOfAnyClassMayExist();
         auto isOfCellThatTableDescribes = [&](const BuiltinPlace& place) {
             if (place.kind != BuiltinPlaceKind::NativeCell)
                 return false;
@@ -7805,8 +7825,7 @@ void BuilderOfProgramFacts::settle()
 
     if (hasRecordThat(admitsUnknownJavaScriptInProgramFacts) && !m_source.admitsInspector && !m_defersRuntimeNames) {
         letGo(m_globalObject, noWitness);
-        if (!std::exchange(m_objectsOfAnyClassMayExist, true))
-            m_classesWithObjectsHaveGrown = true;
+        noteObjectsOfAnyClassMayExist();
         lookThroughPrototypesOfClassesWithObjects();
     }
 }
