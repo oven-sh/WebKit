@@ -175,7 +175,16 @@ JSFinalObject* tryCopyWithElements(VM& vm, JSObject* source)
     Butterfly* butterfly = Butterfly::tryCreateUninitialized(vm, nullptr, 0, capacity, true, bytesOfElements);
     if (!butterfly)
         return nullptr;
-    copyWholeElements(butterfly->propertyStorage() - capacity, elements->propertyStorage() - capacity, capacity + (sizeof(IndexingHeader) + bytesOfElements) / sizeof(EncodedJSValue));
+    auto copyStorage = [&]() ALWAYS_INLINE_LAMBDA {
+        copyWholeElements(butterfly->propertyStorage() - capacity, elements->propertyStorage() - capacity, capacity + (sizeof(IndexingHeader) + bytesOfElements) / sizeof(EncodedJSValue));
+    };
+    if (threadsEnabled()) [[unlikely]] {
+        unsigned count = recountElementsWithThreads(source, elements->publicLength());
+        copyStorage();
+        if (mayHaveMissedElements(source, count))
+            return nullptr;
+    } else
+        copyStorage();
     if (!hasVector) {
         butterfly->arrayStorage()->m_indexBias = 0;
         butterfly->arrayStorage()->m_sparseMap.clear();
