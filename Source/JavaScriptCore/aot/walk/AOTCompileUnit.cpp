@@ -51,6 +51,7 @@ WalkOptions walkOptionsOf(const BuildContext& build)
     const AOT::CompileOptions& options = build.options();
     return {
         .takesNotes = AOT::hasFlag(options.reports, Wire::ReportSet::Flow) || AOT::hasFlag(options.reports, Wire::ReportSet::AccessCounts) || AOT::hasFlag(options.reports, Wire::ReportSet::Allocations),
+        .onlyCountsNotes = AOT::hasFlag(options.reports, Wire::ReportSet::AccessCounts) && !AOT::hasFlag(options.reports, Wire::ReportSet::Flow) && !AOT::hasFlag(options.reports, Wire::ReportSet::Allocations),
         .verifiesCode = isCheckingBuild || options.verifiesCode,
         .hidesNames = options.obfuscates(),
         .checksProofs = !!sourcesOfProofsCheckedUnder(options.testing),
@@ -1208,7 +1209,11 @@ bool CompileWorker::walkAndSweep(CodeUnit unit, WalkMode way)
     if (uint32_t doors = m_walker->unsatisfiableProofCheckCount())
         counters.count(StatisticID::UnsatisfiableProofChecks, doors);
 
-    if (inputs.options.takesNotes && notesAreTakenOfCompileUnit(unit.role)) {
+    if (inputs.options.onlyCountsNotes && notesAreTakenOfCompileUnit(unit.role)) {
+        uint32_t numberOfValuesInDouble = countNotesOfSweptCode(m_types, inputs.program, code, m_countedNotes);
+        if (unit.role != CodeRole::ParameterGuard)
+            counters.count(StatisticID::ValuesInDouble, numberOfValuesInDouble);
+    } else if (inputs.options.takesNotes && notesAreTakenOfCompileUnit(unit.role)) {
         WalkNotes notes = notesOfSweptCode(m_types, code, AOT::hasFlag(m_build.options().reports, Wire::ReportSet::AccessCounts), AOT::hasFlag(m_build.options().reports, Wire::ReportSet::Flow) && AOT::hasFlag(m_build.options().reports, Wire::ReportSet::AccessCounts));
         if (unit.role != CodeRole::ParameterGuard)
             counters.count(StatisticID::ValuesInDouble, notes.numberOfValuesInDouble);
