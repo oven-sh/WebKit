@@ -368,6 +368,25 @@ static ALWAYS_INLINE unsigned attributesOfDefinition(PropertyDescriptorBits bits
     return attributes | (bits.isWritable ? PropertyAttribute::None : PropertyAttribute::ReadOnly);
 }
 
+static unsigned attributesOfRedefinition(unsigned current, PropertyDescriptorBits bits)
+{
+    bool isEnumerable = bits.hasEnumerable ? bits.isEnumerable : !(current & PropertyAttribute::DontEnum);
+    bool isWritable = bits.hasWritable ? bits.isWritable : !(current & PropertyAttribute::ReadOnly);
+    bool becomesFixed = bits.hasConfigurable && !bits.isConfigurable;
+    return (isEnumerable ? PropertyAttribute::None : PropertyAttribute::DontEnum) | (isWritable ? PropertyAttribute::None : PropertyAttribute::ReadOnly) | (becomesFixed ? PropertyAttribute::DontDelete : PropertyAttribute::None);
+}
+
+static bool tryRepeatFieldExit(VM& vm, Object& object, const FieldData& field, JSValue value, PropertyDescriptorBits bits)
+{
+    if (!bits.hasValue || field.isPrivate() || field.isAccessor() || field.getterIsProven || field.setterIsProven)
+        return false;
+    const FieldExit* exit = object.state().propertyCaches->findFieldExit(object.structureID(), field.name);
+    if (!exit || !exit->isDefinition || object.orderWord() & (orderWordIntegrityBits | orderWordHasFieldOutsideSlot) || vm.aotState().spreadTarget == &object)
+        return false;
+    unsigned attributes = exit->wasInSlot ? attributesOfRedefinition(object.attributesOf(field), bits) : attributesOfDefinition(bits);
+    return attributes == exit->attributes && object.tryRepeat(vm, *exit, value);
+}
+
 static bool tryDefineWithoutDescriptor(JSGlobalObject* globalObject, JSObject* object, PropertyName name, JSValue valueOrGetter, JSValue setter, PropertyDescriptorBits bits)
 {
     VM& vm = globalObject->vm();
@@ -395,6 +414,8 @@ static bool tryDefineWithoutDescriptor(JSGlobalObject* globalObject, JSObject* o
         }
     }
     const FieldData* field = compiled ? compiled->fieldNamed(compiled->state(), name) : nullptr;
+    if (field && tryRepeatFieldExit(vm, *compiled, *field, valueOrGetter, bits))
+        return true;
     if (field && field->isAccessor() && bits.hasGet && !bits.hasSet && valueOrGetter.isObject() && compiled->tryDefineAbsentGetterInSlot(vm, globalObject, *field, name.uid(), asObject(valueOrGetter), attributes))
         return true;
     if (field && compiled->isInSlot(*field))
@@ -681,6 +702,10 @@ static void defineAccessor(JSGlobalObject* globalObject, JSObject* object, JSVal
     auto scope = DECLARE_THROW_SCOPE(vm);
     if (Object* compiled = compiledObjectOrNull(object)) {
         Object::NamedAccessor accessor { atomOfKey(key), asObject(function) };
+        unsigned attributes = PropertyAttribute::Accessor | (accessorFlags & accessorIsEnumerable ? PropertyAttribute::None : PropertyAttribute::DontEnum);
+        bool isGetter = accessorFlags & accessorIsGetter;
+        if (accessor.name && compiled->tryRepeatAccessorDefinition(vm, globalObject, compiled->fieldNamed(compiled->state(), accessor.name), accessor.name, isGetter ? accessor.function : nullptr, isGetter ? nullptr : accessor.function, attributes))
+            return;
         if (compiled->tryDefineAccessorsOfLiteral(vm, globalObject, singleElementSpan(accessor), !!(accessorFlags & accessorIsGetter), !!(accessorFlags & accessorIsEnumerable)))
             return;
     }
