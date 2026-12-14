@@ -29,6 +29,7 @@
 #include "ProxyObject.h"
 #include "RegExpGlobalDataInlines.h"
 #include "ThreadCarrierInlines.h"
+#include "ThreadRestriction.h"
 #include "ThreadSynchronization.h"
 #include "ThreadWait.h"
 #include <wtf/Bag.h>
@@ -506,7 +507,7 @@ public:
         return lockers;
     }
 
-    // The contexts and the object are locked for these.
+    // The contexts and the object are locked for these. No code of the program runs from the read to the last store: it would let go of the locks.
     enum class Intent : bool { Read, Write };
     JSValue load(Intent intent)
     {
@@ -514,10 +515,16 @@ public:
         // The property may be a lastIndex.
         m_vm.didReachSynchronizationPoint();
         if (m_receiver != m_object) [[unlikely]] {
-            m_isOnlyOnContext = false;
             checkProxiesOfContexts(intent);
             RETURN_IF_EXCEPTION(scope, { });
         }
+        RELEASE_AND_RETURN(scope, read(intent));
+    }
+
+    JSValue read(Intent intent)
+    {
+        auto scope = DECLARE_THROW_SCOPE(m_vm);
+        m_contextWithProperty = nullptr;
 #if ENABLE(AOT)
         // Compiled code stores to a static field without the lock for as long as it lies in a variable.
         if (intent == Intent::Write && m_object->type() == CompiledClosureType)
@@ -533,13 +540,10 @@ public:
             return m_object->getDirect(m_offset);
 
         PropertySlot slot(m_object, PropertySlot::InternalMethodType::GetOwnProperty);
-        bool exists = find(m_object, slot);
+        bool exists = m_index ? m_object->methodTable()->getOwnPropertySlotByIndex(m_object, m_globalObject, *m_index, slot) : m_object->methodTable()->getOwnPropertySlot(m_object, m_globalObject, m_name, slot);
         RETURN_IF_EXCEPTION(scope, { });
         if (!exists && m_receiver != m_object) [[unlikely]] {
-            // A built-in, an element, or a var that has not been assigned.
-            m_isOnlyOnContext = true;
-            slot.setThisValue(m_receiver);
-            exists = find(m_receiver, slot);
+            exists = findInContexts(slot);
             RETURN_IF_EXCEPTION(scope, { });
         }
         if (!exists || !slot.isValue()) {
@@ -589,6 +593,16 @@ public:
         return true;
     }
 
+    // After load(). Whether a store of an object would call its valueOf() or toString().
+    bool convertsObjects(JSValue loaded) const
+    {
+        if (m_contextWithProperty)
+            return false;
+        if (loaded.isString())
+            return hasPutOfHost();
+        return m_index ? isTypedArrayType(m_object->type()) : m_name == m_vm.propertyNames->length.impl() && m_object->inherits<JSArray>();
+    }
+
     // The other properties that are stored to without the lock. Too rare for a compare-and-swap of their own.
     bool needsOtherThreadsStopped() const
     {
@@ -598,9 +612,30 @@ public:
     }
 
 private:
-    bool find(JSObject* object, PropertySlot& slot) const
+    // Such as process.env. Even a definition on it may convert the value or call an inherited setter.
+    bool hasPutOfHost() const
     {
-        return m_index ? object->methodTable()->getOwnPropertySlotByIndex(object, m_globalObject, *m_index, slot) : object->methodTable()->getOwnPropertySlot(object, m_globalObject, m_name, slot);
+        return m_object->type() == ObjectType && m_object->structure()->typeInfo().overridesPut() && !isRestrictedToThread(m_object);
+    }
+
+    // A built-in, an element, or a var that has not been assigned. The context nearest to the object hides the others.
+    NEVER_INLINE bool findInContexts(PropertySlot& slot)
+    {
+        auto scope = DECLARE_THROW_SCOPE(m_vm);
+        Vector<JSObject*, 2> contexts;
+        for (JSObject* context = m_receiver; context != m_object; context = objectBehindContext(context))
+            contexts.append(context);
+        while (!contexts.isEmpty()) {
+            JSObject* context = contexts.takeLast();
+            // Its method table would ask the handlers of the proxies.
+            bool exists = m_index ? JSObject::getOwnPropertySlotByIndex(context, m_globalObject, *m_index, slot) : JSGlobalObject::getOwnPropertySlot(context, m_globalObject, m_name, slot);
+            RETURN_IF_EXCEPTION(scope, false);
+            if (exists) {
+                m_contextWithProperty = context;
+                return true;
+            }
+        }
+        return false;
     }
 
     // Calling a trap would let go of the locks.
@@ -628,34 +663,37 @@ private:
     NEVER_INLINE bool tryReplaceThroughContexts(JSValue loaded, JSValue value)
     {
         auto scope = DECLARE_THROW_SCOPE(m_vm);
-        if (!m_isOnlyOnContext) {
-            bool didReplace = tryReplaceInObject(loaded, value);
+        constexpr bool shouldThrow = false;
+        bool didReplace = true;
+        if (!m_contextWithProperty)
+            didReplace = tryReplaceInObject(loaded, value);
+        else if (m_index)
+            JSObject::putByIndex(m_contextWithProperty, m_globalObject, *m_index, value, shouldThrow);
+        else if (!hasPutOfHost() && m_object->isExtensible(m_globalObject)) {
             RETURN_IF_EXCEPTION(scope, false);
-            if (!didReplace)
-                return false;
+            // A definition can stop the others, which lets go of the locks unless they are stopped already.
+            m_vm.group()->runWithOtherThreadsStopped(m_vm, [&] {
+                didReplace = read(Intent::Write) == loaded && m_contextWithProperty;
+                RETURN_IF_EXCEPTION(scope, void());
+                if (didReplace)
+                    m_object->createDataProperty(m_globalObject, m_name, value, shouldThrow);
+            });
         }
+        RETURN_IF_EXCEPTION(scope, false);
+        if (!didReplace || m_index)
+            return didReplace;
 
-        // Code in a context reads a var from a copy, which an assignment changes under the same locks.
+        // Each context has a copy, which an assignment changes under the same locks. Its code reads a var from there.
         publicationFence();
-        bool isVariable = false;
-        for (JSObject* context = m_receiver; m_name && context != m_object; context = objectBehindContext(context)) {
-            constexpr bool shouldThrowReadOnlyError = false;
+        for (JSObject* context = m_receiver; context != m_object; context = objectBehindContext(context)) {
             constexpr bool ignoreReadOnlyErrors = false;
             bool didPut = false;
-            isVariable |= symbolTablePutTouchWatchpointSet(uncheckedDowncast<JSGlobalObject>(context), m_globalObject, m_name, value, shouldThrowReadOnlyError, ignoreReadOnlyErrors, didPut);
+            bool isVariable = symbolTablePutTouchWatchpointSet(uncheckedDowncast<JSGlobalObject>(context), m_globalObject, m_name, value, shouldThrow, ignoreReadOnlyErrors, didPut);
             RETURN_IF_EXCEPTION(scope, false);
+            unsigned attributes = 0;
+            if (!isVariable && (context->getDirect(m_vm, m_name, attributes) ? !(attributes & PropertyAttribute::ReadOnlyOrAccessorOrCustomAccessorOrValue) : context->isStructureExtensible()))
+                context->putDirect(m_vm, m_name, value, attributes);
         }
-        if (!m_isOnlyOnContext)
-            return true;
-
-        // A var has its value even if the object takes no new property.
-        bool shouldThrow = !isVariable;
-        PutPropertySlot slot(m_receiver, shouldThrow);
-        scope.release();
-        if (m_index)
-            m_receiver->methodTable()->putByIndex(m_receiver, m_globalObject, *m_index, value, shouldThrow);
-        else
-            m_receiver->methodTable()->put(m_receiver, m_globalObject, m_name, value, slot);
         return true;
     }
 
@@ -698,7 +736,7 @@ private:
     UniquedStringImpl* m_name { nullptr };
     std::optional<uint32_t> m_index;
     PropertyOffset m_offset { invalidOffset };
-    bool m_isOnlyOnContext { false };
+    JSObject* m_contextWithProperty { nullptr }; // If the object lacks it.
 #if ENABLE(AOT)
     const AOT::FieldData* m_field { nullptr };
 #endif
@@ -858,6 +896,11 @@ static JSValue modifyPropertyAtomically(JSGlobalObject* globalObject, VM& vm, At
             next = jsBitwiseXor(globalObject, current, operand);
         RETURN_IF_EXCEPTION(scope, { });
 
+        // A plain store makes no use of what was read.
+        if (operation != PropertyAtomic::Store && next && next.isObject() && property.convertsObjects(current)) [[unlikely]] {
+            throwTypeError(globalObject, scope, "Atomics cannot exchange this property for an object"_s);
+            return { };
+        }
         bool isDone = !next || property.tryReplace(current, next);
         RETURN_IF_EXCEPTION(scope, { });
         if (isDone)

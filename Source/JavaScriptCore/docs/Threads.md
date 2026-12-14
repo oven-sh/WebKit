@@ -27,7 +27,9 @@ right by default, and so that the places which do have to know can be found by a
   Compiled code uses such a slot in line if the name is a constant (`SynchronizationEmitter`), and backs off when it loses a compare-and-swap
   to a race. Otherwise a stub finds the slot in a table of the thread (`OwnershipWords::atomicFields`).
   They refuse a proxy. On a global object that has a `contextifiedObject()` they lock both, in that order, and use the property and the waiters
-  of the second, or of its target if it is a proxy without a trap that they would call. The slot of a `var` is a copy, which they update under those locks.
+  of the second, or of its target if it is a proxy without a trap that they would call. The global object has a copy, which they update under those locks.
+  No code of the program runs between their read and their last store. So a property that only the global object has is defined on the other, not assigned,
+  with the other threads stopped. And an exchange throws if the property would convert an object, as the `length` of an array does.
 - **`Thread.restrict`** makes the object exotic, with a method table that checks the thread. So it covers what a `Proxy` would
   see, and not private fields or internal slots. A proxy gets a restricted handler instead. It refuses functions and typed arrays,
   which are used without their method table, and classes whose casts compare the `ClassInfo`, as those of most host objects do. A restricted
