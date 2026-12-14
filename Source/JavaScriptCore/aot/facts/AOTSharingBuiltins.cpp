@@ -1747,6 +1747,7 @@ bool Flow::callThreadBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& cal
         return answer(m_number);
     case Builtins::ThreadPrototypeJoin.position(): {
         Node outcome = load(step, self, Slot::Target, AccessKind::Hold);
+        joinedOutcomes.append(outcome);
         flow(load(step, outcome, Slot::Reason, AccessKind::Hold), at(step).thrown);
         return answer(load(step, outcome, Slot::Value, AccessKind::Hold));
     }
