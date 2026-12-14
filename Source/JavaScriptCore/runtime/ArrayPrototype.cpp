@@ -889,9 +889,12 @@ static constexpr unsigned radixBucketCount = 257;
 static constexpr unsigned radixKeyBits = std::bit_width(radixBucketCount - 1);
 static constexpr unsigned radixKeysPerEntry = 32 / radixKeyBits;
 
-static ALWAYS_INLINE std::tuple<uint64_t, IndexingType, std::span<EncodedJSValue>> sortCompact(JSGlobalObject* globalObject, JSObject* thisObject, uint64_t length, SortJSValueVector& compactedRoot)
+static ALWAYS_INLINE std::tuple<uint64_t, IndexingType, std::span<EncodedJSValue>> sortCompact(JSGlobalObject* globalObject, JSObject* thisObject, uint64_t& length, SortJSValueVector& compactedRoot)
 {
     SharedCellLocker threadLocker { arrayToLock(thisObject) };
+    // sortCommit() needs the length that goes with these elements, and a sort with a comparator has read it without the lock.
+    if (threadsEnabled() && isJSArray(thisObject)) [[unlikely]]
+        length = thisObject->getArrayLength();
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
