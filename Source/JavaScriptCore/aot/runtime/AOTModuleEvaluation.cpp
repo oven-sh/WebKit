@@ -200,12 +200,6 @@ bool Modules::readyForSyncExecution(ModuleID start, VisitedModuleRecords& seen)
     return walkImports(*this, start, [&](AbstractModuleRecord* record) {
         return record->readyForSyncExecution(seen) ? ImportWalkStep::Skip : ImportWalkStep::Stop;
     }, [&](ModuleID module, const ModuleData& moduleData) {
-        if (ModuleRecord* record = threadsEnabled() ? recordIfExists(module) : nullptr) [[unlikely]] {
-            auto scope = DECLARE_TOP_EXCEPTION_SCOPE(*m_instance.vm);
-            executeHandedOverImports(m_instance.globalObject, record);
-            if (scope.exception())
-                return ImportWalkStep::Stop;
-        }
         if (isComponentEvaluated(*this, module, waiting))
             return ImportWalkStep::Skip;
         ModuleStatus moduleStatus = status(module);
@@ -527,9 +521,7 @@ void Modules::innerModuleEvaluation(ModuleID root, EvaluationContext& context)
         const ModuleData& moduleData = data(frame.module);
         ModuleRecord* record = frame.record;
         bool hadCapturedExports = didCaptureExports(frame.module);
-        if (frame.claimOfRecord && tryQueueBehindHandedOverModules(vm, record, context.stack.span())) [[unlikely]]
-            ASSERT(record->asyncEvaluationOrder().hasOrder());
-        else if (record && (*record->pendingAsyncDependencies() > 0 || moduleData.hasTopLevelAwait())) {
+        if (record && (*record->pendingAsyncDependencies() > 0 || moduleData.hasTopLevelAwait())) {
             record->setAsyncEvaluationOrder(vm.incrementModuleAsyncEvaluationCount());
             if (!*record->pendingAsyncDependencies())
                 record->executeAsync(realm);
@@ -4977,10 +4969,6 @@ void Modules::evaluateSynchronously(ModuleID module, SynchronousEvaluationReason
     if (threadsEnabled()) [[unlikely]] {
         waitForOtherThreads(module);
         RETURN_IF_EXCEPTION(scope, void());
-        if (ModuleRecord* record = recordIfExists(module)) {
-            executeHandedOverImports(realm, record);
-            RETURN_IF_EXCEPTION(scope, void());
-        }
     }
     if (reason == SynchronousEvaluationReason::DeferredNamespace) {
         if (threadsEnabled() && m_instance.vm->group()->hasThreads()) [[unlikely]] {

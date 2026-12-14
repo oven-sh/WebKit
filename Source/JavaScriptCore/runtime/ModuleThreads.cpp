@@ -31,7 +31,6 @@
 #include "TopExceptionScope.h"
 #include "VMEntryRecord.h"
 #include "VMInlines.h"
-#include <wtf/Deque.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/Scope.h>
 
@@ -69,68 +68,6 @@ struct PostponedEnd {
     JSValue result;
 };
 
-// By [[AsyncEvaluationOrder]], and each module once. Those that have been evaluated come first.
-class ModuleQueue {
-public:
-    bool isEmpty() const { return m_heap.isEmpty(); }
-    bool hasOneBefore(CyclicModuleRecord* module) const { return !isEmpty() && m_heap.first().first < orderOf(module); }
-
-    bool add(CyclicModuleRecord* module)
-    {
-        if (!m_seen.add(module).isNewEntry)
-            return false;
-        m_heap.append({ orderOf(module), module });
-        std::ranges::push_heap(m_heap, std::greater { });
-        return true;
-    }
-
-    CyclicModuleRecord* takeFirst()
-    {
-        std::ranges::pop_heap(m_heap, std::greater { });
-        return m_heap.takeLast().second;
-    }
-
-private:
-    static int64_t orderOf(CyclicModuleRecord* module) { return module->asyncEvaluationOrder().hasOrder() ? module->asyncEvaluationOrder().order() : 0; }
-
-    Vector<std::pair<int64_t, CyclicModuleRecord*>, 8> m_heap;
-    HashSet<CyclicModuleRecord*> m_seen;
-};
-
-// The modules that one call of executeReadyModules() leaves to a job of the main thread, in the order in which it came to them.
-// ModuleLocker guards it. While it has any, it is listed in Claims, and they and the realm are protected.
-class Handover final : public ThreadSafeRefCounted<Handover> {
-    WTF_DEPRECATED_MAKE_FAST_ALLOCATED(Handover);
-public:
-    static Ref<Handover> create(JSGlobalObject* realm) { return adoptRef(*new Handover(realm)); }
-    static Vector<Ref<Handover>> allOf(JSGlobalObject*);
-    // For the main thread, unless it cannot wait: the last that still has earlier importers of one of the module's imports.
-    static RefPtr<Handover> inFrontOf(VM&, CyclicModuleRecord*);
-    static void didExecute(VM&, CyclicModuleRecord*);
-
-    uint64_t id() const { return m_id; }
-    VMGroup* group() const { return m_group; }
-    const Deque<CyclicModuleRecord*>& modules() const { return m_modules; }
-    void append(CyclicModuleRecord*);
-
-private:
-    explicit Handover(JSGlobalObject* realm)
-        : m_group(realm->vm().group())
-        , m_realm(realm)
-    {
-    }
-
-    void removeFirst();
-    void schedule();
-    void run();
-
-    static inline std::atomic<uint64_t> s_nextID { 1 };
-    const uint64_t m_id { s_nextID.fetch_add(1, std::memory_order_relaxed) };
-    VMGroup* const m_group;
-    JSGlobalObject* const m_realm;
-    Deque<CyclicModuleRecord*> m_modules;
-};
-
 // Everything in it stands for a frame on some thread's stack, so it is empty when no module is being loaded.
 struct Claims {
     static Claims& singleton()
@@ -161,9 +98,6 @@ struct Claims {
     // By owner. Unlike a wait, which ends when it is woken, this lasts until the thread goes on.
     HashMap<const void*, Ref<Record>> awaitedBySleepers;
     Vector<PostponedEnd> postponedEnds;
-    HashMap<uint64_t, Ref<Handover>> handovers;
-    // Those that wait until another thread has executed their first module.
-    Vector<Ref<Handover>> stalledHandovers;
     Vector<Ref<Record>> kept;
 };
 
@@ -487,8 +421,6 @@ static void postponeEnd(VM& vm, CyclicModuleRecord* module, JSPromise::Status st
 // importers until then, and any thread can execute a module that is ready.
 static void tellImportersOfFinishedModule(VM& vm, CyclicModuleRecord* module)
 {
-    for (auto& parent : module->asyncParentModules().span().first(module->withThreads().importersAtHandover))
-        --uncheckedDowncast<CyclicModuleRecord>(parent.get())->withThreads().importsHandedOver;
     for (auto& parent : module->asyncParentModules()) {
         auto* importer = uncheckedDowncast<CyclicModuleRecord>(parent.get());
         if (importer->evaluationError() || rootOfCycle(importer)->evaluationError())
@@ -500,9 +432,6 @@ static void tellImportersOfFinishedModule(VM& vm, CyclicModuleRecord* module)
         if (pending || !importer->asyncEvaluationOrder().hasOrder())
             continue;
         importer->setIsReadyToExecute(true);
-        // Handover::run() goes on to it.
-        if (module->withThreads().wasHandedOver && !module->hasTLA() && !importer->withThreads().isQueued)
-            importer->withThreads().wasHandedOver = true;
         if (importer->status() == Status::Evaluating)
             postponeEnd(vm, importer, JSPromise::Status::Pending, jsUndefined());
     }
@@ -513,10 +442,7 @@ static void executeReadyModule(JSGlobalObject* globalObject, CyclicModuleRecord*
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     module->setIsReadyToExecute(false);
-    module->withThreads().isBeingExecuted = true;
     auto didExecute = makeScopeExit([&] {
-        module->withThreads().isBeingExecuted = false;
-        Handover::didExecute(vm, module);
         resumePostponedEndsOfAsyncEvaluation(globalObject);
     });
     ModuleClaim claim;
@@ -541,6 +467,44 @@ static void executeReadyModule(JSGlobalObject* globalObject, CyclicModuleRecord*
     if (auto* capability = module->topLevelCapability())
         capability->fulfill(vm, jsUndefined());
     tellImportersOfFinishedModule(vm, module);
+}
+
+// Executes the module if it is ready, and then the importers as they become ready. A thread that needs one of them sooner
+// executes that one only, so that this thread keeps the rest of its graph.
+static void executeReadyModulesFrom(JSGlobalObject* globalObject, CyclicModuleRecord* first)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    EnsureStillAliveScope keepImportersAlive(first);
+
+    HashSet<CyclicModuleRecord*> seen;
+    Vector<std::pair<int64_t, CyclicModuleRecord*>, 8> heap { { 0, first } };
+    while (!heap.isEmpty()) {
+        std::ranges::pop_heap(heap, std::greater { });
+        CyclicModuleRecord* module = heap.takeLast().second;
+        if (module->isReadyToExecute())
+            executeReadyModule(globalObject, module);
+        else if (module->status() == Status::EvaluatingAsync && !module->hasTLA())
+            ModuleClaim::waitFor(vm, module);
+        RETURN_IF_EXCEPTION(scope, void());
+        if (!module->hasTLA() && isClaimed(module))
+            postponeEnd(vm, module, JSPromise::Status::Pending, jsUndefined());
+        if (module->status() != Status::Evaluated || module->evaluationError())
+            continue;
+
+        for (auto& parent : module->asyncParentModules()) {
+            auto* importer = uncheckedDowncast<CyclicModuleRecord>(parent.get());
+            if (*importer->pendingAsyncDependencies() || importer->status() == Status::Evaluating || !seen.add(importer).isNewEntry)
+                continue;
+            auto order = importer->asyncEvaluationOrder();
+            heap.append({ order.hasOrder() ? order.order() : 0, importer });
+            std::ranges::push_heap(heap, std::greater { });
+        }
+    }
+#if ENABLE(AOT)
+    if (vm.hasCompiledCode())
+        RELEASE_AND_RETURN(scope, AOT::ModuleRecord::didEvaluateModulesInJob(globalObject));
+#endif
 }
 
 static JSPromise* fulfilledPromise(JSGlobalObject* globalObject)
@@ -575,280 +539,6 @@ static void whenSettledForFollower(JSGlobalObject* globalObject, JSPromise* prom
     JSCellButterfly* box = JSCellButterfly::create(vm, CopyOnWriteArrayWithContiguous, 1);
     box->setIndex(vm, 0, follower);
     promise->performPromiseThenWithContext(vm, globalObject, handler, handler, JSPromise::create(vm, globalObject->promiseStructure()), box);
-}
-
-// Whether the function returns true for a module or for any that waits for it.
-class ImporterSearch {
-public:
-    explicit ImporterSearch(Function<bool(CyclicModuleRecord*)>&& function)
-        : m_function(WTF::move(function))
-    {
-    }
-
-    bool succeedsFrom(CyclicModuleRecord* start)
-    {
-        Vector<std::pair<CyclicModuleRecord*, size_t>, 16> path { { start, 0 } };
-        while (!path.isEmpty() && !m_function(path.last().first) && !m_successes.contains(path.last().first)) {
-            auto& importers = path.last().first->asyncParentModules();
-            size_t index = path.last().second++;
-            if (index == importers.size())
-                m_failures.add(path.takeLast().first);
-            else if (auto* importer = uncheckedDowncast<CyclicModuleRecord>(importers[index].get()); !m_failures.contains(importer))
-                path.append({ importer, 0 });
-        }
-        for (auto& step : path)
-            m_successes.add(step.first);
-        return !path.isEmpty();
-    }
-
-    void willLetGoOfLock() { m_failures.clear(); }
-
-private:
-    Function<bool(CyclicModuleRecord*)> m_function;
-    HashSet<CyclicModuleRecord*> m_successes;
-    HashSet<CyclicModuleRecord*> m_failures;
-};
-
-static bool hasSucceeded(CyclicModuleRecord* module)
-{
-    return module->status() == Status::Evaluated && !module->evaluationError();
-}
-
-// The others are still in InnerModuleEvaluation. tellImportersOfFinishedModule() sees to those.
-static void forEachWaitingImporter(CyclicModuleRecord* module, NOESCAPE const Invocable<void(CyclicModuleRecord*)> auto& function)
-{
-    for (auto& parent : module->asyncParentModules()) {
-        if (auto* importer = uncheckedDowncast<CyclicModuleRecord>(parent.get()); importer->status() != Status::Evaluating)
-            function(importer);
-    }
-}
-
-Vector<Ref<Handover>> Handover::allOf(JSGlobalObject* realm)
-{
-    Vector<Ref<Handover>> handovers;
-    Claims& claims = Claims::singleton();
-    Locker locker { claims.lock };
-    for (auto& handover : claims.handovers.values()) {
-        if (handover->m_realm == realm)
-            handovers.append(handover);
-    }
-    return handovers;
-}
-
-static bool canWaitForHandovers(VM& vm)
-{
-    return !vm.isThreadVM() && vm.group()->hasThreads() && !vm.synchronousModuleQueue();
-}
-
-RefPtr<Handover> Handover::inFrontOf(VM& vm, CyclicModuleRecord* module)
-{
-    if (!canWaitForHandovers(vm))
-        return nullptr;
-    RefPtr<Handover> latest;
-    auto consider = [&](AbstractModuleRecord* record) {
-        CyclicModuleRecord* imported = rootOfCycle(record);
-        if (!imported || imported->withThreads().handoverOfImporters <= (latest ? latest->m_id : 0))
-            return;
-        Claims& claims = Claims::singleton();
-        Locker locker { claims.lock };
-        if (Handover* handover = claims.handovers.get(imported->withThreads().handoverOfImporters))
-            latest = handover;
-    };
-    for (auto& loaded : module->loadedModules().values())
-        consider(loaded.m_module.get());
-#if ENABLE(AOT)
-    if (auto* compiled = dynamicDowncast<AOT::ModuleRecord>(module))
-        std::ranges::for_each(compiled->recordsOfImports(), consider);
-#endif
-    return latest;
-}
-
-void Handover::append(CyclicModuleRecord* module)
-{
-    VM& vm = m_realm->vm();
-    vm.heap.protect(module);
-    module->withThreads().isQueued = true;
-    module->withThreads().wasHandedOver = true;
-    m_modules.append(module);
-    if (m_modules.size() > 1)
-        return;
-    vm.heap.protect(m_realm);
-    schedule();
-    Claims& claims = Claims::singleton();
-    Locker locker { claims.lock };
-    claims.handovers.add(m_id, *this);
-}
-
-void Handover::removeFirst()
-{
-    VM& vm = m_realm->vm();
-    m_modules.first()->withThreads().isQueued = false;
-    vm.heap.unprotect(m_modules.takeFirst());
-    if (!m_modules.isEmpty())
-        return;
-    vm.heap.unprotect(m_realm);
-    Claims& claims = Claims::singleton();
-    Locker locker { claims.lock };
-    claims.handovers.remove(m_id);
-}
-
-// One that has modules is scheduled, or running, or stalled.
-void Handover::schedule()
-{
-    VM& root = m_realm->vm().rootVM();
-    auto ticket = root.deferredWorkTimer->addPendingWork(DeferredWorkTimer::WorkType::AtSomePoint, root, m_realm, { });
-    root.deferredWorkTimer->scheduleWorkSoonIfActive(ticket, [handover = Ref { *this }](DeferredWorkTimer::Ticket&) {
-        whenSettled(handover->m_realm, fulfilledPromise(handover->m_realm), [handover](JSGlobalObject*) {
-            ModuleLocker locker;
-            handover->run();
-        });
-    });
-}
-
-void Handover::didExecute(VM& vm, CyclicModuleRecord* module)
-{
-    Vector<Ref<Handover>> resumed;
-    {
-        Claims& claims = Claims::singleton();
-        Locker locker { claims.lock };
-        claims.stalledHandovers.removeAllMatching([&](auto& handover) {
-            bool isDue = handover->m_group == vm.group() && handover->m_modules.first() == module;
-            if (isDue)
-                resumed.append(handover);
-            return isDue;
-        });
-    }
-    for (auto& handover : resumed)
-        handover->schedule();
-}
-
-// It does not sleep for a module that a thread has taken meanwhile, because that may need the main thread's event loop.
-void Handover::run()
-{
-    VM& vm = m_realm->vm();
-    auto scope = DECLARE_THROW_SCOPE(vm);
-
-    // The importers that had more to wait for when the thread looked, or that came later.
-    ModuleQueue others;
-    MarkedArgumentBuffer keepOthersAlive;
-    // Once it has been empty or stalled, the rest is for another job.
-    bool goesOn = true;
-    while (goesOn || !others.isEmpty()) {
-        bool isListed = goesOn && !others.hasOneBefore(m_modules.first());
-        CyclicModuleRecord* module = isListed ? m_modules.first() : others.takeFirst();
-        if (module->withThreads().isBeingExecuted) {
-            if (isListed) {
-                Claims& claims = Claims::singleton();
-                Locker locker { claims.lock };
-                claims.stalledHandovers.append(*this);
-                goesOn = false;
-            } else
-                create(m_realm)->append(module);
-            continue;
-        }
-        if (module->isReadyToExecute())
-            executeReadyModule(m_realm, module);
-        else if (module->status() == Status::Evaluating)
-            postponeEnd(vm, module, JSPromise::Status::Pending, jsUndefined());
-        RETURN_IF_EXCEPTION(scope, void());
-        if (hasSucceeded(module)) {
-            forEachWaitingImporter(module, [&](CyclicModuleRecord* importer) {
-                if (!*importer->pendingAsyncDependencies() && !importer->withThreads().isQueued && others.add(importer))
-                    keepOthersAlive.appendWithCrashOnOverflow(importer);
-            });
-        }
-        if (isListed) {
-            removeFirst();
-            goesOn = !m_modules.isEmpty();
-        }
-    }
-#if ENABLE(AOT)
-    if (vm.hasCompiledCode())
-        RELEASE_AND_RETURN(scope, AOT::ModuleRecord::didEvaluateModulesInJob(m_realm));
-#endif
-}
-
-// Executes the modules that are ready, and then the importers as they become ready. A thread that needs one of them sooner
-// executes that one only, so that this thread keeps the rest of its graph. The caller keeps the modules alive.
-//
-// One that no Thread needs starts on the main thread. A Thread hands it over, and goes on as if it had run.
-static void executeReadyModules(JSGlobalObject* globalObject, ModuleQueue&& queue)
-{
-    VM& vm = globalObject->vm();
-    auto scope = DECLARE_THROW_SCOPE(vm);
-    // Only the tickets of a host can be added from another thread.
-    RefPtr<Handover> handover;
-    if (vm.isThreadVM() && vm.rootVM().deferredWorkTimer->onAddPendingWork)
-        handover = Handover::create(globalObject);
-
-    ImporterSearch searchForThread { [](CyclicModuleRecord* module) { return module->withThreads().isNeededByThread; } };
-    auto isForMainThread = [&](CyclicModuleRecord* module) {
-        return handover && module->status() != Status::Evaluated && !searchForThread.succeedsFrom(module);
-    };
-    while (!queue.isEmpty()) {
-        CyclicModuleRecord* module = queue.takeFirst();
-        if (handover && !module->withThreads().handoverOfImporters && (!module->hasTLA() || module->status() == Status::Evaluated))
-            module->withThreads().handoverOfImporters = handover->id();
-        if (RefPtr earlier = module->isReadyToExecute() ? Handover::inFrontOf(vm, module) : nullptr; earlier && !searchForThread.succeedsFrom(module)) {
-            earlier->append(module);
-            continue;
-        }
-        if (isForMainThread(module)) {
-            handover->append(module);
-            if (module->hasTLA())
-                continue;
-            auto& importers = module->asyncParentModules();
-            for (unsigned& index = module->withThreads().importersAtHandover; index < importers.size(); ++index)
-                ++uncheckedDowncast<CyclicModuleRecord>(importers[index].get())->withThreads().importsHandedOver;
-        } else {
-            searchForThread.willLetGoOfLock();
-            module->withThreads().isQueued = false;
-            if (module->isReadyToExecute())
-                executeReadyModule(globalObject, module);
-            else if (module->status() == Status::EvaluatingAsync && !module->hasTLA())
-                ModuleClaim::waitFor(vm, module);
-            RETURN_IF_EXCEPTION(scope, void());
-            if (!module->hasTLA() && isClaimed(module))
-                postponeEnd(vm, module, JSPromise::Status::Pending, jsUndefined());
-            if (!hasSucceeded(module))
-                continue;
-        }
-
-        forEachWaitingImporter(module, [&](CyclicModuleRecord* importer) {
-            int pending = *importer->pendingAsyncDependencies() - (handover ? importer->withThreads().importsHandedOver : 0);
-            if (pending || (importer->withThreads().isQueued && isForMainThread(importer)))
-                return;
-            if (queue.add(importer))
-                importer->withThreads().isQueued = true;
-        });
-    }
-#if ENABLE(AOT)
-    if (vm.hasCompiledCode())
-        RELEASE_AND_RETURN(scope, AOT::ModuleRecord::didEvaluateModulesInJob(globalObject));
-#endif
-}
-
-static void executeReadyModulesFrom(JSGlobalObject* globalObject, CyclicModuleRecord* first)
-{
-    EnsureStillAliveScope keepImportersAlive(first);
-    ModuleQueue queue;
-    queue.add(first);
-    executeReadyModules(globalObject, WTF::move(queue));
-}
-
-// For what waitForEvaluationByOtherThreads() has not found: it was handed over during the walk, or lies behind a deferred import.
-static void takeBackImportsOf(JSGlobalObject* globalObject, CyclicModuleRecord* root)
-{
-    ModuleQueue queue;
-    MarkedArgumentBuffer keepAlive;
-    ImporterSearch search { [root](CyclicModuleRecord* module) { return module == root; } };
-    for (auto& handover : Handover::allOf(globalObject)) {
-        for (CyclicModuleRecord* module : handover->modules()) {
-            if (search.succeedsFrom(module) && queue.add(module))
-                keepAlive.appendWithCrashOnOverflow(module);
-        }
-    }
-    executeReadyModules(globalObject, WTF::move(queue));
 }
 
 // Fetches a module and all that it imports, depth first. Where the host answers with a pending promise, run() returns, and
@@ -1214,8 +904,6 @@ void ModuleClaim::takeSlow(VM& vm, CyclicModuleRecord* module)
     Locker locker { claims.lock };
     m_record = claims.add(vm, module, nullptr);
     m_record->module = module;
-    if (vm.isThreadVM())
-        module->withThreads().isNeededByThread = true;
     ModuleThreadsInternal::noteAsyncOrder(*m_record, module);
 }
 
@@ -1428,12 +1116,6 @@ void ModuleClaim::releaseKeptClaims(VMGroup& group)
     claims.kept.removeAllMatching([&](auto& record) {
         return record->group == &group;
     });
-    claims.handovers.removeIf([&](auto& entry) {
-        return entry.value->group() == &group;
-    });
-    claims.stalledHandovers.removeAllMatching([&](auto& handover) {
-        return handover->group() == &group;
-    });
 }
 
 NEVER_INLINE auto ModuleClaim::innermostClaim(VM& vm) -> RefPtr<Record>
@@ -1534,48 +1216,6 @@ void letOtherThreadsUseModules(VM& vm)
     vm.heap.stopIfNecessary();
 }
 
-void executeHandedOverImports(JSGlobalObject* globalObject, CyclicModuleRecord* start)
-{
-    using namespace ModuleThreadsInternal;
-    VM& vm = globalObject->vm();
-    auto scope = DECLARE_THROW_SCOPE(vm);
-    if (start->status() != Status::EvaluatingAsync)
-        return;
-    ModuleQueue queue;
-    MarkedArgumentBuffer keepAlive;
-    findUnfinished(vm, start, [&](CyclicModuleRecord* module) {
-        if (!wasStartedInAsyncEvaluation(vm, module) && queue.add(module))
-            keepAlive.appendWithCrashOnOverflow(module);
-        return false;
-    });
-    while (!queue.isEmpty()) {
-        CyclicModuleRecord* module = queue.takeFirst();
-        if (!module->withThreads().wasHandedOver)
-            continue;
-        if (module->isReadyToExecute())
-            executeReadyModule(globalObject, module);
-        else if (module->withThreads().isBeingExecuted)
-            ModuleClaim::waitFor(vm, module);
-        RETURN_IF_EXCEPTION(scope, void());
-    }
-}
-
-bool tryQueueBehindHandedOverModules(VM& vm, CyclicModuleRecord* module, std::span<AbstractModuleRecord* const> stack)
-{
-    using namespace ModuleThreadsInternal;
-    RefPtr handover = *module->pendingAsyncDependencies() ? nullptr : Handover::inFrontOf(vm, module);
-    if (!handover)
-        return false;
-    // Otherwise the walk may have to be synchronous.
-    ImporterSearch searchForWalk { [&](CyclicModuleRecord* each) { return each->status() == Status::Evaluating && *each->pendingAsyncDependencies() && std::ranges::contains(stack, each); } };
-    if (!handover->modules().containsIf([&](CyclicModuleRecord* each) { return searchForWalk.succeedsFrom(each); }))
-        return false;
-    module->setAsyncEvaluationOrder(vm.incrementModuleAsyncEvaluationCount());
-    module->setIsReadyToExecute(true);
-    handover->append(module);
-    return true;
-}
-
 // Every module of a cycle reaches every other, so two threads are never inside one cycle of static imports.
 void waitForEvaluationByOtherThreads(JSGlobalObject* globalObject, AbstractModuleRecord* record)
 {
@@ -1608,16 +1248,11 @@ void waitForEvaluationByOtherThreads(JSGlobalObject* globalObject, AbstractModul
 
         // The thread that would come to it can be in join(), in the body of an earlier module.
         CyclicModuleRecord* ready = findUnfinished(vm, start, [&](CyclicModuleRecord* module) {
-            if (!module->isReadyToExecute() || wasStartedInAsyncEvaluation(vm, module))
-                return false;
-            return !canWaitForHandovers(vm) || !(module->withThreads().wasHandedOver || Handover::inFrontOf(vm, module));
+            return module->isReadyToExecute() && !wasStartedInAsyncEvaluation(vm, module);
         });
         if (!ready)
             return;
-        if (ready->withThreads().wasHandedOver)
-            executeHandedOverImports(globalObject, start);
-        else
-            executeReadyModule(globalObject, ready);
+        executeReadyModule(globalObject, ready);
         RETURN_IF_EXCEPTION(scope, void());
     }
 }
@@ -1679,22 +1314,6 @@ void resumePostponedEndsOfAsyncEvaluation(JSGlobalObject* globalObject)
         vm.heap.unprotect(end.module);
         vm.heap.unprotect(end.result);
     }
-}
-
-void didEvaluateWithThreads(JSGlobalObject* globalObject, CyclicModuleRecord* evaluated)
-{
-    using namespace ModuleThreadsInternal;
-    VM& vm = globalObject->vm();
-    if (CyclicModuleRecord* root = rootOfCycle(evaluated); vm.isThreadVM() && root->status() == Status::EvaluatingAsync) {
-        root->withThreads().isNeededByThread = true;
-        if (!Handover::allOf(globalObject).isEmpty()) {
-            whenSettled(globalObject, fulfilledPromise(globalObject), [root](JSGlobalObject* globalObject) {
-                ModuleLocker locker;
-                takeBackImportsOf(globalObject, root);
-            }, root);
-        }
-    }
-    resumePostponedEndsOfAsyncEvaluation(globalObject);
 }
 
 void executeImportersWithThreads(JSGlobalObject* globalObject, CyclicModuleRecord* module)

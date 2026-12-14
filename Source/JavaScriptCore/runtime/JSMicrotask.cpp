@@ -1747,18 +1747,15 @@ static void runModuleLoadLinkEvaluateSettled(JSGlobalObject* globalObject, VM& v
             }
 #endif
             // Chain: when evaluation completes, resolve resultPromise with record
-            evaluatePromise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::ModuleLoadReturnRecord, resultPromise, threadsEnabled() ? contextOfImportJob(vm, evaluatePromise, record) : JSValue(record));
+            evaluatePromise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::ModuleLoadReturnRecord, resultPromise, record);
         } else
             resultPromise->fulfill(vm, identifierToJSValue(vm, record->moduleKey()));
     } else
         resultPromise->reject(vm, argument1);
 }
 
-static void runModuleLoadReturnRecord(JSGlobalObject* globalObject, VM& vm, InternalMicrotask task, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache*)
+static void runModuleLoadReturnRecord(JSGlobalObject*, VM& vm, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache*)
 {
-    // Behind the modules that have been handed to the main thread, or the host would exit for an error before they have run.
-    if (threadsEnabled() && tryMoveImportJobToMainThread(globalObject, task, payload, argument0, argument1, argument2)) [[unlikely]]
-        return;
     // Resolves promise with the record after evaluation completes
     // argument0 = resultPromise
     // argument1 = resolution or error

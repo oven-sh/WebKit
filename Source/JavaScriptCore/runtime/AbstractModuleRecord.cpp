@@ -1788,23 +1788,16 @@ void AbstractModuleRecord::gatherAsynchronousTransitiveDependencies(OrderedHashS
 // https://tc39.es/proposal-defer-import-eval/#sec-ReadyForSyncExecution
 bool AbstractModuleRecord::readyForSyncExecution()
 {
-    VM& vm = this->vm();
-    auto scope = DECLARE_THROW_SCOPE(vm);
-    // With threads the walk can execute modules, and one that it has passed can become asynchronous meanwhile.
-    while (true) {
-        int64_t asyncCount = vm.moduleAsyncEvaluationCount();
-        HashSet<AbstractModuleRecord*> seen;
-        bool isReady = readyForSyncExecution(seen);
-        RETURN_IF_EXCEPTION(scope, false);
-        if (!isReady || !threadsEnabled() || asyncCount == vm.moduleAsyncEvaluationCount())
-            return isReady;
-    }
+    HashSet<AbstractModuleRecord*> seen;
+    return readyForSyncExecution(seen);
 }
 
 bool AbstractModuleRecord::readyForSyncExecution(HashSet<AbstractModuleRecord*>& seen)
 {
+#if ENABLE(AOT)
     VM& vm = this->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
+#endif
     // The spec text is recursive; we use an explicit work list to avoid native stack overflow on deep graphs.
     Vector<AbstractModuleRecord*, 8> stack;
     stack.append(this);
@@ -1827,10 +1820,6 @@ bool AbstractModuleRecord::readyForSyncExecution(HashSet<AbstractModuleRecord*>&
             continue;
         }
 #endif
-        if (cyclic->status() == CyclicModuleRecord::Status::EvaluatingAsync && threadsEnabled()) [[unlikely]] {
-            executeHandedOverImports(cyclic->realm(), cyclic);
-            RETURN_IF_EXCEPTION(scope, false);
-        }
         // 5. If IsModuleSCCEvaluated(module), return true.
         if (cyclic->isSCCEvaluated())
             continue;
@@ -1848,7 +1837,7 @@ bool AbstractModuleRecord::readyForSyncExecution(HashSet<AbstractModuleRecord*>&
         // 9. For each ModuleRequest Record request of module.[[RequestedModules]], do
         //   9.a. Let requiredModule be GetImportedModule(module, request).
         //   9.b. If ReadyForSyncExecution(requiredModule, seen) is false, return false.
-        for (const ModuleRequest& request : cyclic->requestedModules() | std::views::reverse)
+        for (const ModuleRequest& request : cyclic->requestedModules())
             stack.append(JSModuleLoader::getImportedModule(cyclic, request));
     }
     // 10. Return true.
@@ -2358,10 +2347,8 @@ unsigned AbstractModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObjec
 #endif
         }
     }
-    if (threadsEnabled() && tryQueueBehindHandedOverModules(vm, module, stack.span())) [[unlikely]] {
-        ASSERT(module->asyncEvaluationOrder().hasOrder());
     // 12. If module.[[PendingAsyncDependencies]] > 0 or module.[[HasTLA]] is true, then
-    } else if (module->pendingAsyncDependencies() > 0 || module->hasTLA()) {
+    if (module->pendingAsyncDependencies() > 0 || module->hasTLA()) {
         // 12.a. Assert: module.[[AsyncEvaluationOrder]] is UNSET.
         ASSERT(module->asyncEvaluationOrder().isUnset());
         // 12.b. Set module.[[AsyncEvaluationOrder]] to IncrementModuleAsyncEvaluationCount().

@@ -431,14 +431,6 @@ The loader's chains of promises advance with the event loop of the root VM, whic
 parse by themselves and share only the records: the first record that is made for a key wins. `import()` settles on the thread that
 called it. The importers of a module with a top-level await run on the thread where that await ends, unless another needs them sooner.
 
-But a Thread leaves to a job of the main thread those that no Thread has asked for, usually including the entry point
-(`Handover`). It does not wait for them, because the main thread may be in `join()`. A thread that comes to need
-one takes it back. This needs the tickets of a host, so the shell does not do it.
-
-Each is handed over at the point where the Thread would have executed it, and the main thread queues later direct importers of the
-same await behind them. That keeps the usual order in the common cases, but the only promise is that a module runs after its imports.
-The main thread runs none of them early, inside other code, but for a `require()` or a deferred namespace that needs it.
-
 ## Buffers
 
 Elements of typed arrays are read and written without a lock, as those of a `SharedArrayBuffer` are. So the bytes of any

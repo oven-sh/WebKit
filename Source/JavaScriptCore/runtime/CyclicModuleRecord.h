@@ -90,24 +90,6 @@ public:
     bool isReadyToExecute() const { return m_isReadyToExecute && m_status == Status::EvaluatingAsync; }
     void setIsReadyToExecute(bool isReady) { m_isReadyToExecute = isReady; }
 
-    // For executeReadyModules() in ModuleThreads.cpp.
-    struct WithThreads {
-        // The ID of the Handover that its importers went to.
-        uint64_t handoverOfImporters { 0 };
-        // How many of its pending dependencies have been handed to the main thread.
-        int importsHandedOver { 0 };
-        // The first so many of its asynchronous parents have it in that count.
-        unsigned importersAtHandover { 0 };
-        // A thread other than the main one is known to have asked for its evaluation.
-        bool isNeededByThread { false };
-        // That function or a Handover will come to it.
-        bool isQueued { false };
-        bool wasHandedOver { false };
-        // By executeReadyModule(), so only up to its first await.
-        bool isBeingExecuted { false };
-    };
-    WithThreads& withThreads() { return m_withThreads; }
-
     void setStatus(Status newStatus)
     {
         publicationFence();
@@ -125,7 +107,6 @@ protected:
     Status m_status { Status::New };
     bool m_initialized { false };
     bool m_isReadyToExecute { false };
-    WithThreads m_withThreads;
 };
 
 } // namespace JSC
