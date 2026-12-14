@@ -2757,7 +2757,8 @@ ALWAYS_INLINE void BodyLookOfProgramFacts::lookAtEnd(const BodyBlock& block)
         if (!meetUseOf(operand) || !isFollowed(operand))
             return;
         bool isInspected = (terminator.operandUses(operandIndex) - OperandUses { OperandUse::Inspects }).isEmpty();
-        noteFate(operand, isInspected ? Fate::IsInspected : Fate::IsLetGo, terminator);
+        bool isReturnedToCaller = terminator.kind() == TerminatorKind::Return && !m_function.isCoroutine() && linkHoldsAsTheObject(operand);
+        noteFate(operand, isInspected ? Fate::IsInspected : isReturnedToCaller ? Fate::IsFollowedByLink : Fate::IsLetGo, terminator);
     });
     block.forEachOutgoingEdge([&](BodyTarget target, bool isHandlerEdge) ALWAYS_INLINE_LAMBDA {
         std::span<const ValueID> arguments = target.arguments();
