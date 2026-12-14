@@ -18912,6 +18912,15 @@ static bool loopsOfFunctionReadElementsOfForGuesses(Walker& walker, ValueID para
     const BodyIndex& index = walker.currentBodyIndex();
     if (!walker.has(Mechanism::LoopInvariants) || !walker.has(Mechanism::Guesses) || !index.hasLoops() || index.hasIrreducibleFlow())
         return false;
+    for (uint32_t number = 0; number < index.numberOfBlocks(); ++number) {
+        for (BodyValue operation : index.block(BlockID(number)).values()) {
+            if (operation.opcode() != Opcode::ElemGet && operation.opcode() != Opcode::ElemSet)
+                continue;
+            ValueID holder = index.stripCasts(operation.objectOperand());
+            if (holder && holder != parameter && index.isParameter(holder) && index.blockOf(holder) == entryBlock)
+                return false;
+        }
+    }
     return findParametersReadInLoopsForGuesses(walker.program(), index).leaveFrontStanding(parameter);
 }
 
