@@ -82,7 +82,7 @@ enum class Side : uint8_t { Main, Thread };
 
 enum class Reach : uint8_t {
     Followed,
-    // Unknown code reads and calls it. It is written there only by a program that takes prototypes or methods from the Unknown object.
+    // A variable that unknown code only reads. Or an object that local code reads and calls, and that only a program that climbs to it writes there.
     Exposed,
     Escaped,
 };
@@ -331,7 +331,8 @@ public:
     bool hooksStackTraces() { return !objectsOf(m_hooksStackTraces).empty(); }
     bool isOfLibrary(FunctionID) const;
     bool isConstantMember(Object, Key);
-    // For one that is built in or Exposed.
+    bool isOwnLength(Object, Key);
+    // For one that is Exposed to local code.
     bool mayBeWrittenAsUnknown(Object);
     FunctionID functionOf(RuntimeFunctionID) const;
     Vector<FunctionID> functionsBehind(BuiltinID) const;

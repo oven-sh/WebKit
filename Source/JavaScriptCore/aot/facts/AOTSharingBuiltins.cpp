@@ -1432,6 +1432,7 @@ bool Flow::callReflectionBuiltin(BuiltinID id, BuiltinCallMode mode, const Call&
         store(step, first, keyOf(BuiltinNames::stack), m_string, AccessKind::Reshape);
         convert(step, join(step, { get(step, first, BuiltinNames::name), get(step, first, BuiltinNames::message) }));
         flow(first, m_errors);
+        escape(step, first);
         return true;
     default:
         return false;
