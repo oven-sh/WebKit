@@ -2818,6 +2818,8 @@ template <class TreeBuilder> bool Parser<LexerType>::parseFunctionInfo(TreeBuild
     });
     if (!nonLocalCapturesFromParameterExpressions.isEmpty())
         parentScope->collectFreeVariablesFrom(functionScope.scope(), TreeBuilder::NeedsFreeVariableInfo);
+    if (functionScope->isArrowFunction() && nonLocalCapturesFromParameterExpressions.contains(m_vm.propertyNames->arguments.impl()))
+        functionScope->setInnerArrowFunctionUsesArguments();
 
     auto performParsingFunctionBody = [&] {
         return parseFunctionBody(context, syntaxChecker, startLocation, functionStart, functionNameStart, parametersStart, constructorKind, expectedSuperBinding, functionBodyType, functionInfo.parameterCount);

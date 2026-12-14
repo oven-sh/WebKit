@@ -739,7 +739,8 @@ public:
         if (m_usesEval)
             setInnerArrowFunctionUsesEval();
         
-        if (usedVariablesContains(m_vm.propertyNames->arguments.impl()))
+        UniquedStringImpl* arguments = m_vm.propertyNames->arguments.impl();
+        if (usedVariablesContains(arguments) && !m_declaredVariables.contains(arguments) && !m_lexicalVariables.contains(arguments))
             setInnerArrowFunctionUsesArguments();
     }
 
