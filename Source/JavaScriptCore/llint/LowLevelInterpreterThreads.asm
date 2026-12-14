@@ -581,7 +581,7 @@ threadsOp(op_get_by_id, OpGetById, macro (size, get, dispatch, metadata, return)
     loadConstantOperand(size, t0, t3, .haveBase)
 
 .slow:
-    callSlowPath(_llint_slow_path_get_by_id)
+    callSlowPath(_llint_slow_path_get_by_id_with_threads)
     dispatch()
 end)
 
@@ -624,8 +624,16 @@ threadsOp(op_get_length, OpGetLength, macro (size, get, dispatch, metadata, retu
     returnValueOrCallGetter(size, get, return, .slow)
 
 .slow:
-    callSlowPath(_llint_slow_path_get_length)
+    callSlowPath(_llint_slow_path_get_length_with_threads)
     dispatch()
+end)
+
+threadsOp(op_instanceof, OpInstanceof, macro (size, get, dispatch, metadata, return)
+    macro getWithoutProfile(opcodeStruct, modeMetadataName, valueProfileName, slow, size, return)
+        performGetByIDWithThreads(opcodeStruct, modeMetadataName, slow, slow, return)
+    end
+
+    instanceofImpl(size, get, dispatch, metadata, getWithoutProfile, macro (store) end)
 end)
 
 macro getOwnPropertyOpWithThreads(opcodeName, opcodeStruct, checkKey)
@@ -1147,6 +1155,7 @@ entry(llint_threads, macro ()
     useHandler(threads, op_get_from_scope)
     useHandler(threads, op_get_length)
     useHandler(threads, op_get_private_name)
+    useHandler(threads, op_instanceof)
     useHandler(threads, op_iterator_next)
     useHandler(threads, op_negate)
     useHandler(threads, op_new_object)
