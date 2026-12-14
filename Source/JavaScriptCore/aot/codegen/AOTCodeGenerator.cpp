@@ -4459,6 +4459,7 @@ static constexpr unsigned turnsLaidOut = 8;
 static constexpr unsigned turnsLaidOutForEachKindOfView = 4;
 static constexpr int32_t turnsBetweenPolls = 1 << 20;
 static constexpr int64_t largestInvariantTerm = int64_t { 1 } << 31;
+static constexpr int64_t largestRunningInteger = int64_t { 1 } << 31;
 static constexpr int64_t largestWideTerm = int64_t { 1 } << 40;
 static constexpr OpcodeSet stepOpcodes { Opcode::Increment, Opcode::Decrement };
 static constexpr OpcodeSet additiveOpcodes = stepOpcodes | OpcodeSet { Opcode::Add, Opcode::Sub };
@@ -5434,11 +5435,33 @@ void CodeGenerator::storeLoopCarriedValue(const LoopCarriedValueStore& store, LV
     m_valuesLeftOutOfTurnsLaidOut = WTF::move(leftOut);
 }
 
+std::optional<size_t> CodeGenerator::findRunningInteger(const Edge& back, ValueID integer, int64_t& largestStep) const
+{
+    static constexpr OpcodeSet sums { Opcode::Add, Opcode::Sub };
+    if (code().isConstant(integer) || !sums.contains(opcodeOf(integer)) || code().at(integer).form() != OperatorForm::Integers || representationOf(integer) != Representation::Int64)
+        return std::nullopt;
+    const Operation& sum = code().at(integer);
+    std::span<const ValueID> parameters = code().at(back.to).parameters();
+    size_t index = std::ranges::find(back.arguments(), integer) - back.arguments().begin();
+    if (index >= parameters.size() || !m_values[parameters[index].index()] || representationOf(parameters[index]) != Representation::Int64)
+        return std::nullopt;
+    auto isParameter = [&](ValueID operand) {
+        return !code().isConstant(operand) && code().valueBehindNames<valuePreservingOpcodes>(operand) == parameters[index];
+    };
+    bool isSecond = sum.opcode == Opcode::Add && !isParameter(sum.operand(0));
+    const Type& step = typeOf(sum.operand(isSecond ? 0 : 1));
+    if (!isParameter(sum.operand(isSecond ? 1 : 0)) || !step.isInteger() || step.integers.isEmpty())
+        return std::nullopt;
+    largestStep = std::max(-step.integers.minimum, step.integers.maximum);
+    return index;
+}
+
 void CodeGenerator::findSumsOfIntegers(CountedLoop& loop, const Edge& back) const
 {
     constexpr int64_t largestSum = int64_t { 1 } << 53;
     constexpr int64_t mostAddedInAll = largestSum - (int64_t { 1 } << 51);
     constexpr int64_t mostAddedInVectors = int64_t { 1 } << 52;
+    constexpr int64_t turnsOfStretch = turnsBetweenPolls + static_cast<int64_t>(turnsLaidOut);
     BlockID head = m_order[loop.positionOfHead];
     std::span<const ValueID> parameters = code().at(head).parameters();
     std::span<const BlockID> turn = loop.turn.span();
@@ -5509,8 +5532,22 @@ void CodeGenerator::findSumsOfIntegers(CountedLoop& loop, const Edge& back) cons
         int64_t largestTerm = largestOf(terms);
         for (const SumOfIntegers::EarlierTerm& earlier : *earlierTerms)
             largestTerm += largestOf(rangeOf(earlier.term));
-        bool isTakenOverBehindStretches = largestTerm > mostAddedInAll / mostTurns;
-        if (isTakenOverBehindStretches && (!loop.poll || mostTurns <= turnsBetweenPolls || largestTerm > mostAddedInAll / (turnsBetweenPolls + static_cast<int64_t>(turnsLaidOut))))
+        auto mustBeTakenOver = [&] {
+            return largestTerm > mostAddedInAll / mostTurns;
+        };
+        auto isTooLargeForStretches = [&] {
+            return mustBeTakenOver() && (!loop.poll || mostTurns <= turnsBetweenPolls || largestTerm > mostAddedInAll / turnsOfStretch);
+        };
+        std::optional<size_t> indexOfRunningInteger;
+        if (isTooLargeForStretches() && earlierTerms->isEmpty() && passed && !isPassedToJoin && conversion.opcode == Opcode::IntegerToNumber) {
+            int64_t largestStep = 0;
+            indexOfRunningInteger = findRunningInteger(back, conversion.valueOperand(), largestStep);
+            int64_t turnsBetweenQuestions = 2 * largestRunningInteger > mostAddedInAll / mostTurns ? turnsOfStretch : mostTurns;
+            if (indexOfRunningInteger && largestStep <= largestRunningInteger / turnsBetweenQuestions)
+                largestTerm = 2 * largestRunningInteger;
+        }
+        bool isTakenOverBehindStretches = mustBeTakenOver();
+        if (isTooLargeForStretches())
             continue;
         unsigned numberOfReads = 0;
         unsigned numberOfSumReads = 0;
@@ -5537,13 +5574,14 @@ void CodeGenerator::findSumsOfIntegers(CountedLoop& loop, const Edge& back) cons
         bool isVectorizable = !isReadInIterations && !termIsOptional && earlierTerms->isEmpty() && !isSubtracted && !termIsInvariant && !termIsConstant && !isPassedToJoin && mostAdded <= mostAddedInVectors && (termIsElementOfList || representationOf(term) == Representation::Int32);
         loop.sumsOfIntegers.append({ index, sum, termAsNumber, term, nullptr, termIsElementOfList, nullptr, nullptr, termIsInvariant, nullptr, isVectorizable, static_cast<double>(largestSum - mostAdded), nullptr, isSubtracted, *earlierTerms, isReadInIterations });
         loop.sumsOfIntegers.last().largestTerm = largestTerm;
+        loop.sumsOfIntegers.last().indexOfRunningInteger = indexOfRunningInteger;
+        loop.sumsOfIntegers.last().isVectorizable &= !indexOfRunningInteger;
         loop.sumsAreTakenOverBehindStretches |= isTakenOverBehindStretches;
     }
     if (loop.sumsAreTakenOverBehindStretches)
         loop.sumsOfIntegers.removeAllMatching([](const SumOfIntegers& sum) { return sum.isReadInIterations; });
 
     constexpr int64_t largestBaseOfAddedSum = int64_t { 1 } << 31;
-    constexpr int64_t turnsOfStretch = turnsBetweenPolls + static_cast<int64_t>(turnsLaidOut);
     auto isReadOnceInTurns = [&](ValueID read) {
         unsigned reads = 0;
         auto count = [&](ValueID child) {
@@ -6671,6 +6709,9 @@ void CodeGenerator::layOutTurns(const CountedLoop& loop)
         m_out.appendTo(here);
         return blockOnEdge;
     };
+    auto isSmallRunningInteger = [&](LValue integer) {
+        return m_out.belowOrEqual(m_out.add(integer, m_out.constInt64(largestRunningInteger)), m_out.constInt64(2 * largestRunningInteger));
+    };
     auto sumAt = [&](size_t indexOfParameter) -> const SumOfIntegers* {
         for (const SumOfIntegers& sum : m_sumsOfIntegers) {
             if (sum.indexOfParameter == indexOfParameter)
@@ -6917,6 +6958,11 @@ void CodeGenerator::layOutTurns(const CountedLoop& loop)
                 sum.invariantTerm = emitter<ConversionEmitter>().truncateUnchecked(Number(number)).value();
                 m_out.branch(m_out.equal(m_out.bitCast(m_out.intToDouble(sum.invariantTerm), Machine::Int64), m_out.bitCast(number, Machine::Int64)), normalEdge(isWhole), unlikelyEdge(isOther));
                 m_out.appendTo(isWhole);
+            }
+            if (sum.indexOfRunningInteger) {
+                LBasicBlock isSmall = m_out.newBlock();
+                m_out.branch(isSmallRunningInteger(phisOfEntry[*sum.indexOfRunningInteger]), normalEdge(isSmall), unlikelyEdge(written));
+                m_out.appendTo(isSmall);
             }
             requireWholeNumber(phisOfEntry[sum.indexOfParameter], parameters[sum.indexOfParameter], written, sum.largestBase);
             if (sum.isReadInIterations)
@@ -7276,8 +7322,14 @@ void CodeGenerator::layOutTurns(const CountedLoop& loop)
         m_out.appendTo(enoughAreLeft);
         for (const SumOfIntegers& sum : m_sumsOfIntegers) {
             LBasicBlock isSmall = m_out.newBlock();
-            m_out.branch(m_out.doubleLessThanOrEqual(m_out.doubleAbs(sum.takenOver), m_out.constDouble(sum.largestBase)), normalEdge(isSmall), unlikelyEdge(tooFewAreLeft));
+            LValue takenOverIsSmall = m_out.doubleLessThanOrEqual(m_out.doubleAbs(sum.takenOver), m_out.constDouble(sum.largestBase));
+            m_out.branch(takenOverIsSmall, normalEdge(isSmall), unlikelyEdge(tooFewAreLeft));
             m_out.appendTo(isSmall);
+            if (sum.indexOfRunningInteger) {
+                LBasicBlock staysSmall = m_out.newBlock();
+                m_out.branch(isSmallRunningInteger(valuesBehindTurns[*sum.indexOfRunningInteger]), normalEdge(staysSmall), unlikelyEdge(tooFewAreLeft));
+                m_out.appendTo(staysSmall);
+            }
         }
         m_out.jump(normalEdge(again));
     } else

@@ -970,6 +970,7 @@ private:
         LValue wordOfBase { nullptr };
         int64_t largestTerm { 0 };
         bool termIsSum { false };
+        std::optional<size_t> indexOfRunningInteger;
         bool subtractsSomeTerm() const { return isSubtracted || std::ranges::any_of(earlierTerms, &EarlierTerm::isSubtracted); }
     };
     struct BoundAskedInFront {
@@ -1475,6 +1476,7 @@ private:
     uint32_t findSharedViewKinds(const CountedLoop&) const;
     void layOutTurnsForEachKindOfView(CountedLoop&);
     void keepArgumentsForNextTurn(const Edge&);
+    std::optional<size_t> findRunningInteger(const Edge& back, ValueID integer, int64_t& largestStep) const;
     void findSumsOfIntegers(CountedLoop&, const Edge& back) const;
     void findExactCounters(CountedLoop&, const Edge& back) const;
     bool addToSumOfIntegers(ValueID);
