@@ -95,6 +95,7 @@ enum class KnownNote : uint8_t {
     ElementOfPresenceTest,
     ElementOfView,
     FilledSlot,
+    CharacterReadInFrontOfLoop,
 };
 inline constexpr AbstractHeapSet elementGuardHeaps {
     AbstractHeap::ArrayStorage, AbstractHeap::Elements, AbstractHeap::NamedProperties, AbstractHeap::PrototypeLinks, AbstractHeap::ShapeWords

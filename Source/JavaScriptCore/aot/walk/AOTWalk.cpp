@@ -8781,6 +8781,11 @@ void Walker::enterLoopHead(BlockID inputHead)
     if (!mergedObjects.isEmpty())
         dropIncompleteMergedObjects(mergedObjects, fieldsThatComeRound);
 
+    if (has(Mechanism::LoopInvariants))
+        readCharactersInFrontOfLoop(*this, inputHead, preview.effects);
+    if (m_hasFailed || isUnreachable())
+        return;
+
     BlockID head = m_code.addBlock(BlockRole::Ordinary, frequency);
     m_code.setLoopMarks(head, !m_coldCopyDepth, true);
     if (isLargeLoopBuiltForOneKind(currentBodyIndex(), currentBodyIndex().loopOf(inputHead)))
