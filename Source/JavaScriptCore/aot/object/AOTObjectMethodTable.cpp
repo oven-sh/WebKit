@@ -215,16 +215,21 @@ void Object::didMoveEveryFieldBackToSlot()
 
 bool Object::tryMoveFieldBackToSlot(VM& vm, const FieldData& field)
 {
-    if (field.takesAccessorsOfLibraryAlone())
-        return false;
     JSObject* extra = extraProperties();
     if (!extra)
         return false;
-    UniquedStringImpl* name = propertyNameOf(vm, *this, field);
-    unsigned attributes;
-    JSValue value = extra->getDirect(vm, name, attributes);
-    if (!value)
+    LeavingProperty property;
+    property.valueOrAccessor = extra->getDirect(vm, propertyNameOf(vm, *this, field), property.attributes);
+    return property.valueOrAccessor && tryMoveFieldBackToSlot(vm, field, property, HowFieldComesBack::AsItIs);
+}
+
+bool Object::tryMoveFieldBackToSlot(VM& vm, const FieldData& field, LeavingProperty property, HowFieldComesBack how)
+{
+    if (field.takesAccessorsOfLibraryAlone())
         return false;
+    JSObject* extra = extraProperties();
+    auto [value, attributes] = property;
+    UniquedStringImpl* name = propertyNameOf(vm, *this, field);
     if ((field.isPrivate() ? 0 : attributes) != attributesOf(field))
         return false;
     if (!tryStore(vm, field, value))
@@ -246,7 +251,8 @@ bool Object::tryMoveFieldBackToSlot(VM& vm, const FieldData& field)
             didMoveEveryFieldBackToSlot();
     });
     back.leavesNoFieldOutsideSlot = !hasFieldOutsideSlot(vm, *this);
-    if (!isUndone)
+    // What is remembered is repeated for plain stores, which an accessor outside of the slot would have taken.
+    if (!isUndone || how == HowFieldComesBack::Redefined)
         return true;
     if (attributes || field.isPrivate() || field.isAccessor() || structure()->mayBePrototype() || orderWord() != back.orderWord)
         return true;
@@ -913,6 +919,22 @@ Object::ExtraPropertyFound Object::findExtraProperty(VM& vm, PropertyName name) 
         return { Kind::Absent, { } };
     bool isFixed = current.attributes & (PropertyAttribute::DontDelete | PropertyAttribute::CustomAccessorOrValue);
     return { isFixed ? Kind::Other : Kind::MayBeRedefinedInEveryWay, current };
+}
+
+Object::LeavingProperty Object::findConfigurableFieldOutsideSlot(VM& vm, const FieldData& field) const
+{
+    if (hasPendingStars(*this))
+        return { };
+    FieldProperty current = findFieldProperty(vm, *this, field);
+    if (current.isInSlot || current.attributes & (PropertyAttribute::DontDelete | PropertyAttribute::CustomAccessorOrValue))
+        return { };
+    return { current.valueOrAccessor, current.attributes };
+}
+
+void Object::replaceFieldOutsideSlot(VM& vm, const FieldData& field, PropertyName name, LeavingProperty property)
+{
+    if (!tryMoveFieldBackToSlot(vm, field, property, HowFieldComesBack::Redefined))
+        replaceExtraProperty(vm, name, property);
 }
 
 void Object::replaceExtraProperty(VM& vm, PropertyName name, LeavingProperty property)

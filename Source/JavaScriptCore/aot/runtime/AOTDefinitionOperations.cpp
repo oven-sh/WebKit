@@ -69,11 +69,29 @@ static bool canSkipDefineOwnProperty(VM& vm, JSObject* object, Structure* struct
     return closure && structure->isStructureExtensible() && !parseIndex(name) && closure->hasOrdinaryDefineOwnProperty(vm, name);
 }
 
+static bool tryReplaceConfigurableProperty(VM& vm, Object& object, PropertyName name, Object::LeavingProperty property)
+{
+    if (isPreparedBeforeLookups(vm, name.uid()))
+        return false;
+    if (const FieldData* field = object.fieldNamed(object.state(), name)) {
+        if (object.isInSlot(*field) || !object.findConfigurableFieldOutsideSlot(vm, *field).valueOrAccessor)
+            return false;
+        object.replaceFieldOutsideSlot(vm, *field, name, property);
+        return true;
+    }
+    if (object.findExtraProperty(vm, name).kind != Object::ExtraPropertyFound::Kind::MayBeRedefinedInEveryWay)
+        return false;
+    object.replaceExtraProperty(vm, name, property);
+    return true;
+}
+
 void defineDataProperty(Instance* instance, JSObject* object, PropertyName name, JSValue value, PutPropertySlot& slot)
 {
     VM& vm = *instance->vm;
     if (Object* compiled = compiledObjectOrNull(object)) {
         if (compiled->tryStoreExtraProperty(vm, name, value, { Object::ExtraPropertyStoreFlag::IsDefinition }).kind != Object::ExtraPropertyStore::NotHandled)
+            return;
+        if (tryReplaceConfigurableProperty(vm, *compiled, name, { value, 0 }))
             return;
     }
     Structure* structure = object->structure();
@@ -380,6 +398,10 @@ static bool tryDefineWithoutDescriptor(JSGlobalObject* globalObject, JSObject* o
         return true;
     if (field && compiled->isInSlot(*field))
         return tryRedefineFieldInSlot(globalObject, *compiled, *field, valueOrGetter, bits);
+    if (Object::LeavingProperty current = field ? compiled->findConfigurableFieldOutsideSlot(vm, *field) : Object::LeavingProperty(); current.valueOrAccessor) {
+        compiled->replaceFieldOutsideSlot(vm, *field, name, redefinedBy(globalObject, current, valueOrGetter, setter, bits));
+        return true;
+    }
     if (compiled && !field) {
         using Kind = Object::ExtraPropertyFound::Kind;
         Object::ExtraPropertyFound found = compiled->findExtraProperty(vm, name);

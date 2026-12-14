@@ -211,6 +211,8 @@ public:
     bool tryRepeatAccessorDefinition(VM&, JSGlobalObject*, const FieldData*, PropertyName, const PropertyDescriptor&);
     bool tryRepeatAccessorDefinition(VM&, JSGlobalObject*, const FieldData*, PropertyName, JSObject* getterOrNull, JSObject* setterOrNull, unsigned attributes);
     bool tryMoveFieldBackToSlot(VM&, const FieldData&);
+    enum class HowFieldComesBack : bool { AsItIs, Redefined };
+    bool tryMoveFieldBackToSlot(VM&, const FieldData&, LeavingProperty, HowFieldComesBack);
     void didMoveEveryFieldBackToSlot();
     void deleteField(VM&, const FieldData&);
     bool hasEveryFieldOfBirth() const;
@@ -241,6 +243,8 @@ public:
     enum class MemoryOfAddedNames : bool { IsAsked, WasAskedInVain };
     bool tryAddAbsentExtraProperty(VM&, PropertyName, JSValue valueOrAccessor, unsigned attributes, MemoryOfAddedNames = MemoryOfAddedNames::IsAsked);
     void replaceExtraProperty(VM&, PropertyName, LeavingProperty);
+    LeavingProperty findConfigurableFieldOutsideSlot(VM&, const FieldData&) const;
+    void replaceFieldOutsideSlot(VM&, const FieldData&, PropertyName, LeavingProperty);
     bool tryDefineAbsentGetterInSlot(VM&, JSGlobalObject*, UniquedStringImpl* name, JSObject* getter, unsigned attributes);
     bool tryDefineAbsentGetterInSlot(VM&, JSGlobalObject*, const FieldData&, UniquedStringImpl* name, JSObject* getter, unsigned attributes);
     struct NamedAccessor {
