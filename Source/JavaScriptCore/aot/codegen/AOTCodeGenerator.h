@@ -1101,7 +1101,19 @@ private:
         Terms terms { Terms::Words };
         LValue vector { nullptr };
     };
+    struct WideChoice {
+        ValueID parameter;
+        ValueID test;
+        ValueID whenTrue;
+        ValueID whenFalse;
+    };
     struct WideLoop {
+        const WideChoice* choiceOf(ValueID parameter) const
+        {
+            auto found = std::ranges::find(choices, parameter, &WideChoice::parameter);
+            return found == choices.end() ? nullptr : &*found;
+        }
+
         WideLanes lanes { WideLanes::Numbers };
         Vector<std::pair<size_t, int64_t>, 4> steps;
         Vector<ValueID, 8> scalars;
@@ -1126,6 +1138,7 @@ private:
         Vector<std::pair<ValueID, LValue>, 2> reciprocals;
         LValue signs { nullptr };
         LValue magnitudes { nullptr };
+        Vector<WideChoice, 2> choices;
         Vector<std::pair<ValueID, LValue>, 2> masks;
         Vector<ValueID, 8> invariants;
         Vector<LValue, 8> splats;
@@ -1139,6 +1152,7 @@ private:
     std::optional<WideLoop> findWideLoop(const CountedLoop&) const;
     void layOutWide(const CountedLoop&, WideLoop&);
     void emitWideOperation(WideLoop&, size_t place, unsigned group);
+    LValue emitWideChoice(WideLoop&, const WideChoice&, unsigned group);
     LValue wideOperand(const WideLoop&, ValueID);
     LValue wideNumber(const WideLoop&, ValueID, unsigned group);
     LValue wideInteger(WideLoop&, ValueID, unsigned group);
