@@ -4902,6 +4902,7 @@ private:
     };
     Vector<NameNotListed> m_namesNotListed;
     HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_namesThatConstructorsStore;
+    HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_namesDefinedOverAccessors;
     HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_namesLaidOnObjectsOfLibrary;
     HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_namesStoredThroughWhatIsExpected;
     HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_namesThatMakersStore;
@@ -9166,8 +9167,8 @@ bool WriterOfLinkLayouts::canNameAppendedField(LayoutID layout, PropertyKeyID ke
         current = base ? base : m_heritages[current.index()];
     }
     bool isInstanceOfClass = m_program.at(layout).kind == LayoutKind::Instance && !m_program.at(layout).has(LayoutFlags::IsOfCreatedObject);
-    bool constructorStoresOverMethod = isInstanceOfClass && (m_namesThatConstructorsStore.contains(layoutAndKey) || isStoredOnlyAtAllocation(layout, key));
-    if (mayBeElementKey(nameClass) || nameClass == NameClass::Proto || (!constructorStoresOverMethod && m_flow.findMembers(layout, ClassSide::Prototype, key).mayAnswer()) || m_flow.mayLieOnPrototypeAbove(layout, key, countsKeysThatNobodyKnows, LinkFlow::PrimitivesOnPrototypes::AreIgnoredWithObjects))
+    bool isLaidOverMember = isInstanceOfClass && (m_namesDefinedOverAccessors.contains(layoutAndKey) || m_namesThatConstructorsStore.contains(layoutAndKey) || isStoredOnlyAtAllocation(layout, key));
+    if (mayBeElementKey(nameClass) || nameClass == NameClass::Proto || (!isLaidOverMember && m_flow.findMembers(layout, ClassSide::Prototype, key).mayAnswer()) || m_flow.mayLieOnPrototypeAbove(layout, key, countsKeysThatNobodyKnows, LinkFlow::PrimitivesOnPrototypes::AreIgnoredWithObjects))
         return false;
     LayoutID heritage = m_heritages[layout.index()];
     return !isWrittenOnPrototypeAbove(layout, key) && (!heritage || (!m_flow.findMembers(heritage, ClassSide::Prototype, key).mayAnswer() && !m_flow.mayLieOnPrototypeAbove(heritage, key, countsKeysThatNobodyKnows)));
@@ -9235,6 +9236,9 @@ bool WriterOfLinkLayouts::noteNameNotListed(LayoutID layout, PropertyKeyID key)
 {
     if (m_program.at(layout).kind == LayoutKind::Instance && m_flow.findMembers(layout, ClassSide::Prototype, key).mayAnswer())
         (m_storedObjectIsAllocatedInBody ? m_namesStoredAtAllocations : m_namesStoredElsewhere).add(static_cast<uint64_t>(layout.index()) << 32 | key.bits());
+    bool definesValueInWrittenForm = m_definitionAtHand && m_definitionAtHand->isByDescriptor && m_definitionAtHand->formCreated && !m_definitionAtHand->formCreated->contains(FieldForm::IsAccessor);
+    if (definesValueInWrittenForm && comesToAccessorAbove(layout, key))
+        m_namesDefinedOverAccessors.add(static_cast<uint64_t>(layout.index()) << 32 | key.bits());
     if (!canHoldAppendedFields(layout) || !canNameAppendedField(layout, key))
         return false;
     auto added = m_pairsNotListed.add(static_cast<uint64_t>(layout.index()) << 32 | key.bits(), static_cast<uint32_t>(m_namesNotListed.size()));
