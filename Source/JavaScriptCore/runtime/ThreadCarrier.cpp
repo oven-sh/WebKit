@@ -2559,6 +2559,15 @@ ALWAYS_INLINE void ThreadCarrier::runOwnEventLoop(JSThread* thread)
     m_pool.wakeMonitorIfAsleep();
 }
 
+// The frames of an event loop last as long as the Thread. What its script has left in slots that they never write would stay alive with them.
+// Those of a waiting loop take 2.3 KB in a release build of Bun with ASAN.
+static NEVER_INLINE SUPPRESS_ASAN void zeroStackForEventLoop()
+{
+    volatile uintptr_t words[4 * KB / sizeof(uintptr_t)];
+    for (auto& word : words)
+        word = 0;
+}
+
 // The loop cannot tell whose callback it calls. If several Threads of a carrier have started something, one runs it for all.
 void ThreadCarrier::runEventLoop(JSThread* thread)
 {
@@ -2633,6 +2642,7 @@ NEVER_INLINE bool ThreadCarrier::runTurns(ThreadFiber& fiber, JSThread* thread)
                 m_pool.terminateThreads();
         }
         if (thread->m_usesEventLoop) {
+            zeroStackForEventLoop();
             runEventLoop(thread);
             continue;
         }
@@ -2699,6 +2709,8 @@ ALWAYS_INLINE ThreadFiber* ThreadCarrier::runJob(ThreadFiber& fiber)
                 return &fiber;
             }
         }
+        if (thread->m_usesEventLoop)
+            zeroStackForEventLoop();
         isFinished = runTurns(fiber, thread);
     }
     leaveStack(fiber);
