@@ -869,6 +869,7 @@ store one, and where it calls or returns to other code, so cells that stay with 
 A reader in C++ or the interpreter counts on the address dependency. Compiled code cannot: once it has seen an object, it loads what the plan
 keeps for that object in the `Instance`. So it has a load fence behind a shared operation that can give an object or find a place filled, behind the
 read of a binding that another thread may be initializing, and where other code calls it, returns to it or throws into it. Shared numbers and flags have none.
+A tail call has no code behind it, so the stubs that stand in for a built-in called by value have the fence if they give elements, a value of a `Map` or a prototype.
 
 ## Memory of a thread
 

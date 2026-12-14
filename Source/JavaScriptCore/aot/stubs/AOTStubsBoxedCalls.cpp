@@ -168,6 +168,44 @@ StubSignature signatureOfStringIndexOf(StubKey) { return receiverOperationSignat
 static bool isCalledByName(const StubAssembler& jit) { return jit.key().family() == StubFamily::CallMethodOfBuiltinClass || jit.key().family() == StubFamily::TryCallMethodOfBuiltinClass || jit.key().family() == StubFamily::CallMethodOfBuiltinClassWithSharedPattern || jit.key().family() == StubFamily::CallMethodThatMayBeUnread || jit.key().family() == StubFamily::CallSharedMethodThatMayBeUnread || jit.key().family() == StubFamily::CallUnreadMethodWithSharedPattern; }
 static bool receiverOfBoxedCallIsObject(BoxedCallForm);
 
+// A tail call by value returns from here to a caller that counts on its callee's fences. See BarrierEmitter::maySubscribe().
+// Host functions and the stub for WeakMap.prototype.get() have the fence anyway.
+static bool boxedCallFencesItsResult(const StubAssembler& jit)
+{
+    if (!hasWeakMemoryOrder || !jit.options().usesThreads || jit.key().family() != StubFamily::CallBoxedBuiltin)
+        return false;
+    static constexpr std::array giveElements { BoxedCallForm::ArrayConcat, BoxedCallForm::ArrayPop, BoxedCallForm::ArrayShift, BoxedCallForm::ArraySlice, BoxedCallForm::ArraySplice, BoxedCallForm::MapGet };
+    const auto form = static_cast<BoxedCallForm>(jit.key().form());
+    return form == BoxedCallForm::ObjectGetPrototypeOf || (std::ranges::contains(giveElements, form) && receiverMayBeShared(form, jit.options()));
+}
+
+static void fenceResultOfBoxedCall(StubAssembler& jit)
+{
+    if (boxedCallFencesItsResult(jit))
+        Ordering::fenceLoads(jit);
+}
+
+static void finishBoxedCallInStub(StubAssembler& jit, StubKey stub)
+{
+    if (!boxedCallFencesItsResult(jit)) {
+        jit.jumpToStub(stub);
+        return;
+    }
+    jit.emitFunctionPrologue();
+    jit.callStub(stub);
+    jit.emitFunctionEpilogue();
+    fenceResultOfBoxedCall(jit);
+    jit.returnToCaller();
+}
+
+static void finishBoxedCallInOperation(StubAssembler& jit, Entry operation)
+{
+    if (boxedCallFencesItsResult(jit))
+        jit.callOperationAndReturn(operation, { }, [&] { fenceResultOfBoxedCall(jit); });
+    else
+        jit.jumpToCallOfOperation(operation);
+}
+
 static void checkCalleeRealm(StubAssembler& jit, GPRReg scratch, JumpList& callsHostFunction)
 {
     if (isCalledByName(jit)) {
@@ -559,10 +597,12 @@ static void emitObjectGetPrototypeOf(StubAssembler& jit, GPRReg scratch, JumpLis
     jit.load64(Address(prototype, Structure::prototypeOffset()), prototype);
     Jump hasPolyProto = jit.branchTest64(CCallHelpers::Zero, prototype);
     jit.move(prototype, jit.result());
+    fenceResultOfBoxedCall(jit);
     jit.returnToCaller();
 
     hasPolyProto.link(&jit);
     jit.load64(Address(object, offsetRelativeToBase(knownPolyProtoOffset)), jit.result());
+    fenceResultOfBoxedCall(jit);
     jit.returnToCaller();
 }
 
@@ -1241,6 +1281,7 @@ static void concatPlainArrays(StubAssembler& jit, GPRReg scratch, JumpList& isLe
     copyElements(countOfSecond);
     if (s_handlerHasSharedReceiver)
         Ownership::emitEndSection(jit);
+    fenceResultOfBoxedCall(jit);
     returnNewArray(jit, registers);
 }
 
@@ -1272,7 +1313,7 @@ static void emitArrayConcat(StubAssembler& jit, GPRReg scratch, JumpList& callsH
         Ownership::emitEndSection(jit);
     jit.move(argument, jit.reuseScratch(StubRegister::A2));
     jit.move(thisGPR, jit.reuseScratch(StubRegister::A1));
-    jit.jumpToCallOfOperation(Entry::operationAOTArrayConcatGeneric);
+    finishBoxedCallInOperation(jit, Entry::operationAOTArrayConcatGeneric);
 }
 
 static void emitArraySlice(StubAssembler& jit, GPRReg scratch, JumpList& callsHostFunction)
@@ -1300,7 +1341,7 @@ static void emitArraySlice(StubAssembler& jit, GPRReg scratch, JumpList& callsHo
     else
         jit.move(TrustedImm32(0), start);
     jit.move(thisGPR, array);
-    jit.jumpToStub(arraySlice());
+    finishBoxedCallInStub(jit, arraySlice());
 }
 
 static void emitEnterCompiledSort(StubAssembler& jit, GPRReg scratch, JumpList& callsHostFunction)
@@ -1484,6 +1525,7 @@ static void emitArraySplice(StubAssembler& jit, GPRReg scratch, JumpList& callsH
         jit.store32(length, publicLength);
         lock.release();
         jit.linkToStub(jit.branch32(CCallHelpers::Equal, kind, TrustedImm32(Int32Shape)), arrayLiteralWithInt32(1));
+        fenceResultOfBoxedCall(jit);
         jit.jumpToStub(arrayLiteral(1));
     }
 
@@ -1530,7 +1572,7 @@ static void emitArraySplice(StubAssembler& jit, GPRReg scratch, JumpList& callsH
     for (unsigned i = count; i--;)
         jit.move(argumentGPR(i), jit.reuseScratch(operands[i + 1]));
     jit.move(thisGPR, jit.reuseScratch(operands[0]));
-    jit.jumpToCallOfOperation(count == 3 ? Entry::operationAOTArraySpliceItemGeneric : Entry::operationAOTArraySpliceGeneric);
+    finishBoxedCallInOperation(jit, count == 3 ? Entry::operationAOTArraySpliceItemGeneric : Entry::operationAOTArraySpliceGeneric);
 }
 
 static void emitFunctionBind(StubAssembler& jit, GPRReg allocator, JumpList& callsHostFunction)
@@ -1767,6 +1809,7 @@ static void emitArrayShift(StubAssembler& jit, GPRReg scratch, JumpList& callsHo
     jit.store32(last, Address(butterfly, Butterfly::offsetOfPublicLength()));
     lock.release();
     jit.move(element, jit.result());
+    fenceResultOfBoxedCall(jit);
     jit.returnToCaller();
 
     isLong.link(&jit);
@@ -2268,7 +2311,7 @@ static void emitFirstCallThatFits(StubAssembler& jit, GPRReg scratch, JumpList& 
         if (call.takesCallee)
             jit.move(calleeGPR, jit.reuseScratch(operands[count + 1]));
         if (call.operation)
-            jit.jumpToCallOfOperation(*call.operation);
+            finishBoxedCallInOperation(jit, *call.operation);
         else {
             std::array registers { gprOf(operands[0]), gprOf(operands[1]), gprOf(operands[2]) };
             checkStubOperands(call.stub, std::span(registers).first(count + 1));
@@ -2355,6 +2398,7 @@ static void emitBoxedCallHandler(StubAssembler& jit, const BoxedCallHandler& han
         JumpList failed = Ownership::branchUnlessOwned(jit, Ownership::Owned::Int32OrContiguous, thisGPR, scratch);
         Ownership::emitPop(jit, thisGPR, butterfly, index, scratch, failed);
         jit.move(scratch, jit.result());
+        fenceResultOfBoxedCall(jit);
         jit.returnToCaller();
         failed.link(&jit);
         Ownership::emitEndSection(jit);
@@ -2368,7 +2412,7 @@ static void emitBoxedCallHandler(StubAssembler& jit, const BoxedCallHandler& han
             jit.recordClobbers(RegisterSet { owner });
             jit.move(thisGPR, owner);
         }
-        jit.jumpToStub(methodOfSharedTable(method));
+        finishBoxedCallInStub(jit, methodOfSharedTable(method));
         return;
     }
     callsHostFunction.append(jit.jump());

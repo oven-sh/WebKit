@@ -420,7 +420,10 @@ void generateCallWithArray(StubAssembler& jit)
     jit.move(calleeGPR, operationArgumentGPR(1));
     jit.move(thisGPR, operationArgumentGPR(2));
     jit.move(preservedList, operationArgumentGPR(3));
-    jit.callOperationAndReturn(Entry::operationAOTApply, { });
+    jit.callOperationAndReturn(Entry::operationAOTApply, { }, [&] {
+        if (jit.options().usesThreads)
+            Ordering::fenceLoads(jit);
+    });
 
     isReadByOperation.link(&jit);
     lock.release(jit, storage);
