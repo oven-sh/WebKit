@@ -1140,7 +1140,7 @@ void Classifier::forEachRacingAccess(const Direct& direct, const Inherited& inhe
         auto canChange = [&](Object object) {
             if (m_flow.at(object).kind != ObjectKind::Builtin)
                 return true;
-            return access.key ? !m_flow.isConstantMember(object, access.key) && !m_flow.staysAbsent(object, access.key) : access.kind != AccessKind::Write && m_flow.at(object).builtin != Builtins::ObjectPrototype;
+            return access.key ? !m_flow.isConstantMember(object, access.key) : access.kind != AccessKind::Write && m_flow.at(object).builtin != Builtins::ObjectPrototype;
         };
         for (Object object : m_flow.objectsOf(access.base)) {
             if ((isPublished(object, m_ages[access.base.index()]) || at(object).isAlwaysShared) && canChange(object))
@@ -1634,7 +1634,6 @@ void Classifier::fill(SharingTables& tables)
     tables.onlyEntriesOfThreads = m_flow.onlyEntriesOfThreads();
     tables.mustHideCurrentThread = m_flow.mustHideCurrentThread();
     tables.membersToLock = m_flow.membersToLock();
-    m_flow.lockAbsentNames();
     tables.tellsLibraryApart = m_flow.tellsLibraryApart();
     tables.functions.grow(m_program.functions.size());
     fillChecksOfThread(tables);
