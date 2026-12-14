@@ -467,6 +467,10 @@ PropertyAnswer classifyNamespaceRead(const ReadQuery& query)
             return uncacheableOnce(SlotAccess::Read);
         return { .kind = PropertyAnswerKind::Constant, .isOwn = true, .constant = held };
     }
+    ModuleID module = moduleNamespace->module();
+    bool hasBodyRun = state.modules->status(module) == ModuleStatus::Evaluated && state.modules->data(module).isSimple();
+    if (moduleExport.isSetByOwnBodyAlone() && hasBodyRun && !resolved.isFollowed && !state.modules->isTestRun() && !state.modules->hasInstances(module))
+        return { .kind = PropertyAnswerKind::Constant, .isOwn = true, .constant = held };
     return { .kind = PropertyAnswerKind::Variable, .isOwn = true, .variable = moduleExport.variable };
 }
 

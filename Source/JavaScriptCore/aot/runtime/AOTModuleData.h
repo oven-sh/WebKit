@@ -364,6 +364,7 @@ struct ModuleExportData {
     }
     ModuleExportKind kind() const { return static_cast<ModuleExportKind>(kindBits); }
     ModuleID targetModule() const { return ModuleID(module); }
+    bool isSetByOwnBodyAlone() const { return kind() == ModuleExportKind::Variable && isDeferred; }
 };
 
 struct IndirectExportData {
