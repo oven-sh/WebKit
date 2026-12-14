@@ -101,6 +101,7 @@ public:
     bool armsMayWalkEndOfBlockFrom(uint32_t begin);
     bool canSplitBlockEnd(uint32_t begin) { return isInInnermostLoop() && endOfBlockMayBeWalkedForEachWayFrom(begin); }
     bool letWaysLeadEdges() { return letTerminatorBeWalkedForEachWay(m_block.firstValue()); }
+    void forgetValuesFrom(ValueID first);
     bool isInInnermostLoop() const
     {
         LoopID loop = m_index.loopOf(m_block.id());
@@ -174,7 +175,6 @@ private:
     bool callsParameter(ValueID parameter, uint32_t numberOfBlocksLookedThrough = 0);
     bool letArmsWalkEndOfBlockFrom(uint32_t begin);
     void forgetValuesThatNobodyReadsAnyMore();
-    void forgetValuesFrom(ValueID first);
     bool isReadBehindBlock(ValueID);
     bool hasAllUsesInBlock(ValueID first);
 
@@ -1938,6 +1938,46 @@ bool Walker::threadBranchFrom(ValueID first)
     Frame& frame = m_frames.last();
     frame.walkedUpTo = first.index() - frame.index->block(frame.block).firstValue().index();
     return threadBranchOf(frame.block);
+}
+
+ValueID Walker::findReadThatThrowsIfNull(const BodyValue& operation)
+{
+    const Frame& frame = m_frames.last();
+    const BodyIndex& index = *frame.index;
+    BodyBlock block = index.block(frame.block);
+    if (isUnreachable() || m_hasFailed || standsInForValueOfFrame() || !block.holds(operation.id()) || block.hasHandler())
+        return { };
+    const uint32_t first = operation.id().index() + 1;
+    const uint32_t end = std::min(block.firstValue().index() + frame.endOfStretch, first + mostOperationsOfJoinWalkedForEachWay);
+    for (uint32_t number = first; number < end; ++number) {
+        BodyValue value = index.value(ValueID(number));
+        bool namesString = !!findStringInBuilder(*this, value.id());
+        value.forEachOperand([&](ValueID operand, uint32_t) {
+            namesString |= operand && findStringInBuilder(*this, operand);
+        });
+        if (namesString || !mayBeWalkedAgainInKnownThreading(value))
+            return { };
+        const bool readsProperty = value.opcode() == Opcode::ElemGet || (value.opcode() == Opcode::PropGet && !value.isFreeName());
+        if (readsProperty && index.stripCasts(value.objectOperand()) == operation.id())
+            return value.id();
+    }
+    return { };
+}
+
+void Walker::walkReadThatThrows(const BodyValue& operation, ValueID read)
+{
+    storeValueBehindItsDefinition(operation.id());
+    const size_t frameIndex = m_frames.size() - 1;
+    const BlockID inputBlock = m_frames[frameIndex].block;
+    const uint32_t firstValue = m_frames[frameIndex].index->block(inputBlock).firstValue().index();
+    const uint32_t begin = operation.id().index() - firstValue + 1;
+    const uint32_t walkedBefore = m_frames[frameIndex].walkedUpTo;
+    ++m_frames[frameIndex].currentBlockEndCount;
+    walkStretch(inputBlock, begin, read.index() - firstValue + 1);
+    --m_frames[frameIndex].currentBlockEndCount;
+    m_frames[frameIndex].walkedUpTo = walkedBefore;
+    endAsUnreachable(operation.origin());
+    KnownThreading(*this, inputBlock).forgetValuesFrom(ValueID(firstValue + begin));
 }
 
 bool Walker::threadBranchAfter(const BodyValue& operation)

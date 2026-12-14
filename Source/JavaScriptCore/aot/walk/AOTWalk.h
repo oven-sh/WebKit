@@ -1730,6 +1730,8 @@ public:
     bool canThreadBranchAfterMatch(const BodyValue& operation);
     bool blockEndKeepsStringBuilders(uint32_t begin);
     bool threadBranchAfter(const BodyValue& operation);
+    ValueID findReadThatThrowsIfNull(const BodyValue& operation);
+    void walkReadThatThrows(const BodyValue& operation, ValueID read);
     bool canThreadBranchFrom(ValueID first);
     bool threadBranchFrom(ValueID first);
     bool armsMayTakeBranchOf(BlockID inputBlock, uint32_t end, Reference value) const;
