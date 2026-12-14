@@ -17,6 +17,7 @@
 #include "MarkedBlockInlines.h"
 #include "MarkedSpaceInlines.h"
 #include "StringSplitCache.h"
+#include "ThreadPlatform.h"
 #include "ThreadScheduler.h"
 #include <wtf/OSAllocator.h>
 #include <wtf/PageBlock.h>
@@ -75,8 +76,8 @@ void ThreadMemory::releasePagesOfZeros([[maybe_unused]] std::span<uint8_t> bytes
     std::array<unsigned char, 256> isMapped;
     for (auto rest = wholePagesAmong(bytes); !rest.empty();) {
         auto pages = consumeSpan(rest, std::min(rest.size(), isMapped.size() * pageSize()));
-        if (mincore(pages.data(), pages.size(), isMapped.data()))
-            return;
+        if (ThreadPlatform::hasSystemCallFilter() || mincore(pages.data(), pages.size(), isMapped.data()))
+            isMapped.fill(1);
         size_t begin = 0;
         for (size_t end = 0; end <= pages.size(); end += pageSize()) {
             if (end < pages.size() && (isMapped[end / pageSize()] & 1) && bytesAreAllZero(pages.subspan(end, pageSize())))
