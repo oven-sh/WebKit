@@ -802,6 +802,7 @@ private:
     void nameBuiltin(const BodyValue&, BuiltinID);
     void lookAtLoad(const BodyValue&);
     void noteObjectOfModule(RuntimeModuleID, const BodyValue& load);
+    bool givesNobodyNamespace(ValueID import, ModuleID) const;
     void accessMember(const BodyValue&, BuiltinID holder);
     bool mayReadItsReceiver(ValueID function) const;
     bool laysMethodThatMayReadItsHolder(const BodyValue& store, BuiltinID holder, BuiltinID member) const;
@@ -1034,6 +1035,15 @@ void BodyLookOfProgramFacts::noteObjectOfModule(RuntimeModuleID module, const Bo
         noteUse(object, BuiltinUse::Escaped, load);
 }
 
+bool BodyLookOfProgramFacts::givesNobodyNamespace(ValueID import, ModuleID module) const
+{
+    ModuleKind kind = m_program.at(module).kind;
+    if ((kind != ModuleKind::RuntimeSource && kind != ModuleKind::Runtime) || !m_index.hasOneUse(import))
+        return false;
+    ValueID user = m_index.onlyUsingValue(import);
+    return user && m_index.opcodeOf(user) == Opcode::Await && m_index.value(user).operand(0) == import && m_index.isUnused(user);
+}
+
 void BodyLookOfProgramFacts::nameBuiltin(const BodyValue& value, BuiltinID builtin)
 {
     if (!builtin)
@@ -1075,6 +1085,8 @@ void BodyLookOfProgramFacts::lookAtLoad(const BodyValue& value)
     if (!module)
         return;
     note(Finding::Kind::NamedModule, 0, module.index(), witnessAt(value));
+    if (opcode == Opcode::ImportModule && givesNobodyNamespace(value.id(), module))
+        return;
     bool isNamespaceThatLinkFollows = opcode == Opcode::ModuleNamespace && value.as<Opcode::ModuleNamespace>().phase() != ImportPhase::Defer && (m_program.layoutOfWholeNamespace(module) || m_program.layoutOfNamespaceThatListsNoName(module));
     bool mayGiveNamespace = opcode == Opcode::ImportModule || (opcode == Opcode::ModuleNamespace && !isNamespaceThatLinkFollows) || (opcode == Opcode::RequireModule && m_program.at(module).kind == ModuleKind::SourceText);
     if (mayGiveNamespace && (opcode == Opcode::ImportModule || m_function.role == FunctionRole::Source))
@@ -2759,7 +2771,7 @@ ALWAYS_INLINE void BodyLookOfProgramFacts::lookAtEnd(const BodyBlock& block)
         if (!meetUseOf(operand) || !isFollowed(operand))
             return;
         bool isInspected = (terminator.operandUses(operandIndex) - OperandUses { OperandUse::Inspects }).isEmpty();
-        bool isReturnedToCaller = terminator.kind() == TerminatorKind::Return && !m_function.isCoroutine() && linkHoldsAsTheObject(operand);
+        bool isReturnedToCaller = terminator.kind() == TerminatorKind::Return && !m_function.has(FunctionFlags::IsGenerator) && linkHoldsAsTheObject(operand);
         noteFate(operand, isInspected ? Fate::IsInspected : isReturnedToCaller ? Fate::IsFollowedByLink : Fate::IsLetGo, terminator);
     });
     block.forEachOutgoingEdge([&](BodyTarget target, bool isHandlerEdge) ALWAYS_INLINE_LAMBDA {

@@ -1076,6 +1076,7 @@ private:
     bool inheritsFromObjectAlone(LayoutID) const;
     bool isNameOfConversion() const;
     void callExportOf(const Layout&);
+    bool callWhatLibraryFileExports(LayoutID);
     void callMemberOfClosure(FunctionID);
     BuiltinID builtinConstructorAbove(LayoutID);
     void callMemberOfLostClosures(const LinkType&);
@@ -2465,17 +2466,18 @@ ALWAYS_INLINE void CallInLinkCalls::callName()
     bool isServedByLightForm = light && std::ranges::contains(light->methodsServed, m_program.builtinNameOf(m_call.key));
     bool isBroughtByFlow = receiver.builtin && (m_shared || (!isServedByLightForm && (m_call.receiver == noSummaryNode || !m_flow.isSpelledInBody(m_caller, m_call.receiver))));
     bool callsFoundMember = false;
+    bool findsUndefined = false;
     if (isServedByLightForm) {
         give(passToUnseen(passedByCall().withoutReceiver()));
     } else if (receiver.builtin && !isSettledButForOwnCallees()) {
         MemberOfTable found = findAbove(receiver.builtin);
         callsFoundMember = found.outcome == Lookup::Found && !light && !m_shared;
-        bool isUndefined = found.outcome != Lookup::Found && isNameUndefinedOn(receiver.builtin);
-        if (isUndefined)
+        findsUndefined = found.outcome != Lookup::Found && isNameUndefinedOn(receiver.builtin);
+        if (findsUndefined)
             found.outcome = Lookup::Absent;
-        callMemberOfTable(found, valuesOf(builtinForLinkCalls(receiver.builtin)), isUndefined ? WhenAbsent::CallThrows : WhenAbsent::MayHaveBeenAdded);
+        callMemberOfTable(found, valuesOf(builtinForLinkCalls(receiver.builtin)), findsUndefined ? WhenAbsent::CallThrows : WhenAbsent::MayHaveBeenAdded);
     }
-    if (isBroughtByFlow && !callsFoundMember)
+    if (isBroughtByFlow && !callsFoundMember && !findsUndefined)
         m_flow.note(LinkFlow::Note::BuiltinUsedViaFlow, m_builtins.canonicalID(receiver.builtin).index());
     if (receiver.hasUnknownObjects) {
         UnknownIs how = howUnknownIs(receiver);
@@ -2785,7 +2787,8 @@ void CallInLinkCalls::callMemberOfInstance(LayoutID id)
     case LayoutKind::BuiltinResult:
         break;
     case LayoutKind::ModuleNamespace:
-        callExportOf(layout);
+        if (!callWhatLibraryFileExports(id))
+            callExportOf(layout);
         return;
     case LayoutKind::Environment:
     case LayoutKind::Closure:
@@ -2904,6 +2907,38 @@ void CallInLinkCalls::callMemberOfPrototype(LayoutID id)
             return;
         }
     }
+}
+
+// As AccessInLinkAccesses::tellsWhatLibraryFileExports(). The function is called on the namespace.
+bool CallInLinkCalls::callWhatLibraryFileExports(LayoutID id)
+{
+    ModuleID file = m_program.at(id).namespaceOf;
+    if (!file || m_program.layoutOfNamespaceThatListsNoName(file) != id || m_program.at(m_call.key).kind != PropertyKeyKind::Text || m_flow.testRuns().isTestRun())
+        return false;
+    FlowNodeID exported = m_flow.resultToFollow(m_program.at(file).body, 0);
+    watch(exported, 1);
+    const LinkType type = heldAt(exported);
+    bool namesRecordsAlone = type.functions == LinkType::Functions::None && type.classes == LinkType::Classes::None && !type.builtin && !type.hasUnknownObjects && !type.holdsLostBuiltins
+        && (type.objects == LinkType::Objects::None || type.objects == LinkType::Objects::Layout || type.objects == LinkType::Objects::Set);
+    if (!namesRecordsAlone)
+        return false;
+    bool mayFindWhatNoFieldHolds = false;
+    m_flow.forEachLayoutOf(type, [&](LayoutID holder) {
+        std::optional<FieldReference> field = findField(m_program, holder, m_call.key);
+        mayFindWhatNoFieldHolds |= field ? fieldAt(m_program, *field).form.contains(FieldForm::IsAccessor) : m_flow.mayFindUnlistedMember(holder, m_call.key) || m_flow.findMembers(holder, ClassSide::Prototype, m_call.key).mayAnswer();
+    });
+    if (mayFindWhatNoFieldHolds)
+        return false;
+    Passed passed = passedByCall();
+    m_flow.forEachLayoutOf(type, [&](LayoutID holder) {
+        if (std::optional<FieldReference> field = findField(m_program, holder, m_call.key)) {
+            callValueAt(m_flow.field(*field), passed);
+            return;
+        }
+        callValueAt(m_flow.foundBesideFieldsFor(holder, m_call.key), passed);
+        callValueAt(m_flow.appendedField(holder, m_call.key), passed);
+    });
+    return true;
 }
 
 void CallInLinkCalls::callExportOf(const Layout& layout)
@@ -3264,7 +3299,7 @@ bool CallInLinkCalls::isNameUndefinedFrom(BuiltinID firstHolder, PropertyKeyID k
     for (BuiltinID holder = m_builtins.canonicalID(firstHolder); ; holder = m_builtins.canonicalID(m_builtins.at(holder).inheritsFrom)) {
         if (compiledModuleWithObject(m_program, holder) || m_builtins.at(m_builtins.rootOf(holder)).scope != BuiltinScope::Realm)
             return false;
-        if (members.findOwnMember(holder) || !listsEveryMemberUnder(m_program, holder, key) || !m_builtins.hasLockedPrototypeLink(holder))
+        if (members.findOwnMember(holder) || !listsEveryMemberUnder(m_program, holder, key) || (!m_builtins.hasLockedPrototypeLink(holder) && !m_flow.linkStaysWhileInSight(holder)))
             return false;
         bool isClosed = members.isClosedKey(holder) || m_flow.stillNothing(holder, key, [&](FlowNodeID laid) {
             return watch(laid, distance);

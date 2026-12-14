@@ -277,6 +277,7 @@ private:
     void resolvePrototypeLinkOfLayout(LayoutID, const Layout&);
     void resolveOnNamespace(LayoutID, const Layout&);
     void giveWhatNamespaceDoesNotList(LayoutID, ModuleID);
+    bool tellsWhatLibraryFileExports(LayoutID, const Layout&);
     void giveExport(ModuleID, uint32_t index);
     bool wasNamedBefore(LayoutID) const;
     void resolveOnSet(const LinkType& subject);
@@ -4438,6 +4439,8 @@ void AccessInLinkAccesses::resolvePrototypeLinkOfLayout(LayoutID id, const Layou
 void AccessInLinkAccesses::resolveOnNamespace(LayoutID id, const Layout& layout)
 {
     mayThrow();
+    if (tellsWhatLibraryFileExports(id, layout))
+        return;
     if (layout.namespaceOf && m_program.at(layout.namespaceOf).kind == ModuleKind::RuntimeSource)
         m_flow.escape(id);
     if (!isRead()) {
@@ -4461,6 +4464,21 @@ void AccessInLinkAccesses::resolveOnNamespace(LayoutID id, const Layout& layout)
     if (std::ranges::any_of(m_program.at(layout.namespaceOf).requests, &ModuleRequest::isDynamicStarExport))
         m_flow.escape(id);
     giveAnything();
+}
+
+// The loader makes the namespace of a library file off the object that the file exports: what lies on that under a name is what the namespace has under it, or nothing.
+bool AccessInLinkAccesses::tellsWhatLibraryFileExports(LayoutID id, const Layout& layout)
+{
+    if (!isRead() || !isNamed() || m_program.at(m_access.key).kind != PropertyKeyKind::Text || m_nameClass == NameClass::Proto || m_flow.testRuns().isTestRun())
+        return false;
+    if (!layout.namespaceOf || m_program.layoutOfNamespaceThatListsNoName(layout.namespaceOf) != id)
+        return false;
+    FlowNodeID exported = m_flow.resultToFollow(m_program.at(layout.namespaceOf).body, 0);
+    m_flow.addEdge(exported, m_subject);
+    if (m_access.key == m_program.keyOf(BuiltinNames::defaultKeyword))
+        giveFrom(exported);
+    givePrimitives(Primitive::Undefined);
+    return true;
 }
 
 void AccessInLinkAccesses::giveWhatNamespaceDoesNotList(LayoutID id, ModuleID module)
@@ -6325,7 +6343,7 @@ bool AccessInLinkAccesses::isNameUndefinedFrom(BuiltinID start, BuiltinID follow
     };
     for (BuiltinID holder = m_table.canonicalID(start); ; holder = m_table.canonicalID(m_table.at(holder).inheritsFrom)) {
         bool isGlobalObject = m_flow.isGlobalObject(holder);
-        if (!m_table.hasLockedPrototypeLink(holder) && !isGlobalObject)
+        if (!m_table.hasLockedPrototypeLink(holder) && !isGlobalObject && !m_flow.linkStaysWhileInSight(holder))
             return false;
         bool isClosed = isClosedKey(members, holder, m_access.key) || (isGlobalObject || holder == followed ? m_flow.followsBuiltinUnder(holder, m_access.key, tellAgainAt) : !!m_flow.stillNothing(holder, m_access.key, tellAgainAt));
         if (!isClosed)

@@ -1377,6 +1377,12 @@ public:
         BuiltinID m_holder;
         PropertyKeyID m_key;
     };
+    // Whoever puts another object above an object of the host has that in hand, and it is out of sight from then on: stillNothing() tells.
+    bool linkStaysWhileInSight(BuiltinID canonicalHolder) const
+    {
+        const Builtin& object = program.builtins().at(canonicalHolder);
+        return object.kind == BuiltinKind::Namespace && object.origin == BuiltinOrigin::Host && object.prototypeLink == BuiltinPrototypeLink::Builtin && !isOutOfSight(canonicalHolder);
+    }
     enum class LockAbsentName : bool { No, IfPossible };
     std::optional<StillNothing> stillNothing(BuiltinID canonicalHolder, PropertyKeyID key, NOESCAPE const Invocable<bool(FlowNodeID)> auto& tellAgainAt, LockAbsentName lock = LockAbsentName::No)
     {

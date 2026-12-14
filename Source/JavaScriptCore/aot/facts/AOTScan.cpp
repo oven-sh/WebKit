@@ -1519,6 +1519,7 @@ private:
     void addAllocation(const BodyValue&, LayoutID);
     void addDeclared(const BodyValue&);
     LayoutID layoutOfNamespaceGivenBy(const BodyValue&) const;
+    bool isImportThatGivesNobodyNamespace(const BodyValue&) const;
     void addContents(const BodyValue&, uint32_t operandIndex, std::optional<ContentsSlot>);
     void addResultAt(const BodyValue&);
     void addOperator(const BodyValue&);
@@ -3319,6 +3320,41 @@ ALWAYS_INLINE_INTO_OTHER_FILES void ScanOfBody::addDeclared(const BodyValue& val
     addNode(0);
 }
 
+// An import() of a library module that an await waits for, where nobody asks what it gives.
+bool ScanOfBody::isImportThatGivesNobodyNamespace(const BodyValue& value) const
+{
+    auto load = value.as<Opcode::ImportModule>();
+    if (!load.module() || load.optionsOperand() || (m_program.at(load.module()).kind != ModuleKind::RuntimeSource && m_program.at(load.module()).kind != ModuleKind::Runtime))
+        return false;
+    ValueID await;
+    bool isGiven = false;
+    auto lookAt = [&](ValueID operand) {
+        isGiven |= operand && (operand == value.id() || operand == await);
+    };
+    m_function->body.forEachBlock([&](const BodyBlock& block) {
+        for (BodyValue user : block.values()) {
+            if (user.opcode() == Opcode::Await && user.operand(0) == value.id() && !await) {
+                await = user.id();
+                user.forEachOperand([&](ValueID operand, uint32_t operandIndex) {
+                    isGiven |= operandIndex && operand == value.id();
+                });
+                continue;
+            }
+            user.forEachOperand([&](ValueID operand, uint32_t) {
+                lookAt(operand);
+            });
+        }
+        lookAt(block.subject());
+        block.terminator().forEachOperand([&](ValueID operand, uint32_t) {
+            lookAt(operand);
+        });
+        block.forEachOutgoingEdge([&](BodyTarget target, bool) {
+            std::ranges::for_each(target.arguments(), lookAt);
+        });
+    });
+    return await && !isGiven;
+}
+
 LayoutID ScanOfBody::layoutOfNamespaceGivenBy(const BodyValue& value) const
 {
     if (value.opcode() != Opcode::ModuleNamespace)
@@ -4582,7 +4618,7 @@ ALWAYS_INLINE void ScanOfBody::readOperation(const BodyValue& value, uint32_t bl
         readWhatHostLooksFor(value.id());
 
     if (traits & Row::namesRecords) {
-        bool isFollowedFromHere = (opcode == Opcode::ModuleNamespace && layoutOfNamespaceGivenBy(value)) || (opcode == Opcode::RequireModule && answersWithResultOfBody(value));
+        bool isFollowedFromHere = (opcode == Opcode::ModuleNamespace && layoutOfNamespaceGivenBy(value)) || (opcode == Opcode::ImportModule && isImportThatGivesNobodyNamespace(value)) || (opcode == Opcode::RequireModule && answersWithResultOfBody(value));
         bool handsModuleOut = (traits & Row::givesResult) && !isFollowedFromHere;
         bool statesExpectation = opcode == Opcode::Check || (opcode == Opcode::Convert && value.as<Opcode::Convert>().declared().isExpected());
         ReferencesOfScan references { *this, value.id(), block, opcode == Opcode::NewClosure, handsModuleOut, statesExpectation, familyOf(opcode) == OperationFamily::PrivateAccess };
