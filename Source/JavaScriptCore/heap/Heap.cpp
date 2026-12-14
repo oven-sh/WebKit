@@ -1721,6 +1721,14 @@ void Heap::sweepSynchronously()
     }
     m_objectSpace.sweepBlocks();
     freeEmptyBlocks();
+#if BUSE(HARDENED_MALLOC)
+    // Not all of them: when memory is short this runs after every collection. The rest is left to the timer that sweepBlocks() has stopped.
+    // In a group an idle thread gets here too, and the surplus may be what the others are about to take.
+    if (!vm().group() || shouldSweepSynchronously())
+        m_objectSpace.retiredPages().releaseSurplus();
+    if (!m_objectSpace.retiredPages().isEmpty())
+        m_sweeper->startSweeping(*this);
+#endif
 #if ENABLE(WEBASSEMBLY)
     Wasm::TypeInformation::cleanupIfRequested();
 #endif
@@ -2236,6 +2244,9 @@ void Heap::collectNow(Synchronousness synchronousness, GCRequest request)
             dataLogIf(Options::logGC(), "]\n");
         }
         m_objectSpace.assertNoUnswept();
+#if BUSE(HARDENED_MALLOC)
+        m_objectSpace.retiredPages().releaseAll();
+#endif
         return;
     } }
     RELEASE_ASSERT_NOT_REACHED();
@@ -3181,6 +3192,9 @@ void Heap::didFinishCollection()
     RELEASE_ASSERT(m_collectionScope);
     m_lastCollectionScope = m_collectionScope;
     m_collectionScope = std::nullopt;
+#if BUSE(HARDENED_MALLOC)
+    m_objectSpace.retiredPages().didFinishCollection();
+#endif
 
     for (auto* observer : m_observers)
         observer->didGarbageCollect(scope);
