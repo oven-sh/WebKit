@@ -1305,6 +1305,9 @@ void Document::setMarkupUnsafe(const String& markup, OptionSet<ParserContentPoli
     auto policy = OptionSet<ParserContentPolicy> { ParserContentPolicy::AllowScriptingContent } | parserContentPolicy;
     setParserContentPolicy(policy);
     if (this->contentType() == textHTMLContentTypeAtom()) {
+        // The fast path fails on a DOCTYPE, so it only succeeds in quirks mode.
+        // Nothing depends on a new document's mode yet, so skip setCompatibilityMode().
+        m_compatibilityMode = DocumentCompatibilityMode::QuirksMode;
         Ref html = HTMLHtmlElement::create(*this);
         Ref body = HTMLBodyElement::create(*this);
         html->appendChild(body);
@@ -1316,6 +1319,9 @@ void Document::setMarkupUnsafe(const String& markup, OptionSet<ParserContentPoli
             appendChild(html);
             return;
         }
+        // Undo the mode, and any CSS parser context a style attribute cached with it.
+        m_compatibilityMode = DocumentCompatibilityMode::NoQuirksMode;
+        invalidateCachedCSSParserContext();
     }
     open();
     protect(parser())->appendSynchronously(markup.impl());
@@ -1364,34 +1370,20 @@ void Document::invalidateAccessKeyCacheSlowCase()
     m_accessKeyCache = std::nullopt;
 }
 
-struct QuerySelectorResults {
-    WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(QuerySelectorResults);
-public:
-    static constexpr unsigned maxSize = 8;
+inline auto QuerySelectorResults::find(const String& selector) -> Entry*
+{
+    auto index = entries.findIf([&](auto& entry) {
+        return entry.selector == selector;
+    });
+    return index == notFound ? nullptr : &entries[index];
+}
 
-    struct Entry {
-        String selector;
-        Variant<Ref<NodeList>, RefPtr<Element>> result;
-        AtomString classNameToMatch;
-    };
-
-    Entry* find(const String& selector)
-    {
-        auto index = entries.findIf([&](auto& entry) {
-            return entry.selector == selector;
-        });
-        return index == notFound ? nullptr : &entries[index];
-    }
-
-    void add(Entry&& entry)
-    {
-        if (entries.size() >= maxSize)
-            entries.removeAt(weakRandomNumber<uint32_t>() % entries.size());
-        entries.append(WTF::move(entry));
-    }
-
-    Vector<Entry, maxSize> entries;
-};
+inline void QuerySelectorResults::add(Entry&& entry)
+{
+    if (entries.size() >= maxSize)
+        entries.removeAt(weakRandomNumber<uint32_t>() % entries.size());
+    entries.append(WTF::move(entry));
+}
 
 QuerySelectorResults* Document::querySelectorResults(ContainerNode& context)
 {
@@ -1810,7 +1802,7 @@ ExceptionOr<Ref<Node>> Document::importNode(Node& nodeToImport, Variant<bool, Im
     case NodeType::ProcessingInstruction:
     case NodeType::Comment:
     case NodeType::DocumentType:
-        return nodeToImport.cloneNodeInternal(*this, subtree ? Node::CloningOperation::Everything : Node::CloningOperation::SelfOnly, registry.get());
+        return nodeToImport.cloneNodeInternal(*this, subtree ? Node::CloningOperation::Everything : Node::CloningOperation::SelfWithShadowTree, registry.get());
 
     case NodeType::Attribute: {
         auto& attribute = uncheckedDowncast<Attr>(nodeToImport);
@@ -6053,7 +6045,7 @@ Ref<Node> Document::cloneNodeInternal(Document&, CloningOperation type, CustomEl
 {
     Ref clone = createCloned(clonedDocumentType(), url(), baseURL(), m_aboutBaseURL, m_documentURI, m_compatibilityMode, m_parserContentPolicy, protect(contextDocument()), protect(securityOriginPolicy()), contentType(), protect(decoder()));
     switch (type) {
-    case CloningOperation::SelfOnly:
+    case CloningOperation::SelfWithShadowTree:
     case CloningOperation::SelfWithTemplateContent:
         break;
     case CloningOperation::Everything:
@@ -6067,7 +6059,7 @@ SerializedNode Document::serializeNode(CloningOperation type) const
 {
     Vector<SerializedNode> children;
     switch (type) {
-    case CloningOperation::SelfOnly:
+    case CloningOperation::SelfWithShadowTree:
     case CloningOperation::SelfWithTemplateContent:
         break;
     case CloningOperation::Everything:
@@ -6371,6 +6363,22 @@ void Document::noteUserInteractionWithMediaElement()
 
     m_userHasInteractedWithMediaElement = true;
     updateIsPlayingMedia();
+}
+
+void Document::noteUserDidEnableMediaElementAudio(const Document& unmutingDocument)
+{
+    RefPtr page = this->page();
+    if (!page || !page->userDidInteractWithPage())
+        return;
+
+    if (!quirks().allowsAutoplayToCarryForwardAcrossNavigation())
+        return;
+
+    auto origin = securityOrigin().data();
+    if (unmutingDocument.securityOrigin().data() != origin)
+        return;
+
+    page->noteMediaUserInteractionToCarryForwardAcrossNavigation(origin);
 }
 
 bool Document::isCapturing() const
@@ -6768,7 +6776,7 @@ void Document::elementInActiveChainDidDetach(Element& element)
         m_activeElement = m_activeElement->parentElementInComposedTree();
 }
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 
 void Document::updateAXCustomColorModeTextBackdrops()
 {
@@ -6779,7 +6787,7 @@ void Document::updateAXCustomColorModeTextBackdrops()
         axCustomColorModeController().updateTextBackdrops(view->frameView());
 }
 
-#endif // ENABLE(AX_CUSTOM_COLOR_MODE)
+#endif // ENABLE(ADAPTIVE_DARK_MODE)
 
 void Document::updateEventRegions()
 {
@@ -8693,7 +8701,7 @@ void Document::finishedParsing()
     // FIXME: Schedule a task to fire DOMContentLoaded event instead. See webkit.org/b/82931
     RefPtr documentLoader = loader();
     bool isInMiddleOfInitializingIframe = documentLoader && documentLoader->isInFinishedLoadingOfEmptyDocument();
-    if (!isInMiddleOfInitializingIframe)
+    if (hasBrowsingContext() && !isInMiddleOfInitializingIframe)
         eventLoop().performMicrotaskCheckpoint(vm());
 
     dispatchEvent(Event::create(eventNames().DOMContentLoadedEvent, Event::CanBubble::Yes, Event::IsCancelable::No));
@@ -10587,13 +10595,13 @@ bool Document::useElevatedUserInterfaceLevel() const
     return false;
 }
 
-#if !ENABLE(AX_CUSTOM_COLOR_MODE)
+#if !ENABLE(ADAPTIVE_DARK_MODE)
 void Document::adjustStyleColorOptionsIfNeeded(OptionSet<StyleColorOptions>&) const
 {
 }
 #endif
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 
 bool Document::isAXCustomColorModeActive() const
 {
@@ -10612,7 +10620,7 @@ bool Document::isAXCustomColorModeActive() const
     return true;
 }
 
-#endif // ENABLE(AX_CUSTOM_COLOR_MODE)
+#endif // ENABLE(ADAPTIVE_DARK_MODE)
 
 OptionSet<StyleColorOptions> Document::styleColorOptions(const Style::ComputedStyle* style, StyleColorOptionsPurpose purpose) const
 {

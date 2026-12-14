@@ -459,7 +459,7 @@ static void testDeliverStepToDriver(LoadedProgram& program)
     JSGlobalObject* realm = program.realm();
     SavedFrame* asyncFunction = SavedFrame::create(vm, program.instance(), CoroutineKind::AsyncFunction, 2, 0, 0);
     SavedFrame* bodyOfGenerator = SavedFrame::create(vm, program.instance(), CoroutineKind::AsyncGenerator, 2, 0, 0);
-    JSAsyncGenerator* generator = JSAsyncGenerator::create(vm, realm->asyncGeneratorStructure());
+    JSAsyncGenerator* generator = JSAsyncGenerator::create(vm, realm->asyncGeneratorStructure(), 0);
     setSavedFrameOfGenerator(vm, generator, bodyOfGenerator);
 
     constexpr ASCIILiteral foreignResults[] = {
@@ -501,7 +501,7 @@ static void testDeliverStepToDriver(LoadedProgram& program)
         }
     }
 
-    JSObject* driversOfTheEngine[] = { JSAsyncGenerator::create(vm, realm->asyncGeneratorStructure()), JSPromise::create(vm, realm->promiseStructure()) };
+    JSObject* driversOfTheEngine[] = { JSAsyncGenerator::create(vm, realm->asyncGeneratorStructure(), 0), JSPromise::create(vm, realm->promiseStructure()) };
     for (JSObject* driver : driversOfTheEngine) {
         JSValue result = createIteratorResultObject(realm, jsNumber(1), false);
         AOT_TEST_CHECK(deliverStepToDriver(driver, result, false) == result);
@@ -514,7 +514,7 @@ static void testDriverWithoutSavedFrameIsNotResumed(LoadedProgram& program)
     JSGlobalObject* realm = program.realm();
     SavedFrame* asyncFunction = SavedFrame::create(vm, program.instance(), CoroutineKind::AsyncFunction, 2, 0, 0);
     SavedFrame* bodyOfGenerator = SavedFrame::create(vm, program.instance(), CoroutineKind::AsyncGenerator, 2, 0, 0);
-    JSAsyncGenerator* generator = JSAsyncGenerator::create(vm, realm->asyncGeneratorStructure());
+    JSAsyncGenerator* generator = JSAsyncGenerator::create(vm, realm->asyncGeneratorStructure(), 0);
     setSavedFrameOfGenerator(vm, generator, bodyOfGenerator);
     generator->setState(static_cast<int32_t>(JSAsyncGenerator::AsyncGeneratorState::Executing));
     AOT_TEST_CHECK(isDriverWithUnsavedFrame(asyncFunction) && isDriverWithUnsavedFrame(generator));
@@ -561,13 +561,13 @@ static void testInterpretedDriverIsResumedOnlyWhereItIsSuspended(LoadedProgram& 
     };
     for (int32_t state : { init, executing, suspendedAtAwait }) {
         unsigned expected = state == suspendedAtAwait;
-        JSAsyncFunctionGenerator* asyncFunction = JSAsyncFunctionGenerator::create(vm, realm->asyncFunctionGeneratorStructure());
+        JSAsyncFunctionGenerator* asyncFunction = JSAsyncFunctionGenerator::create(vm, realm->asyncFunctionGeneratorStructure(), 0);
         asyncFunction->internalField(JSAsyncFunctionGenerator::Field::Next).set(vm, asyncFunction, body);
         asyncFunction->internalField(JSAsyncFunctionGenerator::Field::Context).set(vm, asyncFunction, JSPromise::create(vm, realm->promiseStructure()));
         asyncFunction->setState(state);
         AOT_TEST_CHECK(numberOfEntries(asyncFunction) == expected);
 
-        JSAsyncGenerator* generator = JSAsyncGenerator::create(vm, realm->asyncGeneratorStructure());
+        JSAsyncGenerator* generator = JSAsyncGenerator::create(vm, realm->asyncGeneratorStructure(), 0);
         generator->internalField(JSAsyncGenerator::Field::Next).set(vm, generator, body);
         generator->enqueue(vm, jsUndefined(), static_cast<int32_t>(JSAsyncGenerator::AsyncGeneratorResumeMode::Normal), JSPromise::create(vm, realm->promiseStructure()));
         generator->setState(state);

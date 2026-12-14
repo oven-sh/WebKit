@@ -44,7 +44,6 @@
 #include <WebCore/SharedBuffer.h>
 #include <WebCore/SharedMemory.h>
 #include <string>
-#include <wtf/Borrow.h>
 #include <wtf/CompletionHandler.h>
 #include <wtf/CrossThreadCopier.h>
 #include <wtf/FileHandle.h>
@@ -354,7 +353,7 @@ static std::expected<MappedData, std::error_code> compiledToFile(WTF::String&& j
             ASSERT(!m_topURLFiltersBytecodeWritten);
             ASSERT(!m_frameURLFiltersBytecodeWritten);
             m_actionsWritten += actions.size();
-            writeToFile(WebKit::NetworkCache::Data(borrow(actions)->span()));
+            writeToFile(WebKit::NetworkCache::Data(WTF::move(actions)));
         }
 
         void writeURLFiltersBytecode(Vector<DFABytecode>&& bytecode) final
@@ -362,20 +361,20 @@ static std::expected<MappedData, std::error_code> compiledToFile(WTF::String&& j
             ASSERT(!m_topURLFiltersBytecodeWritten);
             ASSERT(!m_frameURLFiltersBytecodeWritten);
             m_urlFiltersBytecodeWritten += bytecode.size();
-            writeToFile(WebKit::NetworkCache::Data(borrow(bytecode)->span()));
+            writeToFile(WebKit::NetworkCache::Data(WTF::move(bytecode)));
         }
 
         void writeTopURLFiltersBytecode(Vector<DFABytecode>&& bytecode) final
         {
             ASSERT(!m_frameURLFiltersBytecodeWritten);
             m_topURLFiltersBytecodeWritten += bytecode.size();
-            writeToFile(WebKit::NetworkCache::Data(borrow(bytecode)->span()));
+            writeToFile(WebKit::NetworkCache::Data(WTF::move(bytecode)));
         }
 
         void writeFrameURLFiltersBytecode(Vector<DFABytecode>&& bytecode) final
         {
             m_frameURLFiltersBytecodeWritten += bytecode.size();
-            writeToFile(WebKit::NetworkCache::Data(borrow(bytecode)->span()));
+            writeToFile(WebKit::NetworkCache::Data(WTF::move(bytecode)));
         }
 
         void finalize() final
@@ -601,7 +600,7 @@ void ContentRuleListStore::lookupContentRuleListFile(WTF::String&& filePath, WTF
     });
 }
 
-void ContentRuleListStore::getAvailableContentRuleListIdentifiers(CompletionHandler<void(WTF::Vector<WTF::String>)> completionHandler)
+void ContentRuleListStore::getAvailableContentRuleListIdentifiers(CompletionHandler<void(WTF::Vector<WTF::String>&&)> completionHandler)
 {
     ASSERT(RunLoop::isMain());
 
@@ -776,14 +775,14 @@ void ContentRuleListStore::invalidateContentRuleListHeader(const WTF::String& id
     ASSERT_UNUSED(bytesWritten, bytesWritten == sizeof(invalidHeader));
 }
 
-void ContentRuleListStore::getContentRuleListSource(WTF::String&& identifier, CompletionHandler<void(WTF::String)> completionHandler)
+void ContentRuleListStore::getContentRuleListSource(WTF::String&& identifier, CompletionHandler<void(WTF::String&&)> completionHandler)
 {
     ASSERT(RunLoop::isMain());
 
     m_workQueue->dispatch([protectedThis = Ref { *this }, filePath = constructedPath(m_storePath, identifier).isolatedCopy(), completionHandler = WTF::move(completionHandler)]() mutable {
         auto complete = [protectedThis = WTF::move(protectedThis), completionHandler = WTF::move(completionHandler)](WTF::String&& source) mutable {
             RunLoop::mainSingleton().dispatch([protectedThis = WTF::move(protectedThis), completionHandler = WTF::move(completionHandler), source = WTF::move(source).isolatedCopy()] () mutable {
-                completionHandler(source);
+                completionHandler(WTF::move(source));
             });
         };
 

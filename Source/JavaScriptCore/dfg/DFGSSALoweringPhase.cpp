@@ -33,7 +33,7 @@
 #include "DFGPhase.h"
 #include "JSCJSValueInlines.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 class SSALoweringPhase : public Phase {
     static constexpr bool verbose = false;
@@ -302,7 +302,7 @@ bool performSSALowering(Graph& graph)
     return runPhase<SSALoweringPhase>(graph);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)
 

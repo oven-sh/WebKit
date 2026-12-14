@@ -27,12 +27,14 @@
 
 #include "BorderShapePainter.h"
 #include "BoxDecorationPainter.h"
+#include "BoxHitTester.h"
 #include "GraphicsContext.h"
 #include "HitTestResult.h"
 #include "LayoutRepainter.h"
 #include "LocalFrame.h"
 #include "NaturalDimensions.h"
 #include "Page.h"
+#include "PaintContentsClip.h"
 #include "PaintDispatcher.h"
 #include "RenderBoxInlines.h"
 #include "RenderChildIterator.h"
@@ -357,10 +359,9 @@ void RenderSVGRoot::paint(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
             return;
     }
 
-    bool pushedClip = pushContentsClip(paintInfo, adjustedPaintOffset);
-    paintObject(paintInfo, adjustedPaintOffset);
-    if (pushedClip)
-        popContentsClip(paintInfo, paintInfo.phase, adjustedPaintOffset);
+    Paint::paintWithContentsClip(*this, paintInfo, adjustedPaintOffset, [&](PaintInfo& paintInfo) {
+        paintContentsAndDecorations(paintInfo, adjustedPaintOffset);
+    });
 
     // Our scrollbar widgets paint exactly when we tell them to, so that they work properly with
     // z-index. We paint after we painted the background/border, so that the scrollbars will
@@ -370,7 +371,7 @@ void RenderSVGRoot::paint(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
         protect(layer()->scrollableArea())->paintOverflowControls(paintInfo.context(), paintInfo.paintBehavior, roundedIntPoint(adjustedPaintOffset), snappedIntRect(paintInfo.rect));
 }
 
-void RenderSVGRoot::paintObject(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
+void RenderSVGRoot::paintContentsAndDecorations(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
 {
     if ((paintInfo.phase == PaintPhase::BlockBackground || paintInfo.phase == PaintPhase::ChildBlockBackground) && usedStyle().visibility() == UsedVisibility::Visible) {
         if (hasVisibleBoxDecorations())
@@ -537,7 +538,7 @@ bool RenderSVGRoot::nodeAtPoint(const HitTestRequest& request, HitTestResult& re
     // If we didn't early exit above, we've just hit the container <svg> element. Unlike SVG 1.1, 2nd Edition allows container elements to be hit.
     if ((hitTestAction == HitTestAction::BlockBackground || hitTestAction == HitTestAction::ChildBlockBackground) && visibleToHitTesting(request)) {
         LayoutRect boundsRect(adjustedLocation, borderBoxSize());
-        if (locationInContainer.intersects(boundsRect) && hitTestBorderRadius(locationInContainer, accumulatedOffset)) {
+        if (locationInContainer.intersects(boundsRect) && Paint::BoxHitTester::hitTestBorderRadius(*this, locationInContainer, accumulatedOffset)) {
             updateHitTestResult(result, physicalToBlockStartRelative(locationInContainer.point() - toLayoutSize(adjustedLocation)));
             if (result.addNodeToListBasedTestResult(protect(nodeForHitTest()).get(), request, locationInContainer, boundsRect) == HitTestProgress::Stop)
                 return true;

@@ -36,7 +36,7 @@
 #include "CCallHelpers.h"
 #include <wtf/TZoneMallocInlines.h>
 
-namespace JSC { namespace B3 { namespace Air {
+namespace JSC::B3::Air {
 
 WTF_MAKE_SEQUESTERED_ARENA_ALLOCATED_IMPL(CCallSpecial);
 
@@ -177,6 +177,6 @@ void CCallSpecial::deepDumpImpl(PrintStream& out) const
     out.print("function call that uses the C calling convention.");
 }
 
-} } } // namespace JSC::B3::Air
+} // namespace JSC::B3::Air
 
 #endif // ENABLE(B3_JIT)

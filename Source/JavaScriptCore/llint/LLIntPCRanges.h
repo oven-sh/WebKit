@@ -29,9 +29,7 @@
 #include "JSCPtrTag.h"
 #include "LLIntData.h"
 
-namespace JSC {
-
-namespace LLInt {
+namespace JSC::LLInt {
 
 // These are used just to denote where LLInt code begins and where it ends.
 extern "C" {
@@ -91,4 +89,4 @@ ALWAYS_INLINE bool isWasmIPIntPC(void* pc)
 static constexpr GPRReg LLIntPC = GPRInfo::regT4;
 #endif
 
-} } // namespace JSC::LLInt
+} // namespace JSC::LLInt

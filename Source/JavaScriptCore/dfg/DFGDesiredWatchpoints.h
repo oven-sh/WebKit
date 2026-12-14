@@ -37,7 +37,7 @@
 #include <wtf/CommaPrinter.h>
 #include <wtf/HashSet.h>
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 class Graph;
 struct Prefix;
@@ -226,6 +226,15 @@ public:
         return m_sets.contains(set);
     }
 
+    bool hasBeenInvalidated() const
+    {
+        for (const WatchpointSetType& set : m_sets) {
+            if (Adaptor::hasBeenInvalidated(set, Concurrency::MainThread))
+                return true;
+        }
+        return false;
+    }
+
     void dumpInContext(PrintStream& out, DumpContext* context) const
     {
         CommaPrinter comma;
@@ -265,6 +274,8 @@ public:
     bool reallyAdd(CodeBlock*, DesiredIdentifiers&, CommonData*);
     
     bool areStillValidOnMainThread(VM&, DesiredIdentifiers&);
+
+    bool hasInvalidatedSingleton() const;
     
     bool isWatched(WatchpointSet& set)
     {
@@ -318,6 +329,6 @@ private:
     HashSet<Structure*> m_registeredNotWatchedStructures;
 };
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

@@ -25,6 +25,8 @@
 
 #pragma once
 
+#include <cstdint>
+
 namespace WTF {
 class ASCIILiteral;
 class PrintStream;
@@ -120,6 +122,7 @@ namespace WGSL {
     value(FragDepth, frag_depth) \
     value(FrontFacing, front_facing) \
     value(GlobalInvocationId, global_invocation_id) \
+    value(GlobalInvocationIndex, global_invocation_index) \
     value(InstanceIndex, instance_index) \
     value(LocalInvocationId, local_invocation_id) \
     value(LocalInvocationIndex, local_invocation_index) \
@@ -132,8 +135,10 @@ namespace WGSL {
     value(SubgroupId, subgroup_id) \
     value(SubgroupInvocationId, subgroup_invocation_id) \
     value(SubgroupSize, subgroup_size) \
+    value(ThreadsPerThreadgroup, threads_per_threadgroup) \
     value(VertexIndex, vertex_index) \
     value(WorkgroupId, workgroup_id) \
+    value(WorkgroupIndex, workgroup_index) \
 
 #define ENUM_Extension(value) \
     value(ClipDistances, clip_distances, 1 << 0) \
@@ -143,12 +148,17 @@ namespace WGSL {
     value(Subgroups, subgroups, 1 << 3) \
 
 #define ENUM_LanguageFeature(value) \
+    value(FragmentDepth, fragment_depth, 1 << 7) \
+    value(LinearIndexing, linear_indexing, 1 << 8) \
     value(Packed4x8IntegerDotProduct, packed_4x8_integer_dot_product, 1 << 0) \
     value(PointerCompositeAccess, pointer_composite_access, 1 << 1) \
     value(ReadonlyAndReadwriteStorageTextures, readonly_and_readwrite_storage_textures, 1 << 2) \
     value(SubgroupId, subgroup_id, 1 << 5) \
     value(SubgroupUniformity, subgroup_uniformity, 1 << 6) \
+    value(SwizzleAssignment, swizzle_assignment, 1 << 9) \
+    value(TextureAndSamplerLet, texture_and_sampler_let, 1 << 10) \
     value(TextureFormatsTier1, texture_formats_tier1, 1 << 3) \
+    value(UniformBufferStandardLayout, uniform_buffer_standard_layout, 1 << 11) \
     value(UnrestrictedPointerParameters, unrestricted_pointer_parameters, 1 << 4) \
 
 #define ENUM_DECLARE_VALUE(__value, _, ...) \
@@ -163,25 +173,25 @@ namespace WGSL {
 #define ENUM_DECLARE_PARSE(__name) \
     const __name* parse##__name(const WTF::String&)
 
-#define ENUM_DECLARE(__name) \
-    enum class __name : uint8_t { \
+#define ENUM_DECLARE(__name, __underlyingType) \
+    enum class __name : __underlyingType { \
     ENUM_##__name(ENUM_DECLARE_VALUE) \
     }; \
     ENUM_DECLARE_PRINT_INTERNAL(__name); \
     ENUM_DECLARE_TO_STRING(__name); \
     ENUM_DECLARE_PARSE(__name);
 
-ENUM_DECLARE(AddressSpace);
-ENUM_DECLARE(AccessMode);
-ENUM_DECLARE(TexelFormat);
-ENUM_DECLARE(InterpolationType);
-ENUM_DECLARE(InterpolationSampling);
-ENUM_DECLARE(ShaderStage);
-ENUM_DECLARE(SeverityControl);
-ENUM_DECLARE(TriggeringRule);
-ENUM_DECLARE(Builtin);
-ENUM_DECLARE(Extension);
-ENUM_DECLARE(LanguageFeature);
+ENUM_DECLARE(AddressSpace, uint8_t);
+ENUM_DECLARE(AccessMode, uint8_t);
+ENUM_DECLARE(TexelFormat, uint8_t);
+ENUM_DECLARE(InterpolationType, uint8_t);
+ENUM_DECLARE(InterpolationSampling, uint8_t);
+ENUM_DECLARE(ShaderStage, uint8_t);
+ENUM_DECLARE(SeverityControl, uint8_t);
+ENUM_DECLARE(TriggeringRule, uint8_t);
+ENUM_DECLARE(Builtin, uint8_t);
+ENUM_DECLARE(Extension, uint8_t);
+ENUM_DECLARE(LanguageFeature, uint16_t);
 
 #undef ENUM_DECLARE
 

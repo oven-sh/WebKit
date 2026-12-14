@@ -79,7 +79,7 @@ https://bungalow.com/
 https://www.capitalgroup.com/
     ShouldDelayReloadWhenRegisteringServiceWorker
 https://www.cbssports.com/
-    (none)
+    AllowsAutoplayToCarryForwardAcrossNavigationQuirk
 https://chatgpt.com/
     NeedsMarginTrimInlineSupportsQuirk
 https://www.cnn.com/
@@ -455,7 +455,8 @@ https://soundcloud.com/
 https://soylent.com/
     (none)
 https://open.spotify.com/
-    NeedsBodyScrollbarWidthNoneDisabledQuirk
+    NeedsStyleSheetInjectedQuirk
+        styleSheet: body { scrollbar-width: auto; }
     ShouldAvoidStartingSelectionOnMouseDownOverPointerCursor
     ShouldBlockAudiblePlaybackWhileAudioIsPlaying
     ShouldDeferIntersectionObserversDuringResize
@@ -585,8 +586,12 @@ https://www.yelp.com/
 https://www.youtube.com/
     HasBrokenEncryptedMediaAPISupportQuirk
     NeedsScrollbarWidthThinDisabledQuirk
+    NeedsSingleOwnerLoginStorageAccessQuirk
+        secondaryURL: [*://*.google.com/*]
     NeedsSingleOwnerMainFrameCNAMECloakingCookieCapQuirk
         secondaryURL: [*://*.youtube.com/*, *://*.google.com/*]
+    NeedsStorageAccessOnLoginButtonClickQuirk
+        elementSelector: a[href^="https://accounts.google.com/ServiceLogin"], a[href^="https://accounts.google.com/ServiceLogin"] *
 https://www.youtube-nocookie.com/
     (none)
 https://www.zillow.com/

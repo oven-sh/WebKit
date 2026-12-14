@@ -572,7 +572,7 @@ void WebPage::clearDictationAlternatives(Vector<DictationContext>&& contexts)
 
     HashSet<DictationContext> setOfContextsToRemove;
     setOfContextsToRemove.reserveInitialCapacity(contexts.size());
-    for (auto context : contexts)
+    for (auto context : borrow(contexts))
         setOfContextsToRemove.add(context);
 
     auto documentRange = makeRangeSelectingNodeContents(*document);
@@ -683,7 +683,7 @@ void WebPage::bindRemoteAccessibilityFrames(int processIdentifier, WebCore::Fram
 #endif
 }
 
-void WebPage::resolveAccessibilityHitTestForTesting(WebCore::FrameIdentifier frameID, const WebCore::IntPoint& point, CompletionHandler<void(String)>&& completionHandler)
+void WebPage::resolveAccessibilityHitTestForTesting(WebCore::FrameIdentifier frameID, const WebCore::IntPoint& point, CompletionHandler<void(String&&)>&& completionHandler)
 {
     RefPtr webFrame = WebProcess::singleton().webFrame(frameID);
     if (!webFrame)
@@ -1686,10 +1686,13 @@ static void drawPDFPage(PDFDocument *pdfDocument, CFIndex pageIndex, CGContextRe
 
     RetainPtr<PDFPage> pdfPage = [pdfDocument pageAtIndex:pageIndex];
     NSRect cropBox = [pdfPage boundsForBox:kPDFDisplayBoxCropBox];
-    if (NSIsEmptyRect(cropBox))
+    if (CGRectIsEmpty(cropBox))
         cropBox = [pdfPage boundsForBox:kPDFDisplayBoxMediaBox];
-    else
-        cropBox = NSIntersectionRect(cropBox, [pdfPage boundsForBox:kPDFDisplayBoxMediaBox]);
+    else {
+        cropBox = CGRectIntersection(cropBox, [pdfPage boundsForBox:kPDFDisplayBoxMediaBox]);
+        if (CGRectIsNull(cropBox))
+            cropBox = CGRectZero;
+    }
 
     // Always auto-rotate PDF content regardless of the paper orientation.
     NSInteger rotation = [pdfPage rotation];
@@ -4479,8 +4482,9 @@ void WebPage::updateVisibleContentRects(const VisibleContentRectUpdateInfo& visi
             send(Messages::WebPageProxy::DidSetPageScaleFactor(scaleFromUIProcess.value()));
         }
 
+        // scrollPosition would scroll the page to it, stopping a rubber band; applyScrollUpdate() below applies it instead.
         if (!hasSetPageScale && m_isInStableState && shouldSetCorePageScale)
-            setCorePageScaleFactor(scaleToUse, scrollPosition, true);
+            setCorePageScaleFactor(scaleToUse, frameView->scrollPosition(), true);
     }
 
     if (scrollPosition != frameView->scrollPosition())

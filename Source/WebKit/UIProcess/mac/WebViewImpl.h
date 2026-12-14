@@ -38,7 +38,6 @@
 #include "TransientZoomState.h"
 #include "WKLayoutMode.h"
 #include "WebMouseEvent.h"
-#include <WebCore/BitmapImage.h>
 #include <WebCore/DOMPasteAccess.h>
 #include <WebCore/DigitalCredentialsRequestData.h>
 #include <WebCore/FocusDirection.h>
@@ -50,6 +49,7 @@
 #include <WebCore/PlatformPlaybackSessionInterface.h>
 #include <WebCore/ScrollTypes.h>
 #include <WebCore/ShareableBitmap.h>
+#include <WebCore/SharedBuffer.h>
 #include <WebCore/TextAnimationTypes.h>
 #include <WebCore/TextIndicator.h>
 #include <WebCore/UserInterfaceLayoutDirection.h>
@@ -140,7 +140,6 @@ enum class HysteresisState : bool;
 }
 
 namespace WebCore {
-class BitmapImage;
 class ColorSpace;
 class IntPoint;
 struct DataDetectorElementInfo;
@@ -492,7 +491,7 @@ public:
 
     void preferencesDidChange();
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     void updateAXCustomColorModeControlsVisibility();
 #endif
 
@@ -581,6 +580,7 @@ public:
     void draggedImage(NSImage *, CGPoint endPoint, NSDragOperation);
     NSDragOperation draggingEntered(id <NSDraggingInfo>);
     NSDragOperation draggingUpdated(id <NSDraggingInfo>);
+    NSDragOperation currentDragOperation() const;
     void draggingExited(id <NSDraggingInfo>);
     bool prepareForDragOperation(id <NSDraggingInfo>);
     bool performDragOperation(id <NSDraggingInfo>);
@@ -601,7 +601,7 @@ public:
     void startWindowDrag();
 
     void startDrag(const WebCore::DragItem&, WebCore::ShareableBitmap::Handle&& image, const std::optional<WebCore::FrameIdentifier>& = std::nullopt);
-    void setPromisedDataForImage(Ref<WebCore::BitmapImage>&&, const String& filename, const String& extension, const String& title, const String& url, const String& visibleURL, RefPtr<WebCore::FragmentedSharedBuffer>&& archiveBuffer, const String& pasteboardName, const String& pasteboardOrigin);
+    void setPromisedDataForImage(Ref<WebCore::FragmentedSharedBuffer>&& imageData, const String& imageUTI, RefPtr<WebCore::SharedBuffer>&& tiffData, const String& filename, const String& extension, const String& title, const String& url, const String& visibleURL, RefPtr<WebCore::FragmentedSharedBuffer>&& archiveBuffer, const String& pasteboardName, const String& pasteboardOrigin);
     void writePromisedImageDragDataToPasteboard(NSPasteboard *);
     void pasteboardChangedOwner(NSPasteboard *);
     void provideDataForPasteboard(NSPasteboard *, NSString *type);
@@ -1126,7 +1126,8 @@ private:
     HashSet<pid_t> m_registeredRemoteAccessibilityPids;
 
     struct PromisedImageDragData {
-        Ref<WebCore::BitmapImage> image;
+        Ref<WebCore::FragmentedSharedBuffer> imageData;
+        RefPtr<WebCore::SharedBuffer> tiffData;
         String filename;
         String extension;
         String title;
@@ -1260,7 +1261,7 @@ private:
     const RetainPtr<WKTextSelectionController> m_textSelectionController;
 #endif
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     const RetainPtr<WKAXCustomColorModePreferencesController> m_axCustomColorModeControlsController;
 #endif
 } SWIFT_SHARED_REFERENCE(incrementCheckedPtrCountOnWebViewImpl, decrementCheckedPtrCountOnWebViewImpl) SWIFT_RETURNED_AS_UNRETAINED_BY_DEFAULT;

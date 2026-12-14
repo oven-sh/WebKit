@@ -2386,7 +2386,6 @@ slowPathOp(throw_static_error)
 slowPathOp(typeof)
 slowPathOp(unreachable)
 slowPathOp(new_promise)
-slowPathOp(new_generator)
 slowPathOp(new_async_function_generator)
 
 macro llintSlowPathOp(opcodeName)
@@ -2739,11 +2738,6 @@ end)
 
 
 llintOp(op_yield, OpYield, macro (unused, unused, unused)
-    notSupported()
-end)
-
-
-llintOp(op_create_generator_frame_environment, OpYield, macro (unused, unused, unused)
     notSupported()
 end)
 

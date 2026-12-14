@@ -662,12 +662,12 @@ void WebFrameProxy::didCreateSubframe(WebCore::FrameIdentifier frameID, String&&
 void WebFrameProxy::prepareForProvisionalLoadInProcess(WebProcessProxy& process, API::Navigation& navigation, BrowsingContextGroup& group, std::optional<Site> effectiveSite, CompletionHandler<void(std::optional<WebCore::PageIdentifier>)>&& completionHandler)
 {
     if (isMainFrame())
-        return completionHandler(*webPageIDInCurrentProcess());
+        return completionHandler(webPageIDInCurrentProcess());
 
     // A response can send the navigation back to the process of the frame's current document.
     if (process.coreProcessIdentifier() == this->process().coreProcessIdentifier()) {
         m_provisionalFrame = nullptr;
-        return completionHandler(*webPageIDInCurrentProcess());
+        return completionHandler(webPageIDInCurrentProcess());
     }
 
     Site site = effectiveSite ? *effectiveSite : Site { navigation.currentRequest().url() };
@@ -734,14 +734,15 @@ void WebFrameProxy::commitProvisionalFrame(IPC::Connection& connection, FrameIde
 {
     ASSERT(m_page);
     if (m_provisionalFrame) {
-        ASSERT(url().isEmpty() || WebCore::Site { url() } != WebCore::Site { request.url() } || process().isDocumentIsolationPolicyProcess() != m_provisionalFrame->process().isDocumentIsolationPolicyProcess());
-
-        // Keep FrameProcess alive until message reply, so the current active document could finish dispatching necessary events.
-        protect(process())->sendWithAsyncReply(Messages::WebPage::LoadDidCommitInAnotherProcess(frameID, m_provisionalFrame->process().coreProcessIdentifier(), m_layerHostingContextIdentifier, nullptr, std::nullopt), [keepAlive = FrameProcessRefWithExpiration::create(Ref { frameProcess() }, unloadEventsExpirationDelay)](DidCacheOutgoingDocument) { }, *webPageIDInCurrentProcess());
+        ASSERT(url().isEmpty() || WebCore::Site { url() } != WebCore::Site { request.url() } || process().isDocumentIsolationPolicyProcess() != m_provisionalFrame->process().isDocumentIsolationPolicyProcess() || process().wasTerminated());
 
         WebCore::ProcessIdentifier oldProcessID = process().coreProcessIdentifier();
         std::optional<WebCore::PageIdentifier> oldPageID = webPageIDInCurrentProcess();
         WebCore::ProcessIdentifier newProcessID = m_provisionalFrame->process().coreProcessIdentifier();
+
+        // Keep FrameProcess alive until message reply, so the current active document can finish dispatching necessary events.
+        if (oldPageID)
+            protect(process())->sendWithAsyncReply(Messages::WebPage::LoadDidCommitInAnotherProcess(frameID, newProcessID, m_layerHostingContextIdentifier, nullptr, std::nullopt), [protectedFrameProcess = FrameProcessRefWithExpiration::create(Ref { frameProcess() }, unloadEventsExpirationDelay)](DidCacheOutgoingDocument) { }, *oldPageID);
 
         if (RefPtr process = std::exchange(m_provisionalFrame, nullptr)->takeFrameProcess()) {
             setProcess(process.releaseNonNull());
@@ -979,9 +980,13 @@ void WebFrameProxy::notifyParentOfLoadCompletion(WebProcessProxy& childFrameProc
 
 std::optional<WebCore::PageIdentifier> WebFrameProxy::webPageIDInCurrentProcess() const
 {
-    if (RefPtr page = m_page.get())
-        return page->webPageIDInProcess(protect(process()));
-    return std::nullopt;
+    RefPtr page = m_page;
+    if (!page)
+        return std::nullopt;
+    Ref process = this->process();
+    if (page->isTerminatedSubframeProcess(process))
+        return std::nullopt;
+    return page->webPageIDInProcess(process);
 }
 
 auto WebFrameProxy::traverseNext() const -> TraversalResult
@@ -1414,7 +1419,9 @@ WebCore::CertificateInfo WebFrameProxy::provisionalCertificateInfoFromNetworkPro
     if (!url.protocolIsSecure())
         return { };
 
-    if (CertificateInfo certificateInfo = protect(process())->certificateInfoForHostAndPort(hostAndPort); !certificateInfo.isEmpty())
+    RefPtr provisionalFrame = m_provisionalFrame;
+    Ref process = provisionalFrame ? provisionalFrame->process() : this->process();
+    if (auto certificateInfo = process->certificateInfoForHostAndPort(hostAndPort); !certificateInfo.isEmpty())
         return certificateInfo;
 
     RefPtr page = m_page.get();
@@ -1429,7 +1436,7 @@ WebCore::CertificateInfo WebFrameProxy::provisionalCertificateInfoFromNetworkPro
 
     connection->waitForAndDispatchImmediately<Messages::WebFrameProxyFromNetworkProcess::ReceivedMainResourceResponseWithCertificateInfo>(frameID(), 0_s);
 
-    CertificateInfo certificateInfo = protect(process())->certificateInfoForHostAndPort(hostAndPort);
+    auto certificateInfo = process->certificateInfoForHostAndPort(hostAndPort);
     if (certificateInfo.isEmpty())
         RELEASE_LOG_ERROR(Network, "Unexpectedly missing certificate info");
     return certificateInfo;
@@ -1445,14 +1452,6 @@ void WebFrameProxy::receivedMainResourceResponseWithCertificateInfo(String&& hos
     if (RefPtr provisionalFrame = m_provisionalFrame)
         return protect(provisionalFrame->process())->setCertificateInfoForHostAndPort(WTF::move(hostAndPort), WTF::move(certificateInfo));
     protect(process())->setCertificateInfoForHostAndPort(WTF::move(hostAndPort), WTF::move(certificateInfo));
-}
-
-void WebFrameProxy::setCertificateInfoForProcessSwapOnNavigationResponse(const URL& url, WebCore::CertificateInfo&& certificateInfo)
-{
-    ASSERT(isMainFrame());
-    ASSERT(!certificateInfo.isEmpty());
-
-    protect(process())->setCertificateInfoForHostAndPort(url.hostAndPort(), WTF::move(certificateInfo));
 }
 
 } // namespace WebKit

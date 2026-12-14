@@ -1043,6 +1043,7 @@ public:
     void jitAssertCodeBlockOnCallFrameWithType(GPRReg scratchGPR, JITType);
     void jitAssertCodeBlockMatchesCurrentCalleeCodeBlockOnCallFrame(GPRReg scratchGPR, GPRReg scratchGPR2, UnlinkedCodeBlock&);
     void jitAssertCodeBlockOnCallFrameIsOptimizingJIT(GPRReg scratchGPR);
+    void jitAssertGeneratorFrameSlotInBounds(GPRReg cellGPR, unsigned internalFieldIndex);
 #else
     void jitAssertIsInt32(GPRReg) { }
     void jitAssertIsJSInt32(GPRReg) { }
@@ -1057,6 +1058,7 @@ public:
     void jitAssertCodeBlockOnCallFrameWithType(GPRReg, JITType) { }
     void jitAssertCodeBlockOnCallFrameIsOptimizingJIT(GPRReg) { }
     void jitAssertCodeBlockMatchesCurrentCalleeCodeBlockOnCallFrame(GPRReg, GPRReg, UnlinkedCodeBlock&) { }
+    void jitAssertGeneratorFrameSlotInBounds(GPRReg, unsigned) { }
 #endif
 
     void jitReleaseAssertNoException(VM&);

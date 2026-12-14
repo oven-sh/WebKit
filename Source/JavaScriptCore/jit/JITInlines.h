@@ -30,6 +30,7 @@
 #include "CommonSlowPathsInlines.h"
 #include "JIT.h"
 #include "JSCInlines.h"
+#include <wtf/Borrow.h>
 
 namespace JSC {
 
@@ -93,10 +94,8 @@ ALWAYS_INLINE void JIT::updateTopCallFrame()
 }
 
 template<typename OperationType>
-ALWAYS_INLINE MacroAssembler::Call JIT::appendCallWithExceptionCheck(const CodePtr<CFunctionPtrTag> function)
+ALWAYS_INLINE void JIT::exceptionCheckAfterCall()
 {
-    updateTopCallFrame();
-    MacroAssembler::Call call = appendCall(function);
     using ResultType = typename FunctionTraits<OperationType>::ResultType;
     if constexpr (isExceptionOperationResult<ResultType>) {
 #if ASSERT_ENABLED
@@ -107,7 +106,14 @@ ALWAYS_INLINE MacroAssembler::Call JIT::appendCallWithExceptionCheck(const CodeP
         exceptionCheck(branchTestPtr(NonZero, operationExceptionRegister<ResultType>()));
     } else
         exceptionCheck();
-    return call;
+}
+
+template<typename OperationType>
+ALWAYS_INLINE void JIT::appendCallWithExceptionCheck(const CodePtr<CFunctionPtrTag> function)
+{
+    updateTopCallFrame();
+    appendCall(function);
+    exceptionCheckAfterCall<OperationType>();
 }
 
 template<typename OperationType>
@@ -115,25 +121,15 @@ ALWAYS_INLINE void JIT::appendCallWithExceptionCheck(Address function)
 {
     updateTopCallFrame();
     appendCall(function);
-    using ResultType = typename FunctionTraits<OperationType>::ResultType;
-    if constexpr (isExceptionOperationResult<ResultType>) {
-#if ASSERT_ENABLED
-        Jump ok = branchPtr(Equal, AbsoluteAddress(vm().addressOfException()), operationExceptionRegister<ResultType>());
-        breakpoint();
-        ok.link(this);
-#endif
-        exceptionCheck(branchTestPtr(NonZero, operationExceptionRegister<ResultType>()));
-    } else
-        exceptionCheck();
+    exceptionCheckAfterCall<OperationType>();
 }
 
 template<typename OperationType>
-ALWAYS_INLINE MacroAssembler::Call JIT::appendCallSetJSValueResult(const CodePtr<CFunctionPtrTag> function, VirtualRegister dst)
+ALWAYS_INLINE void JIT::appendCallSetJSValueResult(const CodePtr<CFunctionPtrTag> function, VirtualRegister dst)
 {
     updateTopCallFrame();
-    MacroAssembler::Call call = appendCall(function);
+    appendCall(function);
     emitPutVirtualRegister(dst, returnValueGPR);
-    return call;
 }
 
 template<typename OperationType>
@@ -145,11 +141,10 @@ ALWAYS_INLINE void JIT::appendCallSetJSValueResult(Address function, VirtualRegi
 }
 
 template<typename OperationType>
-ALWAYS_INLINE MacroAssembler::Call JIT::appendCallWithExceptionCheckSetJSValueResult(const CodePtr<CFunctionPtrTag> function, VirtualRegister dst)
+ALWAYS_INLINE void JIT::appendCallWithExceptionCheckSetJSValueResult(const CodePtr<CFunctionPtrTag> function, VirtualRegister dst)
 {
-    MacroAssembler::Call call = appendCallWithExceptionCheck<OperationType>(function);
+    appendCallWithExceptionCheck<OperationType>(function);
     emitPutVirtualRegister(dst, returnValueGPR);
-    return call;
 }
 
 template<typename OperationType>
@@ -160,12 +155,11 @@ ALWAYS_INLINE void JIT::appendCallWithExceptionCheckSetJSValueResult(Address fun
 }
 
 template<typename OperationType, typename Bytecode>
-ALWAYS_INLINE MacroAssembler::Call JIT::appendCallWithExceptionCheckSetJSValueResultWithProfile(const Bytecode& bytecode, const CodePtr<CFunctionPtrTag> function, VirtualRegister dst)
+ALWAYS_INLINE void JIT::appendCallWithExceptionCheckSetJSValueResultWithProfile(const Bytecode& bytecode, const CodePtr<CFunctionPtrTag> function, VirtualRegister dst)
 {
-    MacroAssembler::Call call = appendCallWithExceptionCheck<OperationType>(function);
+    appendCallWithExceptionCheck<OperationType>(function);
     emitValueProfilingSite(bytecode, returnValueGPR);
     emitPutVirtualRegister(dst, returnValueGPR);
-    return call;
 }
 
 template<typename OperationType, typename Bytecode>
@@ -273,7 +267,7 @@ ALWAYS_INLINE void JIT::emitJumpSlowToHot(Jump jump, int relativeOffset)
 {
     ASSERT(m_bytecodeIndex); // This method should only be called during hot/cold path generation, so that m_bytecodeIndex is set.
 
-    jump.linkTo(m_labels[m_bytecodeIndex.offset() + relativeOffset], this);
+    jump.linkTo(borrow(m_labels)[m_bytecodeIndex.offset() + relativeOffset], this);
 }
 
 #if ENABLE(SAMPLING_FLAGS)

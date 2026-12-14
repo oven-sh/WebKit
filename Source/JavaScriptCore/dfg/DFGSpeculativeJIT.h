@@ -46,7 +46,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 class GPRTemporary;
 class JSValueOperand;
@@ -1737,6 +1737,15 @@ public:
     void compilePerformPromiseThen(Node*);
     void compilePerformPromiseThenOneHandler(Node*);
 
+    template<typename JSClass>
+    void emitInitializeFrameSlots(GPRReg objectGPR, unsigned numberOfFrameSlots)
+    {
+        static_assert(JSClass::offsetOfNumberOfFrameSlots() + sizeof(uint64_t) == JSClass::offsetOfFrameSlot(0));
+        store64(TrustedImm64(numberOfFrameSlots), Address(objectGPR, JSClass::offsetOfNumberOfFrameSlots()));
+        for (unsigned index = 0; index < numberOfFrameSlots; ++index)
+            storeTrustedValue(jsUndefined(), Address(objectGPR, JSClass::offsetOfFrameSlot(index)));
+    }
+
     template<typename JSClass, typename Operation>
     void compileCreateInternalFieldObject(Node*, Operation);
     template<typename JSClass, typename Operation>
@@ -2761,7 +2770,7 @@ private:
 #define DFG_TYPE_CHECK(source, edge, typesPassedThrough, jumpToFail) \
     DFG_TYPE_CHECK_WITH_EXIT_KIND(BadType, source, edge, typesPassedThrough, jumpToFail)
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 
