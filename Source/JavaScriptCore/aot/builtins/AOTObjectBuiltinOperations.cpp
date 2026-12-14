@@ -17,6 +17,7 @@
 #include "AOTObject.h"
 #include "AOTObjectInternal.h"
 #include "AOTObjectModel.h"
+#include "AOTObjectModelCaches.h"
 #include "AOTOperationArguments.h"
 #include "AOTOperationScope.h"
 #include "AOTPendingStars.h"
@@ -458,6 +459,8 @@ static JSValue listOwnProperties(Instance* instance, JSValue value, OwnPropertyL
     VM& vm = *instance->vm;
     auto scope = DECLARE_THROW_SCOPE(vm);
     if (Object* compiled = instance->state->objects->layouts.compiledObject(value); compiled && !globalObject->isHavingABadTime()) {
+        if (JSObject* extra = compiled->extraProperties(); extra && extra->structure()->isDictionary() && instance->state->objects->caches->propertyLists.isSecondWalk(extra->structureID(), compiled->shapeWord(), compiled->orderWord() & orderAndCountMask))
+            compiled->finishFillingExtraProperties(vm);
         if (JSArray* array = tryListOwnProperties(globalObject, *compiled, list))
             return array;
         if (PropertyWalk::hasGetterToCall(compiled)) {
