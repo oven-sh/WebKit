@@ -276,7 +276,8 @@ NODELETE static ALWAYS_INLINE unsigned getArgumentsLength(DirectArguments* argum
 
 NODELETE static ALWAYS_INLINE unsigned getArgumentsLength(ClonedArguments* arguments)
 {
-    ASSERT(arguments->isIteratorProtocolFastAndNonObservable());
+    // Another thread can have changed the protocol since the caller looked.
+    ASSERT(threadsEnabled() || arguments->isIteratorProtocolFastAndNonObservable());
     JSValue lengthValue = arguments->getDirect(clonedArgumentsLengthPropertyOffset);
     ASSERT(lengthValue.isInt32() && lengthValue.asInt32() >= 0);
     return lengthValue.asInt32();
