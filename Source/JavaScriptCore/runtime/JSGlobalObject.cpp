@@ -995,8 +995,8 @@ JSGlobalObject::~JSGlobalObject()
 {
     clearWeakTickets();
 #if ENABLE(REMOTE_INSPECTOR)
-    protect(inspectorController())->globalObjectDestroyed();
-    m_inspectorDebuggable->globalObjectDestroyed();
+    if (m_inspectorController) [[likely]]
+        disconnectInspectorController();
 #endif
 
     if (m_debugger)
@@ -1133,10 +1133,7 @@ void JSGlobalObject::init(VM& vm)
 #endif
 
 #if ENABLE(REMOTE_INSPECTOR)
-    m_inspectorController = makeUnique<Inspector::JSGlobalObjectInspectorController>(*this);
-    lazyInitialize(m_inspectorDebuggable, JSGlobalObjectDebuggable::create(*this));
-    m_inspectorDebuggable->init();
-    m_consoleClient = protect(inspectorController())->consoleClient().get();
+    createInspectorController();
 #endif
 
     m_functionPrototype.set(vm, this, FunctionPrototype::create(vm, FunctionPrototype::createStructure(vm, this, jsNull()))); // The real prototype will be set once ObjectPrototype is created.
@@ -4052,7 +4049,8 @@ void JSGlobalObject::setInspectable(bool inspectable)
 {
 #if ENABLE(REMOTE_INSPECTOR)
     // FIXME: <http://webkit.org/b/246237> Local inspection should be controlled by `inspectable` API.
-    m_inspectorDebuggable->setInspectable(inspectable);
+    if (m_inspectorDebuggable) [[likely]]
+        m_inspectorDebuggable->setInspectable(inspectable);
 #else
     UNUSED_PARAM(inspectable);
 #endif
@@ -4062,7 +4060,7 @@ bool JSGlobalObject::inspectable() const
 {
 #if ENABLE(REMOTE_INSPECTOR)
     // FIXME: <http://webkit.org/b/246237> Local inspection should be controlled by `inspectable` API.
-    return m_inspectorDebuggable->inspectable();
+    return m_inspectorDebuggable && m_inspectorDebuggable->inspectable();
 #else
     return false;
 #endif
@@ -4071,7 +4069,8 @@ bool JSGlobalObject::inspectable() const
 void JSGlobalObject::setIsITML()
 {
 #if ENABLE(REMOTE_INSPECTOR)
-    m_inspectorDebuggable->setIsITML();
+    if (m_inspectorDebuggable)
+        m_inspectorDebuggable->setIsITML();
 #endif
 }
 
@@ -4080,7 +4079,8 @@ void JSGlobalObject::setName(const String& name)
     m_name = name;
 
 #if ENABLE(REMOTE_INSPECTOR)
-    m_inspectorDebuggable->update();
+    if (m_inspectorDebuggable) [[likely]]
+        m_inspectorDebuggable->update();
 #endif
 }
 
@@ -4406,6 +4406,31 @@ void JSGlobalObject::cachedFunctionExecutableForFunctionConstructor(FunctionExec
 Inspector::JSGlobalObjectInspectorController& JSGlobalObject::inspectorController() const
 {
     return *m_inspectorController.get();
+}
+
+void JSGlobalObject::createInspectorController()
+{
+    JSC_BEGIN_REMOVABLE_ENTRY_POINT(Inspector, ReturnDefault, void)
+    m_inspectorController = makeUnique<Inspector::JSGlobalObjectInspectorController>(*this);
+    lazyInitialize(m_inspectorDebuggable, JSGlobalObjectDebuggable::create(*this));
+    m_inspectorDebuggable->init();
+    m_consoleClient = protect(inspectorController())->consoleClient().get();
+    JSC_END_REMOVABLE_ENTRY_POINT
+}
+
+void JSGlobalObject::disconnectInspectorController()
+{
+    JSC_BEGIN_REMOVABLE_ENTRY_POINT(Inspector, Abort, void)
+    protect(inspectorController())->globalObjectDestroyed();
+    m_inspectorDebuggable->globalObjectDestroyed();
+    JSC_END_REMOVABLE_ENTRY_POINT
+}
+
+void JSGlobalObject::InspectorControllerDeleter::operator()(Inspector::JSGlobalObjectInspectorController* controller) const
+{
+    JSC_BEGIN_REMOVABLE_ENTRY_POINT(Inspector, Abort, void)
+    delete controller;
+    JSC_END_REMOVABLE_ENTRY_POINT
 }
 #endif
 
