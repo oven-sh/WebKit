@@ -3629,7 +3629,9 @@ static void validateFlatProgram(BytecodePattern* bytecode, const FlatProgram& pr
     if (!countingResult || bytecodeResult == JSRegExpResult::ErrorNoMemory)
         return;
     validateFlatProgramResult(program, input, start, { *countingResult, countingOutput.span().data() }, { bytecodeResult, bytecodeOutput.span().data() });
-    if (remainingTurns != bytecodeRemainingTurns) {
+    // In a lookbehind the JIT and the flat program test whether an alternative has room before it begins, and so begin fewer turns than the bytecode, which finds out term by term.
+    bool hasLookbehind = bytecode->m_source.contains("(?<="_s) || bytecode->m_source.contains("(?<!"_s);
+    if (remainingTurns != bytecodeRemainingTurns && !hasLookbehind) {
         dataLogLn("validateRegExpFlatProgram: turns differ at start ", start, ": flat program ", matchLimit - remainingTurns, " interpreter ", matchLimit - bytecodeRemainingTurns);
         dataLogLn("  pattern: ", bytecode->m_source);
         dataLogLn("  subject: ", input);
