@@ -1,0 +1,249 @@
+#include "config.h"
+#include "YarrLinearBacktracker.h"
+
+#include "Options.h"
+#include "YarrCanonicalize.h"
+#include <wtf/TZoneMallocInlines.h>
+
+namespace JSC { namespace Yarr {
+
+WTF_MAKE_TZONE_ALLOCATED_IMPL(LinearBacktracker);
+
+static constexpr unsigned stepsPerInstruction = 3;
+static constexpr unsigned stepsPerLookup = 8;
+static constexpr unsigned stepsPerNewEntry = 96;
+static constexpr size_t bytesPerEntry = 96;
+
+LinearBacktracker::LinearBacktracker(const LinearPattern& pattern, LinearTable& table)
+    : m_pattern(pattern)
+    , m_table(table)
+{
+}
+
+size_t LinearBacktracker::estimatedSizeInBytes() const
+{
+    return sizeof(*this) + m_sizeOfMaps + capacityInBytes(m_tags);
+}
+
+JSRegExpResult LinearBacktracker::search(StringView subject, unsigned start, std::span<int> output, int64_t maxSteps)
+{
+    m_subject = subject;
+    m_maxSteps = maxSteps;
+    m_tags.fill(-1, m_pattern.tagCount);
+    m_numberOfCurrentTexts = std::nullopt;
+
+    JSRegExpResult result = JSRegExpResult::NoMatch;
+    for (auto position = m_table.findStartOfMatch(start); position; position = m_table.findStartOfMatch(*position + 1)) {
+        m_tags[0] = *position;
+        result = run(m_pattern.indexOfBody(), *position);
+        if (result != JSRegExpResult::NoMatch || m_pattern.triesOneStart)
+            break;
+    }
+
+    if (result == JSRegExpResult::Match)
+        memcpySpan(output, m_tags.subspan(0, std::min(m_tags.size(), output.size())));
+    m_jobs.clear();
+    m_subject = { };
+    return result;
+}
+
+ALWAYS_INLINE void LinearBacktracker::push(Job job)
+{
+    m_isOutOfMemory |= m_jobs.sizeInBytes() >= Options::maxRegExpStackSize() / 2 || !m_jobs.tryAppend(job);
+}
+
+ALWAYS_INLINE int LinearBacktracker::exchangeTag(unsigned tag, int value)
+{
+    if (m_pattern.referencedGroups.get(tag / 2))
+        m_numberOfCurrentTexts = std::nullopt;
+    return std::exchange(m_tags[tag], value);
+}
+
+// The same number means the same texts in all referenced groups. One that is still open or long is told by its bounds.
+unsigned LinearBacktracker::numberOfTexts()
+{
+    constexpr int maxLengthCompared = 64;
+
+    Vector<char16_t, 128> texts;
+    for (size_t group : m_pattern.referencedGroups) {
+        int begin = m_tags[2 * group];
+        int end = m_tags[2 * group + 1];
+        if ((begin < 0) == (end < 0) && end - begin <= maxLengthCompared) {
+            texts.append(end - begin);
+            for (int i = begin; i < end; ++i)
+                texts.append(m_subject[i]);
+        } else {
+            for (int half : { maxLengthCompared + 1, begin >> 16, begin, end >> 16, end })
+                texts.append(static_cast<char16_t>(half));
+        }
+    }
+
+    m_table.addSteps(2 * stepsPerLookup + texts.size());
+    if (auto entry = m_numberOfTexts.find<StringViewHashTranslator>(StringView(texts.span())); entry != m_numberOfTexts.end())
+        return entry->value;
+    m_table.addSteps(stepsPerNewEntry);
+    m_sizeOfMaps += bytesPerEntry + texts.sizeInBytes();
+    return m_numberOfTexts.add(String(texts.span()), m_numberOfTexts.size() + 1).iterator->value;
+}
+
+auto LinearBacktracker::outcomesOf(unsigned part, const Job& job) -> Outcomes&
+{
+    if (m_sizeOfMaps > Options::regExpLinearMemoryLimit() / 2) [[unlikely]] {
+        m_outcomes.clear();
+        m_numberOfTexts.clear();
+        m_numberOfCurrentTexts = std::nullopt;
+        m_sizeOfMaps = 0;
+    }
+    if (!m_numberOfCurrentTexts)
+        m_numberOfCurrentTexts = numberOfTexts();
+    auto pack = [](uint64_t high, unsigned low) { return high << 32 | low; };
+    auto entry = m_outcomes.add({ pack(*m_numberOfCurrentTexts, job.value / 64), pack(part, 2 * job.index + job.isInEmptyIteration) }, Outcomes { });
+    m_table.addSteps(entry.isNewEntry ? stepsPerNewEntry : stepsPerLookup);
+    if (entry.isNewEntry)
+        m_sizeOfMaps += bytesPerEntry;
+    return entry.iterator->value;
+}
+
+std::optional<unsigned> LinearBacktracker::consumeBackReference(const LinearInstruction& instruction, MatchDirection direction, unsigned position)
+{
+    int begin = m_tags[instruction.operand];
+    int end = m_tags[instruction.operand + 1];
+    if (begin < 0 || end < 0)
+        return position;
+    unsigned length = end - begin;
+    if (length > (direction == Forward ? m_subject.length() - position : position))
+        return std::nullopt;
+    unsigned nextPosition = direction == Forward ? position + length : position - length;
+    if (m_pattern.splitsPair(m_subject, nextPosition))
+        return std::nullopt;
+
+    auto characterAt = [&](unsigned index) -> char32_t {
+        return m_pattern.splitsPair(m_subject, index + 1) ? U16_GET_SUPPLEMENTARY(m_subject[index], m_subject[index + 1]) : m_subject[index];
+    };
+    for (unsigned i = 0; i < length;) {
+        m_table.addSteps(2);
+        char32_t expected = characterAt(begin + i);
+        char32_t actual = characterAt(std::min(position, nextPosition) + i);
+        if (expected != actual && !(instruction.ignoresCase && areCanonicallyEquivalent(expected, actual, m_pattern.isUnicode ? CanonicalMode::Unicode : CanonicalMode::UCS2)))
+            return std::nullopt;
+        i += U16_LENGTH(expected);
+    }
+    return nextPosition;
+}
+
+// The thread is always live, so what the table knows for certain is not tested again. Of its jobs, a match leaves only those that restore tags.
+JSRegExpResult LinearBacktracker::run(unsigned part, unsigned position)
+{
+    using Op = LinearInstruction::Op;
+
+    const LinearProgram& program = m_pattern.program(part);
+    const size_t firstJob = m_jobs.size();
+    auto keepsCaptures = [&](unsigned part) { return part == m_pattern.indexOfBody() || m_pattern.lookarounds[part].endTag; };
+    auto isLive = [&](unsigned pc) { return m_table.isLive(m_subject, part, pc, position); };
+    auto setTags = [&](unsigned begin, unsigned end, int value) {
+        m_table.addSteps(end - begin);
+        for (unsigned tag = begin; tag < end; ++tag) {
+            if (m_tags[tag] != value)
+                push({ Job::Kind::RestoreTag, false, tag, static_cast<unsigned>(exchangeTag(tag, value)) });
+        }
+    };
+
+    unsigned pc = program.start;
+    bool goesOn = true;
+    bool isInEmptyIteration = false;
+    bool hasMatched = false;
+    // Only behind an instruction where paths join can a thread repeat another. It looks at the next Split.
+    bool hasJoined = false;
+    while (true) {
+        m_table.addSteps(stepsPerInstruction);
+        if (m_isOutOfMemory || m_table.steps() > m_maxSteps) [[unlikely]]
+            return m_isOutOfMemory ? JSRegExpResult::ErrorNoMemory : JSRegExpResult::ErrorHitLimit;
+
+        if (!goesOn) {
+            if (m_jobs.size() == firstJob)
+                return hasMatched ? JSRegExpResult::Match : JSRegExpResult::NoMatch;
+            Job job = m_jobs.takeLast();
+            if (job.kind == Job::Kind::RestoreTag)
+                exchangeTag(job.index, job.value);
+            else if (job.kind == Job::Kind::RememberOutcome) {
+                auto& outcomes = outcomesOf(part, job);
+                outcomes.known |= 1ULL << (job.value % 64);
+                outcomes.matched |= static_cast<uint64_t>(hasMatched) << (job.value % 64);
+            } else if (!hasMatched) {
+                pc = job.index;
+                position = job.value;
+                isInEmptyIteration = job.isInEmptyIteration;
+                hasJoined = false;
+                goesOn = true;
+            }
+            continue;
+        }
+
+        auto& instruction = program.instructions[pc];
+        unsigned next = instruction.next;
+        hasJoined |= program.predecessorsOf(pc).size() + (pc == program.start) > 1;
+        switch (instruction.op) {
+        case Op::Match:
+            if (keepsCaptures(part)) {
+                m_jobs.removeAllMatching([](const Job& job) { return job.kind != Job::Kind::RestoreTag; }, firstJob);
+                return JSRegExpResult::Match;
+            }
+            hasMatched = true;
+            goesOn = false;
+            break;
+        case Op::Consume:
+            position = m_pattern.advance(program.direction, m_subject, position);
+            isInEmptyIteration = false;
+            break;
+        case Op::BackReference: {
+            auto nextPosition = consumeBackReference(instruction, program.direction, position);
+            isInEmptyIteration &= nextPosition == position;
+            position = nextPosition.value_or(position);
+            goesOn = nextPosition && isLive(next);
+            break;
+        }
+        case Op::Split:
+            if (std::exchange(hasJoined, false)) {
+                Job job { Job::Kind::RememberOutcome, isInEmptyIteration, pc, position };
+                if (auto& outcomes = outcomesOf(part, job); (outcomes.known >> (position % 64)) & 1) {
+                    hasMatched = (outcomes.matched >> (position % 64)) & 1;
+                    goesOn = false;
+                    break;
+                }
+                push(job);
+            }
+            if (!isLive(next))
+                next = instruction.operand;
+            else if (isLive(instruction.operand))
+                push({ Job::Kind::Visit, isInEmptyIteration, instruction.operand, position });
+            break;
+        case Op::Save:
+            setTags(instruction.operand, instruction.operand + 1, position);
+            break;
+        case Op::Clear:
+            setTags(instruction.operand, instruction.endTag, -1);
+            break;
+        case Op::BeginIteration:
+            isInEmptyIteration = true;
+            break;
+        case Op::EndIteration:
+            goesOn = !isInEmptyIteration;
+            break;
+        case Op::PeekAhead:
+        case Op::PeekBehind:
+        case Op::WordBoundary:
+            break;
+        case Op::Lookaround:
+            if ((m_pattern.program(instruction.operand).hasBackReferences || keepsCaptures(instruction.operand)) && m_table.isStart(instruction.operand, position)) {
+                JSRegExpResult result = run(instruction.operand, position);
+                if (result != JSRegExpResult::Match && result != JSRegExpResult::NoMatch)
+                    return result;
+                goesOn = (result == JSRegExpResult::Match) != instruction.invert;
+            }
+            break;
+        }
+        pc = next;
+    }
+}
+
+} } // namespace JSC::Yarr

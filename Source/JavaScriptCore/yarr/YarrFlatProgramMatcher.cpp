@@ -971,6 +971,7 @@ struct Enclosure {
             for (unsigned i = 0; i < count; ++i) {
                 if (input[begin + i] != input[position + i] && !(op.needed && areEqualIgnoringCase(input[begin + i], input[position + i], op.target)))
                     return cannotReadBackward;
+                --budget;
             }
             return position;
         }
@@ -1095,6 +1096,12 @@ struct Machine {
             case Step::Jumped:
                 continue;
             case Step::Matched:
+                if (enclosure.furthestPosition > output[1]) [[unlikely]] {
+                    if (auto furthest = overdraftOfMatch(enclosure.startOffset(), output[1], enclosure.furthestPosition, enclosure.budget)) {
+                        output[1] = *furthest;
+                        return JSRegExpResult::ErrorOverBudget;
+                    }
+                }
                 return JSRegExpResult::Match;
             case Step::NoMatch:
                 return JSRegExpResult::NoMatch;
@@ -1121,6 +1128,12 @@ struct Machine {
 
     ALWAYS_INLINE bool chargeStep() { return enclosure.template charge<isFull>(1, position); }
     ALWAYS_INLINE void chargeForUnitsSince(unsigned begin) { enclosure.charge(position - begin, position); }
+
+    ALWAYS_INLINE void chargeForFixedCount(unsigned count)
+    {
+        if (count > maxFixedCountWithoutCharge) [[unlikely]]
+            enclosure.charge(count, position + count);
+    }
 
     // A greedy run has paid for giving its units back when it took them, unless it was a known run.
     ALWAYS_INLINE void chargeForGivingBack(unsigned count)
@@ -1159,6 +1172,8 @@ struct Machine {
         size_t index = memoIndex(row, at);
         if constexpr (isFull) {
             if (unsigned liveCaptureBounds = program.aroundMemoRow[row].liveCaptureBounds) {
+                constexpr unsigned stepsPerHashedSearch = 32;
+                enclosure.budget -= stepsPerHashedSearch;
                 uint32_t* slot = findCaptureKeyedSlot(program, memoTableParts->captureKeyedTable, index, output, liveCaptureBounds, false);
                 return slot ? slot[1] : 0;
             }
@@ -1513,24 +1528,23 @@ struct Machine {
     // The caller has tested for as many units.
     ALWAYS_INLINE bool consumeMembers(const CharacterSetBits& set, unsigned count)
     {
-        if constexpr (isFull) {
-            unsigned at = position;
-            for (unsigned i = 0; i < count; ++i) {
-                unsigned width = at < length ? widthOfMember(set, at, length) : 0;
-                if (!width)
-                    return false;
-                at += width;
-            }
-            position = at;
-            return true;
-        } else {
-            for (unsigned i = 0; i < count; ++i) {
-                if (!contains(set, input[position + i]))
-                    return false;
-            }
-            position += count;
-            return true;
+        unsigned at = position;
+        unsigned taken = 0;
+        for (; taken < count; ++taken) {
+            unsigned width;
+            if constexpr (isFull)
+                width = at < length ? widthOfMember(set, at, length) : 0;
+            else
+                width = contains(set, input[at]);
+            if (!width)
+                break;
+            at += width;
         }
+        chargeForFixedCount(taken);
+        if (taken < count)
+            return false;
+        position = at;
+        return true;
     }
 
     ALWAYS_INLINE Step runSetCount() { return nextIf(length - position >= op->argument && consumeMembers(characterSets[op->set], op->argument) && hasNeededBehind(position)); }
@@ -2072,7 +2086,8 @@ struct Machine {
     }
 
     ALWAYS_INLINE Step runJump() { return jumpTo(op->target); }
-    ALWAYS_INLINE Step runJumpIfBelow() { return jumpIf(registers()[op->registerIndex] < op->argument); }
+    // A loop of a fixed count that keeps no frames has no LoopBack to pay at.
+    ALWAYS_INLINE Step runJumpIfBelow() { return chargeStep() ? jumpIf(registers()[op->registerIndex] < op->argument) : Step::OverBudget; }
     ALWAYS_INLINE Step runJumpIfNotBelow() { return jumpIf(registers()[op->registerIndex] >= op->argument); }
     ALWAYS_INLINE Step runNeedsInputElseJump() { return jumpIf(length - position < op->needed); }
 
@@ -2312,6 +2327,7 @@ struct Machine {
                 if (expected == noCharacter || actual == noCharacter || (ignoresCase ? !areEqualIgnoringCase(expected, actual, op->target) : expected != actual))
                     return Step::Failed;
                 i += U16_LENGTH(expected) - 1;
+                enclosure.charge(1, position + i);
             }
             position += count;
             return Step::Next;
@@ -2326,6 +2342,7 @@ struct Machine {
             for (unsigned i = 0; i < count; ++i) {
                 if (ignoresCase ? !areEqualIgnoringCase(input[begin + i], input[position + i], op->target) : input[begin + i] != input[position + i])
                     return Step::Failed;
+                enclosure.charge(1, position + i);
             }
             position += count;
             return Step::Next;
@@ -2742,9 +2759,15 @@ static NEVER_INLINE JSRegExpResult matchBehindLimit(const FlatProgram& program, 
         return JSRegExpResult::ErrorHitLimit;
     if (program.programThatFindsEndsOfRuns)
         return matchByPolicy<CharType, true>(*program.programThatFindsEndsOfRuns, std::span { input, enclosure.length }, enclosure.startOffset(), output, FlatMatchPolicy::HandsOverEarly, enclosure.allowance);
+
+    // With the table it can go on for much longer than the JIT, whose limit only the program that counts turns can tell.
+    int64_t allowance = program.jitCountsTurns ? std::min<int64_t>(enclosure.allowance, matchLimit) : enclosure.allowance;
+    JSRegExpResult result;
     if (isFull || program.captureKeyedMemoRows)
-        return matchRemembering<CharType, true>(program, input, enclosure.length, enclosure.startOffset(), output, enclosure.allowance);
-    return matchRemembering(program, input, enclosure.length, enclosure.startOffset(), output, enclosure.allowance);
+        result = matchRemembering<CharType, true>(program, input, enclosure.length, enclosure.startOffset(), output, allowance);
+    else
+        result = matchRemembering(program, input, enclosure.length, enclosure.startOffset(), output, allowance);
+    return result == JSRegExpResult::ErrorOverBudget && allowance < enclosure.allowance ? JSRegExpResult::ErrorHitLimit : result;
 }
 
 template<typename CharType, bool isFull>

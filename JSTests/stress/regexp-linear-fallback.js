@@ -1,11 +1,14 @@
 //@ runDefault
 //@ run("no-regexp-jit", "--useRegExpJIT=0")
 //@ run("forced", "--forceRegExpLinearEngine=1")
+//@ run("table", "--useRegExpLinearAutomata=0")
 //@ run("image", "--useRegExpImageMode=1")
 //@ run("image-hands-over-first", "--useRegExpImageMode=1", "--regExpBacktrackingAllowance=500000")
 //@ run("flat-program", "--useRegExpImageMode=1", "--useRegExpJIT=0")
 
 // Backtracking alone either reaches Yarr::matchLimit on these and reports no match, or does not finish.
+
+load("./resources/regexp-time-limit.js", "caller relative");
 
 function shouldBe(actual, expected, what) {
     if (JSON.stringify(actual) !== JSON.stringify(expected))
@@ -45,9 +48,13 @@ for (const regExp of [/(?:a+)+b|a*!/g, /(?:a+)+b|a*!/y]) {
     shouldBe([regExp.test(a + "!" + a), regExp.lastIndex], [false, 0], regExp);
 }
 
+// The engines have to agree that nothing matches inside a surrogate pair.
+check(/^.*\B.*$/u, "a\u{1f600}b", null);
+
 // Patterns that it declines are still matched to the end.
-check(/(a+)+b|(!)\2/, a.slice(0, 14) + "!!", ["!!", undefined, "!"]);
+check(new RegExp(`(a+)+b|!${"(?=".repeat(9)}!${")".repeat(9)}`), a.slice(0, 14) + "!!", ["!", undefined]);
 check(/(a+)+b|!{1,1000000}/, a.slice(0, 16) + "!!", ["!!", undefined]);
 
 // A loop that ends the pattern never goes back, so only its lookahead can find it over budget.
 shouldBe(/(?:\w(?=.*$))+/.exec("a".repeat(400000))[0].length, 400000, "lookahead in the last loop");
+shouldNotHaveTakenMinutes();

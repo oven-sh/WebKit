@@ -10,6 +10,7 @@
 #include "AOTCodeTemplates.h"
 #include "AOTImageTestSupport.h"
 #include "AOTRegExpCompiler.h"
+#include "AOTRegExpMatchPlan.h"
 #include "AOTRegExpTestSupport.h"
 #include "AOTVector.h"
 #include "JSLock.h"
@@ -677,6 +678,23 @@ static void testRoutineCallAcrossLargeBody()
 #endif
 }
 
+static void testPlanThatBacktracksTakesOnlyShortSubjects()
+{
+    auto maxLengthOf = [](ASCIILiteral source) {
+        Yarr::ErrorCode error = Yarr::ErrorCode::NoError;
+        Yarr::YarrPattern pattern(source, { }, error, Yarr::ExecutionMode::IncludeSubpatterns, Yarr::PatternAnalysis::CharacterClassForms);
+        std::unique_ptr<const RegExpMatchPlan> plan = planRegExpMatch(pattern, false);
+        AOT_TEST_CHECK(plan);
+        return maxLengthWithoutBudget(*plan, plan->isSearched);
+    };
+    for (ASCIILiteral linear : { "^\\w+@\\w+$"_s, "^.*\\.js$"_s, "^\\w+(?:-\\w+)*$"_s })
+        AOT_TEST_CHECK(maxLengthOf(linear) == RegExpMatchNode::unbounded);
+    for (ASCIILiteral quadratic : { "^\\S+@\\S+$"_s, "^(\\S+)@(\\S+)$"_s, "^(?:a*b|a)*"_s, "^(?:a(?:a*b)?)*"_s, "^(?:a(?=a*b))*"_s })
+        AOT_TEST_CHECK(maxLengthOf(quadratic) == 1024);
+    AOT_TEST_CHECK(maxLengthOf("^\\s*(.*?)\\s*$"_s) == 64);
+    AOT_TEST_CHECK(maxLengthOf("a*a*a*a*a*a*b"_s) < 16);
+}
+
 static void testCodeStopsOverBacktrackingBudget()
 {
     LaidOutRegExps laidOut = layOut({ Source { "(?:xx|y)x*[cd]"_s, { } } });
@@ -801,6 +819,7 @@ std::span<const NativeTest> regExpImageTests()
         { "regexp-image/entry-without-code-gives-match-up"_s, testEntryWithoutCodeGivesMatchUp },
         { "regexp-image/users-far-apart-share-unit"_s, testUsersFarApartShareUnit },
         { "regexp-image/routine-is-called-across-large-body"_s, testRoutineCallAcrossLargeBody },
+        { "regexp-image/plan-that-backtracks-takes-only-short-subjects"_s, testPlanThatBacktracksTakesOnlyShortSubjects },
         { "regexp-image/code-stops-over-backtracking-budget"_s, testCodeStopsOverBacktrackingBudget },
         { "regexp-image/long-subject-allows-match-limit-turns"_s, testLongSubjectAllowsMatchLimitTurns },
         { "regexp-image/equal-tables-are-one-symbol"_s, testEqualTablesAreOneSymbol },

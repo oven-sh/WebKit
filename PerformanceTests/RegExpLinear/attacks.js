@@ -25,9 +25,10 @@ const attacks = {
     "many-small-matches": [/(a+)+b|!/g, n => ("a".repeat(19) + "!").repeat(n / 20), n => n / 20],
     "state-explosion": [/(?:a|b|ab)*a[ab]{20}c/, n => coinFlips(n) + "b".repeat(21) + "c", 0],
     "state-explosion-mild": [/a[ab]{20}[ab]{0,90}\b[ab]/, coinFlips, 0],
-    "unprotected/huge-nfa": [/(?:a+){5000}b\b/, n => "a".repeat(n) + "ba", 0],
-    "unprotected/backreference": [/(a+)\1b\b/, n => "a".repeat(n) + "ba", 0],
-    "unprotected/all-matches": [/a*b|a/g, n => "a".repeat(n), n => n],
+    "huge-nfa": [/(?:a+){5000}b\b/, n => "a".repeat(n) + "ba", 0],
+    "backreference": [/(a+)\1b\b/, n => "a".repeat(n) + "ba", 0],
+    "all-matches": [/a*b|a/g, n => "a".repeat(n), n => n],
+    "unprotected/distinct-references": [/<(\w+)>.*?<\/\1>/, n => Array.from({ length: n / 8 }, (_, i) => `<a${i}>`).join("") + "</b>", 0],
 };
 
 if (!globalThis.arguments?.length)

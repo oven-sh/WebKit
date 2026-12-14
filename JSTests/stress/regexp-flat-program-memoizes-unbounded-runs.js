@@ -1,3 +1,4 @@
+//@ requireOptions("--useRegExpLinearFallback=0")
 //@ runDefault("--useRegExpJIT=0", "--validateRegExpFlatProgram=1")
 //@ runDefault("--useRegExpImageMode=1")
 //@ runDefault

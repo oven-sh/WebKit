@@ -1,6 +1,5 @@
 #pragma once
 
-#include "MatchResult.h"
 #include "YarrLinearPattern.h"
 #include <wtf/HashMap.h>
 #include <wtf/text/StringView.h>
@@ -15,28 +14,19 @@ class LinearAutomaton {
     WTF_MAKE_NONCOPYABLE(LinearAutomaton);
 public:
     enum class Goal : uint8_t {
-        // Finds the match that backtracking would, writes its tags to the output, and returns its bounds.
+        // Writes the bounds of the match that backtracking would find.
         Search,
-        // The same for the body of a lookaround at one position. A start of 0 means a match, and the end is how far it read.
+        // Writes the tags of the match that backtracking would find at one position.
         Capture,
-        // As Capture, but stops at any match and has no output.
+        // Stops at any match at one position, and has no output.
         Test,
-        // Sets a bit of the output for every position where any match ends. Never returns a match.
-        MarkEnds,
     };
 
     LinearAutomaton(LinearMatcher&, const LinearProgram&, Goal, unsigned firstTag, unsigned endTag, size_t cacheLimit);
     ~LinearAutomaton();
 
-    // The start of the result is JSRegExpResult::ErrorHitLimit if the matcher ran out of credit.
-    MatchResult run(StringView subject, unsigned start, int* output);
-
-    // Whether it tracks captures and has filled its cache. The run that first fills it stops as if out of credit.
-    bool hasTooManyStatesForCaptures() const { return m_hasTooManyStatesForCaptures; }
-
-    // Finds the tags of a match that is known to begin at `start` and to end no later than `end`, without states.
-    // Returns false when out of credit or memory.
-    bool retrace(StringView subject, unsigned start, unsigned end, int* output);
+    // ErrorHitLimit: the matcher is out of credit.
+    JSRegExpResult run(StringView subject, unsigned start, std::span<int> output);
 
     size_t estimatedSizeInBytes() const;
 
@@ -61,7 +51,6 @@ private:
         enum class Kind : uint8_t { Step, Accept, Reject, Query };
 
         Kind kind;
-        bool marksEnd { false };
         // Step: a row. Query: a lookaround.
         unsigned operand { 0 };
         unsigned firstMove { 0 };
@@ -96,10 +85,9 @@ private:
 
     enum class Closure : uint8_t { Complete, CutsOffRest, NeedsAnswer };
 
-    template<MatchDirection, typename CharType> MatchResult runInDirection(std::span<const CharType>, unsigned start, int* output);
-    template<MatchDirection, typename CharType> bool retraceInDirection(std::span<const CharType>, unsigned start, unsigned end, int* output);
-    Edge resolve(unsigned row, unsigned symbol, unsigned position);
-    void perform(const Action&, unsigned position, int* output);
+    template<MatchDirection, typename CharType> JSRegExpResult runInDirection(std::span<const CharType>, unsigned start, std::span<int> output);
+    Edge resolve(unsigned row, unsigned symbol, StringView subject, unsigned position);
+    void perform(const Action&, unsigned position, std::span<int> output);
 
     unsigned startRow(unsigned symbolBehind);
     unsigned internState(unsigned context, Starts);
@@ -136,7 +124,6 @@ private:
     Vector<Move> m_moves;
     Vector<Edge> m_startRowOfContext;
     HashMap<uint64_t, unsigned> m_lastStateOfHash;
-    bool m_hasTooManyStatesForCaptures { false };
 
     Vector<int> m_registers;
 
@@ -156,7 +143,6 @@ private:
     Vector<Stamps> m_stamps;
     unsigned m_stamp { 0 };
     unsigned m_unansweredLookaround { 0 };
-    bool m_reachedMatch { false };
     // In units that take about as long as a step of backtracking.
     uint64_t m_work { 0 };
 };

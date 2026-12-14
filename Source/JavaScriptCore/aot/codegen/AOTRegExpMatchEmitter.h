@@ -30,6 +30,7 @@ public:
     Bounds match(LBasicBlock misses, Begin = Begin::AtStart, LValue first = nullptr);
     LValue addressAt(Word32 index);
     bool isSearched(Begin) const;
+    const RegExpMatchPlan& plan() const { return m_plan; }
     bool testsFirstCharacterAtPlace() const;
     Word32 indexOf(LValue bound);
     Word32 indexOfGroupBound(LValue boundOrNull);

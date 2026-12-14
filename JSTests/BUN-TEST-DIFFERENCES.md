@@ -197,7 +197,10 @@ Rules for an edit to an upstream test:
 - Fork code: `RegExp::matchWithBothEngines` (`runtime/RegExp.cpp`), see `yarr/LinearEngine.md`.
 - How to recognize it: a test expects no match of a pattern that does match, and passes with `--useRegExpLinearFallback=0`.
 - Files: `LayoutTests/fast/regex/script-tests/slow.js` and `slow-expected.txt`, one expectation;
-  `stress/regexp-fixedcount-zero-length-content-backtrack.js` is about the backtracking engines and runs with that option.
+  `stress/regexp-fixedcount-zero-length-content-backtrack.js` and `stress/regexp-legacy-static-properties-rematch-failure.js` are about
+  a backtracking engine that gives up, and run with that option.
+- The fallback also hides a backtracking engine that has become slow or runs out of memory. A test for that runs with the option too,
+  by its own `//@` line or in the mode `regexp-backtracking-only`.
 
 ---
 
@@ -259,7 +262,7 @@ Upstream's too, and run by the `test` job.
 - `Tools/Scripts/run-javascriptcore-tests`: `--no-slow` and `--asan`, passed on to `run-jsc-stress-tests`; the port lookup
   also runs wherever `--jsc-only` is given (so the JSCOnly port can be tested on macOS and Windows, where `jsc` is
   `<root>/bin/jsc`).
-- `Tools/Scripts/run-jsc-stress-tests`: `--asan` sets `$asan`, for `//@ skip if $asan`.
+- `Tools/Scripts/run-jsc-stress-tests`: `--asan` sets `$asan`, for `//@ skip if $asan`; the mode `regexp-backtracking-only` (A14).
 - `Tools/Scripts/webkitdirs.pm`: on Windows the machine's architecture is read from the registry (no `uname`; an emulated
   x64 perl on Windows-on-ARM reports `AMD64`); `ARM64` as cmake on Windows spells it is `arm64`.
 
@@ -295,8 +298,10 @@ Not upstream's: a sync neither brings nor changes them. Most are named `stress/b
 | `stress/regexp-greedy-group-with-minimum-can-match-empty.js` | `YarrPattern` drops the minimum of a greedy group that has no maximum and whose body can match the empty string: the results are the same as with the minimum |
 | `stress/regexp-linear-engine-matches-specification.js` | the non-backtracking engine gives what the specification's matcher gives on random patterns |
 | `stress/regexp-linear-fallback.js`, `-from-inlined-test.js`, `-counts-runs.js`, `-split-pairs.js` | each way of backtracking without end is counted and handed to the non-backtracking engine, from the code of an image, a flat program and a `test()` that the DFG or FTL inlined too |
-| `stress/regexp-linear-fallback-many-captures.js`, `-retracing-loses.js` | captures that give the non-backtracking engine too many states are found by retracing the match, in a lookaround too, unless that is slower |
-| `stress/regexp-linear-fallback-memory.js` | the matchers of a VM stay within `regExpLinearMemoryLimit`, a long lookbehind or cheap restarts build no automaton, and a long subject leaves no debt for a short one |
+| `stress/regexp-linear-fallback-many-captures.js`, `-counted-captures.js` | captures that give an automaton too many states are found with the table, in a lookaround too |
+| `stress/regexp-linear-fallback-many-matches.js`, `-shares-table.js` | the matches of a search take linear time together, and its table answers for no other subject |
+| `stress/regexp-linear-fallback-backreferences.js`, `-last-turn.js` | a pattern with backreferences gets its answer, and so does one that needs no budget but runs out of memory |
+| `stress/regexp-linear-fallback-memory.js` | the matchers of a VM stay within `regExpLinearMemoryLimit`, cheap lookarounds and restarts make none, and wide alternations and long fixed counts do |
 | `stress/regexp-linear-fallback-pays-for-reading.js` | a global search stays linear where an automaton reads further than backtracking does |
 | `stress/regexp-long-source.js` | the limit of 1 MiB on the source of a pattern does not include the text of character classes made only of characters and ranges, up to 4 MiB in all. Everything else is "too large" where it was before |
 | `stress/regexp-lookaround-releases-paren-contexts.js` | YarrJIT frees the state of the groups in a lookaround once the lookaround has matched: a search over a long input finds its match, where it used to run out of stack and report none |
@@ -317,7 +322,7 @@ Not upstream's: a sync neither brings nor changes them. Most are named `stress/b
 | `stress/regexp-flat-program-texts-behind-runs.js` | a flat program whose start scan is selective (`\/[^\/]*\.log`) looks once for the text that every match holds behind a run without a bound, when its attempts have come 128 units without a match and as many are left: results are those of a search written out by hand, and the bytecode's |
 | `stress/regexp-flat-program-alternative-at-input-end.js` | a flat program of a pattern with an alternative that begins with `$` (`\/name\|$`) still searches for where a match can begin and for the text that the other alternatives hold, and tries the end of the subject last: `(?:R)\|$` finds what R finds, or the end |
 | `stress/regexp-flat-program-start-pair.js` | a flat program of a pattern that begins with a text looks through a subject of 64 units or more for two units of the text, a vector at a time, before it asks its start table: it matches where `indexOf` finds the text |
-| `stress/regexp-image-code-hands-long-searches-over.js` | with `--useRegExpImageMode=1`, in a `jsc` that has the ahead-of-time compiler: the code of a pattern stops after nine turns a unit and 65,537, and the match is made again by the flat programs, which give it up where the JIT does. In a `jsc` without the compiler the option changes nothing, and both runs hold the JIT to the same answers |
+| `stress/regexp-image-code-hands-long-searches-over.js` | with `--useRegExpImageMode=1` and without the non-backtracking engine, in a `jsc` that has the ahead-of-time compiler: the code of a pattern stops after nine turns a unit and 65,537, and the match is made again by the flat programs, which give it up where the JIT does. In a `jsc` without the compiler the option changes nothing, and both runs hold the JIT to the same answers |
 | `stress/switch-string-substring-of-base-widened-by-atomization.js` | a `switch` over strings that reads the characters of a substring in place, in its base, goes by the width that the base has now: atomizing the base may have put an equal 16-bit string in its place since the substring was made (DFG and FTL) |
 | `stress/bun-weak-map-and-set-shrunk-before-eden-collection.js` | the buffer of a `WeakMap` or `WeakSet` counts in the heap's size as it is behind a collection (`WeakMapImpl::reconcileWeakReferencesAtGCEnd`; upstream counts it as the last visit found it), but an eden collection never leaves that size below what the collection before it left: a buffer that shrank stops counting at the next full collection |
 | `stress/intl-timezone-posix-style.js` | `EST5EDT`, `CST6CDT`, `MST7MDT` and `PST8PDT` stay aliases of their `America/*` zones (tc39/ecma402#1103) on every ICU, including those where CLDR treats them as canonical zones (45 and earlier, 49 and later): accepted, kept as written, not in `supportedValuesOf`, same offsets and names as the primary zone, and resolved to it when they are the host's zone |

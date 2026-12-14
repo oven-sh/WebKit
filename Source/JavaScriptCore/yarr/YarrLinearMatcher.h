@@ -1,10 +1,18 @@
 #pragma once
 
+#include "MatchResult.h"
 #include "YarrLinearAutomaton.h"
 #include <wtf/DoublyLinkedList.h>
+#include <wtf/ScopedLambda.h>
 #include <wtf/text/StringView.h>
 
-namespace JSC { namespace Yarr {
+namespace JSC {
+
+class JSString;
+
+namespace Yarr {
+
+class LinearTable;
 
 // Bounds the memory of all the matchers of a VM, which subjects decide and the collector does not know of. It does not own them.
 class LinearMatcherPool {
@@ -27,114 +35,92 @@ private:
 
 // The non-backtracking engine for one RegExp. Only the thread of its VM may use it. See LinearEngine.md.
 //
-// Work costs credit, in steps of backtracking. A match that runs out of it is given up. What was built for it stays.
-// Reading the subject is paid for afterwards, which can leave a debt for the next match.
+// Work costs credit, in steps of backtracking. A turn that runs out of it is given up. What was built for it stays.
 class LinearMatcher : public DoublyLinkedListNode<LinearMatcher> {
     WTF_MAKE_TZONE_ALLOCATED(LinearMatcher);
     WTF_MAKE_NONCOPYABLE(LinearMatcher);
 public:
-    LinearMatcher(StringView source, OptionSet<Flags>);
+    struct Request {
+        StringView subject;
+        // Null, or the string that the subject is all of. The matches of one search know each other by it.
+        JSString* string;
+        unsigned start;
+        // The offset vector. Empty if only the bounds are wanted.
+        std::span<int> output;
+    };
+
+    // Takes an allowance. Over budget, the result is JSRegExpResult::ErrorHitLimit and how far it got.
+    // That is offsetNoMatch if no allowance would help: it has reached matchLimit or run out of memory.
+    using Backtrack = ScopedLambda<MatchResult(int64_t)>;
+
+    LinearMatcher(StringView source LIFETIME_BOUND, OptionSet<Flags>);
     ~LinearMatcher();
 
-    enum class Status : uint8_t { Ready, NeedsCredit, Unsupported };
-    Status prepare(StringView source, OptionSet<Flags>, int64_t credit);
-    void limitDebtForReading(unsigned maxSteps);
-    // Whether a search by backtracking can cost more than in proportion to how far it moves the start.
-    bool mayBeatRestarts(StringView source, OptionSet<Flags>);
+    // Finishes a match that backtracking has begun with its first allowance.
+    MatchResult takeTurns(const Request&, unsigned furthestOffset, const Backtrack&);
 
-    // Without an output it finds only the bounds. The start of the result is JSRegExpResult::ErrorHitLimit when out of credit.
-    ALWAYS_INLINE MatchResult match(StringView subject, unsigned start, int* output)
-    {
-        if (start > subject.length()) [[unlikely]]
-            return MatchResult::failed();
-        if (subject.length() - start > m_maxDistanceFromEnd) {
-            start = subject.length() - m_maxDistanceFromEnd;
-            if (U16_IS_LEAD(subject[start - 1]))
-                --start;
-        }
-        constexpr unsigned charactersPerStep = 4;
-        m_stepsSpentOnReading = 0;
-        m_endOfSearch = start;
-        MatchResult result = m_needsMoreThanSearch ? matchSlow(subject, start, output) : search(subject, start, output);
-        spendOnReading((m_endOfSearch - start) / charactersPerStep);
-        return result;
-    }
+    // Whether a search is under way whose matches together have overrun the budget of its whole subject.
+    bool wantsToGoFirst() const;
+    std::optional<MatchResult> tryToGoFirst(const Request&);
 
+    // For forceRegExpLinearEngine.
+    bool compileAtAnyCost();
+    MatchResult matchAtAnyCost(const Request&);
+
+    bool isCompiled() const { return !!m_pattern; }
     size_t estimatedSizeInBytes() const;
 
     // For LinearAutomaton.
     const LinearPattern& pattern() const LIFETIME_BOUND { return *m_pattern; }
-    // Where an automaton with Goal::Search leaves how far it has read.
-    unsigned& endOfSearch() LIFETIME_BOUND { return m_endOfSearch; }
-    JSRegExpResult testLookaround(unsigned index, unsigned position);
-    bool spend(uint64_t work)
-    {
-        m_credit -= work;
-        return m_credit >= 0;
-    }
+    int64_t& credit() LIFETIME_BOUND { return m_credit; }
+    JSRegExpResult testLookaround(unsigned index, StringView subject, unsigned position);
 
 private:
     friend class LinearMatcherPool;
     friend class WTF::DoublyLinkedListNode<LinearMatcher>;
 
-    struct Lookaround {
-        std::unique_ptr<LinearAutomaton> tester;
-        std::unique_ptr<LinearAutomaton> marker;
+    struct Search;
+    struct Progress;
+
+    // Of one program.
+    struct Automata {
+        std::unique_ptr<LinearAutomaton> finder;
         std::unique_ptr<LinearAutomaton> capturer;
-        // For the current match.
-        uint64_t charactersRead { 0 };
-        Vector<int> marks;
     };
 
-    ALWAYS_INLINE MatchResult search(StringView subject, unsigned start, int* output)
-    {
-        if (output && m_capturingSearcher)
-            return capture(*m_capturingSearcher, subject, start, output);
-        return m_searcher->run(subject, start, output ? output : m_bounds.data());
-    }
-
-    ALWAYS_INLINE MatchResult capture(LinearAutomaton& automaton, StringView subject, unsigned start, int* output)
-    {
-        if (!automaton.hasTooManyStatesForCaptures()) [[likely]] {
-            MatchResult result = automaton.run(subject, start, output);
-            if (!automaton.hasTooManyStatesForCaptures()) [[likely]]
-                return result;
-        }
-        return captureByRetracing(automaton, subject, start, output);
-    }
-
-    bool spendOnReading(uint64_t steps)
-    {
-        m_stepsSpentOnReading += steps;
-        return spend(steps);
-    }
-
     void payForCompiling(uint64_t instructions);
+    bool tryCompile();
     void forgetPattern();
-    MatchResult captureByRetracing(LinearAutomaton&, StringView, unsigned start, int* output);
-    MatchResult matchSlow(StringView, unsigned start, int* output);
-    LinearAutomaton& ensureAutomaton(std::unique_ptr<LinearAutomaton>&, unsigned lookaround, LinearAutomaton::Goal);
-    bool markPositions(unsigned lookaround);
-    bool captureInLookarounds(const LinearProgram&, int* output);
 
+    size_t findSearch(const Request&);
+    MatchResult continueSearch(const Request&, const Invocable<MatchResult(Progress&)> auto&);
+    bool endsSearch(const Request&, MatchResult) const;
+    bool isOfUse(const Search&) const;
+
+    void earn(Search&, int64_t credit);
+    std::optional<MatchResult> takeTurn(const Request&, Progress&, int64_t credit);
+    MatchResult takeLastTurns(const Request&, Progress&, int64_t maxCredit);
+    std::optional<MatchResult> matchWithAutomata(const Request&, Progress&);
+    std::optional<MatchResult> matchWithTable(const Request&, Search&);
+    LinearAutomaton& ensureAutomaton(unsigned program, LinearAutomaton::Goal);
+    bool captureInLookarounds(const LinearProgram&, std::span<int> output, const Invocable<bool(unsigned, unsigned)> auto& capture);
+    void numberDuplicateGroups(std::span<int> output) const;
+
+    const StringView m_source;
     std::unique_ptr<LinearPattern> m_pattern;
-    std::unique_ptr<LinearAutomaton> m_searcher;
-    std::unique_ptr<LinearAutomaton> m_capturingSearcher;
-    Vector<Lookaround> m_lookarounds;
+    Vector<Automata> m_automata;
+    Vector<Search, 0, CrashOnOverflow, 1> m_searches;
+    // While the automata run: what there is of the table of their subject.
+    const LinearTable* m_currentTable { nullptr };
     LinearMatcherPool* m_pool { nullptr };
     LinearMatcher* m_prev { nullptr };
     LinearMatcher* m_next { nullptr };
     size_t m_sizeInPool { 0 };
-    StringView m_subject;
-    int64_t m_credit { 0 };
-    int64_t m_stepsSpentOnReading { 0 };
     size_t m_patternSizeInBytes { 0 };
+    // For compiling and for the automata.
+    int64_t m_credit { 0 };
     unsigned m_instructionsPaidFor { 0 };
-    std::array<int, 2> m_bounds { };
-    unsigned m_maxDistanceFromEnd { 0 };
-    unsigned m_endOfSearch { 0 };
-    std::optional<bool> m_mayBeatRestarts;
-    bool m_needsMoreThanSearch { false };
+    const OptionSet<Flags> m_flags;
     bool m_isUnsupported { false };
 };
 

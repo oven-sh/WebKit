@@ -3847,6 +3847,17 @@ public:
         return false;
     }
 
+    bool alwaysConsumes(std::span<const PatternTerm> terms)
+    {
+        return isSafeToRecurse() && std::ranges::any_of(terms, [&](const PatternTerm& term) {
+            if (!term.quantityMinCount)
+                return false;
+            if (term.type == PatternTerm::Type::ParenthesesSubpattern)
+                return std::ranges::all_of(term.parentheses.disjunction->m_alternatives, [&](auto& alternative) { return alwaysConsumes(alternative->m_terms.span()); });
+            return term.type == PatternTerm::Type::PatternCharacter || term.type == PatternTerm::Type::CharacterClass;
+        });
+    }
+
     // This optimization identifies alternatives in the form of 
     // [^].*[?]<expression>.*[$] for expressions that don't have any 
     // capturing terms. The alternative is changed to <expression> 
@@ -3915,6 +3926,10 @@ public:
             // enclosure's first-occurrence-then-advance search also finds; keep those (validators
             // like /.*foo\s+bar.*$/) on the fast path.
             if (!dotAll() && !(endsWithEOL && !multiline()) && termsMayMatchNewline(alternative, firstExpressionTerm, endIndex))
+                return;
+
+            // An empty match can be found inside a surrogate pair, and once it is widened nothing tells that it has to be dropped.
+            if (m_pattern.eitherUnicode() && !alwaysConsumes(terms.span()))
                 return;
 
             if (!containsCapturingTerms(alternative, firstExpressionTerm, endIndex)) {

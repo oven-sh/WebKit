@@ -219,8 +219,11 @@ RegExpMatchEmitter::Begin ResolvedCallEmitter::beginOfMatch(const RegExpMatch& m
         first = matcher.addressAt(low32(firstIndex));
         length = sub(view.length, low32(firstIndex));
     }
+    unsigned maxLength = maxLengthWithoutBudget(matcher.plan(), matcher.isSearched(begin));
     if (matcher.isSearched(begin))
-        strings.continueIf(belowOrEqual(length, maxLengthSearchedInline), normalEdge(calls));
+        maxLength = std::min<unsigned>(maxLength, maxLengthSearchedInline);
+    if (maxLength != RegExpMatchNode::unbounded)
+        strings.continueIf(belowOrEqual(length, static_cast<int32_t>(maxLength)), normalEdge(calls));
     return begin;
 }
 

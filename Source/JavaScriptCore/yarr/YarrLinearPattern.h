@@ -2,12 +2,18 @@
 
 #include "YarrPattern.h"
 #include <expected>
+#include <wtf/BitVector.h>
 #include <wtf/TZoneMalloc.h>
 #include <wtf/Vector.h>
 
 // The immutable half of the non-backtracking engine: a pattern as prioritized NFAs. See LinearEngine.md.
 
 namespace JSC { namespace Yarr {
+
+size_t capacityInBytes(const auto&... vectors)
+{
+    return (... + (vectors.capacity() * sizeof(vectors[0])));
+}
 
 class LinearSet {
 public:
@@ -66,23 +72,22 @@ struct LinearInstruction {
         PeekBehind, // operand: set.
         WordBoundary, // operand: set.
         Lookaround, // operand: index into LinearPattern::lookarounds.
+        BackReference, // operand: first tag of the group.
     };
 
     static constexpr unsigned variableDistance = std::numeric_limits<unsigned>::max();
     static constexpr uint64_t bitOfTag(unsigned tag) { return 1ULL << std::min(tag, 63U); }
 
     Op op;
-    bool invert { false };
+    bool invert : 1 { false };
+    bool ignoresCase : 1 { false };
     // For a thread that has just consumed a character: it reaches Match whatever follows.
     bool alwaysMatches { false };
     // It may look at the character behind before it consumes another.
     bool needsContext { false };
     unsigned next { 0 };
     unsigned operand { 0 };
-    union {
-        unsigned endTag { 0 };
-        unsigned splitNumber;
-    };
+    unsigned endTag { 0 };
     // Shared by the copies of an instruction in the optional iterations of a counted repetition. The copy
     // at a higher pc has more iterations left, so it matches whatever one at a lower pc does.
     unsigned family { 0 };
@@ -94,19 +99,23 @@ struct LinearInstruction {
 struct LinearProgram {
     static constexpr unsigned matchPC = 0;
 
+    std::span<const unsigned> predecessorsOf(unsigned pc) const { return predecessors.subspan(firstPredecessor[pc], firstPredecessor[pc + 1] - firstPredecessor[pc]); }
+
     Vector<LinearInstruction> instructions;
+    Vector<unsigned> predecessors;
+    Vector<unsigned> firstPredecessor;
     unsigned start { matchPC };
-    unsigned splitCount { 0 };
     MatchDirection direction { Forward };
+    // Also if only one of its lookarounds has.
+    bool hasBackReferences { false };
     // The lowest symbol that the program treats alike when it looks behind.
     Vector<uint16_t> contextOfSymbol;
-    // The program saves the position where each of these held in the lookaround's first tag.
+    // The program saves the position where each of these held in the lookaround's first tag. Not in a pattern with backreferences.
     Vector<unsigned> capturingLookarounds;
 };
 
 struct LinearLookaround {
     LinearProgram body;
-    LinearProgram reversedBody;
     // Sets of the first character: the body cannot match outside the first, and always matches inside the second.
     unsigned possibleSet { 0 };
     unsigned certainSet { 0 };
@@ -114,7 +123,8 @@ struct LinearLookaround {
     unsigned endTag { 0 };
 };
 
-enum class LinearCompileFailure : uint8_t { BackReference, TooLarge, OutOfStack };
+// TooLarge is for the given number of instructions. No number helps against TooComplex.
+enum class LinearCompileFailure : uint8_t { TooLarge, TooComplex, OutOfStack };
 
 struct LinearPattern {
     WTF_MAKE_TZONE_ALLOCATED(LinearPattern);
@@ -124,16 +134,38 @@ public:
     bool setContains(unsigned set, unsigned symbol) const { return sets[set].contains(alphabet.representatives[symbol]); }
     size_t estimatedSizeInBytes() const;
 
+    // The lookarounds, each before the programs that ask for it, and then the body.
+    const LinearProgram& program(unsigned index) const LIFETIME_BOUND { return index == indexOfBody() ? body : lookarounds[index].body; }
+    unsigned indexOfBody() const { return lookarounds.size(); }
+    unsigned programCount() const { return lookarounds.size() + 1; }
+
+    bool splitsPair(StringView subject, unsigned position) const
+    {
+        return isUnicode && position && position < subject.length() && U16_IS_TRAIL(subject[position]) && U16_IS_LEAD(subject[position - 1]);
+    }
+
+    unsigned advance(MatchDirection direction, StringView subject, unsigned position) const
+    {
+        int step = direction == Forward ? 1 : -1;
+        position += splitsPair(subject, position + step) ? 2 * step : step;
+        RELEASE_ASSERT(position <= subject.length());
+        return position;
+    }
+
     LinearProgram body;
     Vector<LinearLookaround> lookarounds;
     Vector<LinearSet> sets;
     LinearAlphabet alphabet;
     Vector<unsigned> duplicateNamedGroupForSubpatternId;
+    BitVector referencedGroups;
     unsigned tagCount { 0 };
+    unsigned instructionCount { 0 };
     // No match begins further from the end of the subject.
     unsigned maxDistanceFromEnd { std::numeric_limits<unsigned>::max() };
     bool isUnicode { false };
     bool triesOneStart { false };
+    bool hasBackReferences { false };
+    bool hasTooManyTagsForAutomata { false };
 };
 
 } } // namespace JSC::Yarr

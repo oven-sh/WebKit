@@ -1,0 +1,349 @@
+#include "config.h"
+#include "YarrLinearTable.h"
+
+#include "Options.h"
+#include <wtf/MathExtras.h>
+#include <wtf/TZoneMallocInlines.h>
+
+namespace JSC { namespace Yarr {
+
+WTF_MAKE_TZONE_ALLOCATED_IMPL(LinearTable);
+
+static size_t wordsForInstructionsOf(const LinearProgram& program)
+{
+    return (program.instructions.size() + 63) / 64;
+}
+
+static uint64_t leastStepsPerBlock(size_t programs, size_t instructions)
+{
+    return 128 * programs + instructions / 8;
+}
+
+int64_t LinearTable::leastStepsToFill(const LinearPattern& pattern, unsigned length)
+{
+    constexpr int64_t stepsToCreate = 2048;
+    return stepsToCreate + (length / blockSize + 1) * leastStepsPerBlock(pattern.programCount(), pattern.instructionCount);
+}
+
+LinearTable::LinearTable(const LinearPattern& pattern, unsigned length)
+    : m_pattern(pattern)
+    , m_blockCount(length / blockSize + 1)
+    , m_parts(pattern.programCount(), [&](size_t index) { return Part { pattern.program(index) }; })
+    , m_positionsBeforeSymbol(FillWith { }, pattern.alphabet.size(), 0)
+    , m_stampAndPositionsOfSet(FillWith { }, pattern.sets.size(), { 0, 0 })
+    , m_stampOfInstruction(FillWith { }, pattern.instructionCount, 0)
+{
+}
+
+std::unique_ptr<LinearTable> LinearTable::tryCreate(const LinearPattern& pattern, unsigned length)
+{
+    size_t blocks = length / blockSize + 1;
+    uint64_t bytesPerBlock = 2 * sizeof(uint64_t) * pattern.programCount() + pattern.instructionCount / 8;
+    if (bytesPerBlock * blocks > std::max<uint64_t>(Options::maxRegExpStackSize(), 2ULL * length))
+        return nullptr;
+
+    size_t blocksInCache = std::bit_floor(std::max<size_t>(Options::regExpLinearCacheSize() / sizeof(uint64_t) / pattern.instructionCount, 2));
+    blocksInCache = std::min(blocksInCache, std::bit_ceil(blocks));
+
+    std::unique_ptr<LinearTable> table { new LinearTable(pattern, length) };
+    for (auto& part : table->m_parts) {
+        size_t wordsOfCarries = wordsForInstructionsOf(part.program);
+        if (!part.starts.tryReserveCapacity(blocks) || !part.carries.tryReserveCapacity((blocks + 1) * wordsOfCarries) || !part.cache.tryGrow(blocksInCache * part.program.instructions.size()))
+            return nullptr;
+        part.carries.insertFill(0, 0, wordsOfCarries);
+        part.blockInCache.fill(blocks, blocksInCache);
+    }
+    return table;
+}
+
+size_t LinearTable::estimatedSizeInBytes() const
+{
+    size_t size = sizeof(*this) + m_sizeOfCrossings + capacityInBytes(m_parts, m_positionsBeforeSymbol, m_stampAndPositionsOfSet, m_stampOfInstruction, m_choices, m_writes);
+    for (auto& part : m_parts)
+        size += capacityInBytes(part.starts, part.carries, part.cache, part.blockInCache);
+    return size;
+}
+
+bool LinearTable::fill(StringView subject, int64_t maxSteps)
+{
+    // A lookaround comes before the program that asks for it.
+    for (auto& part : m_parts) {
+        while (part.starts.size() < m_blockCount) {
+            if (m_steps >= maxSteps)
+                return false;
+            part.carries.insertFill(part.carries.size(), 0, wordsForInstructionsOf(part.program));
+            auto words = wordsOf(subject, part, part.starts.size());
+            part.starts.append(words[part.program.start] & m_boundaries);
+        }
+    }
+    return true;
+}
+
+// Both units of a surrogate pair have its symbol.
+template<typename CharType>
+void LinearTable::readBlock(std::span<const CharType> subject, const Part& part, unsigned block)
+{
+    ++m_stamp;
+    while (!m_symbolsInBlock.isEmpty())
+        m_positionsBeforeSymbol[m_symbolsInBlock.takeLast()] = 0;
+    m_boundaries = std::numeric_limits<uint64_t>::max();
+
+    const bool isForward = part.program.direction == Forward;
+    auto symbolAhead = [&](unsigned position, uint64_t bit) ALWAYS_INLINE_LAMBDA {
+        unsigned unit = isForward ? position : position - 1;
+        if (unit >= subject.size()) [[unlikely]] {
+            if (position > subject.size())
+                m_boundaries &= ~bit;
+            return m_pattern.alphabet.edgeSymbol();
+        }
+        char32_t character = subject[unit];
+        if (U_IS_SURROGATE(character) && m_pattern.isUnicode) [[unlikely]] {
+            U16_GET(subject, 0U, unit, subject.size(), character);
+            if (m_pattern.splitsPair(subject, position))
+                m_boundaries &= ~bit;
+        }
+        return m_pattern.alphabet.symbolOf(character);
+    };
+
+    unsigned position = indexOf(part, block * blockSize);
+    for (uint64_t bit = 1; bit; bit <<= 1, position += isForward ? -1 : 1) {
+        unsigned symbol = symbolAhead(position, bit);
+        if (!std::exchange(m_positionsBeforeSymbol[symbol], m_positionsBeforeSymbol[symbol] | bit))
+            m_symbolsInBlock.append(symbol);
+    }
+    m_symbolBehindBlock = symbolAhead(position, 0);
+}
+
+ALWAYS_INLINE uint64_t LinearTable::positionsBefore(unsigned set)
+{
+    auto& [stamp, positions] = m_stampAndPositionsOfSet[set];
+    if (std::exchange(stamp, m_stamp) != m_stamp) {
+        m_steps += 2 * m_symbolsInBlock.size();
+        positions = 0;
+        for (unsigned symbol : m_symbolsInBlock) {
+            if (m_pattern.setContains(set, symbol))
+                positions |= m_positionsBeforeSymbol[symbol];
+        }
+    }
+    return positions;
+}
+
+uint64_t LinearTable::positionsBehind(unsigned set)
+{
+    return positionsBefore(set) >> 1 | static_cast<uint64_t>(m_pattern.setContains(set, m_symbolBehindBlock)) << 63;
+}
+
+uint64_t LinearTable::positionsOfLookaround(const Part& part, unsigned lookaround, unsigned block) const
+{
+    auto& other = m_parts[lookaround];
+    if (other.program.direction == part.program.direction)
+        return other.starts[block];
+    uint64_t word = other.starts[m_blockCount - 1 - block];
+    return static_cast<uint64_t>(reverseBits32(word)) << 32 | reverseBits32(word >> 32);
+}
+
+// Adds to `bits` the runs of `through` that continue one of them upward. The carry of an addition goes through a whole run at once.
+static ALWAYS_INLINE uint64_t spread(uint64_t bits, uint64_t through)
+{
+    uint64_t seeds = (bits << 1) & through;
+    return bits | seeds | (((through + seeds) ^ through) & through);
+}
+
+// Works back from Match until nothing changes. Whether an iteration is empty makes no difference to whether there is a match.
+// A bit inside a surrogate pair means something only for a Consume, which is then halfway through.
+void LinearTable::computeBlock(StringView subject, Part& part, unsigned block, std::span<uint64_t> words)
+{
+    using Op = LinearInstruction::Op;
+    constexpr unsigned stepsPerWord = 4;
+
+    if (subject.is8Bit())
+        readBlock(subject.span8(), part, block);
+    else
+        readBlock(subject.span16(), part, block);
+    zeroSpan(words);
+
+    auto instructions = part.program.instructions.span();
+    size_t size = wordsForInstructionsOf(part.program);
+    auto carriesIn = part.carries.subspan(block * size, size);
+    auto carriesOut = part.carries.mutableSpan().subspan((block + 1) * size, size);
+    m_pendingInstructions.shrink(0);
+    m_pendingInstructions.append(carriesIn);
+    auto pending = m_pendingInstructions.mutableSpan();
+    pending[0] |= 1 << LinearProgram::matchPC;
+
+    const uint64_t boundaries = m_boundaries;
+    uint64_t steps = leastStepsPerBlock(1, words.size());
+    for (size_t i = 0; i < size; ++steps) {
+        if (!pending[i]) {
+            ++i;
+            continue;
+        }
+        unsigned bit = std::countr_zero(pending[i]);
+        pending[i] &= pending[i] - 1;
+        unsigned pc = 64 * i + bit;
+        auto& instruction = instructions[pc];
+        uint64_t inversion = -static_cast<uint64_t>(instruction.invert);
+        uint64_t live = words[instruction.next] & boundaries;
+
+        switch (instruction.op) {
+        case Op::Match:
+            live = boundaries;
+            break;
+        case Op::Consume: {
+            auto& next = instructions[instruction.next];
+            bool loops = next.op == Op::Split && (next.next == pc || next.operand == pc);
+            uint64_t members = positionsBefore(instruction.operand);
+            uint64_t ends = live;
+            live = spread((ends << 1 | ((carriesIn[i] >> bit) & 1)) & members, loops ? members : ~boundaries << 1);
+            carriesOut[i] |= (ends | (live & ~boundaries)) >> 63 << bit;
+            break;
+        }
+        case Op::BackReference:
+            live = spread(live | ((carriesIn[i] >> bit) & 1), std::numeric_limits<uint64_t>::max());
+            carriesOut[i] |= live >> 63 << bit;
+            break;
+        case Op::Split:
+            live |= words[instruction.operand] & boundaries;
+            break;
+        case Op::Save:
+        case Op::Clear:
+        case Op::BeginIteration:
+        case Op::EndIteration:
+            break;
+        case Op::PeekAhead:
+            live &= positionsBefore(instruction.operand) ^ inversion;
+            break;
+        case Op::PeekBehind:
+            live &= positionsBehind(instruction.operand) ^ inversion;
+            break;
+        case Op::WordBoundary:
+            live &= positionsBefore(instruction.operand) ^ positionsBehind(instruction.operand) ^ inversion;
+            break;
+        case Op::Lookaround:
+            if (!instruction.invert || !m_pattern.program(instruction.operand).hasBackReferences)
+                live &= positionsOfLookaround(part, instruction.operand, block) ^ inversion;
+            break;
+        }
+
+        steps += stepsPerWord - 1;
+        if (std::exchange(words[pc], live) == live)
+            continue;
+        for (unsigned predecessor : part.program.predecessorsOf(pc)) {
+            pending[predecessor / 64] |= 1ULL << (predecessor % 64);
+            i = std::min<size_t>(i, predecessor / 64);
+        }
+    }
+    m_steps += steps;
+}
+
+bool LinearTable::isStart(unsigned part, unsigned position) const
+{
+    unsigned index = indexOf(m_parts[part], position);
+    return (m_parts[part].starts[index / blockSize] >> (index % blockSize)) & 1;
+}
+
+std::optional<unsigned> LinearTable::findStartOfMatch(unsigned position)
+{
+    if (m_pattern.triesOneStart)
+        return isStart(m_pattern.indexOfBody(), position) ? std::optional { position } : std::nullopt;
+    auto& starts = m_parts.last().starts;
+    for (; position / blockSize < m_blockCount; position += blockSize - position % blockSize, ++m_steps) {
+        if (uint64_t word = starts[m_blockCount - 1 - position / blockSize] << (position % blockSize))
+            return position + std::countl_zero(word);
+    }
+    return std::nullopt;
+}
+
+// From a live instruction to the Consume or Match that backtracking would get through, with the Saves and Clears on the way in m_writes.
+// It takes only live branches, so nothing fails but an empty iteration.
+ALWAYS_INLINE unsigned LinearTable::follow(const LinearProgram& program, unsigned pc, std::span<const uint64_t> words, unsigned bit)
+{
+    using Op = LinearInstruction::Op;
+
+    ++m_stamp;
+    m_choices.shrink(0);
+    m_writes.shrink(0);
+    bool isInEmptyIteration = false;
+    while (true) {
+        m_steps += 2;
+        auto& instruction = program.instructions[pc];
+        if (instruction.op == Op::Consume || instruction.op == Op::Match)
+            return pc;
+        if (isInEmptyIteration && (instruction.op == Op::EndIteration || std::exchange(m_stampOfInstruction[pc], m_stamp) == m_stamp)) {
+            Choice choice = m_choices.takeLast();
+            pc = choice.pc;
+            m_writes.shrink(choice.writeCount);
+            isInEmptyIteration = choice.isInEmptyIteration;
+            continue;
+        }
+
+        if (instruction.op == Op::Save || instruction.op == Op::Clear)
+            m_writes.append(pc);
+        isInEmptyIteration |= instruction.op == Op::BeginIteration;
+        pc = instruction.next;
+        if (instruction.op == Op::Split && ((words[instruction.operand] >> bit) & 1)) {
+            if ((words[pc] >> bit) & 1)
+                m_choices.append({ instruction.operand, static_cast<unsigned>(m_writes.size()), isInEmptyIteration });
+            else
+                pc = instruction.operand;
+        }
+    }
+}
+
+// A lookaround can cover the same text for every match, as in /\B(?=(\d{3})+$)/g. From where it meets an earlier path it ends as that did.
+void LinearTable::retrace(StringView subject, unsigned partIndex, unsigned position, std::span<int> output)
+{
+    constexpr unsigned stepsPerCrossing = 32;
+    constexpr size_t bytesPerCrossing = 48;
+
+    auto& part = m_parts[partIndex];
+    auto& program = part.program;
+    const bool isLookaround = partIndex != m_pattern.indexOfBody();
+    const unsigned firstTag = isLookaround ? m_pattern.lookarounds[partIndex].firstTag : 1;
+    const unsigned endTag = isLookaround ? m_pattern.lookarounds[partIndex].endTag : std::min<size_t>(m_pattern.tagCount, output.size());
+    const size_t maxSizeOfCrossings = std::max<uint64_t>(Options::regExpLinearMemoryLimit(), std::min<uint64_t>(4ULL * subject.length(), Options::maxRegExpStackSize()));
+    Vector<Tag, 16> tags(FillWith { }, endTag - firstTag, Tag { });
+    bool hasNewCrossings = false;
+
+    for (unsigned pc = program.start; ;) {
+        unsigned index = indexOf(part, position);
+        pc = follow(program, pc, wordsOf(subject, part, index / blockSize), index % blockSize);
+        for (unsigned write : m_writes) {
+            auto& instruction = program.instructions[write];
+            bool saves = instruction.op == LinearInstruction::Op::Save;
+            for (unsigned tag = instruction.operand; tag < std::min(saves ? instruction.operand + 1 : instruction.endTag, endTag); ++tag, ++m_steps)
+                tags[tag - firstTag] = { saves ? static_cast<int>(position) : -1, index };
+        }
+        if (pc == LinearProgram::matchPC)
+            break;
+        pc = program.instructions[pc].next;
+        position = m_pattern.advance(program.direction, subject, position);
+
+        unsigned nextIndex = indexOf(part, position);
+        if (!isLookaround || nextIndex / blockSize == index / blockSize)
+            continue;
+        m_steps += stepsPerCrossing;
+        uint64_t crossing = static_cast<uint64_t>(index / blockSize) << 32 | pc;
+        if (auto outcome = part.outcomeOfCrossing.getOptional(crossing)) {
+            for (size_t i = 0; i < tags.size(); ++i) {
+                if (Tag tag = part.outcomes[*outcome + i]; tag.indexOfLastWrite <= nextIndex)
+                    tags[i] = tag;
+            }
+            break;
+        }
+        if (m_sizeOfCrossings < maxSizeOfCrossings) {
+            part.outcomeOfCrossing.add(crossing, part.outcomes.size());
+            m_sizeOfCrossings += bytesPerCrossing;
+            hasNewCrossings = true;
+        }
+    }
+
+    if (hasNewCrossings) {
+        part.outcomes.appendVector(tags);
+        m_sizeOfCrossings += tags.sizeInBytes();
+    }
+    for (size_t i = 0; i < tags.size(); ++i)
+        output[firstTag + i] = tags[i].value;
+}
+
+} } // namespace JSC::Yarr

@@ -1,6 +1,7 @@
 #include "config.h"
 #include "YarrBacktrackingBudget.h"
 
+#include "Options.h"
 #include "YarrPattern.h"
 
 namespace JSC { namespace Yarr {
@@ -75,8 +76,10 @@ private:
         }
         if (term.type == PatternTerm::Type::DotStarEnclosure)
             return { { }, term.anchors.eolAnchor && !term.multiline() ? linear : Bound { } };
+        if (term.type == PatternTerm::Type::NumberedBackReference || term.type == PatternTerm::Type::NamedBackReference)
+            return { term.quantityType == QuantifierType::FixedCount ? Bound { } : linear, linear };
         if (term.type != PatternTerm::Type::ParenthesesSubpattern && term.type != PatternTerm::Type::ParentheticalAssertion)
-            return { };
+            return { { }, max > maxFixedCountWithoutCharge ? linear : Bound { } };
         if (depth > maxDepth || max > maxIterations)
             return { superlinear, superlinear };
 
@@ -102,20 +105,25 @@ private:
 
 bool needsBacktrackingBudget(const YarrPattern& pattern, const SearchStrategy& strategy)
 {
-    if (pattern.m_containsBackreferences)
-        return false;
     auto& alternatives = pattern.m_body->m_alternatives;
     auto isTriedOnce = [&](const PatternAlternative& alternative) {
         if (pattern.sticky() || alternatives.last()->onceThrough())
             return true;
-        if (!strategy.repeatsOnceThroughAlternatives)
-            return alternative.m_onceThrough;
+        // Any other once-through alternative is tried again by every match of a search, and by a flat program from every start.
         auto& terms = alternative.m_terms;
         return !terms.isEmpty() && terms[0].type == PatternTerm::Type::AssertionBOL && !terms[0].multiline();
     };
     return !std::ranges::all_of(alternatives, [&](auto& alternative) {
         return CostEstimator(strategy.runReadOnce).isLinear(*alternative, isTriedOnce(*alternative));
     });
+}
+
+std::optional<unsigned> overdraftOfMatch(unsigned start, unsigned end, unsigned furthestPosition, int64_t remainingSteps)
+{
+    int64_t position = furthestPosition - (std::max<int64_t>(remainingSteps, 0) >> Options::regExpBacktrackingStepsPerCharacterLog2());
+    if (!start || position <= end)
+        return std::nullopt;
+    return position;
 }
 
 } } // namespace JSC::Yarr

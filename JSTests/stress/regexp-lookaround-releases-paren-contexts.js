@@ -1,3 +1,4 @@
+//@ requireOptions("--useRegExpLinearFallback=0")
 //@ skip if not $jitTests
 //@ skip if $architecture != "arm64" and $architecture != "x86_64"
 //@ runDefault

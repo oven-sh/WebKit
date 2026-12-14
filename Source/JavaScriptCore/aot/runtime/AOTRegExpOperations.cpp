@@ -64,7 +64,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTRegExpExec, EncodedJSValue, (Instance* inst
 static ALWAYS_INLINE MatchResult matchFromStart(JSGlobalObject* globalObject, VM& vm, RegExp* regExp, JSString* string, StringView input)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
-    MatchResult result = regExp->matchInline<Yarr::MatchFrom::VMThread>(globalObject, vm, input, 0);
+    MatchResult result = regExp->matchInline<Yarr::MatchFrom::VMThread>(globalObject, vm, input, 0, string);
     RETURN_IF_EXCEPTION(scope, MatchResult::failed());
     if (result)
         globalObject->regExpGlobalData().recordMatch(vm, globalObject, regExp, string, result, false);
@@ -185,8 +185,7 @@ public:
         , m_string(string)
         , m_source(source)
     {
-        if (regExp->hasImageCodeFor(source.is8Bit()) && (source.is8Bit() || !regExp->eitherUnicode()))
-            m_context.emplace(vm, regExp, Yarr::MatchFrom::VMThread);
+        enterImageCodeIfPossible();
     }
 
     ~RunOfMatches()
@@ -220,9 +219,16 @@ public:
             m_last = MatchResult::failed();
         }
         findNextMatch(m_globalObject, m_regExp, m_string, m_source, match);
+        enterImageCodeIfPossible();
     }
 
 private:
+    ALWAYS_INLINE void enterImageCodeIfPossible()
+    {
+        if (m_regExp->hasImageCodeFor(m_source.is8Bit()) && (m_source.is8Bit() || !m_regExp->eitherUnicode()))
+            m_context.emplace(m_vm, m_regExp, Yarr::MatchFrom::VMThread);
+    }
+
     JSGlobalObject* m_globalObject;
     VM& m_vm;
     RegExp* m_regExp;
@@ -422,7 +428,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTRegExpMatchFlatProgram16, int64_t,
     const auto& flatProgram = *static_cast<const Yarr::FlatProgram*>(program);
     StringView subject(std::span { characters, length });
     unsigned start = 0;
-    for (unsigned restarts = 0; restarts <= RegExp::restartsBeforeLinearTurn; ++restarts) {
+    while (true) {
         Yarr::JSRegExpResult result = Yarr::matchFlatProgram(flatProgram, subject, start, output, Yarr::FlatMatchPolicy::HandsOverEarly, flatProgram.firstAllowance);
         if (result == Yarr::JSRegExpResult::JITCodeFailure) [[unlikely]]
             result = Yarr::matchFlatProgramBehindSurrogate(flatProgram, subject, start, output, Yarr::FlatMatchPolicy::HandsOverEarly, flatProgram.firstAllowance);
@@ -430,7 +436,6 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTRegExpMatchFlatProgram16, int64_t,
             return answerOfFlatProgram(result, output);
         start = output[0] + 1;
     }
-    return static_cast<int64_t>(Yarr::JSRegExpResult::JITCodeFailure);
 }
 
 static JSValue valueOfFailedMatch(RegExpMatchForm form)
@@ -458,7 +463,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTRegExpMatchLiteralWithoutObject, EncodedJSV
     auto input = subject->view(globalObject);
     OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
     auto offsets = regExp->ovectorSpan();
-    int position = regExp->matchInline<Yarr::MatchFrom::VMThread>(globalObject, vm, input, 0, offsets);
+    int position = regExp->matchInline<Yarr::MatchFrom::VMThread>(globalObject, vm, input, 0, offsets, subject);
     OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
     if (position == -1)
         OPERATION_RETURN(scope, JSValue::encode(valueOfFailedMatch(static_cast<RegExpMatchForm>(form))));

@@ -595,6 +595,44 @@ std::unique_ptr<const RegExpMatchPlan> Planner::planOfPrefix() const
     return plan;
 }
 
+// At most, for alternatives and what follows them. The iterations of a loop around them read their runs once in all, but each may read in vain for a choice or a lookahead.
+static double stepsOfRegExpAlternatives(std::span<const RegExpMatchNode::Sequence> alternatives, double length, double stepsAfter, double iterations)
+{
+    double total = 0;
+    for (const RegExpMatchNode::Sequence& alternative : alternatives) {
+        double steps = stepsAfter;
+        for (size_t index = alternative.size(); index--;) {
+            const RegExpMatchNode& node = alternative[index];
+            const double count = std::min<double>(node.maximum, length);
+            const bool isPlain = node.alternatives.size() == 1 && node.minimum == node.maximum;
+            if (node.kind == RegExpMatchNode::Kind::Characters)
+                steps += count + (node.givesBack ? count * steps : 0);
+            else if (node.kind == RegExpMatchNode::Kind::Group && (isPlain || !node.commits))
+                steps = stepsOfRegExpAlternatives(node.alternatives.span(), length, steps, iterations) + (node.minimum ? 0 : steps);
+            else if (node.alternatives.size() > 1)
+                steps += iterations * count * stepsOfRegExpAlternatives(node.alternatives.span(), length, 0, 1);
+            else
+                steps += iterations * (count + stepsOfRegExpAlternatives(node.alternatives.span(), length, 0, count));
+        }
+        total += steps;
+    }
+    return total;
+}
+
+unsigned maxLengthWithoutBudget(const RegExpMatchPlan& plan, bool isSearched)
+{
+    constexpr double maxSteps = 1 << 20;
+    constexpr double maxStepsPerCharacter = 256;
+    auto isFastEnough = [&](double length) {
+        return (isSearched ? length : 1) * stepsOfRegExpAlternatives(plan.alternatives.span(), length, 0, 1) <= maxSteps + maxStepsPerCharacter * length;
+    };
+    for (unsigned length = 1; length; length *= 2) {
+        if (!isFastEnough(length))
+            return length / 2;
+    }
+    return RegExpMatchNode::unbounded;
+}
+
 std::unique_ptr<const RegExpMatchPlan> planRegExpMatch(const Yarr::YarrPattern& pattern, bool isSticky)
 {
     Planner planner(pattern, isSticky);

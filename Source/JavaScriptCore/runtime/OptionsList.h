@@ -121,6 +121,7 @@ bool hasCapacityToUseLargeGigacage();
     v(Bool, useDOMJIT, jitEnabledByDefault(), Normal, "allows the DOMJIT to be used if true"_s) \
     v(Bool, useRegExpLinearFallback, true, Normal, "hands a match that backtracks too much to the non-backtracking RegExp engine"_s) \
     v(Bool, forceRegExpLinearEngine, false, Normal, "runs every pattern that the non-backtracking RegExp engine supports on it alone"_s) \
+    v(Bool, useRegExpLinearAutomata, true, Normal, "lets the non-backtracking RegExp engine try its automata before it makes a table of the subject"_s) \
     v(Bool, verboseRegExpLinearEngine, false, Normal, "logs what the non-backtracking RegExp engine compiles and declines"_s) \
     v(Int32, regExpBacktrackingAllowance, 256, Normal, "steps of backtracking that a match may take besides those it earns by getting further in the subject"_s) \
     v(Unsigned, regExpBacktrackingStepsPerCharacterLog2, 3, Normal, "log2 of the steps of backtracking that a match earns for each character it gets further in the subject"_s) \

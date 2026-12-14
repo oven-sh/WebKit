@@ -1,7 +1,7 @@
 #include "config.h"
 #include "YarrLinearPattern.h"
 
-#include <wtf/BitVector.h>
+#include <numeric>
 #include <wtf/HashMap.h>
 #include <wtf/Hasher.h>
 #include <wtf/SetForScope.h>
@@ -108,6 +108,7 @@ public:
     std::optional<LinearCompileFailure> compile()
     {
         m_pattern.isUnicode = m_tree.eitherUnicode();
+        m_pattern.hasBackReferences = m_tree.m_containsBackreferences;
         m_pattern.tagCount = m_tree.offsetVectorBaseForNamedCaptures();
         m_pattern.duplicateNamedGroupForSubpatternId = m_tree.m_duplicateNamedGroupForSubpatternId;
 
@@ -121,22 +122,25 @@ public:
         if (m_failure)
             return m_failure;
 
-        computeContexts(m_pattern.body);
-        for (auto& lookaround : m_pattern.lookarounds) {
-            computeContexts(lookaround.body);
-            computeContexts(lookaround.reversedBody);
-        }
+        auto finish = [&](LinearProgram& program) {
+            m_pattern.instructionCount += program.instructions.size();
+            computePredecessors(program);
+            computeContexts(program);
+        };
+        finish(m_pattern.body);
+        for (auto& lookaround : m_pattern.lookarounds)
+            finish(lookaround.body);
         m_pattern.triesOneStart = m_tree.sticky() || isAnchoredAtStart();
-        if (!m_pattern.triesOneStart)
+        if (!m_pattern.triesOneStart && !m_pattern.hasBackReferences)
             computeMaxDistanceFromEnd();
         return m_failure;
     }
 
 private:
-    bool require(bool isWithinLimit)
+    bool require(bool isWithinLimit, LinearCompileFailure failure = LinearCompileFailure::TooLarge)
     {
         if (!isWithinLimit && !m_failure)
-            m_failure = LinearCompileFailure::TooLarge;
+            m_failure = failure;
         return !m_failure;
     }
 
@@ -214,8 +218,6 @@ private:
         require(++m_instructionCount <= m_maxInstructions);
         unsigned pc = m_program->instructions.size();
         m_program->instructions.append(LinearInstruction { .op = op, .invert = invert, .next = next, .operand = operand, .family = pc });
-        if (op == Op::Split)
-            m_program->instructions[pc].splitNumber = m_program->splitCount++;
         return pc;
     }
 
@@ -236,7 +238,8 @@ private:
         program.instructions.shrinkToFit();
 
         uint64_t maxThreads = std::ranges::count(program.instructions, Op::Consume, &LinearInstruction::op);
-        if (require(maxThreads * m_pattern.tagCount <= maxWordsInState)) {
+        m_pattern.hasTooManyTagsForAutomata |= maxThreads * m_pattern.tagCount > maxWordsInState;
+        if (!m_failure) {
             computeAlwaysMatches(program);
             computeFactsAboutPaths(program);
         }
@@ -340,12 +343,33 @@ private:
             return next;
         case PatternTerm::Type::NumberedBackReference:
         case PatternTerm::Type::NamedBackReference:
-            m_failure = LinearCompileFailure::BackReference;
-            return next;
+            return emitBackReference(term, next);
         case PatternTerm::Type::DotStarEnclosure:
             break;
         }
         RELEASE_ASSERT_NOT_REACHED();
+    }
+
+    unsigned emitBackReference(const PatternTerm& term, unsigned next)
+    {
+        RELEASE_ASSERT(m_pattern.hasBackReferences);
+        m_program->hasBackReferences = true;
+        auto emitFor = [&](unsigned group) {
+            m_pattern.referencedGroups.set(group);
+            next = emit(Op::BackReference, next, 2 * group);
+            m_program->instructions[next].ignoresCase = term.ignoreCase();
+        };
+
+        auto& names = m_pattern.duplicateNamedGroupForSubpatternId;
+        unsigned name = term.type == PatternTerm::Type::NamedBackReference && !names.isEmpty() ? names[term.backReferenceSubpatternId] : 0;
+        if (!name)
+            emitFor(term.backReferenceSubpatternId);
+        // At most one of the groups of a name is set, and a reference to any other is empty.
+        for (unsigned group = 0; name && group < names.size() && spend(1); ++group) {
+            if (names[group] == name)
+                emitFor(group);
+        }
+        return next;
     }
 
     unsigned emitGroup(const PatternTerm& term, unsigned next)
@@ -357,7 +381,9 @@ private:
         next = emitDisjunction(*term.parentheses.disjunction, next);
         if (term.capture()) {
             next = emit(Op::Save, next, firstTag + !isForward);
-            firstTag += 2;
+            // Only a backreference can see the group between its two Saves.
+            if (!m_pattern.hasBackReferences)
+                firstTag += 2;
         }
 
         unsigned endTag = 2 * (term.parentheses.lastSubpatternId + 1);
@@ -379,7 +405,8 @@ private:
             return emitPeek(term.matchDirection(), next, *set, term.invert());
 
         unsigned index = m_lookaroundOfTerm.get(&term);
-        if (captures) {
+        m_program->hasBackReferences |= m_pattern.lookarounds[index].body.hasBackReferences;
+        if (captures && !m_pattern.hasBackReferences) {
             unsigned firstTag = m_pattern.lookarounds[index].firstTag;
             // Compares tags because the parser copies the terms of a quantified group in a lookbehind.
             if (!m_program->capturingLookarounds.containsIf([&](unsigned other) { return m_pattern.lookarounds[other].firstTag == firstTag; }))
@@ -392,7 +419,7 @@ private:
     void compileLookaround(const PatternTerm& term, bool captures)
     {
         SetForScope depthScope(m_lookaroundDepth, m_lookaroundDepth + 1);
-        if (!require(m_lookaroundDepth <= maxLookaroundDepth))
+        if (!require(m_lookaroundDepth <= maxLookaroundDepth, LinearCompileFailure::TooComplex))
             return;
 
         LinearLookaround lookaround;
@@ -406,14 +433,13 @@ private:
             return;
         }
 
-        lookaround.reversedBody = compileProgram(*term.parentheses.disjunction, term.matchDirection() == Forward ? Backward : Forward);
         if (captures) {
             lookaround.firstTag = 2 * term.parentheses.subpatternId;
             lookaround.endTag = 2 * (term.parentheses.lastSubpatternId + 1);
         }
         m_lookaroundOfTerm.add(&term, m_pattern.lookarounds.size());
         m_pattern.lookarounds.append(WTF::move(lookaround));
-        require(m_pattern.lookarounds.size() <= maxLookarounds);
+        require(m_pattern.lookarounds.size() <= maxLookarounds, LinearCompileFailure::TooComplex);
     }
 
     static void forEachSuccessor(const LinearInstruction& instruction, const Invocable<void(unsigned)> auto& functor)
@@ -441,7 +467,7 @@ private:
     {
         LinearSet result;
         walkFromStart(program, [&](const LinearInstruction& instruction) {
-            if (instruction.op == Op::Match)
+            if (instruction.op == Op::Match || (instruction.op == Op::BackReference && certainty == Certainty::Possible))
                 result.add(0, LinearSet::edge);
             if (instruction.op == Op::Consume || (instruction.op == Op::PeekAhead && !instruction.invert)) {
                 auto& set = m_pattern.sets[instruction.operand];
@@ -569,7 +595,7 @@ private:
             if (isNew)
                 alphabet.representatives.append(bounds[leader]);
         }
-        if (!require(alphabet.size() <= maxSymbols))
+        if (!require(alphabet.size() <= maxSymbols, LinearCompileFailure::TooComplex))
             return;
 
         unsigned interval = 0;
@@ -600,15 +626,24 @@ private:
         }
     }
 
+    static void computePredecessors(LinearProgram& program)
+    {
+        auto& first = program.firstPredecessor;
+        first.fill(0, program.instructions.size() + 1);
+        for (auto& instruction : program.instructions)
+            forEachSuccessor(instruction, [&](unsigned successor) { ++first[successor]; });
+        std::partial_sum(first.begin(), first.end(), first.begin());
+        program.predecessors.grow(first.last());
+        for (unsigned pc = 0; pc < program.instructions.size(); ++pc)
+            forEachSuccessor(program.instructions[pc], [&](unsigned successor) { program.predecessors[--first[successor]] = pc; });
+    }
+
     void computeContexts(LinearProgram& program)
     {
         BitVector sets;
         Vector<unsigned> worklist;
-        Vector<Vector<unsigned, 2>> predecessors(program.instructions.size());
         for (unsigned pc = 0; pc < program.instructions.size(); ++pc) {
             auto& instruction = program.instructions[pc];
-            if (instruction.op != Op::Consume)
-                forEachSuccessor(instruction, [&](unsigned successor) { predecessors[successor].append(pc); });
             if (instruction.op == Op::PeekBehind || instruction.op == Op::WordBoundary) {
                 sets.set(instruction.operand);
                 worklist.append(pc);
@@ -620,8 +655,8 @@ private:
         }
         while (!worklist.isEmpty()) {
             unsigned pc = worklist.takeLast();
-            if (!std::exchange(program.instructions[pc].needsContext, true))
-                worklist.appendVector(predecessors[pc]);
+            if (program.instructions[pc].op != Op::Consume && !std::exchange(program.instructions[pc].needsContext, true))
+                worklist.append(program.predecessorsOf(pc));
         }
 
         unsigned symbolCount = m_pattern.alphabet.size();
@@ -671,11 +706,10 @@ std::expected<std::unique_ptr<LinearPattern>, LinearCompileFailure> LinearPatter
 
 size_t LinearPattern::estimatedSizeInBytes() const
 {
-    auto capacityOf = [](auto&... vectors) { return (... + (vectors.capacity() * sizeof(vectors[0]))); };
-    auto sizeOf = [&](const LinearProgram& program) { return capacityOf(program.instructions, program.contextOfSymbol); };
-    size_t size = sizeof(*this) + sizeOf(body) + capacityOf(lookarounds, sets, alphabet.pageIndices, alphabet.pages, alphabet.representatives);
+    auto sizeOf = [](const LinearProgram& program) { return capacityInBytes(program.instructions, program.predecessors, program.firstPredecessor, program.contextOfSymbol); };
+    size_t size = sizeof(*this) + sizeOf(body) + capacityInBytes(lookarounds, sets, alphabet.pageIndices, alphabet.pages, alphabet.representatives);
     for (auto& lookaround : lookarounds)
-        size += sizeOf(lookaround.body) + sizeOf(lookaround.reversedBody);
+        size += sizeOf(lookaround.body);
     for (auto& set : sets)
         size += set.ranges().sizeInBytes();
     return size;

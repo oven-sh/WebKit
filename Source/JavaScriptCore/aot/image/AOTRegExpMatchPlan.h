@@ -74,6 +74,9 @@ struct RegExpMatchPlan {
 
 unsigned minimumLengthOf(std::span<const RegExpMatchNode>);
 
+// The code of a plan has no backtracking budget (yarr/LinearEngine.md), so it must leave a subject with more characters ahead to Yarr. Unbounded if it takes linear time.
+unsigned maxLengthWithoutBudget(const RegExpMatchPlan&, bool isSearched);
+
 std::unique_ptr<const RegExpMatchPlan> planRegExpMatch(const Yarr::YarrPattern&, bool isSticky);
 
 } } // namespace JSC::AOT

@@ -22,32 +22,25 @@ function growthOf(action, first, second) {
     return sizeOfRegExps() - before;
 }
 
-// A lookbehind that reads once what is in front of the start is within its budget.
-const lookbehind = /!(?<=>[^<]*)/g;
-let growth = growthOf(subject => {
-    lookbehind.lastIndex = subject.length - 1;
-    if (!lookbehind.test(subject))
-        throw new Error("lookbehind did not match");
-}, ">a!", ">" + "a".repeat(20000) + "!");
-if (growth)
-    throw new Error(`lookbehind grew by ${growth} bytes`);
+// A lookbehind reads once what the search has passed, a lookahead pays for no more than it reads, and these restarts are cheap.
+const cheap = [
+    [/!(?<=>[^<]*)/, n => `>${"a".repeat(n)}!`],
+    [/(?=\s*\w)[b-d]\w{60}/, n => "b-".repeat(n) + "b".repeat(61)],
+    [/\B|a.{30}x/u, n => "c\u{1f600}".repeat(n) + "cc"],
+];
+if (growthOf(n => cheap.forEach(([regExp, subjectOf]) => regExp.test(subjectOf(n))), 1, 5000))
+    throw new Error("a cheap search was over budget");
 
-// Restarts inside surrogate pairs build no automaton for a pattern that needs no budget.
-const bounded = /\B|a.{30}x/u;
-growth = growthOf(subject => bounded.test(subject), "c\u{1f600}c", "c\u{1f600}".repeat(500) + "c");
-if (growth > 2000)
-    throw new Error(`restarts grew by ${growth} bytes`);
-
-// The lookahead leaves a debt of the long subject's length. The short one still gets to the automaton with captures, which grows.
-const indebted = /(?:a|c)a*b|(xy!)|x(?=[^]*zz)y/;
-indebted.test("a".repeat(2000) + "-xy!b");
-indebted.test("a".repeat(100) + "-xy!b" + " ".repeat(3000000));
-if (!growthOf(subject => indebted.exec(subject), "xy!", "a".repeat(200) + "-xy!b"))
-    throw new Error("a short subject paid for a long one");
+// These take few steps unless alternatives and fixed counts are counted.
+const words = Array.from({ length: 200 }, (_, i) => `[a${String.fromCharCode(0x100 + i)}]{40}\\d`);
+for (const regExp of [new RegExp(`(?:${words.join("|")})\\s*;|!`), /\w{1000}\d\s*;|!/, /(?:\wa){500}\d|!/]) {
+    if (!growthOf(subject => regExp.test(subject), "!", "a".repeat(1500) + "!0;"))
+        throw new Error(`${regExp.source.slice(0, 20)} stayed within its budget`);
+}
 
 // Small matchers count toward the limit, and one that was emptied is built again.
 const regExps = Array.from({ length: 40 }, (_, i) => new RegExp(`(?:a|c)a*b|!{1,${300 + i}}`));
-growth = growthOf(subject => {
+const growth = growthOf(subject => {
     for (const regExp of [...regExps, regExps[0]]) {
         if (regExp.exec(subject)?.[0] !== "!!")
             throw new Error(`${regExp} did not match`);

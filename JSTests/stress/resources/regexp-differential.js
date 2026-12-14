@@ -1,8 +1,8 @@
-// Compares RegExp with a transcription of the matcher of ECMA-262 (22.2.2), on random patterns without backreferences.
+// Compares RegExp with a transcription of the matcher of ECMA-262 (22.2.2), on random patterns.
 // For a long run: jsc <options> regexp-differential.js -e 'print(JSON.stringify(compareRegExpWithSpecification(1, 1e5)))'
 
 function compareRegExpWithSpecification(firstSeed, patternCount, report = message => { throw new Error(message); }) {
-    let seed, groupCount, isUnicode, atoms;
+    let seed, groupCount, hasReferences, highestReference, isUnicode, atoms;
     function random(n) {
         seed = seed + 0x6d2b79f5 | 0;
         let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
@@ -27,8 +27,8 @@ function compareRegExpWithSpecification(firstSeed, patternCount, report = messag
         flags = (flags.i ? "i" : "") + (flags.s ? "s" : "") + (isUnicode ? "u" : "");
         const key = source + "/" + flags;
         if (!predicates.has(key)) {
-            // The backreference keeps it on the backtracking engines.
-            const regExp = new RegExp(`^()${source}\\1$`, flags);
+            // Lookaheads nested this deep keep it on the backtracking engines.
+            const regExp = new RegExp(`^${source}${"(?=".repeat(9)}$${")".repeat(9)}`, flags);
             predicates.set(key, c => regExp.test(c));
         }
         return predicates.get(key);
@@ -41,6 +41,21 @@ function compareRegExpWithSpecification(firstSeed, patternCount, report = messag
                 throw tooSlow;
             const j = i + (splitsPair(i + direction) ? 2 : 1) * direction;
             return j >= 0 && j <= subject.length && holds(subject.substring(i, j)) ? k(j, captures) : null;
+        } };
+    }
+
+    function backReference(flags, direction) {
+        const id = 1 + random(groupCount + (!groupCount || direction < 0 || !random(4)));
+        highestReference = Math.max(highestReference, id);
+        const charactersOf = text => isUnicode ? [...text] : text.split("");
+        return { source: `\\${id}`, match(i, captures, k) {
+            const text = subject.slice(...captures[id] ?? [0, 0]), j = i + text.length * direction;
+            if ((steps += 1 + (text.length >> 2)) > 4000)
+                throw tooSlow;
+            if (j < 0 || j > subject.length || splitsPair(j))
+                return null;
+            const actual = charactersOf(subject.substring(i, j));
+            return charactersOf(text).every((c, n) => predicate(`[${c}]`, flags)(actual[n])) ? k(j, captures) : null;
         } };
     }
 
@@ -79,7 +94,7 @@ function compareRegExpWithSpecification(firstSeed, patternCount, report = messag
         if (depth && !random(8))
             return lookaround(flags, depth - 1);
         const firstGroup = groupCount + 1;
-        const atom = depth && !random(3) ? group(flags, direction, depth - 1) : character(flags, direction);
+        const atom = depth && !random(3) ? group(flags, direction, depth - 1) : hasReferences && !random(groupCount ? 3 : 12) ? backReference(flags, direction) : character(flags, direction);
         const endGroup = groupCount + 1;
         if (random(2))
             return atom;
@@ -113,18 +128,24 @@ function compareRegExpWithSpecification(firstSeed, patternCount, report = messag
     const totals = { compared: 0, matched: 0, tooSlowToCompare: 0 };
     for (let patternSeed = firstSeed; patternSeed < firstSeed + patternCount; ++patternSeed) {
         seed = Math.imul(patternSeed, 0x9e3779b1);
-        groupCount = 0;
+        groupCount = highestReference = 0;
+        hasReferences = !random(3);
         isUnicode = !random(3);
         atoms = random(3) ? ["a", "b", pick(allAtoms), pick(allAtoms), pick(isUnicode ? unicodeAtoms : allAtoms)] : ["a", "a", "b", "."];
         const flags = { i: !random(4), m: !random(4), s: !random(4), u: isUnicode, y: !random(8), g: true, d: true };
-        const pattern = disjunction(flags, 1, random(4));
+        const pattern = disjunction(flags, 1, hasReferences ? 1 + random(3) : random(4));
+        if (highestReference > groupCount)
+            continue;
         const regExp = new RegExp(pattern.source, Object.keys(flags).filter(flag => flags[flag]).join(""));
 
         const filler = pick(random(3) ? narrow : wide), hasRuns = random(2);
         for (let n = 0; n < 16; ++n) {
             const characters = ["a", "a", "b", pick(narrow), pick(narrow), ...(random(2) ? [] : [pick(wide), pick(wide)])];
-            subject = Array.from({ length: random(12) }, () => hasRuns && !random(3) ? filler.repeat(random(48)) : pick(characters)).join("");
-            const start = random(3) ? 0 : random(subject.length + 1);
+            // The matches in one subject share its table.
+            const isNewSubject = !n || random(2);
+            if (isNewSubject)
+                subject = Array.from({ length: random(12) }, () => hasRuns && !random(3) ? filler.repeat(random(48)) : pick(characters)).join("");
+            const start = isNewSubject && random(3) ? 0 : random(subject.length + 1);
             if (splitsPair(start))
                 continue;
 

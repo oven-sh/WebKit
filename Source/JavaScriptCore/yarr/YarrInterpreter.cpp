@@ -657,7 +657,7 @@ public:
 
         unsigned savedPos = input.getPos();
 
-        for (unsigned i = 0; i < matchSize; ++i) {
+        for (unsigned i = 0; i < matchSize; ++i, --m_remainingSteps) {
             unsigned negativeInputOffset = term.inputPosition + matchSize - i;
             if (term.matchDirection() == Backward && negativeInputOffset > input.getPos()) {
                 input.setPos(savedPos);
@@ -842,7 +842,7 @@ public:
                 if (isEitherUnicodeCompilation()) {
                     backTrack->begin = input.getPos();
                     unsigned matchAmount = 0;
-                    for (matchAmount = 0; matchAmount < term.atom.quantityMaxCount; ++matchAmount) {
+                    for (matchAmount = 0; matchAmount < term.atom.quantityMaxCount; advanceInFixedCount(matchAmount)) {
                         if (term.invert()) {
                             if (!checkCharacterClass(term, term.inputPosition - matchAmount)) {
                                 input.setPos(backTrack->begin);
@@ -860,7 +860,7 @@ public:
                     return true;
                 }
 
-                for (unsigned matchAmount = 0; matchAmount < term.atom.quantityMaxCount; ++matchAmount) {
+                for (unsigned matchAmount = 0; matchAmount < term.atom.quantityMaxCount; advanceInFixedCount(matchAmount)) {
                     if (!checkCharacterClass(term, term.inputPosition - matchAmount))
                         return false;
                 }
@@ -871,7 +871,7 @@ public:
             if (isEitherUnicodeCompilation()) {
                 backTrack->begin = input.getPos();
                 bool pairsOnly = !term.invert() && term.atom.characterClass->hasOnlyNonBMPCharacters();
-                for (unsigned matchAmount = 0; matchAmount < term.atom.quantityMaxCount; ++matchAmount) {
+                for (unsigned matchAmount = 0; matchAmount < term.atom.quantityMaxCount; advanceInFixedCount(matchAmount)) {
                     unsigned matchOffset = term.atom.quantityMaxCount - 1 - matchAmount;
                     if (pairsOnly) {
                         if (!checkCharacterClassDontAdvanceInputForNonBMP(term, term.inputPosition - 2 * matchOffset)) {
@@ -890,7 +890,7 @@ public:
             if (input.getPos() < term.inputPosition)
                 return false;
 
-            for (unsigned matchAmount = 0; matchAmount < term.atom.quantityMaxCount; ++matchAmount) {
+            for (unsigned matchAmount = 0; matchAmount < term.atom.quantityMaxCount; advanceInFixedCount(matchAmount)) {
                 if (!checkCharacterClass(term, term.inputPosition - term.atom.quantityMaxCount + matchAmount + 1))
                     return false;
             }
@@ -1053,7 +1053,7 @@ public:
 
         switch (term.atom.quantityType) {
         case QuantifierType::FixedCount: {
-            for (unsigned matchAmount = 0; matchAmount < term.atom.quantityMaxCount; ++matchAmount) {
+            for (unsigned matchAmount = 0; matchAmount < term.atom.quantityMaxCount; advanceInFixedCount(matchAmount)) {
                 if (!tryConsumeBackReference(matchBegin, matchEnd, term)) {
                     input.setPos(backTrack->begin);
                     return false;
@@ -1971,7 +1971,7 @@ public:
             if (currentTerm().matchDirection() == Forward) {
                 if (isEitherUnicodeCompilation()) {
                     if (!U_IS_BMP(currentTerm().atom.patternCharacter)) {
-                        for (unsigned matchAmount = 0; matchAmount < currentTerm().atom.quantityMaxCount; ++matchAmount) {
+                        for (unsigned matchAmount = 0; matchAmount < currentTerm().atom.quantityMaxCount; advanceInFixedCount(matchAmount)) {
                             if (!checkSurrogatePair(currentTerm(), currentTerm().inputPosition - 2 * matchAmount))
                                 BACKTRACK();
                         }
@@ -1981,7 +1981,7 @@ public:
 
                 unsigned position = input.getPos(); // May need to back out reading a surrogate pair.
 
-                for (unsigned matchAmount = 0; matchAmount < currentTerm().atom.quantityMaxCount; ++matchAmount) {
+                for (unsigned matchAmount = 0; matchAmount < currentTerm().atom.quantityMaxCount; advanceInFixedCount(matchAmount)) {
                     if (!checkCharacter(currentTerm(), currentTerm().inputPosition - matchAmount)) {
                         input.setPos(position);
                         BACKTRACK();
@@ -1992,7 +1992,7 @@ public:
 
                 if (isEitherUnicodeCompilation()) {
                     if (!U_IS_BMP(term.atom.patternCharacter)) {
-                        for (unsigned matchAmount = 0; matchAmount < currentTerm().atom.quantityMaxCount; ++matchAmount) {
+                        for (unsigned matchAmount = 0; matchAmount < currentTerm().atom.quantityMaxCount; advanceInFixedCount(matchAmount)) {
                             auto inputPosition = term.inputPosition - 2 * matchAmount;
                             if (input.getPos() < inputPosition)
                                 BACKTRACK();
@@ -2008,7 +2008,7 @@ public:
 
                 unsigned position = input.getPos(); // May need to back out reading a surrogate pair.
 
-                for (unsigned matchAmount = 0; matchAmount < term.atom.quantityMaxCount; ++matchAmount) {
+                for (unsigned matchAmount = 0; matchAmount < term.atom.quantityMaxCount; advanceInFixedCount(matchAmount)) {
                     if (!checkCharacter(term, term.inputPosition + matchAmount + 1 - term.atom.quantityMaxCount)) {
                         input.setPos(position);
                         BACKTRACK();
@@ -2072,7 +2072,7 @@ public:
                 unsigned position = input.getPos(); // May need to back out reading a surrogate pair.
 
                 if (currentTerm().matchDirection() == Forward) {
-                    for (unsigned matchAmount = 0; matchAmount < currentTerm().atom.quantityMaxCount; ++matchAmount) {
+                    for (unsigned matchAmount = 0; matchAmount < currentTerm().atom.quantityMaxCount; advanceInFixedCount(matchAmount)) {
                         if (!checkCasedCharacter(currentTerm(), currentTerm().inputPosition - matchAmount)) {
                             input.setPos(position);
                             BACKTRACK();
@@ -2084,7 +2084,7 @@ public:
                     if (input.getPos() < term.inputPosition)
                         BACKTRACK();
 
-                    for (unsigned matchAmount = 0; matchAmount < currentTerm().atom.quantityMaxCount; ++matchAmount) {
+                    for (unsigned matchAmount = 0; matchAmount < currentTerm().atom.quantityMaxCount; advanceInFixedCount(matchAmount)) {
                         if (!checkCasedCharacter(term, term.inputPosition - term.atom.quantityMaxCount + matchAmount + 1)) {
                             input.setPos(position);
                             BACKTRACK();
@@ -2094,7 +2094,7 @@ public:
                 MATCH_NEXT();
             }
 
-            for (unsigned matchAmount = 0; matchAmount < currentTerm().atom.quantityMaxCount; ++matchAmount) {
+            for (unsigned matchAmount = 0; matchAmount < currentTerm().atom.quantityMaxCount; advanceInFixedCount(matchAmount)) {
                 if (!checkCasedCharacter(currentTerm(), currentTerm().inputPosition - matchAmount))
                     BACKTRACK();
             }
@@ -2452,9 +2452,14 @@ public:
         m_remainingSteps = isLaterTurn ? backtrackingAllowance / costOfStep : backtrackingAllowance;
         m_furthestPosition = startOffset;
         unsigned matchStart = interpret();
-        if (m_result != JSRegExpResult::ErrorHitLimit && m_result != JSRegExpResult::ErrorNoMemory) [[likely]]
+        std::optional<unsigned> furthest;
+        if (m_result == JSRegExpResult::ErrorHitLimit || m_result == JSRegExpResult::ErrorNoMemory) [[unlikely]]
+            furthest = m_remainingSteps < 0 ? m_furthestPosition : offsetNoMatch;
+        else if (matchStart != offsetNoMatch && m_furthestPosition > output[1]) [[unlikely]]
+            furthest = overdraftOfMatch(startOffset, output[1], m_furthestPosition, m_remainingSteps);
+        if (!furthest)
             return matchStart;
-        output[1] = m_remainingSteps < 0 ? m_furthestPosition : offsetNoMatch;
+        output[1] = *furthest;
         return static_cast<unsigned>(JSRegExpResult::ErrorHitLimit);
     }
 
@@ -2491,6 +2496,12 @@ private:
             m_furthestPosition = position;
         }
         return m_remainingSteps >= 0;
+    }
+
+    ALWAYS_INLINE void advanceInFixedCount(unsigned& count)
+    {
+        if (++count > maxFixedCountWithoutCharge) [[unlikely]]
+            --m_remainingSteps;
     }
 
     // What an assertion that has matched has read is never given back step by step.
@@ -3557,12 +3568,9 @@ NEVER_INLINE std::unique_ptr<BytecodePattern> byteCompile(YarrPattern& pattern, 
     if (!bytecode || !Options::useRegExpLinearFallback())
         return bytecode;
     // The bytecode goes back into the runs that the analysis has made possessive, so the shape of an analyzed pattern says too little about it.
-    if (bytecode->m_flatProgramDecline)
-        bytecode->m_needsBacktrackingBudget = !pattern.m_containsBackreferences;
-    else
-        bytecode->m_needsBacktrackingBudget = needsBacktrackingBudget(pattern, { .repeatsOnceThroughAlternatives = !!bytecode->m_flatProgram });
-    if (bytecode->m_needsBacktrackingBudget && bytecode->m_flatProgram)
-        bytecode->m_flatProgram->firstAllowance = Options::regExpBacktrackingAllowance();
+    bytecode->m_needsBacktrackingBudget = bytecode->m_flatProgramDecline || needsBacktrackingBudget(pattern);
+    if (bytecode->m_flatProgram)
+        bytecode->m_flatProgram->firstAllowance = bytecode->m_needsBacktrackingBudget ? Options::regExpBacktrackingAllowance() : ampleSteps;
     return bytecode;
 }
 
@@ -3660,9 +3668,9 @@ static void validateFlatProgram(BytecodePattern* bytecode, const FlatProgram& pr
     Vector<unsigned, 32> bytecodeOutput(FillWith { }, bytecode->m_offsetsSize, offsetNoMatch);
     interpretBytecode(bytecode, input, start, bytecodeOutput.mutableSpan().data(), bytecodeResult, bytecodeRemainingTurns, program.jitCountsTurns);
     validateFlatProgramResult(program, input, start, { flatResult, output }, { bytecodeResult, bytecodeOutput.span().data() });
-    if (flatResult == JSRegExpResult::JITCodeFailure) {
+    if (flatResult == JSRegExpResult::JITCodeFailure || flatResult == JSRegExpResult::ErrorOverBudget) {
         Vector<unsigned, 32> secondOutput(FillWith { }, bytecode->m_offsetsSize, offsetNoMatch);
-        JSRegExpResult secondResult = matchFlatProgramBehindSurrogate(program, input, start, secondOutput.mutableSpan().data());
+        JSRegExpResult secondResult = matchFlatProgramWithSurrogates(program, input, start, secondOutput.mutableSpan().data());
         validateFlatProgramResult(program, input, start, { secondResult, secondOutput.span().data() }, { bytecodeResult, bytecodeOutput.span().data() });
     }
 
@@ -3710,10 +3718,16 @@ static ALWAYS_INLINE unsigned asInterpreterResult(JSRegExpResult result, const u
     return result == JSRegExpResult::ErrorOverBudget ? static_cast<unsigned>(JSRegExpResult::ErrorHitLimit) : offsetNoMatch;
 }
 
+static ALWAYS_INLINE int64_t allowanceIfNeeded(const BytecodePattern* bytecode, int64_t allowance)
+{
+    return bytecode->m_needsBacktrackingBudget ? allowance : std::max(allowance, ampleSteps);
+}
+
+// The programs behind it search in other ways, so they have a budget even where it needs none.
 static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecode, const FlatProgram& program, StringView input, unsigned start, unsigned* output, JSRegExpResult flatResult, int64_t allowance)
 {
     if (flatResult == JSRegExpResult::JITCodeFailure) {
-        flatResult = matchFlatProgramBehindSurrogate(program, input, start, output, FlatMatchPolicy::HandsOverEarly, allowance);
+        flatResult = matchFlatProgramBehindSurrogate(program, input, start, output, FlatMatchPolicy::HandsOverEarly, allowanceIfNeeded(bytecode, allowance));
         if (!hasGivenUp(flatResult))
             return asInterpreterResult(flatResult, output);
     }
@@ -3750,11 +3764,16 @@ static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecod
     return interpretBytecode(bytecode, input, start, output, result, remainingTurns, program.jitCountsTurns, allowance);
 }
 
+static bool isFirstTurn(int64_t allowance)
+{
+    return allowance == Options::regExpBacktrackingAllowance() || allowance == unlimitedSteps;
+}
+
 static NEVER_INLINE unsigned interpretFlatProgram(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, int64_t allowance)
 {
-    JSRegExpResult flatResult = matchFlatProgram(*bytecode->m_flatProgram, input, start, output, FlatMatchPolicy::HandsOverEarly, allowance);
+    JSRegExpResult flatResult = matchFlatProgram(*bytecode->m_flatProgram, input, start, output, FlatMatchPolicy::HandsOverEarly, allowanceIfNeeded(bytecode, allowance));
     // The checks have no budget, so they are not made again with each larger allowance.
-    if (bytecode->m_body && (allowance == bytecode->m_flatProgram->firstAllowance || flatResult != JSRegExpResult::ErrorOverBudget)) [[unlikely]]
+    if (bytecode->m_body && (isFirstTurn(allowance) || flatResult == JSRegExpResult::Match || flatResult == JSRegExpResult::NoMatch)) [[unlikely]]
         validateFlatProgram(bytecode, *bytecode->m_flatProgram, input, start, flatResult, output);
     if (hasGivenUp(flatResult)) [[unlikely]]
         return interpretBehindFlatProgram(bytecode, *bytecode->m_flatProgram, input, start, output, flatResult, allowance);
@@ -3800,12 +3819,13 @@ NEVER_INLINE unsigned interpret(BytecodePattern* bytecode, StringView input, uns
 {
     JSC_REMOVABLE_DEFINITION(RegExp, interpret);
     SuperSamplerScope superSamplerScope(false);
-    if (Options::validateRegExpFlatProgram() && (backtrackingAllowance == Options::regExpBacktrackingAllowance() || backtrackingAllowance == unlimitedSteps)) [[unlikely]]
+    if (Options::validateRegExpFlatProgram() && isFirstTurn(backtrackingAllowance)) [[unlikely]]
         validateRequiredTexts(bytecode, input, start);
-    if (!bytecode->m_needsBacktrackingBudget)
+    if (!Options::useRegExpLinearFallback()) [[unlikely]]
         backtrackingAllowance = unlimitedSteps;
     if (bytecode->m_flatProgram) [[unlikely]]
         return interpretFlatProgram(bytecode, input, start, output, backtrackingAllowance);
+    backtrackingAllowance = allowanceIfNeeded(bytecode, backtrackingAllowance);
     if (input.is8Bit())
         return Interpreter<Latin1Character>(bytecode, output, input.span8(), start).interpret(backtrackingAllowance);
     return Interpreter<char16_t>(bytecode, output, input.span16(), start).interpret(backtrackingAllowance);

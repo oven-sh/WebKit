@@ -2949,14 +2949,16 @@ class YarrGenerator final : public YarrJITInfo {
     }
 
 #endif
-    // The backtracking budget (see LinearEngine.md) has two slots at the top of the frame, and two more with lookbehinds.
-    unsigned budgetSizeInBytes() const { return (m_pattern.m_containsLookbehinds ? 4 : 2) * sizeof(int64_t); }
+    // The backtracking budget (see LinearEngine.md) has four slots at the top of the frame.
+    static constexpr unsigned budgetSizeInBytes() { return 4 * sizeof(int64_t); }
     MacroAssembler::Address remainingStepsAddress() { return frameAddress().withOffset(m_callFrameSizeInBytes - budgetSizeInBytes()); }
     MacroAssembler::Address furthestIndexAddress() { return remainingStepsAddress().withOffset(sizeof(int64_t)); }
     MacroAssembler::Address overdraftNumberAddress() { return furthestIndexAddress().withOffset(sizeof(uint32_t)); }
     MacroAssembler::Address firstIndexAddress() { return remainingStepsAddress().withOffset(2 * sizeof(int64_t)); }
+    // Where the last lookbehind was entered. A search can get there without a step, and the lookbehind pays when it has gone back.
+    MacroAssembler::Address indexOfLookbehindAddress() { return firstIndexAddress().withOffset(sizeof(uint32_t)); }
     MacroAssembler::Address savedIndexAddress() { return remainingStepsAddress().withOffset(3 * sizeof(int64_t)); }
-    // An inlined test earns the steps for its whole subject at the start, and has this use for the second slot.
+    // An inlined test gets all its steps at the start, and has this use for the second slot.
     MacroAssembler::Address savedRegT1Address() { return furthestIndexAddress(); }
 
     // Clobbers regT0.
@@ -2974,15 +2976,32 @@ class YarrGenerator final : public YarrJITInfo {
 
     void chargeStep() { chargeSteps(MacroAssembler::TrustedImm32(1)); }
 
+    void chargeForOneOfFixedCount(const PatternTerm& term)
+    {
+        if (term.quantityMaxCount > maxFixedCountWithoutCharge)
+            chargeStep();
+    }
+
+    void chargeForAlternativesTried(unsigned count)
+    {
+        constexpr unsigned alternativesPerCharge = 32;
+        if (count && !(count % alternativesPerCharge))
+            chargeSteps(MacroAssembler::TrustedImm32(alternativesPerCharge / 2));
+    }
+
     // A greedy run that can be long pays for all its characters when it has taken them. A short one pays for those it gives back.
     static bool paysInAdvance(const PatternTerm& run) { return run.quantityMaxCount > 16; }
 
     // A lazy run pays when it has tried all its lengths, which one in an assertion that has matched never will. Clobbers regT1 too.
-    void chargeForAssertion(const PatternTerm& term)
+    void chargeForAssertion(size_t beginOpIndex)
     {
+        auto& begin = m_ops[beginOpIndex];
+        const PatternTerm& term = *begin.m_term;
         if (!m_hasBudget || term.parentheses.disjunction->m_hasFixedSize)
             return;
         loadFromFrame(term.frameLocation + BackTrackInfoParentheticalAssertion::beginIndex(), m_regs.regT1);
+        if (unsigned precheckedCount = begin.m_checkAdjust.value())
+            m_jit.add32(MacroAssembler::Imm32(begin.m_direction == Backward ? precheckedCount : -precheckedCount), m_regs.regT1);
         m_jit.sub32(m_regs.index, m_regs.regT1);
         MacroAssembler::Jump isDistance = m_jit.branchTest32(MacroAssembler::PositiveOrZero, m_regs.regT1);
         m_jit.neg32(m_regs.regT1);
@@ -3029,23 +3048,40 @@ class YarrGenerator final : public YarrJITInfo {
             return;
         MacroAssembler::Label begin = m_jit.label();
         if (m_executionMode == ExecutionMode::InlineTest) {
+            // It may look at little of a long subject. Its slow path earns by how far it gets.
+            constexpr int32_t maxLengthEarnedFor = 1024;
+            m_jit.move(MacroAssembler::TrustedImm32(maxLengthEarnedFor), m_regs.regT0);
+            MacroAssembler::Jump isLong = m_jit.branch32(MacroAssembler::Above, m_regs.length, m_regs.regT0);
             m_jit.zeroExtend32ToWord(m_regs.length, m_regs.regT0);
+            isLong.link(&m_jit);
             m_jit.lshift64(MacroAssembler::TrustedImm32(stepsPerCharacterLog2()), m_regs.regT0);
             m_jit.add64(MacroAssembler::TrustedImm32(Options::regExpBacktrackingAllowance()), m_regs.regT0);
             m_jit.store64(m_regs.regT1, savedRegT1Address());
         } else {
             m_jit.load64(MacroAssembler::Address(GPRInfo::argumentGPR4, MatchingContextHolder::offsetOfBacktrackingAllowance()), m_regs.regT0);
             m_jit.store32(m_regs.index, furthestIndexAddress());
+            m_jit.store32(m_regs.index, firstIndexAddress());
             if (m_pattern.m_containsLookbehinds)
-                m_jit.store32(m_regs.index, firstIndexAddress());
+                m_jit.store32(m_regs.index, indexOfLookbehindAddress());
         }
         m_jit.store64(m_regs.regT0, remainingStepsAddress());
         m_budgetCodeSize += MacroAssembler::differenceBetween(begin, m_jit.label());
     }
 
+    // With the match in the return registers.
+    void checkForOverdraftOfMatch()
+    {
+        if (!m_hasBudget || m_executionMode == ExecutionMode::InlineTest)
+            return;
+        MacroAssembler::Label begin = m_jit.label();
+        m_matchEndsBeforeFurthestIndex.append(m_jit.branch32(MacroAssembler::Above, furthestIndexAddress(), m_regs.returnRegister2));
+        m_budgetCodeSize += MacroAssembler::differenceBetween(begin, m_jit.label());
+    }
+
     void generateOverdrafts()
     {
-        if (!m_hasBudget)
+        bool reportsMatchLimit = !m_hitMatchLimit.empty() && !handsLongSearchesOver();
+        if (!m_hasBudget && !reportsMatchLimit)
             return;
 
         if (m_executionMode == ExecutionMode::InlineTest) {
@@ -3080,6 +3116,9 @@ class YarrGenerator final : public YarrJITInfo {
                 m_jit.add32(m_regs.regT0, m_regs.regT0);
                 m_jit.sub32(m_regs.regT0, m_regs.index, m_regs.index);
                 isAhead.link(&m_jit);
+                MacroAssembler::Jump isFurthest = m_jit.branch32(MacroAssembler::Below, indexOfLookbehindAddress(), m_regs.index);
+                m_jit.load32(indexOfLookbehindAddress(), m_regs.index);
+                isFurthest.link(&m_jit);
             }
             m_jit.load32(furthestIndexAddress(), m_regs.regT0);
             exhausted.append(m_jit.branch32(MacroAssembler::BelowOrEqual, m_regs.index, m_regs.regT0));
@@ -3094,13 +3133,32 @@ class YarrGenerator final : public YarrJITInfo {
                 m_jit.branch8(MacroAssembler::Equal, overdraftNumberAddress(), MacroAssembler::TrustedImm32(i)).linkTo(overdrafts[i].resume, &m_jit);
             m_jit.jump(overdrafts[0].resume);
         }
-        if (!m_hitMatchLimit.empty() && !handsLongSearchesOver()) {
+        MacroAssembler::JumpList hasFurthestIndex;
+        MacroAssembler::JumpList keepsMatch;
+        if (reportsMatchLimit) {
             std::exchange(m_hitMatchLimit, { }).link(&m_jit);
-            m_jit.store32(MacroAssembler::TrustedImm32(offsetNoMatch), furthestIndexAddress());
+            m_jit.move(MacroAssembler::TrustedImm32(offsetNoMatch), m_regs.returnRegister2);
+            hasFurthestIndex.append(m_jit.jump());
         }
-        exhausted.link(&m_jit);
-        m_jit.load32(furthestIndexAddress(), m_regs.returnRegister2);
+        if (m_hasBudget) {
+            // overdraftOfMatch().
+            ASSERT(noOverlap(m_regs.regT1, m_regs.returnRegister, m_regs.returnRegister2));
+            m_matchEndsBeforeFurthestIndex.link(&m_jit);
+            keepsMatch.append(m_jit.branchTest32(MacroAssembler::Zero, firstIndexAddress()));
+            // The steps that remain are part of those earned last, so this is within the subject.
+            m_jit.load64(remainingStepsAddress(), m_regs.regT1);
+            m_jit.urshift64(MacroAssembler::TrustedImm32(stepsPerCharacterLog2()), m_regs.regT1);
+            m_jit.neg32(m_regs.regT1);
+            m_jit.add32(furthestIndexAddress(), m_regs.regT1);
+            keepsMatch.append(m_jit.branch32(MacroAssembler::BelowOrEqual, m_regs.regT1, m_regs.returnRegister2));
+            m_jit.store32(m_regs.regT1, furthestIndexAddress());
+
+            exhausted.link(&m_jit);
+            m_jit.load32(furthestIndexAddress(), m_regs.returnRegister2);
+        }
+        hasFurthestIndex.link(&m_jit);
         m_jit.move(MacroAssembler::TrustedImm64(static_cast<int64_t>(JSRegExpResult::ErrorHitLimit)), m_regs.returnRegister);
+        keepsMatch.link(&m_jit);
         generateReturn();
     }
 
@@ -3494,6 +3552,7 @@ class YarrGenerator final : public YarrJITInfo {
         // Position of this Begin/Next op's alternative within the dispatched
         // disjunction.
         unsigned m_dispatchAlternativeIndex { 0 };
+        unsigned m_alternativesBefore { 0 };
 
         // Set on the repeated body's Begin/Next/End ops when the body alternation
         // is dispatched on its first character (see BodyDispatchInfo).
@@ -4170,6 +4229,9 @@ class YarrGenerator final : public YarrJITInfo {
             m_jit.add32(MacroAssembler::TrustedImm32(1), patternIndex);
             isBMPChar.link(&m_jit);
         }
+
+        ASSERT(character == m_regs.regT0);
+        chargeStep();
 
         if (!!duplicateNamedGroupId) {
             MacroAssembler::RegisterID endIndex = character; // We can reuse the character register here as we already matched.
@@ -5075,6 +5137,7 @@ class YarrGenerator final : public YarrJITInfo {
         ASSERT(!term->ignoreCase() || isASCIIAlpha(ch) || isCanonicallyUnique(ch, m_canonicalMode));
 
         MacroAssembler::Label loop(&m_jit);
+        chargeForOneOfFixedCount(*term);
         if (m_direction == Backward && m_decodeSurrogatePairs && !U_IS_BMP(ch)) {
             // Backward run of a fixed astral literal: each occurrence is a known
             // (lead, trail) unit pair. At loop entry countRegister addresses the last
@@ -5495,6 +5558,7 @@ class YarrGenerator final : public YarrJITInfo {
                 m_jit.sub32(m_regs.index, MacroAssembler::Imm32(scaledMaxCount), countRegister);
 
                 MacroAssembler::Label sharedLoop(&m_jit);
+                chargeForOneOfFixedCount(*term);
                 readSurrogatePairAndMatchTrailForSharedLead(op.m_checkedOffset - term->inputPosition - scaledMaxCount, character, scratch, countRegister, sharedLead.value(), &trailsOnlyClass, op.m_jumps);
                 m_jit.add32(MacroAssembler::TrustedImm32(2), countRegister);
                 m_jit.branch32(MacroAssembler::NotEqual, countRegister, m_regs.index).linkTo(sharedLoop, &m_jit);
@@ -5509,6 +5573,7 @@ class YarrGenerator final : public YarrJITInfo {
         Checked<unsigned> baseOffset = op.m_checkedOffset - term->inputPosition - scaledMaxCount;
 
         MacroAssembler::Label loop(&m_jit);
+        chargeForOneOfFixedCount(*term);
 #if ENABLE(YARR_JIT_UNICODE_EXPRESSIONS)
         if (m_direction == Backward && m_decodeSurrogatePairs) {
             // Backward + unicode. At loop entry countRegister addresses the last
@@ -5581,6 +5646,7 @@ class YarrGenerator final : public YarrJITInfo {
 #if ENABLE(YARR_JIT_UNICODE_EXPRESSIONS)
         if (nonBMPOnly) {
             done.append(m_jit.branch32(MacroAssembler::Equal, countRegister, m_regs.index));
+            chargeForOneOfFixedCount(*term);
             tryReadNonBMPUnicodeChar(baseOffset, character, countRegister);
             m_jit.jump().linkTo(nonBMPLoop, &m_jit);
         } else
@@ -7109,6 +7175,7 @@ class YarrGenerator final : public YarrJITInfo {
                         m_jit.store32(m_regs.index, subpatternEndAddress(0));
                 }
                 m_jit.move(m_regs.index, m_regs.returnRegister2);
+                checkForOverdraftOfMatch();
                 generateReturn();
 
                 // This is the divide between the tail of the prior alternative, above, and
@@ -7310,6 +7377,10 @@ class YarrGenerator final : public YarrJITInfo {
 #endif
                 } else if (op.m_checkAdjust)
                     op.m_jumps.append(jumpIfNoAvailableInput(op.m_checkAdjust));
+
+                op.m_alternativesBefore = m_ops[op.m_previousOp].m_alternativesBefore + 1;
+                if (!op.m_dispatch)
+                    chargeForAlternativesTried(op.m_alternativesBefore);
                 break;
             }
             case YarrOpCode::SimpleNestedAlternativeEnd:
@@ -7775,6 +7846,9 @@ class YarrGenerator final : public YarrJITInfo {
                 unsigned parenthesesFrameLocation = term->frameLocation;
                 storeToFrame(m_regs.index, parenthesesFrameLocation + BackTrackInfoParentheticalAssertion::beginIndex());
 
+                if (m_hasBudget && op.m_direction == Forward && term->matchDirection() == Backward)
+                    m_jit.store32(m_regs.index, indexOfLookbehindAddress());
+
                 // Realign the index register to the assertion point. In a forward
                 // frame that point is checkAdjust characters behind the frontier;
                 // in a backward (mirrored) frame it is checkAdjust characters ahead
@@ -7791,7 +7865,7 @@ class YarrGenerator final : public YarrJITInfo {
                 PatternTerm* term = op.m_term;
 
                 termMatchTargets.takeLast();
-                chargeForAssertion(*term);
+                chargeForAssertion(op.m_previousOp);
 #if defined(YARR_FOR_IMAGE)
 
                 if (op.m_lookaheadConsumption) {
@@ -10640,6 +10714,7 @@ class YarrGenerator final : public YarrJITInfo {
             saveIndexReachedAt(m_ops[info.beginOpIndex], info.frameLocation + BackTrackInfoParenthesesOnce::beginIndex());
         Vector<ReturnAddressSite, 4> pendingStores;
 #endif
+        unsigned alternativesTried = 0;
         for (unsigned index : alternativeIndices) {
             // Bind the previous element's continuations to here.
             if (!pendingStores.isEmpty())
@@ -10648,6 +10723,7 @@ class YarrGenerator final : public YarrJITInfo {
             toNextElement.link(&m_jit);
             toNextElement.clear();
 #endif
+            chargeForAlternativesTried(alternativesTried++);
 
             const PatternAlternative& alternative = *info.disjunction->m_alternatives[index];
             if (isInlineLiteralAlternative(alternative))
@@ -14040,6 +14116,7 @@ private:
         MacroAssembler::Label resume;
     };
     Vector<Overdraft> m_overdrafts;
+    MacroAssembler::JumpList m_matchEndsBeforeFurthestIndex;
     ptrdiff_t m_budgetCodeSize { 0 }; // Does not count against inlining.
     bool m_hasBudget { false };
     MacroAssembler::JumpList m_inlinedMatched;

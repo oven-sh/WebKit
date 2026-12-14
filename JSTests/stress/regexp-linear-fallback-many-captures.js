@@ -3,6 +3,8 @@
 
 // An automaton with these captures has a state for each combination of empty fields. It takes minutes to get through the subject.
 
+load("./resources/regexp-time-limit.js", "caller relative");
+
 function shouldBe(actual, expected, what) {
     if (JSON.stringify(actual) !== JSON.stringify(expected))
         throw new Error(`${what}: expected ${JSON.stringify(expected)} but got ${JSON.stringify(actual)}`);
@@ -22,3 +24,4 @@ shouldBe(new RegExp(`^(?=${forward})`).exec(`${line},P${decoy}`), ["", ...lastFi
 
 const firstFields = [...fields.slice(0, count - 1), fields.slice(count - 1).join(",")];
 shouldBe(new RegExp(`$(?<=P${",(.*)".repeat(count)})`).exec(`${decoy}P,${line}`), ["", ...firstFields], "lookbehind");
+shouldNotHaveTakenMinutes();

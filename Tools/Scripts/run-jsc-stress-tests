@@ -1442,6 +1442,11 @@ BASE_MODES = [
         REGEXP_FLAT_PROGRAM_OPTIONS
     ],
     [
+        "RegExpBacktrackingOnly",
+        "regexp-backtracking-only",
+        ["--useRegExpLinearFallback=false"]
+    ],
+    [
         "LogicalAssignmentOperatorsEnabled",
         "logical-assignment-operators-enabled",
         [
@@ -1636,6 +1641,8 @@ BASE_MODES.each { |mode|
 }
 
 def runRegExpModesConfig(config, *optionalTestSpecificOptions)
+    # The non-backtracking engine answers for a backtracking one that has become slow or runs out of memory.
+    runRegExpBacktrackingOnlyConfig(config, *optionalTestSpecificOptions) if isRegExpTest? || $benchmark.to_s =~ /yarr/i
     return unless isRegExpTest?
 
     runRegExpFlatProgramConfig(config, *optionalTestSpecificOptions)
