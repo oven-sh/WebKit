@@ -744,7 +744,7 @@ A thread says what may be done while it is stopped, and it is held only by whoev
 | At a poll, in a `BlockingScope`, or without its API lock | yes | yes |
 | In an allocation, waiting for a collection, or blocked with `WhileBlocked::Collect` | yes | no |
 | At a poll or blocked, with collections deferred | no | yes |
-| Waiting to stop the others | if an allocation there would allow it | yes |
+| Waiting to stop the others | if an allocation there would allow it, or it is about to wait for the collector | yes |
 | Holding a lock or waiting for one, in a destructor, or anywhere else | no | no |
 
 "Any change" is `runWithOtherThreadsStopped()`, for the few changes that cannot be made under one cell's lock (detaching an
