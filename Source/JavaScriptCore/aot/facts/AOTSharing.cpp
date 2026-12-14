@@ -2092,6 +2092,29 @@ bool SharingFacts::expectsRedefinition(LayoutID layout, PropertyKeyID key, Optio
     return changesForm(layout, key) || (isGuessed && !m_tables->isHot(layout, key));
 }
 
+// A summary has no access for a load or a wait.
+static BitVector keysPassedToAtomicsForSharing(const Facts& facts)
+{
+    const Program& program = facts.program();
+    BitVector keys;
+    for (uint32_t index = 0; index < facts.linked().functions.size(); ++index) {
+        const BodyIndex* body = facts.linked().functions[index].isReached ? facts.bodies().find(FunctionID(index)) : nullptr;
+        for (uint32_t number = 0; body && number < body->numberOfValues(); ++number) {
+            if (body->opcodeOf(ValueID(number)) != Opcode::Call)
+                continue;
+            const BodyValue call = body->value(ValueID(number));
+            const ValueID callee = body->stripCasts(call.calleeOperand());
+            const std::span arguments = call.as<Opcode::Call>().argumentsOperands();
+            if (arguments.size() < 2 || body->opcodeOf(callee) != Opcode::Builtin || !program.builtins().isUnder(body->value(callee).builtin(), Builtins::Atomics))
+                continue;
+            const BodyValue name = body->value(body->stripCasts(arguments[1]));
+            if (auto key = name.opcode() == Opcode::String ? program.types.find(PropertyKey { .kind = PropertyKeyKind::Text, .text = name.string() }) : std::nullopt)
+                keys.set(key->index());
+        }
+    }
+    return keys;
+}
+
 static BitVector keysStoredByAtomicsForSharing(const Facts& facts)
 {
     BitVector keys;
@@ -2221,6 +2244,62 @@ static bool definitionLooksLikeSetupForSharing(const Program& program, const Thi
     return subject.kind == SummaryNode::Kind::ResultOfAccess && summary.accesses[subject.first].key == program.keyOf(BuiltinNames::prototype);
 }
 
+// The literals that reach the key of a definition through parameters and branches, on ways that may be taken more than once.
+static BitVector keysPassedToDefinitionForSharing(const Facts& facts, std::span<const LinkedCall> callsByCallee, FunctionID function, ValueID site)
+{
+    constexpr size_t mostParametersFollowed = 64;
+    size_t blocksLeft = 4096;
+    const Program& program = facts.program();
+    BitVector keys;
+    Vector<std::tuple<FunctionID, ValueID, bool>> parameters;
+    auto follow = [&](FunctionID id, ValueID value, bool isInLoop) {
+        const BodyIndex& body = *facts.bodies().find(id);
+        value = body.stripCasts(value);
+        if (body.isParameter(value) && parameters.size() < mostParametersFollowed)
+            parameters.appendIfNotContains(std::tuple { id, value, isInLoop });
+        if (body.opcodeOf(value) != Opcode::String || (!isInLoop && facts.runsAtMostOnce(id)))
+            return;
+        if (auto key = program.types.find(PropertyKey { .kind = PropertyKeyKind::Text, .text = body.value(value).string() }))
+            keys.set(key->index());
+    };
+    auto followArgument = [&](FunctionID caller, ValueID call, size_t place, bool isInLoop) {
+        const BodyIndex* body = facts.bodies().find(caller);
+        if (!body || !call || body->opcodeOf(call) != Opcode::Call)
+            return;
+        if (std::span arguments = body->value(call).as<Opcode::Call>().argumentsOperands(); place < arguments.size())
+            follow(caller, arguments[place], isInLoop || body->loopOf(body->blockOf(call)));
+    };
+    followArgument(function, site, 1, false);
+
+    for (size_t next = 0; next < parameters.size(); ++next) {
+        auto [id, value, isInLoop] = parameters[next];
+        const BodyIndex& body = *facts.bodies().find(id);
+        if (const auto& callee = program.at(id); value.index() < callee.numberOfEntryParameters()) {
+            if (callee.entryParameterKind(value.index()) != EntryParameter::Parameter)
+                continue;
+            for (const LinkedCall& call : std::ranges::equal_range(callsByCallee, id, { }, &LinkedCall::callee))
+                followArgument(call.caller, call.site, value.index() - callee.firstParameterIndex(), isInLoop);
+            continue;
+        }
+        if (ValueID narrowed = body.valueNarrowedInto(value)) {
+            follow(id, narrowed, isInLoop);
+            continue;
+        }
+        if (body.numberOfBlocks() > blocksLeft)
+            continue;
+        blocksLeft -= body.numberOfBlocks();
+        const BlockID block = body.blockOf(value);
+        const size_t place = value.index() - body.block(block).firstParameter().index();
+        for (uint32_t index = 0; index < body.numberOfBlocks(); ++index) {
+            body.block(BlockID(index)).forEachOutgoingEdge([&](BodyTarget target, bool) {
+                if (target.block() == block && place < target.arguments().size())
+                    follow(id, target.arguments()[place], isInLoop);
+            });
+        }
+    }
+    return keys;
+}
+
 static void expectReshapingsForSharing(const Facts& facts, SharingTables& tables)
 {
     constexpr size_t mostLayoutsMeant = 16;
@@ -2240,6 +2319,9 @@ static void expectReshapingsForSharing(const Facts& facts, SharingTables& tables
                 tables.fieldsUsedInProducts.add(keyOfLayoutForSharing(LayoutID(index), field.key));
         }
     }
+    const BitVector keysPassedToAtomics = keysPassedToAtomicsForSharing(facts);
+    Vector<LinkedCall> callsByCallee = linked.calls;
+    std::ranges::stable_sort(callsByCallee, { }, &LinkedCall::callee);
     FunctionID functionOfThis;
     Vector<LayoutID> layoutsOfThis;
     BitVector definesExports;
@@ -2278,15 +2360,27 @@ static void expectReshapingsForSharing(const Facts& facts, SharingTables& tables
         }
         if (change.kind == SummaryChange::Kind::DefinesByDescriptor) {
             const auto written = readDescriptorForSharing(program, body, change);
-            // Under a computed key, one that brings a value or an accessor most likely adds a property.
-            if (change.isUnderNameThatNobodyElseNames || (!change.key && !(written && written->setsFlagsAlone)))
+            if (change.isUnderNameThatNobodyElseNames || (!change.key && !written))
                 continue;
-            auto expect = [&](LayoutID layout) {
+            auto expectUnder = [&](LayoutID layout, PropertyKeyID key) {
                 constexpr OptionSet<FieldForm> anyForm { FieldForm::IsReadOnly, FieldForm::IsNotEnumerable, FieldForm::IsNotConfigurable, FieldForm::IsAccessor };
-                auto& [given, taken] = tables.redefinitions.add(keyOfLayoutForSharing(layout, change.key), SharingTables::Redefinition { }).iterator->value;
+                auto& [given, taken] = tables.redefinitions.add(keyOfLayoutForSharing(layout, key), SharingTables::Redefinition { }).iterator->value;
                 given.add(written ? written->given : anyForm);
                 taken.add(written ? written->taken : anyForm);
             };
+            // Under a computed key, one that brings a value or an accessor most likely adds a property, unless a caller names a field.
+            if (!change.key && !written->setsFlagsAlone) {
+                if (reshaping.layouts.isEmpty() || reshaping.layouts.size() > mostLayoutsMeant)
+                    continue;
+                for (size_t index : keysPassedToDefinitionForSharing(facts, callsByCallee.span(), reshaping.function, change.site)) {
+                    for (LayoutID layout : reshaping.layouts) {
+                        if (PropertyKeyID key(static_cast<uint32_t>(index)); !tables.isHot(layout, key) && !keysPassedToAtomics.get(index))
+                            expectUnder(layout, key);
+                    }
+                }
+                continue;
+            }
+            auto expect = [&](LayoutID layout) { expectUnder(layout, change.key); };
             std::ranges::for_each(meant, expect);
             if (!guesses || !change.key || !written || (takesThis && !layoutsOfThis.isEmpty()) || definesExports.get(reshaping.function.index()) || definitionLooksLikeSetupForSharing(program, summary, change))
                 continue;
