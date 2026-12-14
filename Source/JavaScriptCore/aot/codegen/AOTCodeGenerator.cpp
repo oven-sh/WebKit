@@ -154,6 +154,7 @@ GenerationResult CodeGenerator::run()
     m_leavesBoxesToHandlers = false;
     if (code().hasBoxesForHandlers() && !m_keepsValuesInHeapFrame) [[unlikely]]
         findBoxesLeftToHandlers();
+    findBoxesOnlyTakenAsNumbers();
 
     m_generatesWatched = m_watchesOperations || m_looksBehindEachOperation;
     definePinnedValues(m_out, m_pinned);
@@ -7719,6 +7720,72 @@ void CodeGenerator::findBoxesLeftToHandlers()
                 m_leavesBoxesToHandlers = true;
             }
         }
+    }
+}
+
+void CodeGenerator::findBoxesOnlyTakenAsNumbers()
+{
+    static constexpr OpcodeSet operatorsOnNumbers = allRelations | OpcodeSet { Opcode::Add, Opcode::Sub, Opcode::Mul, Opcode::Div };
+    m_boxesOnlyTakenAsNumbers.clearAll();
+    if (!code().hasLoops() || !code().opcodesOfValues().contains(Opcode::Box) || !code().opcodesOfValues().contains(Opcode::Narrowed))
+        return;
+    auto isBoxed = [&](ValueID value) {
+        return value && !code().isConstant(value) && representationOf(value) == Representation::JSValue;
+    };
+    BitVector takenOtherwise;
+    Vector<ValueID, 32> pending;
+    auto noteTakenOtherwise = [&](ValueID value) {
+        if (isBoxed(value) && !takenOtherwise.set(value.index()))
+            pending.append(value);
+    };
+    Vector<ValueID, 16> boxes;
+    Vector<std::pair<ValueID, ValueID>, 32> namesBehind;
+    for (BlockID id : m_order) {
+        const Block& block = code().at(id);
+        block.terminator.forEachChild(noteTakenOtherwise);
+        noteTakenOtherwise(block.subject);
+        EdgeID handler = code().handlerOf(id);
+        code().forEachEdgeOf(id, [&](EdgeID edgeID, const Edge& edge) {
+            std::span<const ValueID> parameters = code().at(edge.to).parameters();
+            std::span<const ValueID> arguments = edge.arguments();
+            for (size_t index = 0; index < std::min(parameters.size(), arguments.size()); ++index) {
+                if (!isBoxed(arguments[index]) || !code().isNeeded(parameters[index]))
+                    continue;
+                if (edgeID == handler || representationOf(parameters[index]) != Representation::JSValue)
+                    noteTakenOtherwise(arguments[index]);
+                else
+                    namesBehind.append({ parameters[index], arguments[index] });
+            }
+        });
+        for (ValueID value : code().valuesOf(id)) {
+            const Operation& operation = code().at(value);
+            if (operation.opcode == Opcode::Box && operation.representation == Representation::JSValue && block.isInLoop && block.frequency == BlockFrequency::Normal && representationOf(operation.valueOperand()) == Representation::Double && !code().isConstant(operation.valueOperand()))
+                boxes.append(value);
+            operation.forEachOperand([&](ValueID operand, uint32_t operandIndex) {
+                if (!isBoxed(operand))
+                    return;
+                bool isTestedForNumber = operation.opcode == Opcode::TypeTest && operation.testedType() == TypeTable::number;
+                bool isUnboxedAsDouble = operation.opcode == Opcode::Unbox && operation.representation == Representation::Double;
+                if (isTestedForNumber || isUnboxedAsDouble || operatorsOnNumbers.contains(operation.opcode))
+                    return;
+                if (operation.opcode == Opcode::Narrowed && !operandIndex && operation.representation == Representation::JSValue)
+                    namesBehind.append({ value, operand });
+                else
+                    noteTakenOtherwise(operand);
+            });
+        }
+    }
+    if (boxes.isEmpty())
+        return;
+    std::ranges::sort(namesBehind);
+    while (!pending.isEmpty()) {
+        ValueID taken = pending.takeLast();
+        for (auto [name, behind] : std::ranges::equal_range(namesBehind, taken, { }, &std::pair<ValueID, ValueID>::first))
+            noteTakenOtherwise(behind);
+    }
+    for (ValueID box : boxes) {
+        if (!takenOtherwise.get(box.index()))
+            m_boxesOnlyTakenAsNumbers.set(box.index());
     }
 }
 

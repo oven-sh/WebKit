@@ -408,7 +408,9 @@ public:
         return m_loopCarriedNumbers.isEmpty() ? nullptr : m_phisOfLoopCarriedNumbers.get(conversion.index());
     }
     void findBoxesLeftToHandlers();
+    void findBoxesOnlyTakenAsNumbers();
     uint32_t findLoopExitThatRenames(std::span<const ValueID>) const;
+    bool isOnlyTakenAsNumber(ValueID box) const { return m_boxesOnlyTakenAsNumbers.get(box.index()); }
     bool isLeftToHandlers(ValueID id) const { return m_leavesBoxesToHandlers && m_boxesLeftToHandlers.get(id.index()); }
     Operand boxForHandler(ValueID box);
     ALWAYS_INLINE ValueID sumBoxedBy(const Operation& box) const
@@ -1516,6 +1518,7 @@ private:
     Vector<ValueID, 4> m_valuesLeftOutOfTurnsLaidOut;
     Vector<ValueID, 4> m_stepsLeftToBackEdge;
     BitVector m_boxesLeftToHandlers;
+    BitVector m_boxesOnlyTakenAsNumbers;
     bool m_leavesBoxesToHandlers { false };
     std::span<const ListAskedForKind> m_listsAskedForKindInFrontOfTurnsLaidOut;
     std::span<const BoundAskedInFront> m_boundsAskedInFrontOfTurnsLaidOut;
