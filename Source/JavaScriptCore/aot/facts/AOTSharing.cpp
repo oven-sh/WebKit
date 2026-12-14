@@ -61,6 +61,7 @@ struct SharingTables {
     Wire::FaultInjection injectedFaults { };
     bool tellsLibraryApart { false };
     BitVector layoutsFrozen;
+    BitVector layoutsReshapedUnexpectedly;
     BitVector layoutsLosingAnyKey;
     HashSet<uint64_t> deletedKeysOfLayouts;
     BitVector layoutsOfLibrary;
@@ -2067,6 +2068,11 @@ bool mayGuessTypesOfSharedLayout(const Program& program, const SharingFacts& sha
     return sharing.ofLayout(layout) == Sharing::Shared && !sharing.sharesSingleNames(layout) && (kind == LayoutKind::Instance || kind == LayoutKind::Record) && !isLibraryLayout(program, layout);
 }
 
+bool SharingFacts::mayBeReshapedUnexpectedly(LayoutID layout) const
+{
+    return ofLayout(layout) == Sharing::Shared && m_tables->layoutsReshapedUnexpectedly.get(layout.index());
+}
+
 bool SharingFacts::expectsFreezing(LayoutID layout) const
 {
     return ofLayout(layout) == Sharing::Shared && m_tables->layoutsFrozen.get(layout.index());
@@ -2233,6 +2239,7 @@ static void expectReshapingsForSharing(const Facts& facts, SharingTables& tables
     };
     Guessed frozen;
     Guessed losingAnyKey;
+    Guessed redefined;
     tables.keysOfAtomics = keysStoredByAtomicsForSharing(facts);
     for (uint32_t index = 0; index < linked.layouts.size(); ++index) {
         for (const Field& field : program.layouts[index].fields) {
@@ -2278,6 +2285,11 @@ static void expectReshapingsForSharing(const Facts& facts, SharingTables& tables
         }
         if (change.kind == SummaryChange::Kind::DefinesByDescriptor) {
             const auto written = readDescriptorForSharing(program, body, change);
+            if (!isOfLibrary && !change.key && !change.isUnderNameThatNobodyElseNames) {
+                redefined.takesUnknownObjects |= takesAnyObject;
+                for (LayoutID layout : reshaping.layouts)
+                    redefined.layouts.set(layout.index());
+            }
             // Under a computed key, one that brings a value or an accessor most likely adds a property.
             if (change.isUnderNameThatNobodyElseNames || (!change.key && !(written && written->setsFlagsAlone)))
                 continue;
@@ -2312,6 +2324,9 @@ static void expectReshapingsForSharing(const Facts& facts, SharingTables& tables
     for (uint32_t index = 0; index < linked.layouts.size(); ++index) {
         const Layout& layout = program.layouts[index];
         auto isHot = [&](const Field& field) { return tables.isHot(LayoutID(index), field.key); };
+        // Code for any other layout may take a failed test of a slot to say that the field is absent.
+        if (linked.layouts[index].reachesUnseenCode && (frozen.contains(linked, index) || losingAnyKey.contains(linked, index) || redefined.contains(linked, index)))
+            tables.layoutsReshapedUnexpectedly.set(index);
         if (isLibraryLayout(program, LayoutID(index)))
             tables.layoutsOfLibrary.set(index);
         else if (layout.kind == LayoutKind::Record && std::ranges::none_of(layout.fields, isHot)) {

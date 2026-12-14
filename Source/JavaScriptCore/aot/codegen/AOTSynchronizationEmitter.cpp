@@ -328,7 +328,7 @@ bool SynchronizationEmitter::tryGenerateAtomic(const ValueContext& value, Atomic
     if (operation != Load && field->mayBeFrozen)
         branchUnless(hasNoBits(emitter<ShapeTestEmitter>().orderWordOf(object), orderWordIsFrozen), callsFunction);
 
-    if ((operation == Store || operation == Exchange) && std::ranges::any_of(field->layouts, [&](LayoutID layout) { return mayLeaveSlotUnderLock(m_program, m_plan.layout(layout), slot); }))
+    if (operation != Load && std::ranges::any_of(field->layouts, [&](LayoutID layout) { return m_plan.layout(layout).fieldsMayLeaveSlotsUnderLock; }))
         branchUnless(SharedElementEmitter(generator()).emptyingSlotStopsThreads(object), callsFunction);
 
     // What can call the runtime comes before the slot is read.

@@ -155,6 +155,7 @@ public:
     bool movesUnderLock(const FieldData& field) const { return threadsEnabled() && layout().mayBeShared && (field.flags & fieldIsMovedUnderLock) == fieldIsMovedUnderLock; }
     ALWAYS_INLINE bool isOpenToRunningThreads(VM& vm) const { return mayBeShared() && otherThreadsMayRun(vm); }
     ALWAYS_INLINE bool isRestricted() const { return threadsEnabled() && hasExtraProperties() && extraPropertiesAreRestricted(); }
+    bool hasSwitchedToLock(const FieldData&) const; // See mayLeaveSlotUnderLock() in AOTSharedFields.h.
     static bool otherThreadsMayRun(VM&);
     bool extraPropertiesAreRestricted() const;
     void restrictToCurrentThread(JSGlobalObject*);

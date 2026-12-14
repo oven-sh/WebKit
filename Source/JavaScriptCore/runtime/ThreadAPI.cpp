@@ -785,7 +785,7 @@ static ALWAYS_INLINE void rememberAtomicField(AOT::State& state, const AOT::Obje
             return;
     }
     auto accepts = [&](int32_t bound) { return !!state.objects->layouts.accept(field, jsNumber(bound)); };
-    if (!object.layout().hasSharedStoresInCode || field.attributes() & PropertyAttribute::ReadOnly || !accepts(isNarrow ? AOT::minInlineInt32 : INT32_MIN) || !accepts(INT32_MAX))
+    if (!object.layout().hasSharedStoresInCode || object.hasSwitchedToLock(field) || field.attributes() & PropertyAttribute::ReadOnly || !accepts(isNarrow ? AOT::minInlineInt32 : INT32_MIN) || !accepts(INT32_MAX))
         return;
     // A search ends at an empty entry.
     if (static_cast<size_t>(std::ranges::count(table, nullptr, &AOT::AtomicField::key)) <= table.size() / 4) {
@@ -808,7 +808,7 @@ static ALWAYS_INLINE JSValue tryAtomicOnSlotWithoutLock(CallFrame* callFrame, Pr
     const AOT::FieldData* field = object->fieldNamed(state, static_cast<UniquedStringImpl*>(const_cast<StringImpl*>(name)));
     if (!field || field->isAccessor() || field->isOutOfLine() || field->holdsRawValueFromBirth || !object->mayBeShared() || object->movesUnderLock(*field))
         return { };
-    if (operation != PropertyAtomic::Load && (!object->layout().hasSharedStoresInCode || object->attributesOf(*field) & PropertyAttribute::ReadOnly))
+    if (operation != PropertyAtomic::Load && (!object->layout().hasSharedStoresInCode || object->hasSwitchedToLock(*field) || object->attributesOf(*field) & PropertyAttribute::ReadOnly))
         return { };
 
     VM& vm = *state.instance.vm;

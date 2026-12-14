@@ -65,12 +65,13 @@ inline bool isSharedInSomeReceiver(const Program& program, const auto& facts, co
 
 inline bool storeMayEmptySlot(const Program& program, const auto& slot)
 {
-    return slot.hasStorage() && !slot.holdsAccessor && traitsOf(slot.representation).hasAbsent && !fieldStaysInSlot(program, slot);
+    return slot.hasStorage() && !slot.holdsAccessor && traitsOf(slot.representation).hasAbsent && (slot.mayBeReshapedUnderLock || !fieldStaysInSlot(program, slot));
 }
 
 // A store of another type empties a typed slot with the other threads stopped, until that has been needed too often for the shape. From then on
 // (OwnershipWords::fieldsLeaveSlotsUnderLock) it takes only the lock, and every test fails that code would go on from to access the slot.
 // The one exception is a test whose word the read takes.
+// So does a delete, a redefinition or a freeze of such a slot. For those, the untyped slots of a layout that mayBeReshapedUnexpectedly() have the tests too.
 inline bool mayLeaveSlotUnderLock(const Program& program, const auto& plannedLayout, const auto& slot)
 {
     return plannedLayout.fieldsMayLeaveSlotsUnderLock && storeMayEmptySlot(program, slot);

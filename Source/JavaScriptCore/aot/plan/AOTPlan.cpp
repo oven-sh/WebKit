@@ -1324,6 +1324,14 @@ std::unique_ptr<Plan> planProgram(Program& program, const Facts& facts, BuildCon
         markFieldsHeldFilledInSlotPlan(program, facts.linked(), build.parallelLoops(), slots);
         for (uint32_t index = 0; program.usesThreads && index < slots.layouts.size(); ++index) {
             auto& layout = slots.layouts[index];
+            if (index < facts.linked().layouts.size() && facts.sharing().mayBeReshapedUnexpectedly(LayoutID(index))) {
+                const size_t numberDeclared = program.at(LayoutID(index)).fields.size();
+                for (FieldIndex field = 0; field < layout.numberOfFields(); ++field) {
+                    const PropertyKeyID key = field < numberDeclared ? fieldAt(program, { LayoutID(index), field }).key : field - numberDeclared < layout.appendedKeys.size() ? layout.appendedKeys[field - numberDeclared] : PropertyKeyID();
+                    const bool isPrivate = !key || program.at(key).kind == PropertyKeyKind::PrivateName || (field < numberDeclared && fieldAt(program, { LayoutID(index), field }).flags.containsAny({ FieldFlags::IsPrivate, FieldFlags::IsHidden }));
+                    layout.slots[field].mayBeReshapedUnderLock = !isPrivate && !layout.slots[field].isHeldFilled && !layout.slots[field].isFilledAtBirth;
+                }
+            }
             layout.fieldsMayLeaveSlotsUnderLock = mayGuessTypesOfSharedLayout(program, facts.sharing(), declaredLayoutOf(program, LayoutID(index))) && std::ranges::any_of(layout.slots, [&](const PlacedSlot& slot) { return storeMayEmptySlot(program, slot); });
         }
         parts.slots = SlotPlan(WTF::move(slots));

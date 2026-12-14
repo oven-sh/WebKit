@@ -521,6 +521,8 @@ Shapes whose numbers differ by a multiple of 256 share a byte. An object keeps i
   A reader that finds it empty has a load fence and looks at one of those again.
 - A move changes the whole object, so a layout gets no declared types if the analysis shares only some names of one of its objects (`sharesSingleNames()`).
   Nor do private fields, the library's layouts, and names under which the program stores an `any` in an `any`.
+- The byte also ends the stops for a delete, a redefinition or a change of the integrity level. Those set it once their stops have taken about 100 ms, or after about 3,200 in a row.
+  An escaped layout has the tests on its untyped slots too, if code may freeze it, or delete or define a computed key on it (`mayBeReshapedUnexpectedly()`). `Atomics` that store lock once the byte is set.
 - A prototype, and an operation of `Atomics` whose result does not fit, still stop the others for each object.
 
 ## Arrays and collections in compiled code

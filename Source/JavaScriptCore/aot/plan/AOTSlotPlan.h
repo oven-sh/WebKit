@@ -107,6 +107,7 @@ struct PlacedSlot {
     bool mayTakeWordLeftInCell { false };
     bool isStable { false };
     bool isStableWithoutNullish { false };
+    bool mayBeReshapedUnderLock { false }; // See mayLeaveSlotUnderLock().
     uint32_t offset { 0 };
     std::optional<uint16_t> indexInLayoutRecord;
     FunctionID deferredFunction;

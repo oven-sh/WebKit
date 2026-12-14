@@ -99,6 +99,7 @@ public:
     bool mayRestrictObjects() const;
     // What the program is expected to do to the objects of a Shared layout again and again. A wrong answer only costs time: see AOTSharedFields.h.
     bool expectsFreezing(LayoutID) const;
+    bool mayBeReshapedUnexpectedly(LayoutID) const; // It has escaped, and code that takes any object may delete from, redefine or freeze it.
     bool expectsDeletion(LayoutID, PropertyKeyID) const;
     bool expectsRedefinition(LayoutID, PropertyKeyID, OptionSet<FieldForm>) const;
 

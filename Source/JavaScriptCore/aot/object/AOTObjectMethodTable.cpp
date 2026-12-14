@@ -55,20 +55,38 @@ bool Object::otherThreadsMayRun(VM& vm)
     return vm.group()->hasThreads() && !vm.group()->currentThreadHasStoppedOthers();
 }
 
+bool Object::hasSwitchedToLock(const FieldData& field) const
+{
+    return field.mayLeaveSlotUnderLock() && instance().ownership.fieldsLeaveSlotsUnderLock[static_cast<uint8_t>(shapeWord())];
+}
+
 static ALWAYS_INLINE bool emptyingSlotStopsOtherThreads(VM& vm, const Object& object, const FieldData& field)
 {
-    return object.isOpenToRunningThreads(vm) && object.isInSlot(field) && (!(field.flags & fieldLeavesSlotWithoutStop) || object.mayBePrototype()) && &object != vm.aotState().literalBeingDefined;
-}
-
-static ALWAYS_INLINE bool storeOfOtherTypeStopsOtherThreads(VM& vm, const Object& object, const FieldData& field)
-{
     // Caches read the slots of a prototype in place.
-    return emptyingSlotStopsOtherThreads(vm, object, field) && (!field.mayLeaveSlotUnderLock() || !object.instance().ownership.fieldsLeaveSlotsUnderLock[static_cast<uint8_t>(object.shapeWord())] || object.mayBePrototype());
+    return object.isOpenToRunningThreads(vm) && object.isInSlot(field) && (!(field.flags & fieldLeavesSlotWithoutStop || object.hasSwitchedToLock(field)) || object.mayBePrototype()) && &object != vm.aotState().literalBeingDefined;
 }
 
-static NEVER_INLINE void countStopForStoreOfOtherType(VM& vm, State& state, uint8_t byteOfShape)
+static bool mayBeFrozenUnderLock(const Object& object)
 {
-    static constexpr Seconds timePerStop = 100_ms;
+    return std::ranges::all_of(object.layout().fields(), [](const FieldData& field) { return field.isPrivate() || field.isAccessor() || field.mayLeaveSlotUnderLock(); });
+}
+
+// Compiled code tests the bits of the integrity level and stores in two steps.
+static ALWAYS_INLINE bool isStoredToWithoutLock(VM& vm, const Object& object)
+{
+    return object.isOpenToRunningThreads(vm) && object.layout().hasSharedStoresInCode && !(object.instance().ownership.fieldsLeaveSlotsUnderLock[static_cast<uint8_t>(object.shapeWord())] && mayBeFrozenUnderLock(object));
+}
+
+static constexpr Seconds mostTimePerStopForShape = 100_ms;
+
+// Setup code deletes, redefines and freezes too, and the switch is for good. So such stops first have to take about 100 ms.
+static Seconds timePerStopThatBeganAt(MonotonicTime start)
+{
+    return std::clamp((MonotonicTime::now() - start) * 64, 2_ms, mostTimePerStopForShape);
+}
+
+static NEVER_INLINE void countStopForShape(VM& vm, State& state, uint8_t byteOfShape, Seconds timePerStop)
+{
     static constexpr unsigned mostStopsInRow = 64;
     static constinit std::array<std::atomic<MonotonicTime>, 256> timesWhenPaid { };
     if (!vm.group()->currentThreadHasStoppedOthers())
@@ -76,17 +94,28 @@ static NEVER_INLINE void countStopForStoreOfOtherType(VM& vm, State& state, uint
     auto& timeWhenPaid = timesWhenPaid[byteOfShape];
     MonotonicTime now = MonotonicTime::now();
     timeWhenPaid = std::max(timeWhenPaid.load(), now) + timePerStop;
-    if (timeWhenPaid.load() > now + timePerStop * mostStopsInRow)
-        forEachThreadState(state, [=](State& each) { each.instance.ownership.fieldsLeaveSlotsUnderLock[byteOfShape] = true; });
+    if (timeWhenPaid.load() <= now + mostTimePerStopForShape * mostStopsInRow)
+        return;
+    forEachThreadState(state, [=](State& each) {
+        OwnershipWords& words = each.instance.ownership;
+        words.fieldsLeaveSlotsUnderLock[byteOfShape] = true;
+        // Those are changed by a compare-and-swap, which a holder of the lock would miss.
+        if (words.atomicFields)
+            zeroSpan(unsafeMakeSpan(words.atomicFields, AtomicField::numberInTable));
+    });
 }
 
 bool Object::startOverWithOtherThreadsStopped(VM& vm, const FieldData& field, const ScopedLambda<bool()>& operation)
 {
     std::optional<bool> result;
+    const MonotonicTime start = MonotonicTime::now();
     vm.group()->runWithOtherThreadsStopped(vm, scopedLambda<void()>([&] {
         CellLocker locker { this };
-        if (isInSlot(field))
-            result = operation();
+        if (!isInSlot(field))
+            return;
+        if (field.mayLeaveSlotUnderLock() && !mayBePrototype())
+            countStopForShape(vm, state(), static_cast<uint8_t>(shapeWord()), timePerStopThatBeganAt(start));
+        result = operation();
     }));
     // A property outside its slot may have a setter.
     return result ? *result : operation();
@@ -169,7 +198,7 @@ const ClassInfo* Object::infoOfRestricted()
 
 void Object::moveFieldToExtraProperties(VM& vm, const FieldData& field, LeavingProperty leaving, SlotExitReason reason)
 {
-    if (emptyingSlotStopsOtherThreads(vm, *this, field) && (reason != SlotExitReason::StoreOfOtherType || storeOfOtherTypeStopsOtherThreads(vm, *this, field))) [[unlikely]] {
+    if (emptyingSlotStopsOtherThreads(vm, *this, field)) [[unlikely]] {
         startOverWithOtherThreadsStopped(vm, field, scopedLambda<bool()>([=, this, &vm, &field] {
             if (!isInSlot(field))
                 return putDirectFromNativeCode(vm, propertyNameOf(vm, *this, field), leaving.valueOrAccessor, leaving.attributes);
@@ -179,7 +208,7 @@ void Object::moveFieldToExtraProperties(VM& vm, const FieldData& field, LeavingP
         return;
     }
     if (threadsEnabled() && reason == SlotExitReason::StoreOfOtherType && field.mayLeaveSlotUnderLock()) [[unlikely]]
-        countStopForStoreOfOtherType(vm, state(), static_cast<uint8_t>(shapeWord()));
+        countStopForShape(vm, state(), static_cast<uint8_t>(shapeWord()), mostTimePerStopForShape);
     if ((field.getterIsProven || field.setterIsProven) && !vm.aotState().nativeTestChangesObjectsUnseen) [[unlikely]] {
         if (refusesMutation(vm, *this, mutationOf(reason)))
             return;
@@ -251,7 +280,7 @@ bool Object::tryRepeat(VM& vm, const FieldExit& exit, JSValue value)
     if (structureID() != exit.structureBefore || orderWord() != exit.orderWordBefore || isInFrame() || isInItsSlot != exit.wasInSlot)
         return false;
     // A reader without the lock can follow the stores below only while the slot is filled: it would find the property and take an empty slot for none.
-    if (isOpenToRunningThreads(vm) && (!isInItsSlot || exit.isDefinition || storeOfOtherTypeStopsOtherThreads(vm, *this, field)))
+    if (isOpenToRunningThreads(vm) && (!isInItsSlot || exit.isDefinition || emptyingSlotStopsOtherThreads(vm, *this, field)))
         return false;
     if (!exit.isDefinition && state().objects->layouts.slotAdmits(field, value))
         return false;
@@ -667,7 +696,7 @@ static bool defineFieldProperty(Object* object, JSGlobalObject* globalObject, co
         bool keepsValue = !descriptor.value() || (attributes & attributesOfFixedValue) == attributesOfFixedValue;
         if (keepsValue || object->tryStore(vm, field, descriptor.value()))
             return true;
-        if (storeOfOtherTypeStopsOtherThreads(vm, *object, field)) [[unlikely]]
+        if (emptyingSlotStopsOtherThreads(vm, *object, field)) [[unlikely]]
             RELEASE_AND_RETURN(scope, startOver());
         object->moveFieldToExtraProperties(vm, field, { descriptor.value(), attributes }, SlotExitReason::StoreOfOtherType);
         RETURN_IF_EXCEPTION(scope, false);
@@ -1161,8 +1190,7 @@ static bool indexedPropertiesHaveIntegrity(JSGlobalObject* realm, JSObject* ordi
 
 static NEVER_INLINE bool changeOfIntegrityStopsOtherThreads(VM& vm, const Object& object, Object::Integrity integrity)
 {
-    // Compiled code tests the bits of the integrity level and stores in two steps.
-    if (object.isOpenToRunningThreads(vm) && object.layout().hasSharedStoresInCode)
+    if (isStoredToWithoutLock(vm, object))
         return true;
     JSObject* extra = extraPropertiesIfCreated(object);
     return integrity == Object::Integrity::Frozen && extra && hasIndexedProperties(extra->indexingType()) && interceptingIndexesStopsOtherThreads(vm, object);
@@ -1182,7 +1210,11 @@ void Object::setIntegrity(JSGlobalObject* globalObject, Integrity integrity)
     if (testIntegrity(vm, integrity))
         return;
     if (threadsEnabled() && changeOfIntegrityStopsOtherThreads(vm, *this, integrity)) [[unlikely]] {
-        vm.group()->runWithOtherThreadsStopped(vm, scopedLambda<void()>([=, this] { setIntegrity(globalObject, integrity); }));
+        vm.group()->runWithOtherThreadsStopped(vm, scopedLambda<void()>([=, this, &vm, start = MonotonicTime::now()] {
+            if (mayBeFrozenUnderLock(*this))
+                countStopForShape(vm, state(), static_cast<uint8_t>(shapeWord()), timePerStopThatBeganAt(start));
+            setIntegrity(globalObject, integrity);
+        }));
         return;
     }
     if (!admitsMutation(vm, *this, ObjectMutation::ChangeIntegrity))
@@ -1203,7 +1235,7 @@ void Object::setIntegrity(JSGlobalObject* globalObject, Integrity integrity)
 bool Object::tryFreezeFields(VM& vm)
 {
     CellLocker locker { cellToLock() };
-    if (isOpenToRunningThreads(vm) && this->layout().hasSharedStoresInCode) [[unlikely]]
+    if (isStoredToWithoutLock(vm, *this)) [[unlikely]]
         return false;
     const LayoutData& layout = this->layout();
     if (orderWord() & (orderWordHasExtraProperties | orderWordIntegrityBits) || mayBePrototype() || layout.hasFieldsWithSymbolKeys || layout.impossibleMutations().contains(ObjectMutation::ChangeIntegrity))
@@ -1649,7 +1681,7 @@ bool Object::putWithKnownField(JSCell* cell, JSGlobalObject* globalObject, Prope
                 return typeError(globalObject, scope, slot.isStrictMode(), ReadonlyPropertyWriteError);
             if (object->tryStore(vm, *field, value))
                 return true;
-            if (storeOfOtherTypeStopsOtherThreads(vm, *object, *field)) [[unlikely]] {
+            if (emptyingSlotStopsOtherThreads(vm, *object, *field)) [[unlikely]] {
                 RELEASE_AND_RETURN(scope, object->startOverWithOtherThreadsStopped(vm, *field, scopedLambda<bool()>([=, &slot] {
                     return putWithKnownField(cell, globalObject, name, value, slot, field, false);
                 })));
