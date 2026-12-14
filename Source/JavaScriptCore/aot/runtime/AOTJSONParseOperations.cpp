@@ -104,7 +104,7 @@ JSONValueParser::LearnedNames& JSONRuntime::learnedNames()
 JSONValueParser::LearnedStrings& JSONRuntime::learnedStrings()
 {
     if (!m_learnedStrings) [[unlikely]]
-        m_learnedStrings.make();
+        m_learnedStrings.makeFromZeros();
     return *m_learnedStrings;
 }
 
@@ -112,7 +112,7 @@ void JSONValueParser::RepeatedValues::addPlan(StructureID structureID, const Obj
 {
     if (isOrderStoredOutOfLine(plan.orderAndCount())) [[unlikely]]
         return;
-    m_isEmpty = false;
+    m_hasEntries = true;
     uint64_t key = keyOf(structureID, plan.orderAndCount());
     PlanOfRecord* first = m_plans.data() + indexOf(key);
     for (unsigned distance = 0; distance < plansTried; ++distance) {
@@ -134,7 +134,7 @@ void JSONValueParser::RepeatedValues::addFieldsWithObjects(StructureID structure
 JSONValueParser::RepeatedValues& JSONRuntime::repeatedValues()
 {
     if (!m_repeatedValues) [[unlikely]]
-        m_repeatedValues.make();
+        m_repeatedValues.makeFromZeros();
     return *m_repeatedValues;
 }
 
@@ -827,7 +827,7 @@ ALWAYS_INLINE void JSONValueParser::LearnedStrings::set(LearnedString& learned, 
         }
         return bits;
     }();
-    m_isEmpty = false;
+    m_hasEntries = true;
     const std::array<uint64_t, 2>& after = bitsAfter.data()[std::min<size_t>(textLength, LearnedString::headLength)];
     uint64_t low = after.data()[0], high = after.data()[1];
     learned.afterText[0] = low;

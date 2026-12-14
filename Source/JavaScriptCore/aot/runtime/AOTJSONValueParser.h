@@ -167,9 +167,9 @@ public:
     void set(LearnedString&, Cursor quote, size_t textLength, JSString*);
     void clear()
     {
-        if (!m_isEmpty)
+        if (m_hasEntries)
             memset(static_cast<void*>(m_strings.data()), 0, sizeof(m_strings));
-        m_isEmpty = true;
+        m_hasEntries = false;
     }
 
 private:
@@ -178,7 +178,7 @@ private:
     static constexpr unsigned numberOfPredictions = 2048;
     static size_t placeOf(uint64_t hash) { return hash >> (64 - WTF::fastLog2(capacity)); }
 
-    bool m_isEmpty { true };
+    bool m_hasEntries;
     std::array<uint16_t, numberOfPredictions> m_predictions;
     std::array<uint16_t, numberOfPredictions> m_noPredictions;
     std::array<uint16_t, capacity> m_tags;
@@ -247,7 +247,7 @@ public:
     }
     void set(RepeatedValue& value, const RepeatedValue& newValue)
     {
-        m_isEmpty = false;
+        m_hasEntries = true;
         value = newValue;
     }
 
@@ -276,11 +276,11 @@ public:
 
     void clear()
     {
-        if (!m_isEmpty) {
+        if (m_hasEntries) {
             m_values.fill({ });
             m_plans.fill({ });
         }
-        m_isEmpty = true;
+        m_hasEntries = false;
     }
 
 private:
@@ -289,7 +289,7 @@ private:
     static constexpr unsigned plansTried = 4;
     static size_t indexOf(uint64_t key) { return (key * 0x9E3779B97F4A7C15ULL) >> (64 - WTF::fastLog2(numberOfPlans)); }
 
-    bool m_isEmpty { true };
+    bool m_hasEntries;
     std::array<PlanOfRecord, numberOfPlans + plansTried - 1> m_plans;
     std::array<RepeatedValue, capacity> m_values;
 };
