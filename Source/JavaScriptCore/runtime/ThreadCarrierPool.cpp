@@ -1072,7 +1072,14 @@ void ThreadCarrierPool::runMonitor()
             for (unsigned starting = m_numberOfStartingCarriers; !m_cannotGrow && starting < maxStartingCarriers && found.numberOfOpen + found.numberBehindLocks + starting < m_targetSize && found.numberOfEmpty + starting < found.numberOfUnstarted; ++starting) {
                 m_cannotGrow = !tryAddCarrier();
                 m_timeToTryGrowing = now + 100_ms;
-                DropLockForScope letOthersStart { locker };
+                {
+                    DropLockForScope letOthersStart { locker };
+                }
+                // The root has seen the last Thread end. tryAddCarrier() would fail, but not for a lack of anything.
+                if (!m_realm) {
+                    found = survey(m_root, now);
+                    break;
+                }
             }
             bool isAtLimit = m_numberOfCarriers - m_numberOfRetiredCarriers > Options::maxJSThreads();
             // One that is stuck may only be waiting for a collection, or for a core.
