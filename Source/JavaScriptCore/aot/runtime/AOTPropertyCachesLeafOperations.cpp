@@ -39,6 +39,7 @@
 #include "JSGlobalProxy.h"
 #include "SparseArrayValueMap.h"
 #include <algorithm>
+#include <cmath>
 #include <wtf/Atomics.h>
 
 namespace JSC { namespace AOT {
@@ -463,6 +464,12 @@ static GetterSetter* findAccessorByInquiry(Instance* instance, JSObject* base, U
     return isFound && slot.isAccessor() ? slot.getterSetter() : nullptr;
 }
 
+static JSObject* holderOfElements(JSObject* object)
+{
+    Object* compiled = compiledObjectOrNull(object);
+    return compiled ? extraPropertiesIfCreated(*compiled) : object;
+}
+
 static JSValue readSparseElement(JSObject* object, uint32_t index)
 {
     if (!hasAnyArrayStorage(object->indexingType()) || (object->type() != ArrayType && object->type() != FinalObjectType))
@@ -600,9 +607,10 @@ static StructuralRead readByKey(Instance* instance, JSCell* base, JSCell* key, L
     case KeyNameKind::Index: {
         if (question == LeafQuestion::NamedValue)
             return { };
-        JSValue value = object->tryGetIndexQuickly(name.index);
-        if (!value)
-            value = readSparseElement(object, name.index);
+        JSObject* holder = holderOfElements(object);
+        JSValue value = holder ? holder->tryGetIndexQuickly(name.index) : JSValue();
+        if (!value && holder)
+            value = readSparseElement(holder, name.index);
         if (!value && object->type() == ArrayType && !hasAnyArrayStorage(object->indexingType()) && object->structure()->hasPristineElements())
             return { jsUndefined(), LeafPresence::Absent };
         return { value, value ? LeafPresence::Own : LeafPresence::TakeSlowPath };
@@ -794,6 +802,34 @@ static LeafAnswer putToGlobalObjectThroughItsProxy(Instance* instance, JSObject*
     return LeafAnswer::Yes;
 }
 
+static bool tryReplaceSparseElement(VM& vm, SparseArrayValueMap* map, uint32_t index, JSValue value)
+{
+    if (!map)
+        return false;
+    auto found = map->find(index);
+    if (found == map->notFound() || found->attributes())
+        return false;
+    SparseArrayValueMap::entryFor(found).asValue().set(vm, map, value);
+    return true;
+}
+
+static bool tryReplaceElement(VM& vm, JSObject* object, uint32_t index, JSValue value)
+{
+    Object* compiled = compiledObjectOrNull(object);
+    if (!compiled)
+        return object->trySetIndexQuickly(vm, index, value);
+    if (compiled->isNotExtensible() || compiled->structure()->mayBePrototype())
+        return false;
+    JSObject* holder = extraPropertiesIfCreated(*compiled);
+    if (!holder || !is<JSFinalObject>(holder) || holder->inSparseIndexingMode() || isCopyOnWrite(holder->indexingMode()) || holder->structure()->hasImmutableIndexedProperties())
+        return false;
+    const IndexingType shape = holder->indexingType();
+    if (!holder->canGetIndexQuickly(index))
+        return hasAnyArrayStorage(shape) && tryReplaceSparseElement(vm, holder->butterfly()->arrayStorage()->m_sparseMap.get(), index, value);
+    const bool needsConversion = (hasInt32(shape) && !value.isInt32()) || (hasDouble(shape) && (!value.isNumber() || std::isnan(value.asNumber())));
+    return !needsConversion && holder->trySetIndexQuickly(vm, index, value);
+}
+
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTPutByValGeneric, size_t, (Instance* instance, JSCell* base, JSCell* key, EncodedJSValue encodedValue))
 {
     LeafOperationScope leaf(*instance->vm);
@@ -804,7 +840,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTPutByValGeneric, size_t, (Instance
         UniquedStringImpl* longName = findNameOfLongKey(instance, key);
         name = longName ? KeyName { KeyNameKind::Name, longName } : nameOfKeyForLeaf(instance, key, KeyAtomization::Atomize);
     }
-    if (name.kind == KeyNameKind::Index && asObject(base)->trySetIndexQuickly(*instance->vm, name.index, value))
+    if (name.kind == KeyNameKind::Index && tryReplaceElement(*instance->vm, asObject(base), name.index, value))
         answer = LeafAnswer::Yes;
     else if (name.kind == KeyNameKind::Name && base->type() == FinalObjectType)
         answer = putToFinalObject(instance, asObject(base), name.uid, value);
@@ -828,6 +864,22 @@ static JSString* functionSourceForKey(VM& vm, JSCell* key)
     if (!function || !function->isHostFunction() || function->nativeFunction() != toTagged(NativeFunction(functionProtoFuncToString)))
         return nullptr;
     return CompiledCallee::functionStringIfCreated(vm, asObject(key));
+}
+
+static constexpr unsigned maxIndexLength = 10;
+
+static NEVER_INLINE std::optional<uint32_t> indexOfShortRope(const JSString& rope)
+{
+    ASSERT(rope.isRope() && rope.length() <= maxIndexLength && rope.is8Bit());
+    std::array<Latin1Character, 2 * sizeof(uint64_t) + maxIndexLength> buffer;
+    unsigned length;
+    const Latin1Character* characters = latin1CharactersInPlace(&rope, length);
+    if (!characters) {
+        if (!tryWriteRope(&rope, buffer.data(), std::to_address(buffer.end())))
+            return std::nullopt;
+        characters = buffer.data();
+    }
+    return parseIndex(unsafeMakeSpan(characters, rope.length()));
 }
 
 static bool mayBeginWithDigit(const JSString* string)
@@ -871,10 +923,13 @@ KeyName nameOfKeyWithoutAllocating(JSGlobalObject* globalObject, JSCell* key, Ke
         if (!key || !atomOfKey(key))
             return { };
     }
-    constexpr unsigned maxIndexLength = 10;
     JSString* string = asString(key);
     StringImpl* text = string->tryGetValueImpl();
     bool isRope = !text;
+    if (isRope && string->length() <= maxIndexLength && string->is8Bit()) {
+        if (std::optional<uint32_t> index = indexOfShortRope(*string))
+            return { KeyNameKind::Index, nullptr, *index };
+    }
     if (isRope || !text->isAtom()) {
         if (string->length() > JSString::maxLengthForOnStackResolve)
             return { };
