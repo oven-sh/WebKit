@@ -10235,6 +10235,9 @@ NEVER_INLINE void Walker::checkClaim(const BodyValue& value, FunctionID function
     // Where only bit operations take an integer it may be held as its lowest 32 bits.
     if (Range integers = m_types.at(claim).integers; !integers.isEmpty() && integers.maximum > INT32_MAX)
         claim = m_types.withIntegers(claim, Range::full());
+    // A hole becomes undefined where the value is used.
+    if (value.opcode() == Opcode::ElemGet)
+        claim = m_types.withPrimitives(claim, Primitive::Absent);
     Reference claimed = referenceOf(value.id());
     if (claimed && claimed.isValue() && !claimed.isConstant())
         buildCheckOfProof(claimed, claim, TypeTable::anything, ProofSource::OtherOperation, m_origin, true);

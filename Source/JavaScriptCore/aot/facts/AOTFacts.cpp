@@ -1579,7 +1579,7 @@ std::unique_ptr<Facts> computeFacts(Program& program, BuildContext& build, const
     PhaseTimes times(build, "scan and Link"_s);
     runLanes(loops, {
         [&] {
-            bool listsClaims = AOT::hasFlag(build.options().testing, Wire::TestingSwitch::CheckProofsAtRunTime);
+            bool listsClaims = build.options().checksClaimsOfFlow;
             parts.summaries = makeUniqueWithoutFastMallocCheck<ThinSummaries>(scanBodies(program, build.diagnostics(), build.parallelLoops(), parts.mechanisms, listsClaims));
         },
         [&] {

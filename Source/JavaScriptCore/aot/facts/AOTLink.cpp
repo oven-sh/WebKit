@@ -3469,7 +3469,7 @@ void WriterOfLink::writeResultsOfReadsByKey()
         FlowNodeID otherwise;
         bool isClaim { false };
     };
-    bool listsClaims = !writesWhatIsExpected() && m_program.openedNames.isEmpty() && AOT::hasFlag(m_flow.build.options().testing, Wire::TestingSwitch::CheckProofsAtRunTime);
+    bool listsClaims = !writesWhatIsExpected() && m_program.openedNames.isEmpty() && m_flow.build.options().checksClaimsOfFlow;
     PropertyKeyID valueOfStep = m_program.keyOf(BuiltinNames::value);
     PropertyKeyID nextOfStep = m_program.keyOf(BuiltinNames::next);
     BitVector layoutsFilledUnderUnknownNames(m_program.layouts.size());
