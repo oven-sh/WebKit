@@ -124,7 +124,9 @@ class Stringifier {
     WTF_MAKE_NONCOPYABLE(Stringifier);
     WTF_FORBID_HEAP_ALLOCATION;
 public:
-    static String stringify(JSGlobalObject&, JSValue, JSValue replacer, JSValue space);
+    enum class ToJSONOfRoot : bool { IsCalled, WasCalled };
+    static String stringify(JSGlobalObject&, JSValue, JSValue replacer, JSValue space, ToJSONOfRoot = ToJSONOfRoot::IsCalled);
+    static JSValue toJSON(JSGlobalObject*, JSValue, const PropertyNameForFunctionCall&);
 
 private:
     class Holder {
@@ -159,10 +161,11 @@ private:
 
     Stringifier(JSGlobalObject*, JSValue replacer, JSValue space);
 
-    JSValue toJSON(JSValue, const PropertyNameForFunctionCall&);
-
     enum StringifyResult { StringifyFailed, StringifySucceeded, StringifyFailedDueToUndefinedOrSymbolValue };
     StringifyResult appendStringifiedValue(StringBuilder&, JSValue, const Holder&, const PropertyNameForFunctionCall&);
+#if ENABLE(AOT)
+    bool tryAppendCompiledObjectOfPrimitives(StringBuilder&, JSObject*);
+#endif
 
     bool willIndent() const;
     void indent();
@@ -173,6 +176,7 @@ private:
     JSGlobalObject* const m_globalObject;
     JSValue m_replacer;
     bool m_usingArrayReplacer { false };
+    bool m_toJSONWasCalled { false };
     PropertyNameArrayBuilder m_arrayReplacerPropertyNames;
     CallData m_replacerCallData;
     String m_gap;
@@ -300,13 +304,14 @@ Stringifier::Stringifier(JSGlobalObject* globalObject, JSValue replacer, JSValue
     m_gap = gap(globalObject, space);
 }
 
-String Stringifier::stringify(JSGlobalObject& globalObject, JSValue value, JSValue replacer, JSValue space)
+String Stringifier::stringify(JSGlobalObject& globalObject, JSValue value, JSValue replacer, JSValue space, ToJSONOfRoot toJSONOfRoot)
 {
     VM& vm = globalObject.vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     Stringifier stringifier(&globalObject, replacer, space);
     RETURN_IF_EXCEPTION(scope, { });
+    stringifier.m_toJSONWasCalled = toJSONOfRoot == ToJSONOfRoot::WasCalled;
 
     PropertyNameForFunctionCall emptyPropertyName(vm.propertyNames->emptyIdentifier.impl());
 
@@ -318,7 +323,9 @@ String Stringifier::stringify(JSGlobalObject& globalObject, JSValue value, JSVal
         object->putDirect(vm, vm.propertyNames->emptyIdentifier, value);
     }
 
+    constexpr unsigned capacityOfShortResult = 256;
     StringBuilder result(OverflowPolicy::RecordOverflow);
+    result.reserveCapacity(capacityOfShortResult);
     Holder root(Holder::RootHolder, object);
     auto stringifyResult = stringifier.appendStringifiedValue(result, value, root, emptyPropertyName);
     RETURN_IF_EXCEPTION(scope, { });
@@ -331,9 +338,9 @@ String Stringifier::stringify(JSGlobalObject& globalObject, JSValue value, JSVal
     RELEASE_AND_RETURN(scope, WTF::move(result).toString());
 }
 
-ALWAYS_INLINE JSValue Stringifier::toJSON(JSValue baseValue, const PropertyNameForFunctionCall& propertyName)
+ALWAYS_INLINE JSValue Stringifier::toJSON(JSGlobalObject* globalObject, JSValue baseValue, const PropertyNameForFunctionCall& propertyName)
 {
-    VM& vm = m_globalObject->vm();
+    VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     scope.assertNoException();
 
@@ -344,13 +351,13 @@ ALWAYS_INLINE JSValue Stringifier::toJSON(JSValue baseValue, const PropertyNameF
     if (!toJSONFunction) {
         PropertySlot slot(baseValue, PropertySlot::InternalMethodType::Get);
         VMEntryObserver entryObserver(vm);
-        bool hasProperty = baseValue.getPropertySlot(m_globalObject, vm.propertyNames->toJSON, slot);
+        bool hasProperty = baseValue.getPropertySlot(globalObject, vm.propertyNames->toJSON, slot);
         RETURN_IF_EXCEPTION(scope, { });
-        toJSONFunction = hasProperty ? slot.getValue(m_globalObject, vm.propertyNames->toJSON) : jsUndefined();
+        toJSONFunction = hasProperty ? slot.getValue(globalObject, vm.propertyNames->toJSON) : jsUndefined();
         RETURN_IF_EXCEPTION(scope, { });
 
         if (baseValue.isObject() && !entryObserver.didEnter())
-            asObject(baseValue)->structure()->cacheSpecialProperty(m_globalObject, vm, toJSONFunction, CachedSpecialPropertyKey::ToJSON, slot);
+            asObject(baseValue)->structure()->cacheSpecialProperty(globalObject, vm, toJSONFunction, CachedSpecialPropertyKey::ToJSON, slot);
     }
 
     auto callData = JSC::getCallData(toJSONFunction);
@@ -360,7 +367,7 @@ ALWAYS_INLINE JSValue Stringifier::toJSON(JSValue baseValue, const PropertyNameF
     auto args = WTF::toArray<EncodedJSValue>({
         JSValue::encode(propertyName.value(vm)),
     });
-    RELEASE_AND_RETURN(scope, call(m_globalObject, asObject(toJSONFunction), callData, baseValue, ArgList { args.data(), args.size() }));
+    RELEASE_AND_RETURN(scope, call(globalObject, asObject(toJSONFunction), callData, baseValue, ArgList { args.data(), args.size() }));
 }
 
 // We clamp recursion well beyond anything reasonable.
@@ -379,8 +386,8 @@ Stringifier::StringifyResult Stringifier::appendStringifiedValue(StringBuilder& 
     }
 
     // Call the toJSON function.
-    if (value.isObject() || value.isBigInt()) {
-        value = toJSON(value, propertyName);
+    if (!std::exchange(m_toJSONWasCalled, false) && (value.isObject() || value.isBigInt())) {
+        value = toJSON(m_globalObject, value, propertyName);
         RETURN_IF_EXCEPTION(scope, StringifyFailed);
     }
 
@@ -398,7 +405,7 @@ Stringifier::StringifyResult Stringifier::appendStringifiedValue(StringBuilder& 
     if ((value.isUndefined() || value.isSymbol()) && !holder.isArray())
         return StringifyFailedDueToUndefinedOrSymbolValue;
 
-    if (value.isObject()) {
+    if (value.isObject() && asObject(value)->type() != CompiledObjectType && asObject(value)->type() != ArrayType) {
         JSObject* object = asObject(value);
         if (object->inherits<JSRawJSONObject>()) {
             String string = uncheckedDowncast<JSRawJSONObject>(object)->rawJSON(vm)->value(m_globalObject);
@@ -481,6 +488,11 @@ Stringifier::StringifyResult Stringifier::appendStringifiedValue(StringBuilder& 
         return StringifyFailed;
     }
 
+#if ENABLE(AOT)
+    if (object->type() == CompiledObjectType && !isCallableReplacer() && !m_usingArrayReplacer && !willIndent() && tryAppendCompiledObjectOfPrimitives(builder, object))
+        return StringifySucceeded;
+#endif
+
     bool holderStackWasEmpty = m_holderStack.isEmpty();
     Structure* structure = object->structure();
     m_holderStack.append(Holder(m_globalObject, object, structure));
@@ -544,6 +556,45 @@ static std::optional<std::span<const AOT::FieldAsProperty>> fieldsWithJSONKeys(J
             return std::nullopt;
     }
     return fields;
+}
+#endif
+
+#if ENABLE(AOT)
+bool Stringifier::tryAppendCompiledObjectOfPrimitives(StringBuilder& builder, JSObject* object)
+{
+    auto fields = fieldsWithJSONKeys(object);
+    if (!fields)
+        return false;
+    for (const AOT::FieldAsProperty& field : *fields) {
+        JSValue value = AOT::PropertyWalk::readListedField(object, field);
+        const bool isRopeOrObject = !value || (value.isCell() && !value.isSymbol() && !(value.isString() && asString(value)->tryGetValueImpl()));
+        if (isRopeOrObject || value.isBigInt())
+            return false;
+    }
+    bool isFirst = true;
+    builder.append('{');
+    for (const AOT::FieldAsProperty& field : *fields) {
+        JSValue value = AOT::PropertyWalk::readListedField(object, field);
+        if (value.isUndefined() || value.isSymbol())
+            continue;
+        if (!std::exchange(isFirst, false))
+            builder.append(',');
+        builder.append(field.jsonKey.subspan(1));
+        if (value.isString())
+            builder.appendQuotedJSONString(asString(value)->tryGetValue().data);
+        else if (value.isInt32())
+            builder.append(value.asInt32());
+        else if (value.isBoolean())
+            builder.append(value.isTrue() ? "true"_s : "false"_s);
+        else if (value.isNull() || !std::isfinite(value.asDouble()))
+            builder.append("null"_s);
+        else if (auto integer = tryConvertToStrictInt32(value.asDouble()))
+            builder.append(*integer);
+        else
+            builder.append(value.asDouble());
+    }
+    builder.append('}');
+    return true;
 }
 #endif
 
@@ -4217,6 +4268,35 @@ static bool recentResultsOverflowedStaticBuffer(VM& vm)
     return smallerRecentDynamicBufferLength(dynamicBufferLengths<Latin1Character>(vm)) > FastStringifier<Latin1Character, BufferMode::StaticBuffer>::staticBufferSize;
 }
 
+static bool fastCasesWriteWithoutToJSON(JSValue value)
+{
+    if (!value.isObject())
+        return true;
+    const JSType type = asObject(value)->type();
+    return type == CompiledObjectType || type == FinalObjectType || type == ArrayType;
+}
+
+static NEVER_INLINE String stringifyBehindFastCases(JSGlobalObject& globalObject, JSValue value, JSValue replacer, JSValue space)
+{
+    VM& vm = globalObject.vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    if (!value.isObject() || replacer.isObject() || space.isObject())
+        RELEASE_AND_RETURN(scope, Stringifier::stringify(globalObject, value, replacer, space));
+
+    JSValue answer = Stringifier::toJSON(&globalObject, value, PropertyNameForFunctionCall { vm.propertyNames->emptyIdentifier.impl() });
+    RETURN_IF_EXCEPTION(scope, { });
+    if (answer != value && fastCasesWriteWithoutToJSON(answer) && std::bit_cast<uint8_t*>(currentStackPointer()) >= std::bit_cast<uint8_t*>(vm.softStackLimit())) {
+        std::optional<FailureReason> failureReason;
+        if (stringifyHints.isWideInStaticBuffer)
+            failureReason = FailureReason::Found16BitEarly;
+        else if (String result = FastStringifier<Latin1Character, BufferMode::StaticBuffer>::stringify(globalObject, answer, replacer, space, failureReason); !result.isNull())
+            return result;
+        if (String result = stringifyAfterFirstFastCaseFailed(globalObject, answer, replacer, space, failureReason); !result.isNull())
+            return result;
+    }
+    RELEASE_AND_RETURN(scope, Stringifier::stringify(globalObject, answer, replacer, space, Stringifier::ToJSONOfRoot::WasCalled));
+}
+
 static NEVER_INLINE String stringify(JSGlobalObject& globalObject, JSValue value, JSValue replacer, JSValue space)
 {
     // Nothing is written for undefined, and without an object among the other arguments no code runs that could tell.
@@ -4263,7 +4343,7 @@ static NEVER_INLINE String stringify(JSGlobalObject& globalObject, JSValue value
     if (vm.hasCompiledCode()) [[unlikely]]
         AOT::countEvent(vm, AOT::RuntimeCounterID::JSONStringifySlowPaths);
 #endif
-    String result = Stringifier::stringify(globalObject, value, replacer, space);
+    String result = stringifyBehindFastCases(globalObject, value, replacer, space);
 #if FAST_STRINGIFY_LOG_USAGE
     if (!result.isNull())
         dataLogLn("Not fastStringify: ", result);
