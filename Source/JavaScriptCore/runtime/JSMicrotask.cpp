@@ -1350,7 +1350,7 @@ static void runModuleLoadStep(JSGlobalObject* globalObject, VM& vm, InternalMicr
 #if ENABLE(AOT)
     // hostLoadImportedModule() may have stored another promise in the entry, for modules that imported the entry point while its graph was loading. However this step ends the load, that promise settles with it.
     auto settleLoadPromiseInEntry = makeScopeExit([&] {
-        if (loadPromise->status() == JSPromise::Status::Pending || context->step() == ModuleLoadingContext::Step::Cached || !vm.hasCompiledCode())
+        if (loadPromise->status() == JSPromise::Status::Pending || context->step() == ModuleLoadingContext::Step::Finish || !vm.hasCompiledCode())
             return;
         JSPromise* promiseInEntry = context->entry()->loadPromise();
         if (promiseInEntry == loadPromise || promiseInEntry->status() != JSPromise::Status::Pending)
@@ -1450,8 +1450,8 @@ static void runModuleLoadStep(JSGlobalObject* globalObject, VM& vm, InternalMicr
         }
         return;
     }
-    case ModuleLoadingContext::Step::Cached: {
-        // Cached loadPromise settled: on fulfillment, call finishLoading
+    case ModuleLoadingContext::Step::Finish: {
+        // modulePromise or existing loadPromise settled: on fulfillment, call finishLoading
         if (status == JSPromise::Status::Fulfilled) {
             auto* module = downcast<AbstractModuleRecord>(argument1);
             context->loader()->finishLoadingImportedModule(globalObject, context->referrer(), context->moduleRequest(), context->payload(), module, context->scriptFetcher());
@@ -1509,9 +1509,16 @@ static void runModuleLoadTopSettled(JSGlobalObject* globalObject, VM& vm, Intern
         }
 #endif
 
+        if (context->moduleRequest().m_phase == ModulePhase::Source) {
+            // A source phase import needs the module record only: do not load the dependencies, link or evaluate.
+            ModuleRegistryEntry* entry = context->loader()->ensureRegistered(globalObject, specifier, type);
+            intermediatePromise->pipeFrom(vm, entry->ensureModulePromise(globalObject));
+            return;
+        }
+
         JSPromise* statePromise = JSPromise::create(vm, globalObject->promiseStructure());
         statePromise->markAsHandled();
-        AbstractModuleRecord::ModuleRequest request { specifier, context->moduleRequest().m_attributes };
+        const auto& request = context->moduleRequest();
         // combinedCell is the host-defined payload AND the AND-join state for loadPromise+statePromise.
         // For dynamic import we wrap statePromise; for graph load we use the ModuleGraphLoadingState directly.
         JSCell* combinedCell;
@@ -1521,10 +1528,12 @@ static void runModuleLoadTopSettled(JSGlobalObject* globalObject, VM& vm, Intern
         if (context->useImportMap())
             innerLoadFlags.add(ModuleLoadFlag::UseImportMap);
         if (context->dynamic()) {
+            // The payload keeps whether the import is deferred: the AOT runtime queues the job of ContinueDynamicImport again from it.
+            bool deferred = request.m_phase == ModulePhase::Defer;
 #if USE(BUN_JSC_ADDITIONS)
-            combinedCell = ModuleLoaderPayload::create(vm, statePromise, context->deferred(), context->referrerAsyncOrder());
+            combinedCell = ModuleLoaderPayload::create(vm, statePromise, deferred, context->referrerAsyncOrder());
 #else
-            combinedCell = ModuleLoaderPayload::create(vm, statePromise, context->deferred());
+            combinedCell = ModuleLoaderPayload::create(vm, statePromise, deferred);
 #endif
             loadPromise = context->loader()->loadModule(globalObject, globalObject, request, combinedCell, scriptFetcher, innerLoadFlags);
         } else {
@@ -1780,7 +1789,7 @@ static void resolveDeferredImportNamespace(JSGlobalObject* globalObject, VM& vm,
     // ContinueDynamicImport, fulfilledClosure with phase = defer
     // https://tc39.es/proposal-defer-import-eval/#sec-ContinueDynamicImport
     // Let namespace be GetModuleNamespace(module, phase).
-    JSObject* moduleNamespace = module->moduleNamespaceObject(globalObject, AbstractModuleRecord::ModulePhase::Defer);
+    JSObject* moduleNamespace = module->moduleNamespaceObject(globalObject, ModulePhase::Defer);
     if (scope.exception()) [[unlikely]] {
         capabilityPromise->rejectWithCaughtException(vm, scope);
         return;
@@ -1985,6 +1994,29 @@ static void runImportModuleNamespace(JSGlobalObject* globalObject, VM& vm, Inter
         AOT::didSettleLoad(resultPromise);
 #endif
     return;
+}
+
+static void runImportModuleSource(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue, JSValue, MicrotaskCallCache*)
+{
+    // requestImportModule: module source getter
+    // https://tc39.es/proposal-source-phase-imports/#sec-ContinueDynamicImport
+    // argument0 = resultPromise
+    // argument1 = AbstractModuleRecord* or error
+    // argument2 = unused
+    auto* resultPromise = uncheckedDowncast<JSPromise>(argument0);
+    auto status = static_cast<JSPromise::Status>(payload);
+    if (status != JSPromise::Status::Fulfilled) {
+        resultPromise->reject(vm, argument1);
+        return;
+    }
+
+    auto* module = downcast<AbstractModuleRecord>(argument1);
+    JSObject* moduleSource = module->moduleSource();
+    if (!moduleSource) {
+        resultPromise->reject(vm, createSyntaxError(globalObject, makeString("Module '"_s, StringView(module->moduleKey().impl()), "' does not have a source representation."_s)));
+        return;
+    }
+    resultPromise->resolve(globalObject, vm, moduleSource);
 }
 
 static NEVER_INLINE void promiseResolveWithoutHandlerJobSlow(JSGlobalObject* globalObject, VM& vm, JSValue capability, JSValue resolution, JSPromise::Status status)
