@@ -86,6 +86,7 @@ struct ReturnAddressTrace {
     uint32_t omittedFrameCount : 8;
     uint32_t isBelowOtherFrames : 1;
     uint32_t calleeOfFirstFrameWasEntered : 1;
+    uint32_t isOfCaptureStackTrace : 1;
     uint32_t numberOfReturnAddresses : returnAddressCountBits;
     uint32_t numberOfFramesOnTop : framesOnTopBits;
     uint32_t numberOfAwaitingCallers : awaitingCallerCountBits;
@@ -105,9 +106,10 @@ struct AwaitingCallers {
 
 enum class TopFramePolicy : bool { Include, Skip };
 JS_EXPORT_PRIVATE ReturnAddressTrace* tryCaptureStackTrace(VM&, JSCell* owner, size_t maxStackSize, std::unique_ptr<WTF::Vector<StackFrame>>& otherFrames, JSCell* lastConstructorToSkip = nullptr, TopFramePolicy = TopFramePolicy::Include);
+JS_EXPORT_PRIVATE ReturnAddressTrace* tryCaptureStackTraceBelow(VM&, JSCell* owner, size_t maxStackSize, JSCell* caller);
 JS_EXPORT_PRIVATE bool beginsAt(const ReturnAddressTrace&, const void* returnAddress);
 JS_EXPORT_PRIVATE void forEachShownFrame(const ReturnAddressTrace&, const ScopedLambda<void(const TraceFrame&)>&);
-JS_EXPORT_PRIVATE void appendAwaitingCallers(const ReturnAddressTrace&, WTF::Vector<StackFrame>& results);
+JS_EXPORT_PRIVATE void appendAwaitingCallers(const ReturnAddressTrace&, WTF::Vector<StackFrame>& results, size_t numberOfFramesInFront);
 JS_EXPORT_PRIVATE void forEachShownFrame(CompiledFunctionID, const CallSiteRecord&, ShownFrameFilter&, const ScopedLambda<void(const TraceFrame&)>&);
 struct RunListing {
     size_t maxResultsSize;

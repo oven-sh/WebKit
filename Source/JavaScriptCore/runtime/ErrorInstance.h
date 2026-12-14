@@ -112,6 +112,7 @@ public:
 
     unsigned column() const { return m_lineColumn.column; }
     void setColumn(unsigned column) { m_lineColumn.column = column; }
+    JS_EXPORT_PRIVATE bool tryReplaceStackTraceByFramesBelow(VM&, JSCell* caller, unsigned limit);
     void setStackFrames(VM& vm, WTF::Vector<JSC::StackFrame>&& stackFrames);
     bool hasMaterializedErrorInfo() const { return m_errorInfoMaterialized; }
 

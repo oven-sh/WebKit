@@ -407,6 +407,8 @@ public:
 
 #if USE(BUN_JSC_ADDITIONS)
     WriteBarrierStructureID m_internalFieldTupleStructure;
+    mutable WriteBarrierStructureID m_structureOfStackTraceLimit;
+    mutable PropertyOffset m_offsetOfStackTraceLimit { invalidOffset };
 #endif
 #if ENABLE(FFI)
     LazyProperty<JSGlobalObject, Structure> m_ffiFunctionStructure;

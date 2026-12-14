@@ -1138,6 +1138,9 @@ static CallSiteCache::Entry createFunctionEntry(const Image& image, InlineFrameR
         return countShownFrames(image, reader, entry.code, entry.site, filter, innermostIsTailDeleted);
     };
     entry.shownFrameCount = countFrames(ShownFrameFilter(true), entry.site.isTailCall());
+    bool isOfPlainSite = !entry.site.isTailCall() && !entry.namesTailCallingBuiltin;
+    entry.isOfPlainCall = isOfPlainSite && !entry.site.isConstruct();
+    entry.isOfPlainConstruction = isOfPlainSite && entry.site.isConstruct() && !entry.namesConstructedCallee;
     entry.shownFrameCountOnTop = std::min<uint16_t>(countFrames(ShownFrameFilter(false), false), CallSiteCache::Entry::tooManyFramesToCount);
     if (entry.site.isTailCall())
         entry.shownFrameCountOnTopBehindTailCall = std::min<uint16_t>(countFrames(ShownFrameFilter(false), true), CallSiteCache::Entry::tooManyFramesToCount);

@@ -300,6 +300,57 @@ public:
             findFunctionFrame();
     }
 
+    template<typename Run>
+    ALWAYS_INLINE CompiledFunctionID captureFramesOfPlainCalls(Run& run, size_t maxNumberShown, uintptr_t codeStart, bool isFunctionAboveListed)
+    {
+        CompiledFunctionID outermostCode;
+        if (m_isAtFirstReadSite || m_plainFunctionConstructFrame || m_frameWithAwaitingCallers || m_hidesFrames)
+            return outermostCode;
+        const CallSiteCache::Entry* site = m_site;
+        CallFrame* callFrame = m_callFrame;
+        CallFrame* framePointer = m_framePointer;
+        EntryFrame* entryFrame = m_entryFrame;
+        size_t numberShown = run.numberShown;
+        while (numberShown < maxNumberShown) {
+            bool isConstruction = site->isOfPlainConstruction && isFunctionAboveListed;
+            if (!site->isOfPlainCall && !isConstruction)
+                break;
+            if (site->frame.hasFrameRecord()) {
+                if (callFrame->callerFrameOrEntryFrame() == entryFrame) [[unlikely]]
+                    break;
+                framePointer = callFrame->callerFrame();
+            }
+            if (isConstruction)
+                run.addFlagToLast(ReturnAddressTrace::Flag::IsConstructCall);
+            run.append(ReturnAddressTrace::encode(site->address, codeStart));
+            isFunctionAboveListed = site->outermostVisibleFunction == OutermostVisibleFunction::Listed;
+            numberShown += site->shownFrameCount;
+            outermostCode = site->code;
+
+            void* rawPC = callFrame->rawReturnPC();
+            void* stackPointer = callerStackPointer(callFrame, bytesAboveReturnAddressOf(site->frame));
+            const CallSiteCache::Entry* caller = m_cache.find(removeReturnAddressSignature(rawPC));
+            if (!caller || caller->isStubReturnSite()) [[unlikely]] {
+                run.numberShown = numberShown;
+                m_callFrame = callFrame;
+                m_framePointer = framePointer;
+                m_stackPointer = stackPointer;
+                m_rawPC = rawPC;
+                findFunctionFrame();
+                return outermostCode;
+            }
+            m_stackPointer = stackPointer;
+            m_rawPC = rawPC;
+            callFrame = frameAtReturnSite(caller->frame, stackPointer, framePointer);
+            site = caller;
+        }
+        run.numberShown = numberShown;
+        m_site = site;
+        m_callFrame = callFrame;
+        m_framePointer = framePointer;
+        return outermostCode;
+    }
+
 private:
     void leaveRun()
     {
@@ -508,6 +559,7 @@ static ALWAYS_INLINE void captureRun(VM& vm, RunWalk& walk, CapturedRun& run, si
     run.numberShown = framesAbove.numberShown;
     CompiledFunctionID outermostCode;
     CompiledFunctionID codeAbove;
+    bool isFunctionAboveListed = false;
     bool calleeOfFirstFrameWasEntered = calleeWasEntered;
     auto functionAboveIsHiddenBehindTailCall = [&]() ALWAYS_INLINE_LAMBDA {
         CallSiteCache& cache = *vm.aotState().callSiteCache;
@@ -542,6 +594,13 @@ static ALWAYS_INLINE void captureRun(VM& vm, RunWalk& walk, CapturedRun& run, si
     };
 
     for (;; walk.advance(), calleeWasEntered = true) {
+        if (calleeWasEntered && !lastConstructorToSkip && filter.hasShownFrame() && !walk.isAtEnd()) {
+            if (CompiledFunctionID code = walk.captureFramesOfPlainCalls(run, maxStackSize, codeStart, isFunctionAboveListed)) {
+                outermostCode = code;
+                codeAbove = code;
+                isFunctionAboveListed = false;
+            }
+        }
         bool isAtEnd = walk.isAtEnd();
         if (isAtEnd ? walk.runEnd().isConstruct : walk.site().site.isConstruct()) {
             FunctionID constructed = isAtEnd ? walk.runEnd().constructedFunction() : walk.constructedFunction();
@@ -562,6 +621,7 @@ static ALWAYS_INLINE void captureRun(VM& vm, RunWalk& walk, CapturedRun& run, si
             codeAbove = outermostCode;
 
         run.append(Trace::encode(site.address, codeStart));
+        isFunctionAboveListed = site.outermostVisibleFunction == OutermostVisibleFunction::Listed && !site.site.isTailCall();
         if (walk.isAtFirstReadSite())
             run.addFlagToLast(Trace::Flag::IsAtFirstReadSite);
 
@@ -593,6 +653,7 @@ static void fillTrace(ReturnAddressTrace& trace, Instance* instance, const Captu
     trace.instance = instance;
     trace.limit = std::min<size_t>(maxStackSize, ReturnAddressTrace::maxLimit);
     trace.isFull = false;
+    trace.isOfCaptureStackTrace = false;
     trace.omittedFrameCount = run.numberOmitted;
     trace.numberOfReturnAddresses = run.returnAddresses.size();
     trace.numberOfFramesOnTop = framesAbove.numberShown;
@@ -914,6 +975,19 @@ ReturnAddressTrace* tryCaptureStackTrace(VM& vm, JSCell* owner, size_t maxStackS
         results.shrinkToFit();
         otherFrames = makeUnique<WTF::Vector<StackFrame>>(WTF::move(results));
     }
+    return trace;
+}
+
+ReturnAddressTrace* tryCaptureStackTraceBelow(VM& vm, JSCell* owner, size_t maxStackSize, JSCell* caller)
+{
+    std::unique_ptr<WTF::Vector<StackFrame>> otherFrames;
+    auto* trace = tryCaptureStackTrace(vm, owner, maxStackSize, otherFrames, caller, TopFramePolicy::Skip);
+    if (!trace || otherFrames || trace->isBelowOtherFrames || trace->omittedFrameCount != 1)
+        return nullptr;
+    const CallSiteCache::Entry* site = vm.aotState().callSiteCache->resolve(*Image::current(), ReturnAddressTrace::decode(trace->returnAddresses()[0], imageCodeStart()));
+    if (!site || site->isStubReturnSite() || site->site.inlineFrame || site->site.calledBuiltin || site->innermostVisibility != TraceVisibility::Visible || !isClosureOf(caller, site->innermostFunction))
+        return nullptr;
+    trace->isOfCaptureStackTrace = true;
     return trace;
 }
 
@@ -1521,13 +1595,13 @@ static ALWAYS_INLINE void appendFrames(CallSiteCache& cache, const SuspendedAsyn
         appendFrames(cache, suspended.coroutine->resumeAddress(), results);
 }
 
-void appendAwaitingCallers(const ReturnAddressTrace& trace, WTF::Vector<StackFrame>& results)
+void appendAwaitingCallers(const ReturnAddressTrace& trace, WTF::Vector<StackFrame>& results, size_t numberOfFramesInFront)
 {
     if (!trace.numberOfAwaitingCallers)
         return;
     CallSiteCache& cache = *trace.instance->vm->aotState().callSiteCache;
     uintptr_t codeStart = imageCodeStart();
-    size_t maxSize = results.size() + trace.limit;
+    size_t maxSize = (trace.isOfCaptureStackTrace ? numberOfFramesInFront : results.size()) + trace.limit;
     for (uint32_t address : trace.awaitingCallers())
         appendFrames(cache, ReturnAddressTrace::decode(address, codeStart), results);
     if (results.size() > maxSize)

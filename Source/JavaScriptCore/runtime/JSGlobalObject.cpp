@@ -3281,6 +3281,7 @@ void JSGlobalObject::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 #if USE(BUN_JSC_ADDITIONS)
     visitor.append(thisObject->m_asyncContextData);
     visitor.append(thisObject->m_internalFieldTupleStructure);
+    visitor.append(thisObject->m_structureOfStackTraceLimit);
 #endif
 #if ENABLE(FFI)
     thisObject->m_ffiFunctionStructure.visit(visitor);
@@ -4265,7 +4266,20 @@ std::optional<unsigned> JSGlobalObject::stackTraceLimit() const
         return Options::defaultErrorStackTraceLimit();
 
     VM& vm = this->vm();
-    JSValue value = errorConstructor->getDirect(vm, vm.propertyNames->stackTraceLimit);
+    JSValue value;
+    if (errorConstructor->structureID() == m_structureOfStackTraceLimit.value()) [[likely]]
+        value = errorConstructor->getDirect(m_offsetOfStackTraceLimit);
+    else {
+        Structure* structure = errorConstructor->structure();
+        PropertyOffset offset = structure->get(vm, vm.propertyNames->stackTraceLimit);
+        if (offset == invalidOffset)
+            return std::nullopt;
+        value = errorConstructor->getDirect(offset);
+        if (!structure->isDictionary()) {
+            m_structureOfStackTraceLimit.set(vm, this, structure);
+            m_offsetOfStackTraceLimit = offset;
+        }
+    }
     if (!value.isNumber())
         return std::nullopt;
 

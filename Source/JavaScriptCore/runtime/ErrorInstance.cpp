@@ -154,6 +154,35 @@ void ErrorInstance::setStackFrames(VM& vm, WTF::Vector<StackFrame>&& stackFrames
     reportStackTraceMemory(vm);
 }
 
+#if USE(BUN_JSC_ADDITIONS)
+bool ErrorInstance::tryReplaceStackTraceByFramesBelow(VM& vm, JSCell* caller, unsigned limit)
+{
+    ASSERT(!m_errorInfoMaterialized);
+#if ENABLE(AOT)
+    if (!vm.hasCompiledCode())
+        return false;
+    auto* returnAddresses = AOT::tryCaptureStackTraceBelow(vm, this, limit, caller);
+    if (!returnAddresses)
+        return false;
+    {
+        Locker locker { cellLock() };
+        m_stackTrace = nullptr;
+        m_returnAddresses = returnAddresses;
+        m_stackString = String();
+        m_hasErrorInfo = false;
+        m_stackStringIsFramesOnly = false;
+    }
+    vm.writeBarrier(this);
+    return true;
+#else
+    UNUSED_PARAM(vm);
+    UNUSED_PARAM(caller);
+    UNUSED_PARAM(limit);
+    return false;
+#endif
+}
+#endif
+
 size_t ErrorInstance::stackTraceMemorySize() const
 {
     size_t size = 0;
