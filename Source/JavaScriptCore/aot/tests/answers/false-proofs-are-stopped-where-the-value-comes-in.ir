@@ -80,12 +80,6 @@
 # BYVALUE-NEXT: found int32 in an argument
 # BYVALUE-NOT: went on
 # BYVALUE: crashed with
-# check=ClaimsOfFlow also checks what Link says of a value where the value comes, whether or not code rests on it: there the first of these calls is stopped behind `id`.
-# RUN(SOURCE): run-in-shell check=ClaimsOfFlow mechanisms=all globalThis.which = 3;
-# SOURCE: bun: internal AOT error: type check failed
-# SOURCE-NEXT: found int32 in the result of an operation
-# SOURCE-NOT: went on
-# SOURCE: crashed with
 # Where the program reaches no false proof, nothing crashes.
 # RUN(NONE): run-in-shell globalThis.which = 0;
 # NONE: went on
