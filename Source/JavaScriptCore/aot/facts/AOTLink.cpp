@@ -3468,6 +3468,8 @@ void WriterOfLink::writeResultsOfReadsByKey()
         FlowNodeID value;
         FlowNodeID otherwise;
         bool isClaim { false };
+        SiteID list { };
+        uint32_t placeInList { 0 };
     };
     bool listsClaims = !writesWhatIsExpected() && m_program.openedNames.isEmpty() && m_flow.build.options().checksClaimsOfFlow;
     PropertyKeyID valueOfStep = m_program.keyOf(BuiltinNames::value);
@@ -3505,6 +3507,33 @@ void WriterOfLink::writeResultsOfReadsByKey()
             return subject.layout && lostFamiliesFilledUnderUnknownNames.quickGet(m_flow.unitedLayouts.representativeWithoutShortening(subject.layout.index()));
         }
         RELEASE_ASSERT_NOT_REACHED();
+    };
+    PropertyKeyID keyOfIterators = m_program.keyOf(m_program.builtins().nameOf(WellKnownSymbol::Iterator));
+    auto findListDestructuredAt = [&](FunctionID function, const ThinSummary& summary, ValueID step, uint32_t& place) -> SiteID {
+        const BodyIndex* index = m_program.admitsReplacedBuiltins || writesWhatIsExpected() ? nullptr : bodiesLookedAt(m_flow.looks).find(function);
+        if (!index || index->isParameter(step) || index->opcodeOf(step) != Opcode::IteratorResume)
+            return { };
+        auto resumed = index->value(step).as<Opcode::IteratorResume>();
+        ValueID open = index->value(step).operand(0);
+        if (!resumed.stepIndex() || resumed.resumeMode() != ResumeMode::Next || index->isParameter(open) || index->opcodeOf(open) != Opcode::IteratorOpen)
+            return { };
+        auto opened = index->value(open).as<Opcode::IteratorOpen>();
+        if (!opened.isDestructuring() || opened.iteratorKind() != IteratorKind::Sync || opened.isDelegating())
+            return { };
+        place = *resumed.stepIndex();
+        if (place >= opened.elementCount().value_or(0))
+            return { };
+        SiteID list;
+        for (const SummaryCall& call : summary.calls) {
+            if (!call.isMadeByProtocol || call.site != open || call.callee != SummaryCall::Callee::Name || call.key != keyOfIterators || call.receiver == noSummaryNode)
+                continue;
+            const LinkType& type = m_flow.typeAt(m_flow.nodeOf(function, call.receiver));
+            bool isUnchangedList = holdsOnlyPlainInstances(type) && m_flow.classOf(type.site) == BuiltinClasses::Array && holdsNothingUnder(type, SlotOfContents::isChanged());
+            if (list || !isUnchangedList || place >= m_flow.numberOfPlacesWrittenOf(type.site))
+                return { };
+            list = type.site;
+        }
+        return list;
     };
     Vector<Read> found = collectInParallel<Read>(loops(), m_numberOfFunctions, [&](unsigned index, Vector<Read>& readsOfChunk) {
         if (!m_flow.reached.get(index))
@@ -3553,7 +3582,9 @@ void WriterOfLink::writeResultsOfReadsByKey()
                 continue;
             if (!access.key && mayBeFilledUnderUnknownNames(m_flow.typeAt(m_flow.nodeOf(function, access.subject))))
                 continue;
-            readsOfChunk.append(Read { function, access.site, m_flow.nodeOf(function, access.value), FlowNodeID() });
+            uint32_t place = 0;
+            SiteID list = access.key && isStepValueRead(access) ? findListDestructuredAt(function, summary, access.site, place) : SiteID();
+            readsOfChunk.append(Read { function, access.site, m_flow.nodeOf(function, access.value), FlowNodeID(), false, list, place });
         }
         if (!listsClaims) [[likely]]
             return;
@@ -3571,7 +3602,22 @@ void WriterOfLink::writeResultsOfReadsByKey()
                 readsOfChunk.append(Read { function, claimed, value, FlowNodeID(), true });
         }
     });
+    auto typeOfElementWrittenAt = [&](SiteID list, uint32_t place) {
+        TypeID all;
+        bool isKnown = true;
+        m_flow.forEachNodeWrittenAt(list, place, scopedLambda<void(FlowNodeID)>([&](FlowNodeID node) {
+            const LinkType written = m_flow.typeAt(node).withoutBoundPast32Bits();
+            if (!isKnown || (node != m_flow.unseen() && written.isNever()))
+                return;
+            TypeID type = node == m_flow.unseen() ? TypeID() : typeIDOf(written);
+            all = type && all ? unlessAnything(joinOf(typesAtHand(), *m_flow.familiesBehindFlow, all, type)) : type;
+            isKnown = !!all;
+        }));
+        return isKnown ? all : TypeID();
+    };
     auto typeOfRead = [&](const Read& read) {
+        if (TypeID written = read.list ? typeOfElementWrittenAt(read.list, read.placeInList) : TypeID())
+            return written;
         const LinkType value = m_flow.typeAt(read.value).withoutBoundPast32Bits();
         if (!read.otherwise)
             return typeIDOf(value);

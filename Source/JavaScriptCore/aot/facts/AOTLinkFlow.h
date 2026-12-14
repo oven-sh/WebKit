@@ -758,6 +758,7 @@ public:
     void noteListIsWritten(SiteID, FunctionID, uint32_t firstPlace, uint32_t numberOfPlaces);
     FlowNodeID whatIsWrittenAt(SiteID, uint32_t place);
     uint32_t numberOfPlacesWrittenOf(SiteID) const;
+    void forEachNodeWrittenAt(SiteID, uint32_t place, NOESCAPE const ScopedLambda<void(FlowNodeID)>&) const;
     void tellWrittenListIsChanged(const LinkType&);
     uint32_t writtenLengthOf(SiteID site) const { return m_sites[m_familiesOfSites.representativeWithoutShortening(site.index())].writtenLength; }
     uint32_t leastLengthOfViewsIn(const LinkType&) const;

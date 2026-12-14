@@ -9571,6 +9571,18 @@ void LinkFlow::layWhatIsWrittenAt(const WrittenList& list, uint32_t place, FlowN
         addEdge(nodeOf(list.function, places[origins + 1 + 2 * origin]), to, TypeID::fromBits(places[origins + 2 + 2 * origin]));
 }
 
+void LinkFlow::forEachNodeWrittenAt(SiteID site, uint32_t place, NOESCAPE const ScopedLambda<void(FlowNodeID)>& functor) const
+{
+    for (const WrittenList* list = m_writtenListsOfFamilies.get(m_familiesOfSites.representativeWithoutShortening(site.index())); list; list = list->next) {
+        std::span<const uint32_t> places = summaries.at(list->function).placesOfWrittenLists.span();
+        uint32_t origins = place < list->numberOfPlaces ? places[list->firstPlace + place] : 0;
+        if (!origins)
+            functor(unseen());
+        for (uint32_t origin = 0; origins && origin < places[origins]; ++origin)
+            functor(nodeOf(list->function, places[origins + 1 + 2 * origin]));
+    }
+}
+
 void LinkFlow::layWhatListsFromWriteAt(const WrittenList* first, SlotOfContents slot, FlowNodeID to)
 {
     std::optional<uint32_t> place = slot.writtenPlace();
