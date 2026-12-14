@@ -511,7 +511,9 @@ static NEVER_INLINE bool tryCollectElementsWithThreads(JSObject* target, Vector<
     return !mayHaveMissedElements(target, values.size());
 }
 
-static NEVER_INLINE JSValue listAgainWithThreads(VM& vm, JSGlobalObject* globalObject, JSObject* target, JSValue (*list)(VM&, JSGlobalObject*, JSValue))
+// `list` is not an argument: clang does not inline numberToString() into a function that mentions itself in a call.
+template<JSValue (*list)(VM&, JSGlobalObject*, JSValue)>
+static NEVER_INLINE JSValue listAgainWithThreads(VM& vm, JSGlobalObject* globalObject, JSObject* target)
 {
     CellLocker locker { target };
     return list(vm, globalObject, target);
@@ -541,7 +543,7 @@ JSValue objectEntries(VM& vm, JSGlobalObject* globalObject, JSValue targetValue)
                 canUseFastPath = true;
                 if (hasIndexedProperties(target->indexingType()) && threadsEnabled()) [[unlikely]] {
                     if (!tryCollectElementsWithThreads(target, &indices, values))
-                        RELEASE_AND_RETURN(scope, listAgainWithThreads(vm, globalObject, target, objectEntries));
+                        RELEASE_AND_RETURN(scope, listAgainWithThreads<objectEntries>(vm, globalObject, target));
                 } else if (target->canHaveExistingOwnIndexedProperties()) {
                     target->forEachOwnIndexedProperty<JSObject::SortMode::Ascending>([&](unsigned index, JSValue value) {
                         indices.append(index);
@@ -713,7 +715,7 @@ static NEVER_INLINE JSValue objectValuesInOnePass(VM& vm, JSGlobalObject* global
 
     MarkedArgumentBuffer values;
     if (!tryCollectElementsWithThreads(target, nullptr, values)) [[unlikely]]
-        RELEASE_AND_RETURN(scope, listAgainWithThreads(vm, globalObject, target, objectValues));
+        RELEASE_AND_RETURN(scope, listAgainWithThreads<objectValues>(vm, globalObject, target));
     target->structure()->forEachProperty(vm, [&](const PropertyTableEntry& entry) -> bool {
         if (!(entry.attributes() & PropertyAttribute::DontEnum) && !entry.key()->isSymbol())
             values.append(target->getDirect(entry.offset()));
