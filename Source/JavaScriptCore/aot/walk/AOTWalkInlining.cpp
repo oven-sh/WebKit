@@ -2120,10 +2120,24 @@ static bool passesEnvironmentMadeHere(const Walker& walker, std::span<const Refe
     });
 }
 
-static bool isForwarderNoLargerThanItsCall(const ThinSummary& summary, size_t numberOfOperands)
+static bool returnsUndefinedAlone(const Walker& walker, FunctionID callee)
+{
+    const BodyIndex* body = walker.facts().bodies().find(callee);
+    if (!body || body->numberOfBlocks() != 1)
+        return false;
+    BodyTerminator end = body->terminator(BlockID(0u));
+    return endsInReturnAtInlining(end) && end.operand(0) && body->opcodeOf(end.operand(0)) == Opcode::Undefined;
+}
+
+static bool isForwarderNoLargerThanItsCall(const Walker& walker, FunctionID callee, size_t numberOfOperands)
 {
     static constexpr size_t callAndReadOfCallee = 2;
-    return summary.numberOfOwnCalls == 1 && summary.numberOfOperations + summary.numberOfArgumentsOfOwnCalls <= callAndReadOfCallee + numberOfOperands;
+    const ThinSummary& summary = walker.facts().summaries().at(callee);
+    if (summary.numberOfOwnCalls != 1)
+        return false;
+    size_t size = summary.numberOfOperations + summary.numberOfArgumentsOfOwnCalls;
+    size_t sizeOfCall = callAndReadOfCallee + numberOfOperands;
+    return size <= sizeOfCall || (size == sizeOfCall + 1 && returnsUndefinedAlone(walker, callee));
 }
 
 static bool callsClosureMadeHere(const Walker& walker, const Draft& site)
@@ -2158,7 +2172,7 @@ static bool isOrdinaryCopyFarFromLoops(const Walker& walker, const Draft& site, 
     if (isNearLoops(walker.unit().function) || isNearLoops(walker.currentFunction()))
         return false;
     const ThinSummary& summary = walker.facts().summaries().at(callee);
-    if (summary.has(SummaryTrait::HasLoops) || isNoLargerThanCallWithItsOwnCallsAtInlining(summary, numberOfOperands) || isForwarderNoLargerThanItsCall(summary, numberOfOperands))
+    if (summary.has(SummaryTrait::HasLoops) || isNoLargerThanCallWithItsOwnCallsAtInlining(summary, numberOfOperands) || isForwarderNoLargerThanItsCall(walker, callee, numberOfOperands))
         return false;
     if (walker.facts().linked().function(callee).weightAsLeaf <= inlineLimitOfLeavesOutsideLoops + numberOfOperands)
         return false;
