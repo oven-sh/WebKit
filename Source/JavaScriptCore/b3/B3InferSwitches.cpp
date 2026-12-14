@@ -43,7 +43,7 @@
 #include <wtf/IndexSet.h>
 #include <wtf/ListDump.h>
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 namespace {
 
@@ -502,7 +502,7 @@ bool inferSwitches(Procedure& proc)
     return inferSwitches.run();
 }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)
 

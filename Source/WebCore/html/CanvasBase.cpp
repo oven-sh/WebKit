@@ -116,7 +116,7 @@ RefPtr<NativeImage> CanvasBase::copyNativeImage() const
     return ImageBuffer::sinkIntoNativeImage(ImageBuffer::create(size(), RenderingMode::Unaccelerated, RenderingPurpose::Unspecified, 1, ColorSpace::SRGB(), PixelFormat::BGRA8));
 }
 
-NODELETE static inline size_t maxCanvasArea()
+size_t CanvasBase::maxCanvasArea()
 {
     if (maxCanvasAreaForTesting)
         return *maxCanvasAreaForTesting;
@@ -143,6 +143,7 @@ void CanvasBase::addObserver(CanvasObserver& observer)
 
     if (is<Style::CanvasImage>(observer))
         InspectorInstrumentation::didChangeCSSCanvasClientNodes(*this);
+    didChangeObservers();
 }
 
 void CanvasBase::removeObserver(CanvasObserver& observer)
@@ -152,6 +153,7 @@ void CanvasBase::removeObserver(CanvasObserver& observer)
 
     if (is<Style::CanvasImage>(observer))
         InspectorInstrumentation::didChangeCSSCanvasClientNodes(*this);
+    didChangeObservers();
 }
 
 bool CanvasBase::hasObserver(CanvasObserver& observer) const
@@ -213,11 +215,13 @@ void CanvasBase::notifyObserversCanvasDestroyed()
 void CanvasBase::addDisplayBufferObserver(CanvasDisplayBufferObserver& observer)
 {
     m_displayBufferObservers.add(observer);
+    didChangeObservers();
 }
 
 void CanvasBase::removeDisplayBufferObserver(CanvasDisplayBufferObserver& observer)
 {
     m_displayBufferObservers.remove(observer);
+    didChangeObservers();
 }
 
 void CanvasBase::notifyObserversCanvasDisplayBufferPrepared()

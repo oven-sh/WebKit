@@ -42,8 +42,7 @@
 #include "WasmToJS.h"
 #include "WebAssemblyFunctionBase.h"
 
-namespace JSC {
-namespace Wasm {
+namespace JSC::Wasm {
 
 static void marshallJSResult(CCallHelpers& jit, const RTT& signature, const CallInformation& wasmFrameConvention, const RegisterAtOffsetList& savedResultRegisters, CCallHelpers::JumpList& exceptionChecks, int32_t stackResultReadOffset = 0)
 {
@@ -781,6 +780,6 @@ bool RTT::emitJSToWasmICEntrypoint(CCallHelpers& jit, const RegisterAtOffsetList
     return true;
 }
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 #endif // ENABLE(WEBASSEMBLY) && ENABLE(CODE_GENERATION)

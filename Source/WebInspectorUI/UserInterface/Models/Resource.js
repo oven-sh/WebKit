@@ -26,7 +26,7 @@
 
 WI.Resource = class Resource extends WI.SourceCode
 {
-    constructor(url, {mimeType, type, loaderIdentifier, targetId, requestIdentifier, requestMethod, requestHeaders, requestData, requestSentTimestamp, requestSentWalltime, referrerPolicy, integrity, initiatorStackTrace, initiatorSourceCodeLocation, initiatorNode} = {})
+    constructor(url, {mimeType, type, loaderIdentifier, targetId, requestIdentifier, requestMethod, requestHeaders, requestData, requestSentTimestamp, requestSentWalltime, referrerPolicy, integrity, initiatorStackTrace, initiatorSourceCodeLocation, initiatorNode, redirects} = {})
     {
         console.assert(url);
         console.assert(!initiatorStackTrace || initiatorStackTrace instanceof WI.StackTrace, initiatorStackTrace);
@@ -82,7 +82,7 @@ WI.Resource = class Resource extends WI.SourceCode
         this._connectionIdentifier = null;
         this._isProxyConnection = false;
         this._target = targetId ? WI.targetManager.targetForIdentifier(targetId) : WI.mainTarget;
-        this._redirects = [];
+        this._redirects = redirects ? Array.from(redirects) : [];
         this._referrerPolicy = referrerPolicy ?? null;
         this._integrity = integrity ?? null;
 
@@ -182,7 +182,7 @@ WI.Resource = class Resource extends WI.SourceCode
         case WI.Resource.Type.Other:
             return WI.UIString("Other");
         default:
-            console.error("Unknown resource type", type);
+            console.assert(false, type);
             return null;
         }
     }
@@ -285,7 +285,7 @@ WI.Resource = class Resource extends WI.SourceCode
         case InspectorBackend.Enum.Network.ResponseSource.InspectorOverride:
             return WI.Resource.ResponseSource.InspectorOverride;
         default:
-            console.error("Unknown response source type", source);
+            console.assert(false, source);
             return WI.Resource.ResponseSource.Unknown;
         }
     }
@@ -300,7 +300,7 @@ WI.Resource = class Resource extends WI.SourceCode
         case InspectorBackend.Enum.Network.MetricsPriority.High:
             return WI.Resource.NetworkPriority.High;
         default:
-            console.error("Unknown metrics priority", priority);
+            console.assert(false, priority);
             return WI.Resource.NetworkPriority.Unknown;
         }
     }
@@ -391,7 +391,7 @@ WI.Resource = class Resource extends WI.SourceCode
 
     get displayName()
     {
-        return this.scripts.find((script) => script.customName)?.customName || WI.displayNameForURL(this._url, this.urlComponents);
+        return this.scripts.find((script) => script.customName)?.customName || this.displayNameWithAffix();
     }
 
     get displayURL()
@@ -729,6 +729,7 @@ WI.Resource = class Resource extends WI.SourceCode
             // Delete the URL components so the URL is re-parsed the next time it is requested.
             this._urlComponents = null;
 
+            this.urlDidChange();
             this.dispatchEventToListeners(WI.Resource.Event.URLDidChange, {oldURL});
         }
 
@@ -778,6 +779,7 @@ WI.Resource = class Resource extends WI.SourceCode
             // Delete the URL components so the URL is re-parsed the next time it is requested.
             this._urlComponents = null;
 
+            this.urlDidChange();
             this.dispatchEventToListeners(WI.Resource.Event.URLDidChange, {oldURL});
         }
 
@@ -842,6 +844,7 @@ WI.Resource = class Resource extends WI.SourceCode
             // Delete the URL components so the URL is re-parsed the next time it is requested.
             this._urlComponents = null;
 
+            this.urlDidChange();
             this.dispatchEventToListeners(WI.Resource.Event.URLDidChange, {oldURL});
         }
 
@@ -1245,7 +1248,7 @@ WI.Resource = class Resource extends WI.SourceCode
             if (InspectorFrontendHost.showCertificate(serializedCertificate))
                 return;
         } catch (e) {
-            console.error(e);
+            WI.reportInternalError(e);
             throw errorString;
         }
 

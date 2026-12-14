@@ -36,15 +36,14 @@
 #import <CoreLocation/CoreLocation.h>
 #import <WebCore/LocalizedStrings.h>
 #import <WebCore/SecurityOrigin.h>
-#import <pal/spi/cocoa/NSFileManagerSPI.h>
 #import <wtf/Deque.h>
+#import <wtf/FileSystem.h>
 #import <wtf/NeverDestroyed.h>
 #import <wtf/SoftLinking.h>
 #import <wtf/WeakObjCPtr.h>
 #import <wtf/cf/NotificationCenterCF.h>
 #import <wtf/darwin/DispatchExtras.h>
 #import <wtf/darwin/DispatchOSObject.h>
-#import <wtf/spi/cf/CFBundleSPI.h>
 
 SOFT_LINK_FRAMEWORK(CoreLocation)
 
@@ -58,7 +57,7 @@ static CFStringRef CLAppResetChangedNotification = CFSTR("com.apple.locationd.ap
 
 static void clearGeolocationCache(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo)
 {
-    [(WKWebGeolocationPolicyDecider *)observer clearCache];
+    [(__bridge WKWebGeolocationPolicyDecider *)observer clearCache];
 }
 
 static bool appHasPreciseLocationPermission()
@@ -73,7 +72,7 @@ static bool appHasPreciseLocationPermission()
 static NSString *appDisplayName()
 {
     auto *bundle = [NSBundle mainBundle];
-    NSString *displayName = [bundle objectForInfoDictionaryKey:(__bridge NSString *)_kCFBundleDisplayNameKey];
+    NSString *displayName = [bundle objectForInfoDictionaryKey:@"CFBundleDisplayName"];
     if (!displayName)
         displayName = [bundle objectForInfoDictionaryKey:(__bridge NSString *)kCFBundleNameKey];
     if (!displayName)
@@ -134,14 +133,14 @@ struct PermissionRequest {
 
     _diskDispatchQueue = adoptOSObject(dispatch_queue_create("com.apple.WebKit.WKWebGeolocationPolicyDecider", serialQueueWithAutoreleasePoolAttrSingleton()));
 
-    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenterSingleton(), self, clearGeolocationCache, protect(CLAppResetChangedNotification), NULL, CFNotificationSuspensionBehaviorCoalesce);
+    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenterSingleton(), (__bridge const void *)self, clearGeolocationCache, protect(CLAppResetChangedNotification), NULL, CFNotificationSuspensionBehaviorCoalesce);
 
     return self;
 }
 
 - (void)dealloc
 {
-    CFNotificationCenterRemoveObserver(CFNotificationCenterGetDarwinNotifyCenterSingleton(), self, protect(CLAppResetChangedNotification), NULL);
+    CFNotificationCenterRemoveObserver(CFNotificationCenterGetDarwinNotifyCenterSingleton(), (__bridge const void *)self, protect(CLAppResetChangedNotification), NULL);
     [super dealloc];
 }
 
@@ -228,7 +227,7 @@ struct PermissionRequest {
     _sites = nil;
 
     dispatch_async(_diskDispatchQueue.get(), ^{
-        [[NSFileManager defaultManager] _web_removeFileOnlyAtPath:[self _siteFile]];
+        FileSystem::deleteFile([self _siteFile]);
     });
 }
 
@@ -236,16 +235,16 @@ struct PermissionRequest {
 {
     NSString *webKitDirectory = [containerDirectory stringByAppendingPathComponent:@"Library/WebKit"];
     if (createIntermediateDirectories)
-        [[NSFileManager defaultManager] _web_createDirectoryAtPathWithIntermediateDirectories:webKitDirectory attributes:nil];
+        [[NSFileManager defaultManager] createDirectoryAtPath:webKitDirectory withIntermediateDirectories:YES attributes:nil error:nil];
     return [webKitDirectory stringByAppendingPathComponent:@"GeolocationSitesV2.plist"];
 }
 
 - (NSString *)_siteFile
 {
-    static NSString *sSiteFile = nil;
-    if (!sSiteFile)
-        sSiteFile = [[self _siteFileInContainerDirectory:protect(NSHomeDirectory()).get() creatingIntermediateDirectoriesIfNecessary:YES] retain];
-    return sSiteFile;
+    static NeverDestroyed<RetainPtr<NSString>> sSiteFile;
+    if (!sSiteFile.get())
+        sSiteFile.get() = [self _siteFileInContainerDirectory:protect(NSHomeDirectory()).get() creatingIntermediateDirectoriesIfNecessary:YES];
+    return sSiteFile.get().get();
 }
 
 static RetainPtr<NSMutableDictionary> createChallengeDictionary(NSData *data)

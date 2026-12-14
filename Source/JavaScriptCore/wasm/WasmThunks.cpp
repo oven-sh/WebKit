@@ -42,7 +42,7 @@
 #include "WasmOperations.h"
 #include <wtf/TZoneMallocInlines.h>
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(Thunks);
 
@@ -443,6 +443,6 @@ MacroAssemblerCodeRef<JITThunkPtrTag> Thunks::existingStub(ThunkGenerator genera
     return MacroAssemblerCodeRef<JITThunkPtrTag>();
 }
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 #endif // ENABLE(WEBASSEMBLY) && ENABLE(CODE_GENERATION)

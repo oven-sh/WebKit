@@ -248,7 +248,7 @@ static JSClass* createInternalFieldObject(JSGlobalObject* globalObject, VM& vm, 
 
     Structure* structure = InternalFunction::createSubclassStructure(globalObject, constructorAsObject, baseStructure);
     RETURN_IF_EXCEPTION(scope, nullptr);
-    JSClass* result = JSClass::create(vm, structure);
+    JSClass* result = JSClass::create(vm, structure, bytecode.m_numberOfFrameSlots);
 
     JSFunction* constructor = dynamicDowncast<JSFunction>(constructorAsObject);
     if (constructor && constructor->canUseAllocationProfiles()) {
@@ -275,19 +275,11 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_create_async_generator)
     RETURN(createInternalFieldObject<JSAsyncGenerator>(globalObject, vm, codeBlock, bytecode, asObject(GET(bytecode.m_callee).jsValue()), globalObject->asyncGeneratorStructure()));
 }
 
-JSC_DEFINE_COMMON_SLOW_PATH(slow_path_new_generator)
-{
-    BEGIN();
-    auto bytecode = pc->as<OpNewGenerator>();
-    JSGenerator* result = JSGenerator::create(vm, globalObject->generatorStructure());
-    RETURN(result);
-}
-
 JSC_DEFINE_COMMON_SLOW_PATH(slow_path_new_async_function_generator)
 {
     BEGIN();
     auto bytecode = pc->as<OpNewAsyncFunctionGenerator>();
-    JSAsyncFunctionGenerator* result = JSAsyncFunctionGenerator::create(vm, globalObject->asyncFunctionGeneratorStructure());
+    JSAsyncFunctionGenerator* result = JSAsyncFunctionGenerator::create(vm, globalObject->asyncFunctionGeneratorStructure(), bytecode.m_numberOfFrameSlots);
     RETURN(result);
 }
 
@@ -803,6 +795,11 @@ ALWAYS_INLINE UGPRPair iteratorOpenTryFastImpl(VM& vm, JSGlobalObject* globalObj
     if (iterationMode != IterationMode::Generic && !canUseFastIterationMode(metadata.m_iterationMetadata.seenModes, iterationMode)) [[unlikely]]
         iterationMode = IterationMode::Generic;
 
+    // For-of and spread run no user code between opening the iterator and its first step, so an empty collection's
+    // iterator is never observed. Destructuring evaluates targets in between, and so can a debugger pause.
+    // Threads would contend for its lock.
+    bool canShareExhaustedIterator = bytecode.m_isImmediatelyStepped && !codeBlock->wasCompiledWithDebuggingOpcodes() && !threadsEnabled();
+
     switch (iterationMode) {
     case IterationMode::FastArray: {
         // We should be good to go.
@@ -837,7 +834,10 @@ ALWAYS_INLINE UGPRPair iteratorOpenTryFastImpl(VM& vm, JSGlobalObject* globalObj
         metadata.m_iterationMetadata.seenModes = metadata.m_iterationMetadata.seenModes | IterationMode::FastMap;
         GET(bytecode.m_next) = vm.fastMapEntriesSentinel();
         auto* map = uncheckedDowncast<JSMap>(iterable);
-        iterator = JSMapIterator::create(vm, globalObject->mapIteratorStructure(), map, IterationKind::Entries);
+        if (canShareExhaustedIterator && !map->storage())
+            iterator = globalObject->exhaustedMapIterator();
+        else
+            iterator = JSMapIterator::create(vm, globalObject->mapIteratorStructure(), map, IterationKind::Entries);
         PROFILE_VALUE_IN(iterator.jsValue(), m_iteratorValueProfile);
         return encodeResult(pc, reinterpret_cast<void*>(static_cast<uintptr_t>(IterationMode::FastMap)));
     }
@@ -864,7 +864,10 @@ ALWAYS_INLINE UGPRPair iteratorOpenTryFastImpl(VM& vm, JSGlobalObject* globalObj
         metadata.m_iterationMetadata.seenModes = metadata.m_iterationMetadata.seenModes | IterationMode::FastSet;
         GET(bytecode.m_next) = vm.fastSetValuesSentinel();
         auto* set = uncheckedDowncast<JSSet>(iterable);
-        iterator = JSSetIterator::create(vm, globalObject->setIteratorStructure(), set, IterationKind::Values);
+        if (canShareExhaustedIterator && !set->storage())
+            iterator = globalObject->exhaustedSetIterator();
+        else
+            iterator = JSSetIterator::create(vm, globalObject->setIteratorStructure(), set, IterationKind::Values);
         PROFILE_VALUE_IN(iterator.jsValue(), m_iteratorValueProfile);
         return encodeResult(pc, reinterpret_cast<void*>(static_cast<uintptr_t>(IterationMode::FastSet)));
     }

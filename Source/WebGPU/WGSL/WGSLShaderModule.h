@@ -65,6 +65,7 @@ public:
     TypeStore& types() LIFETIME_BOUND { return m_types; }
     AST::Builder& astBuilder() LIFETIME_BOUND { return m_astBuilder; }
 
+    CallGraph& callGraph() { return *m_callGraph; }
     const CallGraph& callGraph() const { return *m_callGraph; }
     void setCallGraph(CallGraph&& callGraph)
     {
@@ -348,7 +349,6 @@ public:
 
     const OverloadedDeclaration* lookupOverload(const String&) const;
     const Vector<OverloadCandidate>& overloadCandidates(const OverloadedDeclaration&) const;
-    void releaseOverloadCandidates() { }
 
     void addOverride(AST::Variable& variable) { m_overrides.append(&variable); }
     bool containsOverride(const String& key) const;

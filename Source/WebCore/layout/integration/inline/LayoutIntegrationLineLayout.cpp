@@ -581,7 +581,7 @@ void LineLayout::setOutsideMarkerPositions(const Layout::BlockFormattingState& p
 
     // Lines are in the border box of the root, so a line no float takes room from starts at the start edge of the content
     // box, past the border and padding (its right edge when right to left).
-    auto contentBoxStartEdge = (isLeftToRight ? m_inlineContentConstraints->horizontal().logicalLeft : m_inlineContentConstraints->visualRight()).toFloat();
+    auto contentBoxStartEdge = (isLeftToRight ? m_inlineContentConstraints->horizontal().logicalLeft : m_inlineContentConstraints->contentBoxLineRightEdge()).toFloat();
     auto isLineStartConstrainedByFloat = lineStartEdge != contentBoxStartEdge;
     for (auto& listItem : outsideMarkers) {
         CheckedPtr marker = listItem->outsideMarker();
@@ -635,7 +635,7 @@ std::optional<LayoutRect> LineLayout::layout(RenderBlockFlow::MarginInfo& margin
             return *m_inlineContentConstraints;
         }
         auto constraintsForInFlowContent = Layout::ConstraintsForInFlowContent { m_inlineContentConstraints->horizontal(), m_lineDamage->layoutStartPosition()->partialContentTop };
-        return { constraintsForInFlowContent, m_inlineContentConstraints->visualLeft(), m_inlineContentConstraints->formattingRootBorderBoxSize() };
+        return { constraintsForInFlowContent, m_inlineContentConstraints->contentBoxLineLeftEdge(), m_inlineContentConstraints->formattingRootBorderBoxSize() };
     };
 
     if (auto& renderTreeLayoutState = *flow().view().frameView().layoutContext().layoutState(); renderTreeLayoutState.lineClamp() && renderTreeLayoutState.lineClamp()->isStableTextWrap && Layout::InlineContentConstrainer::constrainsContent(flow().style())) {
@@ -1460,7 +1460,7 @@ void LineLayout::paint(PaintInfo& paintInfo, const LayoutPoint& paintOffset, con
         case PaintPhase::Accessibility:
         case PaintPhase::Foreground:
         case PaintPhase::EventRegion:
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     case PaintPhase::AXCustomColorComputeBackdrops:
     case PaintPhase::AXCustomColorCollectBackgrounds:
 #endif
@@ -1507,10 +1507,10 @@ NODELETE static FloatRect visibleLineRectIncludingEllipsis(const InlineDisplay::
     auto ellipsis = displayContent.lineEllipsis(lineIndex);
     auto rect = line.lineBoxRect();
     if (line.isLeftToRightInlineDirection()) {
-        auto visibleLineBoxRight = std::min(rect.maxX(), ellipsis->visualRect.maxX());
+        auto visibleLineBoxRight = std::min(rect.maxX(), ellipsis->blockStartRelativePhysicalRect.maxX());
         return { rect.location(), FloatPoint { visibleLineBoxRight, rect.maxY() } };
     }
-    auto visibleLineBoxLeft = std::max(rect.x(), ellipsis->visualRect.x());
+    auto visibleLineBoxLeft = std::max(rect.x(), ellipsis->blockStartRelativePhysicalRect.x());
     return { FloatPoint { visibleLineBoxLeft, rect.y() }, FloatPoint { rect.maxX(), rect.maxY() } };
 };
 
@@ -1540,7 +1540,7 @@ bool LineLayout::hitTest(const HitTestRequest& request, HitTestResult& result, c
         if (!layerPaintScope.testIsIncludesAndUpdate(box))
             continue;
 
-        bool visibleForHitTesting = request.userTriggered() ? box.isVisible() : box.isVisibleIgnoringUsedVisibility();
+        bool visibleForHitTesting = request.userTriggered() ? box.isVisible() : box.isScriptObservablyVisible();
         if (!visibleForHitTesting)
             continue;
 

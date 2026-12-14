@@ -274,6 +274,8 @@ WI.ObjectTreeView = class ObjectTreeView extends WI.Object
         this._trackWeakEntries();
 
         this.update();
+
+        this.dispatchEventToListeners(WI.ObjectTreeView.Event.DisclosureChanged);
     }
 
     collapse()
@@ -288,25 +290,24 @@ WI.ObjectTreeView = class ObjectTreeView extends WI.Object
             this._previewView.showPreview();
 
         this._untrackWeakEntries();
+
+        this.dispatchEventToListeners(WI.ObjectTreeView.Event.DisclosureChanged);
     }
 
-    showOnlyProperties()
+    hideThis()
     {
         this._inConsole = false;
-
-        this._element.classList.add("properties-only");
-
         this._includeProtoProperty = false;
+
+        this._element.classList.add("hide-this");
     }
 
-    showOnlyJSON()
+    hidePrototype()
     {
-        console.assert(this._mode === WI.ObjectTreeView.Mode.Properties, this._mode);
-        console.assert(!this._hasLosslessPreview);
+        this._inConsole = false;
+        this._includeProtoProperty = false;
 
-        this.showOnlyProperties();
-
-        this._element.classList.add("json-only");
+        this._element.classList.add("hide-prototype");
     }
 
     appendTitleSuffix(suffixElement)
@@ -525,5 +526,6 @@ WI.ObjectTreeView.Mode = {
 };
 
 WI.ObjectTreeView.Event = {
-    Updated: "object-tree-updated",
+    DisclosureChanged: "object-tree-view-disclosure-changed",
+    Updated: "object-tree-view-updated",
 };

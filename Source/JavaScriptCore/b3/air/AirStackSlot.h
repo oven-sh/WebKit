@@ -36,7 +36,7 @@
 #include <wtf/SequesteredMalloc.h>
 #include <wtf/TZoneMalloc.h>
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 class StackSlot;
 
@@ -126,7 +126,8 @@ inline DeepStackSlotDump deepDump(const StackSlot* slot)
     return DeepStackSlotDump(slot);
 }
 
-} } } // namespace JSC::B3::Air
+} // namespace Air
+} // namespace JSC::B3
 
 namespace WTF {
 

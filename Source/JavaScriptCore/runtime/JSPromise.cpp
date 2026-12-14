@@ -31,17 +31,23 @@
 #include "AOTPropertyWalk.h"
 
 #include "BuiltinNames.h"
+#include "CodeBlock.h"
 #include "DeferredWorkTimer.h"
 #include "ErrorInstance.h"
 #include "ErrorInstanceInlines.h"
+#include "FunctionCodeBlock.h"
+#include "FunctionExecutable.h"
 #include "GlobalObjectMethodTable.h"
+#include "JSAsyncFunctionGenerator.h"
 #include "JSCInlines.h"
+#include "JSFunction.h"
 #include "JSFunctionWithFields.h"
 #include "JSMicrotask.h"
 #if ENABLE(AOT)
 #include "AOTReactionChain.h"
 #endif
 #include "JSPromiseCombinatorsContext.h"
+#include "JSPromiseCombinatorsGlobalContext.h"
 #include "JSPromiseConstructor.h"
 #include "JSPromisePrototype.h"
 #include "JSPromiseReaction.h"
@@ -53,6 +59,8 @@
 #if USE(BUN_JSC_ADDITIONS)
 #include "AsyncContextSwapScope.h"
 #endif
+#include <wtf/HashSet.h>
+#include <wtf/Vector.h>
 
 namespace JSC {
 
@@ -525,6 +533,122 @@ void JSPromise::forEachPendingReaction(const ScopedLambda<bool(InternalMicrotask
     }
 }
 #endif
+
+bool JSPromise::hasUnhandledRejectionChain() const
+{
+    Vector<const JSPromise*, 8> promisesToVisit { this };
+    HashSet<const JSPromise*> visitedPromises;
+
+    auto visit = [&](InternalMicrotask task, JSValue target, JSValue context) {
+        if (task == InternalMicrotask::PromiseAllResolveJob || task == InternalMicrotask::PromiseAnyResolveJob) {
+            auto* globalContext = dynamicDowncast<JSPromiseCombinatorsGlobalContext>(target);
+            if (!globalContext)
+                return;
+            if (task == InternalMicrotask::PromiseAnyResolveJob && globalContext->remainingElementsCount() != 1)
+                return;
+            target = globalContext->promise();
+        } else if (task == InternalMicrotask::PromiseFinallyReactionJob || task == InternalMicrotask::PromiseFinallyAwaitJob) {
+            // Bun: promiseProtoFuncFinally() registers PromiseFinallyReactionJob without a target. The result promise is in the context.
+            auto* reaction = dynamicDowncast<JSSlimPromiseReaction>(context);
+            if (!reaction)
+                return;
+            target = reaction->promise();
+        }
+
+        if (task == InternalMicrotask::PromiseResolveWithoutHandlerJob || task == InternalMicrotask::PromiseFulfillWithoutHandlerJob || task == InternalMicrotask::PromiseRaceResolveJob || task == InternalMicrotask::PromiseAllResolveJob || task == InternalMicrotask::PromiseAnyResolveJob || task == InternalMicrotask::PromiseFinallyReactionJob || task == InternalMicrotask::PromiseFinallyAwaitJob) {
+            if (auto* resultPromise = dynamicDowncast<JSPromise>(target))
+                promisesToVisit.append(resultPromise);
+            return;
+        }
+
+        if (task != InternalMicrotask::AsyncFunctionResume)
+            return;
+
+        auto* generator = dynamicDowncast<JSAsyncFunctionGenerator>(context);
+        if (!generator)
+            return;
+
+        auto* function = dynamicDowncast<JSFunction>(generator->next());
+        if (!function || function->isHostOrBuiltinFunction())
+            return;
+
+        auto* codeBlock = function->jsExecutable()->baselineCodeBlockFor(CodeSpecializationKind::CodeForCall);
+        if (!codeBlock)
+            return;
+
+        auto bytecodeIndex = generator->resumeBytecodeIndex(*codeBlock);
+        if (!bytecodeIndex || codeBlock->handlerForIndex(bytecodeIndex->offset(), RequiredHandler::CatchHandler))
+            return;
+
+        if (auto* resultPromise = dynamicDowncast<JSPromise>(generator->context()))
+            promisesToVisit.append(resultPromise);
+    };
+
+    while (!promisesToVisit.isEmpty()) {
+        const auto* promise = promisesToVisit.takeLast();
+        if (!visitedPromises.add(promise).isNewEntry)
+            continue;
+
+        SharedCellLocker threadLocker { promise };
+        if (promise->status() != Status::Pending)
+            continue;
+
+        // FIXME: A pending thenable job can adopt this promise before the rejection
+        // becomes observable even though its reaction has not been installed yet.
+        if (!promise->isHandled())
+            return true;
+
+        switch (promise->inlineReactionKind()) {
+        case InlineReactionKind::FulfillHandler:
+            promisesToVisit.append(promise->inlineHandlerResultPromise());
+            break;
+
+        case InlineReactionKind::RejectHandler:
+            break;
+
+        case InlineReactionKind::InternalMicrotask: {
+            JSCell* target = promise->payloadCell();
+#if USE(BUN_JSC_ADDITIONS)
+            // The payload of a task that takes no cell is the async context that the reaction captured.
+            if (promise->inlineReactionCarriesAsyncContext())
+                target = nullptr;
+#endif
+            visit(promise->inlineReactionMicrotask(), target ? JSValue(target) : jsUndefined(), promise->m_slot.get());
+            // FIXME: Handle custom Promise reactions.
+            break;
+        }
+
+        case InlineReactionKind::None:
+            for (auto* reaction = uncheckedDowncast<JSPromiseReaction>(promise->payloadCell()); reaction; reaction = reaction->next()) {
+                if (auto* fullReaction = dynamicDowncast<JSFullPromiseReaction>(reaction)) {
+                    if (fullReaction->onRejected().isCallable())
+                        continue;
+                } else {
+                    auto* slimReaction = uncheckedDowncast<JSSlimPromiseReaction>(reaction);
+                    auto task = slimReaction->internalMicrotask();
+                    if (task == InternalMicrotask::None) {
+                        if (!slimReaction->isFulfillHandler())
+                            continue;
+                    } else {
+                        JSValue target = reaction->promise();
+#if USE(BUN_JSC_ADDITIONS)
+                        // The promise slot of a task that takes no cell holds the async context that the reaction captured.
+                        if (slimReaction->promiseSlotIsAsyncContext())
+                            target = jsUndefined();
+#endif
+                        visit(task, target, slimReaction->handlerOrContext());
+                        continue;
+                    }
+                }
+
+                if (auto* resultPromise = dynamicDowncast<JSPromise>(reaction->promise()))
+                    promisesToVisit.append(resultPromise);
+            }
+            break;
+        }
+    }
+    return false;
+}
 
 void PromiseWithThreads::then(JSPromise* promise, VM& vm, JSGlobalObject* globalObject, JSValue onFulfilled, JSValue onRejected, JSValue promiseOrCapability)
 {
