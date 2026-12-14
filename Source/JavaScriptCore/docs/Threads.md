@@ -447,6 +447,7 @@ buffer can change at any time, and code that makes two passes over them works on
 
 A WebAssembly instance runs only on the thread that made it, and tables and unshared memories belong to a thread too
 (`wasm/WasmThreads.h`). Threads that run one module each instantiate it. All tiers poll in loops and around calls.
+The buffer of an unshared memory points to that memory, so the embedder can finish a read into it on any thread after it has grown (`willBeUsedByAnotherThread()`).
 
 An FFI call pins its arguments and counts as blocked. A callback runs on the thread that the native code calls it on.
 
@@ -677,7 +678,8 @@ A function's bytecode is generated once, by the first thread that calls it, unde
 Different functions and scripts are parsed and generated at the same time, and threads link their copies of a function at the
 same time. `EngineLock::Code` is held for the rest: linking and installing the first `CodeBlock`, generating built-ins and direct
 evals, decoding cached bytecode, and any use of the TDZ environments and `Decoder`s, whose references are not counted atomically.
-A function keeps its code for as long as it lives, so no call is ever unlinked.
+A function keeps its code for as long as it lives, so no call is ever unlinked. The exception is a debugger that attaches before the first thread
+is started: it has all code deleted at once, while the VM is idle.
 
 Linking defers collections, so none sees a half-linked `CodeBlock`. It only reads the global object: a lazy property of it is made by
 the first use.
@@ -745,7 +747,7 @@ A thread says what may be done while it is stopped, and it is held only by whoev
 | At a poll, in a `BlockingScope`, or without its API lock | yes | yes |
 | In an allocation, waiting for a collection, or blocked with `WhileBlocked::Collect` | yes | no |
 | At a poll or blocked, with collections deferred | no | yes |
-| Waiting to stop the others | if an allocation there would allow it | yes |
+| Waiting to stop the others | if an allocation there would allow it, or it is about to wait for the collector | yes |
 | Holding a lock or waiting for one, in a destructor, or anywhere else | no | no |
 
 "Any change" is `runWithOtherThreadsStopped()`, for the few changes that cannot be made under one cell's lock (detaching an
@@ -761,6 +763,7 @@ pause, a thread that has just been allocating gets up to 200 microseconds to sto
 A thread in native code that does not say so is a straggler. It may be waiting for another thread, so only whoever
 wants the stop waits for it: the others are let go, the stragglers are gathered first, and the stop is tried again. Nothing is collected meanwhile. Threads
 that allocate are slowed down more and more, and a synchronous collection gives up after three seconds. "Any change" never gives up.
+So stop the others before deferring collections. In the other order, a thread that waits for a collection holds up the stop until it gives up.
 
 ## Collection
 
@@ -822,7 +825,7 @@ that sleeps is woken to free its dead cells. An eden collection skips the roots 
 since the last collection, so no other thread may store a cell there, except in `actAsEachVM()`. Cells are never
 allocated in the heap of another thread, not even there: an allocation can run finalizers.
 
-The debugger and the sampling profiler see one thread. Heap snapshots and the control flow profiler see all. There is no type profiler.
+The debugger and the sampling profiler see one thread. An attached debugger is not told of a script that another thread loads. Heap snapshots and the control flow profiler see all. There is no type profiler.
 
 ## Small heaps
 
@@ -848,8 +851,9 @@ woken in the first pause. That may last `minimumGCPauseMS` for each of them, up 
 All heaps of a group take their blocks from one cage, so a narrow reference means the same on every thread. Allocators, the
 remembered set and the `StoredCellLog` are per thread. Nothing that threads share may hold a `LocalAllocator`.
 
-When the cage is full, each thread that needs a block gets a share of one reserve and its own `RangeError`. The collection
-before that frees the empty blocks of every heap, since their threads may be blocked.
+When the cage is full, each thread that needs a block gets a share of one reserve, and its own `RangeError` if that share lasts until its next poll. The collection
+before that frees the empty blocks of every heap, since their threads may be blocked. An operation that holds a lock or defers collections cannot collect
+first, and cannot use the garbage of other heaps. So it can get the error with little alive, and ends the process if it needs more than the reserve has for it.
 
 With `BUSE(HARDENED_MALLOC)` freed memory stays with its kind of cell, in lists that all heaps of the group share (`RetiredMemoryOfGroup`).
 So a cage that one kind has filled has room for that kind on any thread afterwards, and none for a new heap.

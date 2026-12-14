@@ -51,12 +51,18 @@ HeapSnapshotBuilder::HeapSnapshotBuilder(HeapProfiler& profiler, SnapshotType ty
     , m_profiler(profiler)
     , m_snapshotType(type)
 {
+    // None of its cells may die before it is written.
+    if (VMGroup* group = m_snapshotType == SnapshotType::GCDebuggingSnapshot ? m_profiler.vm().group() : nullptr) [[unlikely]]
+        group->stopOtherThreadsWhereCollectionIsPossible(m_profiler.vm());
 }
 
 HeapSnapshotBuilder::~HeapSnapshotBuilder()
 {
-    if (m_snapshotType == SnapshotType::GCDebuggingSnapshot)
-        m_profiler.clearSnapshots();
+    if (m_snapshotType != SnapshotType::GCDebuggingSnapshot)
+        return;
+    m_profiler.clearSnapshots();
+    if (VMGroup* group = m_profiler.vm().group()) [[unlikely]]
+        group->resumeOtherThreads();
 }
 
 NEVER_INLINE void HeapSnapshotBuilder::buildSnapshot()
