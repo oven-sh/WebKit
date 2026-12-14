@@ -340,14 +340,35 @@ bool Object::hasAccessorAmongExtraProperties() const
     return extra && extra->structure()->hasAnyKindOfGetterSetterProperties();
 }
 
+static ALWAYS_INLINE bool holdsRawValue(const Object& object, const FieldData& field)
+{
+    const void* slot = object.slotOf(field);
+    if (!slot)
+        return false;
+    switch (field.slot.representation()) {
+    case SlotRepresentation::OptionalBoolean:
+        return !slotHoldsMarker(SlotRepresentation::OptionalBoolean, slot);
+    case SlotRepresentation::OptionalInt32:
+        return !slotHoldsMarker(SlotRepresentation::OptionalInt32, slot);
+    case SlotRepresentation::JSValue:
+        return !slotHoldsMarker(SlotRepresentation::JSValue, slot);
+    default:
+        return !slotHoldsMarker(field.slot.representation(), slot);
+    }
+}
+
 void Object::tryFinishBirth()
 {
     if (!bearsMark())
         return;
     KeyOrderTable& keyOrders = state().objects->keyOrders;
     const uint32_t word = orderWord();
-    if (keyOrders.isOrderOfFinishedBirth(layout(), word)) {
-        setBearsMark(false);
+    if (const KeyOrderTable::OrderOfFinishedBirth* order = keyOrders.findOrderOfFinishedBirth(layout(), word)) {
+        bool holdsEveryRawValue = std::ranges::all_of(order->fieldsWithRawValues, [&](const FieldData* field) {
+            return holdsRawValue(*this, *field);
+        });
+        if (holdsEveryRawValue && !hasAccessorAmongExtraProperties())
+            setBearsMark(false);
         return;
     }
     UnfinishedBirth& remembered = state().objects->caches->unfinishedBirthAt(structureID(), word);
@@ -363,13 +384,16 @@ void Object::tryFinishBirth()
         return;
     }
     setBearsMark(false);
-    if (word & ~orderAndCountMask || isOrderStoredOutOfLine(word) || orderOf(word) >= layout().numberOfOrders)
+    if (word & ~(orderAndCountMask | orderWordHasExtraProperties) || isOrderStoredOutOfLine(word))
         return;
-    bool listsEveryFieldOfBirth = std::ranges::all_of(layout().fieldsThroughLastAllocated(), [&](const FieldData& field) {
-        return !field.holdsRawValueFromBirth && (!field.isFilledAtBirth || (!field.isPrivate() && !field.isBrand() && isInKeyOrder(state(), field)));
-    });
-    if (listsEveryFieldOfBirth)
-        keyOrders.rememberOrderOfFinishedBirth(layout(), word);
+    Vector<const FieldData*, 16> fieldsWithRawValues;
+    for (const FieldData& field : layout().fieldsThroughLastAllocated()) {
+        if (field.holdsRawValueFromBirth)
+            fieldsWithRawValues.append(&field);
+        else if (field.isFilledAtBirth && (field.isPrivate() || field.isBrand() || !isInKeyOrder(state(), field)))
+            return;
+    }
+    keyOrders.rememberOrderOfFinishedBirth(layout(), word, FixedVector<const FieldData*>(fieldsWithRawValues));
 }
 
 void Object::deleteField(VM& vm, const FieldData& field)
