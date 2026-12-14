@@ -8,6 +8,7 @@
 #if ENABLE(AOT)
 
 #include "AOTEngineNames.h"
+#include "AOTHost.h"
 #include "AOTIdentifierTable.h"
 #include "AOTImage.h"
 #include "AOTLoadedProgramTestSupport.h"
@@ -327,6 +328,7 @@ static void testEngineNamesAreAtomsOfImage(LoadedProgram& program)
     }
     AOT_TEST_CHECK(numberOfNamesInImage == textsOfEngineNames.size());
     AOT_TEST_CHECK(!numbers[textsOfEngineNames.size()]);
+    AOT_TEST_CHECK(identifierOfNameOfHost(vm, namesOfHost().size(), "aNameThatIsNotOfTheHost"_s) == Identifier::fromString(vm, "aNameThatIsNotOfTheHost"_s));
     for (unsigned character = 1; character < numberOfCharactersAmongEngineNames; ++character) {
         uint32_t number = numbers[firstCharacterAmongEngineNames + character];
         AOT_TEST_CHECK(number && vm.smallStrings.singleCharacterStringRep(character).ptr() == atomOfImage(number));

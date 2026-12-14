@@ -464,7 +464,9 @@ static ALWAYS_INLINE UniquedStringImpl* tryGetAtomOfEngineName(VM& vm, unsigned 
 
 Identifier identifierOfNameOfHost(VM& vm, unsigned index, ASCIILiteral text)
 {
-    ASSERT(namesOfHost().empty() || namesOfHost()[index] == text);
+    if (index >= namesOfHost().size()) [[unlikely]]
+        return Identifier::fromString(vm, text);
+    ASSERT(namesOfHost()[index] == text);
     if (UniquedStringImpl* atom = tryGetAtomOfEngineName(vm, firstNameOfHostAmongEngineNames + index)) [[likely]] {
         ASSERT(StringView(*atom) == text);
         return Identifier::fromUid(vm, atom);
