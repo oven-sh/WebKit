@@ -779,9 +779,10 @@ void resumeSavedAsyncFunction(JSGlobalObject* globalObject, VM& vm, Instance& in
 static ALWAYS_INLINE void resumeAsyncFunctionInline(JSGlobalObject* globalObject, VM& vm, JSValue context, JSValue resolution, bool isRejected, bool isEnteredByJobLoop, AsyncContextSwapScope* asyncContextScope = nullptr)
 {
     auto* saved = uncheckedDowncast<SavedFrame>(context);
-    Instance& instance = *saved->realm()->aotInstance();
+    JSGlobalObject* realm = saved->realm();
+    Instance& instance = *realm->aotInstance();
     countEvent(vm, RuntimeCounterID::AsyncFunctionsResumedByRuntime);
-    isEnteredByJobLoop &= globalObject == saved->realm();
+    isEnteredByJobLoop &= globalObject == realm;
     saved->setIsEnteredByJobLoop(isEnteredByJobLoop);
     instance.coroutines.nextEntryEndsJob = isEnteredByJobLoop;
     resumeSavedAsyncFunctionInline(globalObject, vm, instance, saved, isRejected ? ResumeMode::Throw : ResumeMode::Next, resolution, asyncContextScope);
@@ -794,18 +795,20 @@ void resumeAsyncFunction(JSGlobalObject* globalObject, VM& vm, JSValue context, 
     resumeAsyncFunctionInline(globalObject, vm, context, resolution, isRejected, isEnteredByJobLoop);
 }
 
-static NEVER_INLINE void resumeAsyncFunctionInAsyncContext(JSGlobalObject* globalObject, VM& vm, JSValue context, JSValue resolution, bool isRejected, bool isEnteredByJobLoop, JSValue asyncContext)
+static NEVER_INLINE void runAsyncFunctionResumeJobInAsyncContext(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t status, JSValue, JSValue resolution, JSValue context, JSValue asyncContext, MicrotaskCallCache* microtaskCallCache)
 {
+    bool isRejected = static_cast<JSPromise::Status>(status) == JSPromise::Status::Rejected;
+    bool isEnteredByJobLoop = microtaskCallCache && microtaskCallCache->isOwnedByJobLoop();
     AsyncContextSwapScope asyncContextScope(vm, globalObject, asyncContext);
     resumeAsyncFunctionInline(globalObject, vm, context, resolution, isRejected, isEnteredByJobLoop, &asyncContextScope);
 }
 
-NEVER_INLINE void runAsyncFunctionResumeJob(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t status, JSValue, JSValue resolution, JSValue context, JSValue asyncContext, MicrotaskCallCache* microtaskCallCache)
+NEVER_INLINE void runAsyncFunctionResumeJob(JSGlobalObject* globalObject, VM& vm, InternalMicrotask task, uint8_t status, JSValue argument0, JSValue resolution, JSValue context, JSValue asyncContext, MicrotaskCallCache* microtaskCallCache)
 {
+    if (vm.isAsyncContextTrackingEnabled()) [[unlikely]]
+        MUST_TAIL_CALL return runAsyncFunctionResumeJobInAsyncContext(globalObject, vm, task, status, argument0, resolution, context, asyncContext, microtaskCallCache);
     bool isRejected = static_cast<JSPromise::Status>(status) == JSPromise::Status::Rejected;
     bool isEnteredByJobLoop = microtaskCallCache && microtaskCallCache->isOwnedByJobLoop();
-    if (vm.isAsyncContextTrackingEnabled()) [[unlikely]]
-        return resumeAsyncFunctionInAsyncContext(globalObject, vm, context, resolution, isRejected, isEnteredByJobLoop, asyncContext);
     resumeAsyncFunctionInline(globalObject, vm, context, resolution, isRejected, isEnteredByJobLoop);
 }
 
