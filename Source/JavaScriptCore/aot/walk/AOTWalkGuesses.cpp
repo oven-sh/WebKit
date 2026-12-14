@@ -14393,14 +14393,19 @@ static GuessOpened openGuessAtOperationForGuesses(Walker& walker, const BodyValu
         weighsWhatIsWritten.reset();
         if (!chosen)
             return;
+        bool mayReadCharacter = opcode == Opcode::ElemGet && operand == operation.objectOperand() && isInLoop;
+        ValueID equality = mayReadCharacter ? equalityWithAnotherCharacterForGuesses(walker, block, operation) : ValueID();
+        if (equality && !(walker.types().at(expectation.type).primitives & Primitive::AnyString)) {
+            TypeID primitives = findPrimitivesExpectedBesideObjects(walker, operand);
+            if (!primitives || !(walker.types().at(primitives).primitives & Primitive::AnyString))
+                equality = { };
+        }
         if (stretch.end > begin) {
             uint32_t firstValue = block.firstValue().index();
             BodyValue last = index.value(ValueID(firstValue + stretch.end - 1));
             ValueID test = last.opcode() == Opcode::Mod ? findTestOfRemainder(walker, last) : findTestOfEndThatTakesJoinApart(walker, last, value);
             if (test && test.index() < firstValue + limit)
                 stretch.end = test.index() + 1 - firstValue;
-            bool readsCharacter = opcode == Opcode::ElemGet && operand == operation.objectOperand() && isInLoop && walker.types().at(chosen->tested).isAnyString();
-            ValueID equality = readsCharacter ? equalityWithAnotherCharacterForGuesses(walker, block, operation) : ValueID();
             if (equality && equality.index() < firstValue + limit && mayAllBeInStretchOfArms(walker, firstValue + begin, equality.index() + 1))
                 stretch.end = std::max(stretch.end, equality.index() + 1 - firstValue);
         }
@@ -14457,6 +14462,11 @@ static GuessOpened openGuessAtOperationForGuesses(Walker& walker, const BodyValu
             && walker.mayLeaveCopyForCall() && !walker.canRestartIteration() && !walker.isInSpecializedIteration()) {
             chosen->failingSideAsksFor = TypeTable::number;
             walker.count(StatisticID::Int32SpeculationsWithNumberFallback);
+        }
+        if (equality && !chosen->failingSideAsksFor && !chosen->isPassedAlready && !chosen->layouts && hasKind(walker.types(), chosen->tested, OperandKind::Array)
+            && !walker.canRestartIteration() && !walker.mayLeaveCopyForCall()) {
+            chosen->failingSideAsksFor = TypeTable::string;
+            chosen->failingSideIsAsLikely = true;
         }
         if (isInLoop && opcode == Opcode::PropGet && operand == object && !chosen->failingSideAsksFor && !chosen->isPassedAlready && !chosen->layouts && hasKind(walker.types(), chosen->tested, OperandKind::Array)
             && !walker.canRestartIteration() && !walker.mayLeaveCopyForCall() && listBesideTextInWrittenWordForGuesses(walker, operand))
