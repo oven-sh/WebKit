@@ -1080,6 +1080,7 @@ struct Enclosure {
     const unsigned steps;
     unsigned noNewlineBefore { startSearch.startOffset };
     unsigned charactersReadBackward { 0 };
+    unsigned stepsOfLookbehind { 0 };
     struct Nothing { };
     NO_UNIQUE_ADDRESS std::conditional_t<sizeof(CharType) == 1, Nothing, bool> hasMetSurrogate { }; // See FlatProgram::decodesSurrogatePairs.
     NO_UNIQUE_ADDRESS std::conditional_t<sizeof(CharType) == 1, Nothing, WideNeighbors> neighbors { };
@@ -1193,7 +1194,9 @@ struct Machine {
                 enclosure.readBackward(program, *op, input, output, registers(), top[-1]);
                 if (unsigned read = std::exchange(enclosure.charactersReadBackward, 0)) {
                     // Whoever goes back next takes one step.
-                    remainingSteps -= std::min(remainingSteps - 1, read / FlatProgram::charactersReadBackwardPerStep);
+                    unsigned steps = std::min(remainingSteps - 1, read / FlatProgram::charactersReadBackwardPerStep);
+                    remainingSteps -= steps;
+                    enclosure.stepsOfLookbehind += steps;
                 }
                 return false;
             }
@@ -2297,12 +2300,27 @@ struct Machine {
     ALWAYS_INLINE Step runLookaheadBegin()
     {
         registers()[op->registerIndex] = position;
+        beginLookbehind();
         registers()[op->argument] = static_cast<uint32_t>(top - bottom);
         return Step::Next;
     }
 
+    ALWAYS_INLINE void beginLookbehind()
+    {
+        if constexpr (isFull)
+            enclosure.stepsOfLookbehind = 0;
+    }
+
+    // The table holds no search that has not failed: where the lookbehind matches, as that of x(?<!>[^>]*) does behind a >, a character at a time would only take longer.
+    ALWAYS_INLINE void takeBackStepsOfLookbehind()
+    {
+        if constexpr (isFull)
+            remainingSteps += std::exchange(enclosure.stepsOfLookbehind, 0);
+    }
+
     ALWAYS_INLINE Step runLookaheadEnd()
     {
+        takeBackStepsOfLookbehind();
         position = registers()[op->registerIndex];
         top = bottom + registers()[op->argument];
         return Step::Next;
@@ -2310,6 +2328,7 @@ struct Machine {
 
     ALWAYS_INLINE Step runLookaheadEndKeepingCaptures()
     {
+        takeBackStepsOfLookbehind();
         position = registers()[op->registerIndex];
         FlatFrame* newTop = bottom + registers()[op->argument];
         for (FlatFrame* frame = newTop; frame < top; ++frame) {
@@ -2324,6 +2343,7 @@ struct Machine {
     {
         if (!tryReserveFrames(1))
             return Step::NeedsFrames;
+        beginLookbehind();
         registers()[op->argument] = static_cast<uint32_t>(top - bottom);
         push(position, 0, 0);
         return Step::Next;
@@ -2331,6 +2351,7 @@ struct Machine {
 
     ALWAYS_INLINE Step runNegativeLookaheadEnd()
     {
+        takeBackStepsOfLookbehind();
         FlatFrame* base = bottom + registers()[op->argument];
         while (top > base) {
             --top;
