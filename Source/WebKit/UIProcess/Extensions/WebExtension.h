@@ -86,6 +86,7 @@ public:
 
     enum class CacheResult : bool { No, Yes };
     enum class SuppressNotFoundErrors : bool { No, Yes };
+    enum class AllowInlineResourceURLs : bool { No, Yes };
 
     enum class Error : uint8_t {
         Unknown = 1,
@@ -251,7 +252,7 @@ public:
     String resourceMIMETypeForPath(const String&);
 
     std::expected<String, RefPtr<API::Error>> resourceStringForPath(const String&, CacheResult = CacheResult::No, SuppressNotFoundErrors = SuppressNotFoundErrors::No);
-    std::expected<Ref<API::Data>, RefPtr<API::Error>> resourceDataForPath(const String&, CacheResult = CacheResult::No, SuppressNotFoundErrors = SuppressNotFoundErrors::No);
+    std::expected<Ref<API::Data>, RefPtr<API::Error>> resourceDataForPath(const String&, CacheResult = CacheResult::No, SuppressNotFoundErrors = SuppressNotFoundErrors::No, AllowInlineResourceURLs = AllowInlineResourceURLs::No);
 
     RefPtr<WebExtensionLocalization> localization();
 
@@ -334,7 +335,7 @@ public:
     const PermissionsSet& requestedPermissions() LIFETIME_BOUND;
     const PermissionsSet& optionalPermissions() LIFETIME_BOUND;
 
-    bool hasRequestedPermission(String);
+    bool hasRequestedPermission(const String&);
 
     // Match patterns requested by the extension in their manifest.
     // These are not the currently allowed permission patterns.

@@ -21,6 +21,7 @@
 
 #pragma once
 
+#include "AffineTransform.h"
 #include "CSSCalcRandomCachingKeyMap.h"
 #include "CustomElementDefaultARIA.h"
 #include "CustomElementReactionQueue.h"
@@ -44,6 +45,7 @@
 #include "SpaceSplitString.h"
 #include "StylePropertyMap.h"
 #include "StylePropertyMapReadOnly.h"
+#include "TransformationMatrix.h"
 #include "VisibilityAdjustment.h"
 #include <wtf/HashMap.h>
 #include <wtf/Markable.h>
@@ -112,7 +114,7 @@ public:
     ElementAnimationRareData& ensureAnimationRareData(const std::optional<Style::PseudoElementIdentifier>&) LIFETIME_BOUND;
 
     AtomString viewTransitionCapturedName(const std::optional<Style::PseudoElementIdentifier>&) const;
-    void setViewTransitionCapturedName(const std::optional<Style::PseudoElementIdentifier>&, AtomString);
+    void setViewTransitionCapturedName(const std::optional<Style::PseudoElementIdentifier>&, const AtomString&);
 
     DOMTokenList* partList() const LIFETIME_BOUND { return m_partList.get(); }
     void setPartList(const std::unique_ptr<DOMTokenList>&& partList) { lazyInitialize(m_partList, std::move(partList)); }
@@ -136,6 +138,9 @@ public:
     void clearLastRememberedLogicalWidth() { m_lastRememberedLogicalWidth.reset(); }
     void clearLastRememberedLogicalHeight() { m_lastRememberedLogicalHeight.reset(); }
 
+    std::optional<TransformationMatrix> canvasTransform() const { return m_canvasTransform; }
+    void setCanvasTransform(const std::optional<TransformationMatrix>& canvasTransform) { m_canvasTransform = canvasTransform; }
+
     const AtomString& nonce() const LIFETIME_BOUND { return m_nonce; }
     void setNonce(const AtomString& value) { m_nonce = value; }
 
@@ -158,6 +163,9 @@ public:
 
     CustomStateSet* customStateSet() LIFETIME_BOUND { return m_customStateSet.get(); }
     void initializeCustomStateSet(Ref<CustomStateSet>&& customStateSet) { lazyInitialize(m_customStateSet, WTF::move(customStateSet)); }
+
+    // The attributes StyledElement can update the presentational hint style for without collecting every attribute.
+    Vector<QualifiedName>& dirtyPresentationalHintAttributes() LIFETIME_BOUND { return m_dirtyPresentationalHintAttributes; }
 
     OptionSet<VisibilityAdjustment> visibilityAdjustment() const { return m_visibilityAdjustment; }
     void setVisibilityAdjustment(OptionSet<VisibilityAdjustment> adjustment) { m_visibilityAdjustment = adjustment; }
@@ -231,6 +239,10 @@ public:
             result.add(UseType::UserInfo);
         if (m_invokedPopover)
             result.add(UseType::InvokedPopover);
+        if (!m_dirtyPresentationalHintAttributes.isEmpty())
+            result.add(UseType::DirtyPresentationalHintAttributes);
+        if (m_canvasTransform)
+            result.add(UseType::CanvasTransform);
         return result;
     }
 #endif
@@ -281,6 +293,8 @@ private:
 
     AtomString m_nonce;
 
+    Vector<QualifiedName> m_dirtyPresentationalHintAttributes;
+
     ExplicitlySetAttrElementsMap m_explicitlySetAttrElementsMap;
 
     std::unique_ptr<PopoverData> m_popoverData;
@@ -294,6 +308,8 @@ private:
 #endif
 
     HashMap<std::optional<Style::PseudoElementIdentifier>, Ref<CSSCalc::RandomCachingKeyMap>> m_randomCachingKeyMaps;
+
+    Markable<TransformationMatrix> m_canvasTransform; // Keep last: it is 16-byte aligned, so placing it earlier would add padding.
 };
 
 inline ElementRareData::ElementRareData()
@@ -356,7 +372,7 @@ inline AtomString ElementRareData::viewTransitionCapturedName(const std::optiona
     return m_viewTransitionCapturedName.get(pseudoElementIdentifier);
 }
 
-inline void ElementRareData::setViewTransitionCapturedName(const std::optional<Style::PseudoElementIdentifier>& pseudoElementIdentifier, AtomString captureName)
+inline void ElementRareData::setViewTransitionCapturedName(const std::optional<Style::PseudoElementIdentifier>& pseudoElementIdentifier, const AtomString& captureName)
 {
     m_viewTransitionCapturedName.set(pseudoElementIdentifier, captureName);
 }

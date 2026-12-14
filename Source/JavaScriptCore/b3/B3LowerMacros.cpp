@@ -85,7 +85,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 namespace {
 
@@ -2202,7 +2202,7 @@ private:
             if (!params.fallsThroughToSuccessor(0))
                 jumpToSuccess = jit.jump();
 
-            Vector<Box<CCallHelpers::Label>> labels = params.successorLabels();
+            const Vector<Box<CCallHelpers::Label>> labels = params.successorLabels();
 
             params.addLatePath([=](CCallHelpers& jit) {
                 jumpToSlowPath.linkTo(*labels[1], &jit);
@@ -2298,7 +2298,7 @@ bool lowerMacros(Procedure& proc)
     return lowerMacros.run();
 }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

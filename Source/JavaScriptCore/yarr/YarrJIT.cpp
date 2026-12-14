@@ -67,7 +67,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 #if ENABLE(YARR_JIT)
 
-namespace JSC { namespace Yarr {
+namespace JSC::Yarr {
 namespace YarrJITInternal {
 static constexpr bool verbose = false;
 }
@@ -14161,7 +14161,7 @@ std::expected<GeneratedCode, JITFailureReason> generateCode(const CodeGeneration
 #endif
 }
 
-}}
+}
 
 #endif
 

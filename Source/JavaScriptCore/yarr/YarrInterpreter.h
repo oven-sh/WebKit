@@ -38,7 +38,7 @@ class BumpPointerAllocator;
 }
 using WTF::BumpPointerAllocator;
 
-namespace JSC { namespace Yarr {
+namespace JSC::Yarr {
 
 class ByteDisjunction;
 
@@ -616,4 +616,4 @@ JS_EXPORT_PRIVATE std::unique_ptr<BytecodePattern> byteCompile(YarrPattern&, Bum
 JS_EXPORT_PRIVATE unsigned interpret(BytecodePattern*, StringView input, unsigned start, unsigned* output);
 bool collectMatchesOfOneSetOrRun(BytecodePattern*, StringView input, Vector<unsigned, 128>& matches);
 
-} } // namespace JSC::Yarr
+} // namespace JSC::Yarr

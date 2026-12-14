@@ -46,7 +46,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace B3 { namespace Air {
+namespace JSC::B3::Air {
 
 namespace GenerateAndAllocateRegistersInternal {
 static constexpr bool verbose = false;
@@ -1067,7 +1067,7 @@ void GenerateAndAllocateRegisters::generate(CCallHelpers& jit)
     pcToOriginMap.appendItem(m_jit->labelIgnoringWatchpoints(), Origin());
 }
 
-} } } // namespace JSC::B3::Air
+} // namespace JSC::B3::Air
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

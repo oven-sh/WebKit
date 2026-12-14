@@ -41,10 +41,12 @@ WI.JavaScriptRuntimeCompletionProvider = class JavaScriptRuntimeCompletionProvid
 
         console.assert(!WI.JavaScriptRuntimeCompletionProvider._instance);
 
+        this._completionContextGeneration = 0;
         this._ongoingCompletionRequests = 0;
+        this._targetsWithCompletionObjects = new Set;
 
-        WI.debuggerManager.addEventListener(WI.DebuggerManager.Event.ActiveCallFrameDidChange, this.clearCachedPropertyNames, this);
-        WI.runtimeManager.addEventListener(WI.RuntimeManager.Event.ActiveExecutionContextChanged, this.clearCachedPropertyNames, this);
+        WI.debuggerManager.addEventListener(WI.DebuggerManager.Event.ActiveCallFrameDidChange, this._handleActiveCallFrameDidChange, this);
+        WI.runtimeManager.addEventListener(WI.RuntimeManager.Event.ActiveExecutionContextChanged, this._handleCompletionContextChanged, this);
     }
 
     // Static
@@ -144,8 +146,12 @@ WI.JavaScriptRuntimeCompletionProvider = class JavaScriptRuntimeCompletionProvid
                 bracketNotation = false;
         }
 
+        let activeCallFrame = WI.runtimeManager.useActiveCallFrame ? WI.debuggerManager.activeCallFrame : null;
+        let target = activeCallFrame?.target || WI.runtimeManager.activeExecutionContext.target;
+
         // Start an completion request. We must now decrement before calling completionController.updateCompletions.
         this._incrementOngoingCompletionRequests();
+        let contextGeneration = this._completionContextGeneration;
 
         // If the base is the same as the last time, we can reuse the property names we have already gathered.
         // Doing this eliminates delay caused by the async nature of the code below and it only calls getters
@@ -161,7 +167,6 @@ WI.JavaScriptRuntimeCompletionProvider = class JavaScriptRuntimeCompletionProvid
         this._lastBase = base;
         this._lastPropertyNames = null;
 
-        let activeCallFrame = WI.runtimeManager.useActiveCallFrame ? WI.debuggerManager.activeCallFrame : null;
         if (!base && activeCallFrame && !this._alwaysEvaluateInWindowContext)
             activeCallFrame.collectScopeChainVariableNames(receivedPropertyNames.bind(this));
         else {
@@ -174,6 +179,8 @@ WI.JavaScriptRuntimeCompletionProvider = class JavaScriptRuntimeCompletionProvid
                 saveResult: false,
                 disableAwaitConvenience: true,
             };
+            if (target.hasCommand("Runtime.releaseObjectGroup"))
+                this._targetsWithCompletionObjects.add(target);
             WI.runtimeManager.evaluateInInspectedWindow(base, options, evaluated.bind(this));
         }
 
@@ -190,6 +197,11 @@ WI.JavaScriptRuntimeCompletionProvider = class JavaScriptRuntimeCompletionProvid
 
         function evaluated(result, wasThrown)
         {
+            if (contextGeneration !== this._completionContextGeneration) {
+                this._decrementOngoingCompletionRequests();
+                return;
+            }
+
             if (wasThrown || !result || result.type === "undefined" || (result.type === "object" && result.subtype === "null")) {
                 this._decrementOngoingCompletionRequests();
 
@@ -253,15 +265,20 @@ WI.JavaScriptRuntimeCompletionProvider = class JavaScriptRuntimeCompletionProvid
                 return resultSet;
             }
 
-            if (result.subtype === "array")
+            if (result.subtype === "array") {
                 result.callFunctionJSON(inspectedPage_evalResult_getArrayCompletions, undefined, receivedArrayPropertyNames.bind(this));
-            else if (result.type === "object" || result.type === "function")
+                return;
+            }
+            if (result.type === "object" || result.type === "function") {
                 result.callFunctionJSON(inspectedPage_evalResult_getCompletions, undefined, receivedObjectPropertyNames.bind(this));
-            else if (result.type === "string" || result.type === "number" || result.type === "boolean" || result.type === "symbol" || result.type === "bigint") {
+                return;
+            }
+            if (result.type === "string" || result.type === "number" || result.type === "boolean" || result.type === "symbol" || result.type === "bigint") {
                 let options = {objectGroup: "completion", includeCommandLineAPI: false, doNotPauseOnExceptionsAndMuteConsole: true, returnByValue: true, generatePreview: false, saveResult: false};
                 WI.runtimeManager.evaluateInInspectedWindow("(" + inspectedPage_evalResult_getCompletions + ")(\"" + result.type + "\")", options, receivedPropertyNamesFromEvaluate.bind(this));
-            } else
-                console.error("Unknown result type: " + result.type);
+                return;
+            }
+            console.assert(false, result);
         }
 
         function receivedPropertyNamesFromEvaluate(object, wasThrown, result)
@@ -288,6 +305,11 @@ WI.JavaScriptRuntimeCompletionProvider = class JavaScriptRuntimeCompletionProvid
 
         function receivedPropertyNames(propertyNames)
         {
+            if (contextGeneration !== this._completionContextGeneration) {
+                this._decrementOngoingCompletionRequests();
+                return;
+            }
+
             console.assert(!propertyNames || Array.isArray(propertyNames));
             propertyNames = propertyNames || [];
 
@@ -302,7 +324,6 @@ WI.JavaScriptRuntimeCompletionProvider = class JavaScriptRuntimeCompletionProvid
                 if (savedResultAlias)
                     propertyNames.push(savedResultAlias + "_");
 
-                let target = WI.runtimeManager.activeExecutionContext.target;
                 let targetData = (WI.debuggerManager.paused && WI.debuggerManager.dataForTarget(target)) || {};
 
                 function shouldExposeEvent() {
@@ -425,16 +446,34 @@ WI.JavaScriptRuntimeCompletionProvider = class JavaScriptRuntimeCompletionProvid
     {
         this._ongoingCompletionRequests++;
 
-        console.assert(this._ongoingCompletionRequests <= 50, "Ongoing requests probably should not get this high. We may be missing a balancing decrement.");
+        console.assert(this._ongoingCompletionRequests <= 50, this);
     }
 
     _decrementOngoingCompletionRequests()
     {
         this._ongoingCompletionRequests--;
 
-        console.assert(this._ongoingCompletionRequests >= 0, "Unbalanced increments / decrements.");
+        console.assert(this._ongoingCompletionRequests >= 0, this);
 
-        if (this._ongoingCompletionRequests <= 0)
-            WI.runtimeManager.activeExecutionContext.target.RuntimeAgent.releaseObjectGroup("completion");
+        if (this._ongoingCompletionRequests > 0)
+            return;
+
+        for (let target of this._targetsWithCompletionObjects) {
+            if (!target.isDestroyed)
+                target.RuntimeAgent.releaseObjectGroup("completion");
+        }
+        this._targetsWithCompletionObjects.clear();
+    }
+
+    _handleActiveCallFrameDidChange()
+    {
+        if (WI.runtimeManager.useActiveCallFrame)
+            this._handleCompletionContextChanged();
+    }
+
+    _handleCompletionContextChanged()
+    {
+        ++this._completionContextGeneration;
+        this.clearCachedPropertyNames();
     }
 };

@@ -53,6 +53,7 @@ Tests/WebKit/WKWebView/mac/DragAndDropTestsMac.mm @nonARC
 Tests/WebKit/WKWebView/mac/DynamicDeviceScaleFactor.mm @nonARC
 Tests/WebKit/WKWebView/mac/EditableLegacyWebView.mm @nonARC
 Tests/WebKit/WKWebView/mac/ElementAtPointInWebFrame.mm @nonARC @no-unify
+Tests/WebKit/WKWebView/mac/FindOverlay.mm @nonARC
 Tests/WebKit/WKWebView/mac/FirstResponderScrollingPosition.mm @nonARC @no-unify
 Tests/WebKit/WKWebView/mac/FirstResponderSuppression.mm @nonARC
 Tests/WebKit/WKWebView/mac/FontManagerTests.mm @nonARC @no-unify
@@ -104,6 +105,7 @@ Tests/WebKit/WKWebView/mac/SubresourceErrorCrash.mm @nonARC
 Tests/WebKit/WKWebView/mac/TypingStyleCrash.mm @nonARC
 Tests/WebKit/WKWebView/mac/ViewportSizeForViewportUnits.mm @nonARC @no-unify
 Tests/WebKit/WKWebView/mac/WebScriptObjectDescription.mm @nonARC @no-unify
+Tests/WebKit/WKWebView/mac/WebScriptObjectNonASCIINames.mm @nonARC
 Tests/WebKit/WKWebView/mac/WebViewCanPasteURL.mm @nonARC
 Tests/WebKit/WKWebView/mac/WebViewCanPasteZeroPng.mm @nonARC
 Tests/WebKit/WKWebView/mac/WebViewCloseInsideDidFinishLoadForFrame.mm @nonARC @no-unify
