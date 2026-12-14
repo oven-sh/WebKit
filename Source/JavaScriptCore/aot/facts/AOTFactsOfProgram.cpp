@@ -438,7 +438,7 @@ void RowsOfProgramFacts::listSpecifiersOfLibrary(const Program& program)
 }
 
 struct FindingOfProgramFacts {
-    enum class Kind : uint8_t { UseOfBuiltin, ReadOfAnyMember, WriteOnBuiltin, PrototypeChangeOfBuiltin, NameReadOffUnknownValue, ReadThatNoRowAnswers, PartOfClassIsUsed, KeysOfBuiltinListed, OptionThatRunsCode, InstanceThatMayAnswerEveryName, UnseenCode, WorkerEntry, WorkerStartWithoutName, WorkerStartFromURL, NamedModule, LoaderHandedToText, CallOfEvent, BuiltinSpelledInText, LightFormIsAskedForMore, CallUnderComputedKey, StandsAboveClass, NamespaceIsGivenByImportCall };
+    enum class Kind : uint8_t { UseOfBuiltin, ReadOfAnyMember, WriteOnBuiltin, PrototypeChangeOfBuiltin, NameReadOffUnknownValue, ReadThatNoRowAnswers, PartOfClassIsUsed, KeysOfBuiltinListed, OptionThatRunsCode, InstanceThatMayAnswerEveryName, UnseenCode, WorkerEntry, WorkerStartWithoutName, WorkerStartFromURL, NamedModule, LoaderHandedToText, ConstructorMayBeCalled, CallOfEvent, BuiltinSpelledInText, LightFormIsAskedForMore, CallUnderComputedKey, StandsAboveClass, NamespaceIsGivenByImportCall };
 
     Kind kind { Kind::UseOfBuiltin };
     uint8_t detail { 0 };
@@ -2660,7 +2660,10 @@ ALWAYS_INLINE void BodyLookOfProgramFacts::look(const BodyValue& value)
     if ((steps & Step::readsUnderName) && (m_builtinOfValue.isEmpty() || !builtinAt(value.operand(0)))) {
         PropertyKeyID key = value.as<Opcode::PropGet>().key();
         if (m_isOfProgram && key && m_program.builtinNameOf(key) == BuiltinNames::constructor) {
-            if (BuiltinID constructor = constructorOfFunctionWrittenAt(value.operand(0)); constructor && !constructorIsOnlyInspected(m_program, m_index, value.id()))
+            bool mayBeCalled = !constructorIsOnlyInspected(m_program, m_index, value.id());
+            if (mayBeCalled)
+                note(Finding::Kind::ConstructorMayBeCalled, 0, Wire::none, witnessAt(value));
+            if (BuiltinID constructor = constructorOfFunctionWrittenAt(value.operand(0)); constructor && mayBeCalled)
                 noteUse(constructor, BuiltinUse::Constructed, value);
         }
         if (key && m_program.builtinNameOf(key) && !m_namesReadOffUnknownValues.contains(key)) {
@@ -4492,6 +4495,7 @@ void WritesOnBuiltinsInProgramFacts::take(const FindingOfProgramFacts& finding)
     case Kind::WorkerStartFromURL:
     case Kind::NamedModule:
     case Kind::LoaderHandedToText:
+    case Kind::ConstructorMayBeCalled:
     case Kind::LightFormIsAskedForMore:
     case Kind::CallUnderComputedKey:
         break;
@@ -5021,6 +5025,7 @@ private:
     Vector<std::pair<BuiltinID, Witness>, 4> m_whereNameOfRunIsCalledOffWrittenPrimitives;
     Vector<Witness> m_startsWithoutName;
     bool m_loaderIsHandedToText { false };
+    bool m_constructorMayBeCalled { false };
     bool m_hostIsAskedForValueOfModule { false };
     Witness m_whereConstructorOfWorkersIsLetGo { noWitness };
 };
@@ -5406,6 +5411,9 @@ void BuilderOfProgramFacts::take(std::span<const Finding> findings)
             break;
         case Finding::Kind::LoaderHandedToText:
             m_loaderIsHandedToText = true;
+            break;
+        case Finding::Kind::ConstructorMayBeCalled:
+            m_constructorMayBeCalled = true;
             break;
         case Finding::Kind::WorkerStartFromURL:
             m_program.workerStartsFromURLs.append(finding.witness);
@@ -7694,10 +7702,12 @@ bool BuilderOfProgramFacts::mayRecompileRegExps() const
 void BuilderOfProgramFacts::listWorkers()
 {
     bool isNamedByOperation = false;
+    bool someWorkerIsMade = false;
     bool isOutOfSight = false;
     Witness lowestEscape = noWitness;
     for (size_t index : m_rows.startWorkers) {
         isNamedByOperation |= m_isNamedByOperation.quickGet(index);
+        someWorkerIsMade |= m_uses[index].contains(BuiltinUse::Constructed);
         if (!m_uses[index].contains(BuiltinUse::Escaped) && !m_isOutOfSight.quickGet(index))
             continue;
         isOutOfSight = true;
@@ -7705,6 +7715,10 @@ void BuilderOfProgramFacts::listWorkers()
     }
     if (isOutOfSight && (hasFunction(lowestEscape) || isNamedByOperation))
         noteStartWithoutName(m_whereConstructorOfWorkersIsLetGo);
+    // What a Worker hands out as its constructor starts another.
+    PropertyKeyID keyOfConstructor = m_source.keyOf(BuiltinNames::constructor);
+    if (!isOutOfSight && someWorkerIsMade && m_constructorMayBeCalled && keyOfConstructor && m_namesSpelledByProgram.get(keyOfConstructor.index()))
+        noteStartWithoutName(noWitness);
     AOT::sort(m_startsWithoutName, isLowerWitness);
     removeRepeatedElements(m_startsWithoutName, [](const Witness& a, const Witness& b) {
         return !isLowerWitness(a, b) && !isLowerWitness(b, a);
