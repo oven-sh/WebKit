@@ -484,7 +484,7 @@ JSC_DEFINE_HOST_FUNCTION(jsonParse, (JSGlobalObject* globalObject, CallFrame* ca
     auto json = callFrame->argument(0).toWTFString(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
 
-    return JSValue::encode(JSONParse(globalObject, json));
+    return JSValue::encode(callRemovable<RemovableFeature::JSONParse, RemovedFeatureStub::Throw, static_cast<JSValue (*)(JSGlobalObject*, StringView)>(JSONParse)>(globalObject, json));
 }
 
 JSC_DEFINE_HOST_FUNCTION(jsonStringify, (JSGlobalObject* globalObject, CallFrame* callFrame))

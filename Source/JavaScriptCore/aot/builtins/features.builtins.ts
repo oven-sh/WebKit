@@ -98,5 +98,6 @@ export default b.declarations(
     "DirectEvalOperations",
     "OrderRecorder",
     "Date",
+    "JSONParse",
   ),
 );
