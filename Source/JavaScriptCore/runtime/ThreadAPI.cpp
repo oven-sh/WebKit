@@ -186,14 +186,18 @@ DEFINE_THREAD_FUNCTION(threadConstructorGetterCurrent)
 {
     VM& vm = globalObject->vm();
     bool isHidden = JSThread::isCurrentHidden();
-    if (JSThread* thread = vm.groupMember()->thread; thread && thread->realm() == globalObject && !isHidden)
+    JSThread* thread = vm.groupMember()->thread;
+    bool isOfThisRealm = thread && thread->realm() == globalObject;
+    if (isOfThisRealm && !isHidden)
         return JSValue::encode(thread);
     auto* standIn = uncheckedDowncast<JSThreadLocal>(threadPrototypeOf(globalObject)->getDirect(vm, threadStandInsName()));
     if (JSValue existing = standIn->value(vm); !existing.isUndefined())
         return JSValue::encode(existing);
     JSThread* made = JSThread::createStandIn(globalObject);
-    if (isHidden)
+    if (isHidden) {
         made->setStructure(vm, Structure::preventExtensionsTransition(vm, made->structure()));
+        made->setThreadBehind(vm, isOfThisRealm ? thread : JSThread::createStandIn(globalObject));
+    }
     standIn->setValue(vm, made);
     return JSValue::encode(made);
 }

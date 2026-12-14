@@ -90,7 +90,7 @@ Flow::Flow(const Facts& facts, const Limits& limits)
     Node currentForUnknownCode = newUnboundedNode();
     flow(m_mainThread, currentForUnknownCode);
     whenFilled(m_threadsRunAnywhere, [=, this] { flow(m_threads, currentForUnknownCode); });
-    // Any unknown code may read Thread.current. So either the Thread objects escape, or every read gets a stand-in.
+    // Any unknown code may read Thread.current. So either the Thread objects escape, or the getter returns a stand-in.
     whenFilled(m_showsCurrentThread, [=, this] {
         flow(currentForUnknownCode, m_escaped);
         raise(m_hooksLibrary);

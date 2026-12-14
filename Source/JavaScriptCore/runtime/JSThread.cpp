@@ -457,7 +457,7 @@ ALWAYS_INLINE JSObject* JSThread::errorOfJoining(JSGlobalObject* globalObject, V
 {
     if (m_id == currentID(vm))
         return createError(globalObject, "A thread cannot join itself"_s);
-    if (m_isStandIn && m_id && isCurrentHidden())
+    if (m_isStandIn && m_id && result())
         return createTypeError(globalObject, "Cannot join this thread, because the build did not see this use of Thread.current. Pass Thread to this code from code that is compiled"_s);
     if (m_isStandIn)
         return createError(globalObject, m_id ? "A thread cannot be joined through the Thread.current of another realm"_s : "The main thread cannot be joined"_s);

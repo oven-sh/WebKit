@@ -480,7 +480,7 @@ private:
     void didSpell(Key);
     Vector<Object> withoutBindings(std::span<const Object>);
     bool followUnseenStartsOfThreads();
-    bool isReadOnlyForID(Step);
+    bool seesThroughStandIn(Step);
     void whenInheritsFromUnknown(Node receiver, WTF::Function<void()>&&);
     void willReadByName(Node receiver, Key, Node result);
     void willTakeByName(Node receiver, Key);
