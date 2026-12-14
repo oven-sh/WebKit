@@ -4275,6 +4275,8 @@ bool Walker::walkInline(const BodyValue& call, FunctionID callee, std::span<cons
     }
     if (!mayBeWalkedAtInlining(*this, callee, entersBodyOfCoroutineAtInlining(site)) || !operandsFitAtInlining(*this, written, function, arguments))
         return false;
+    if (!inlinedHeadBlocks && writesOutLargeLiteral(*this, facts().bodies().at(callee)))
+        return false;
     if (walksOwnBodyOfUnit())
         m_operationsCopiedAtWrittenCall = 0;
     m_operationsCopiedAtWrittenCall += operationsCountedOfCopy(*this, callee);

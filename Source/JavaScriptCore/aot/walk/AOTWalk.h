@@ -253,6 +253,7 @@ bool isLeafHandedToMethodOfLists(const Walker&, TypeID argumentType);
 bool isBuiltinCalledWithoutReceiver(const Walker&, TypeID argumentType);
 PropertyKeyID keyOfSymbolMadeOnce(Walker&, const BodyValue&);
 bool tableOfImageHoldsData(Walker&, DataID);
+bool writesOutLargeLiteral(Walker&, const BodyIndex&);
 ArrayStorage askBirthOfListForStorage(Walker&, Reference list, ArrayStorage wanted, bool widerListRefusesStore = false);
 ArrayStorage askBirthOfListForStorageThatTakes(Walker&, Reference list, Reference stored, bool widerListRefusesStore = false);
 
