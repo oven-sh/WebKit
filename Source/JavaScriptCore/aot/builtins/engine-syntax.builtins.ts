@@ -94,6 +94,7 @@ export default b.declarations(
   b.intrinsic("regExpStringIteratorProtoNext", "Value", { intrinsic: "Builtin", path: "%RegExpStringIterator%.prototype.next" }),
   b.intrinsic("setProtoValues", "Value", { intrinsic: "Builtin", path: "Set.prototype.values" }),
   b.intrinsic("mapProtoEntries", "Value", { intrinsic: "Builtin", path: "Map.prototype.entries" }),
+  b.intrinsic("iteratorHelperProtoNext", "Value", { intrinsic: "Builtin", path: "%IteratorHelper%.prototype.next" }),
   b.intrinsic("generatorProtoNext", "Value", { intrinsic: "Builtin", path: "%Generator%.prototype.next" }),
   b.intrinsic("stringProtoSymbolIterator", "Value", { intrinsic: "Builtin", path: "String.prototype.@@iterator" }),
   b.intrinsic("iteratorProtoSymbolIterator", "Value", { intrinsic: "Builtin", path: "Iterator.prototype.@@iterator" }),

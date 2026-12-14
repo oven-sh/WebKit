@@ -543,6 +543,7 @@ export default b.declarations(
   }),
   b.class("%IteratorHelper%", {
     ...lockedIteratorColumns,
+    jsType: "JSIteratorHelperType",
     prototypeTable: b.staticTable("runtime/JSIteratorHelperPrototype.cpp", "jsIteratorHelperPrototypeTable"),
     proto: {
       next: libraryStep("JSIteratorHelperPrototype", "next", iteratorResult),
