@@ -10,6 +10,7 @@
 #include "AOTInstance.h"
 #include "AOTInstanceViews.h"
 #include "AOTModules.h"
+#include "AOTPropertyCaches.h"
 #include "AOTRemovableFeature.h"
 #include "AOTState.h"
 #include "AOTStubEntrypoints.h"
@@ -721,6 +722,14 @@ public:
     NEVER_INLINE void push(uint64_t word) { m_words.append(word); }
     uint64_t pop() { return m_words.takeLast(); }
 
+    // In place of take() and putBack().
+    void takeZeros() { push(0); }
+    void discard()
+    {
+        uint64_t mask = pop();
+        m_words.shrink(m_words.size() - std::popcount(mask));
+    }
+
     // Only the fields that are not zero take room.
     template<typename... Fields>
     ALWAYS_INLINE void take(std::tuple<Fields&...> fields)
@@ -886,6 +895,9 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
             steps.resumableFrame, steps.stepStatus, steps.nextEntryEndsJob, steps.asyncContextIsPutBack, steps.handlerReturnsFulfillment, steps.enteredFrame, steps.enteredAsyncGenerator,
             steps.promiseOfEnteredHandler, exceptions.thrownValue, exceptions.stackPointerOfHandler, exceptions.returnAddressOfAwaitedCall);
     };
+    auto propertyCachesOf = [](AOT::Instance* instance) {
+        return instance->state ? instance->state->propertyCaches.getIfCreated() : nullptr;
+    };
     auto matchOutput = [&](size_t size) {
         return asWritableBytes(std::span { compiled.regExpMatchOutput.get(), size });
     };
@@ -927,6 +939,10 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
             // The loop that fills it polls.
             instance->arrays.sortKeys = nullptr;
             words.take(fieldsOf(instance->coroutines, instance->runtime.exceptions));
+            if (AOT::PropertyCaches* caches = propertyCachesOf(instance))
+                words.take(caches->fieldsOfRunningLookups());
+            else
+                words.takeZeros();
             words.push(std::bit_cast<uint64_t>(instance));
         }
         size_t sizeOfMatchOutput = isPreempted ? compiled.sizeOfRegExpMatchOutput : 0;
@@ -961,13 +977,17 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
         }
         while (numberOfInstances--) {
             auto* instance = std::bit_cast<AOT::Instance*>(words.pop());
-            if (compiled.instances.contains(instance)) {
+            bool isAlive = compiled.instances.contains(instance);
+            if (AOT::PropertyCaches* caches = isAlive ? propertyCachesOf(instance) : nullptr)
+                words.putBack(caches->fieldsOfRunningLookups());
+            else
+                words.discard();
+            if (isAlive) {
                 words.putBack(fieldsOf(instance->coroutines, instance->runtime.exceptions));
                 instance->arrays.lastMapLookup = { };
                 continue;
             }
-            for (unsigned count = std::popcount(words.pop()); count--;)
-                words.pop();
+            words.discard();
         }
         words.putBack(fieldsOfCompiledCode());
 #endif

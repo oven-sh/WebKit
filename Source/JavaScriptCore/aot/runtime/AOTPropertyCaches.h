@@ -629,6 +629,8 @@ public:
     bool isLookedAtByName(const JSCell* holder, const UniquedStringImpl* symbol) const { return m_holderLookedAtByName == holder && m_symbolLookedAtByName == symbol; }
     JSCell* exchangeHolderLookedAtByName(JSCell* holder) { return std::exchange(m_holderLookedAtByName, holder); }
     UniquedStringImpl* exchangeSymbolLookedAtByName(UniquedStringImpl* symbol) { return std::exchange(m_symbolLookedAtByName, symbol); }
+    // These describe calls on the stack, so they are set aside with a Thread that shares its VM.
+    std::tuple<bool&, JSCell*&, UniquedStringImpl*&> fieldsOfRunningLookups() { return { m_isPreparingHolder, m_holderLookedAtByName, m_symbolLookedAtByName }; }
 
     template<typename Visitor> void visitRoots(Visitor&);
     void didFinishCollection(VM&, CollectionScope);
