@@ -797,7 +797,8 @@ ALWAYS_INLINE UGPRPair iteratorOpenTryFastImpl(VM& vm, JSGlobalObject* globalObj
 
     // For-of and spread run no user code between opening the iterator and its first step, so an empty collection's
     // iterator is never observed. Destructuring evaluates targets in between, and so can a debugger pause.
-    bool canShareExhaustedIterator = bytecode.m_isImmediatelyStepped && !codeBlock->wasCompiledWithDebuggingOpcodes();
+    // Threads would contend for its lock.
+    bool canShareExhaustedIterator = bytecode.m_isImmediatelyStepped && !codeBlock->wasCompiledWithDebuggingOpcodes() && !threadsEnabled();
 
     switch (iterationMode) {
     case IterationMode::FastArray: {
