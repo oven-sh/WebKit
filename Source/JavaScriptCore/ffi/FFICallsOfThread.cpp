@@ -30,7 +30,7 @@ public:
         if (s_count.load() >= Options::maxJSThreads())
             return nullptr;
         Ref helper = adoptRef(*new Helper(vm));
-        bool didStart = ThreadHelpers::tryRun([helper, group = Ref { *vm.group() }] {
+        bool didStart = ThreadHelpers::tryRun([helper] {
             SetForScope current { s_currentHelper, helper.ptr() };
             helper->serve(OfHelper);
         }, ThreadHelpers::Stack::AsOfThread);
@@ -70,7 +70,7 @@ private:
         if (side == OfThread || !m_parker)
             m_semaphores[!side].signal();
         else
-            m_parker->unpark(nullptr);
+            m_vm.group()->scheduler().unparkFromHelper(*m_parker);
     }
 
     void waitForTurn(Side side, WhileBlocked whileBlocked)

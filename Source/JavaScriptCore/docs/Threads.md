@@ -70,6 +70,7 @@ Outside of this section and the one above, "thread" means a carrier.
   On Linux any read, write, open or close of a pipe can, since a blocked `splice()` holds its mutex. For a call that is likely to be brief the carrier waits, and in a burst of them both sides spin.
   It waits for a second if the Thread `holdsForeignLock()`, or if thousands are parked in the same `Lane` and it has no started Thread to run.
   Bun prints uncaught errors and some of its own warnings from the carrier. If a helper did, the other Threads could write into an error, or exit ahead of it, while the reader is slow.
+  A helper has no reference to the `VMGroup`, or it could be the one that destroys it, at any time after the VMs. `destroyThreads()` waits until each has returned from the `unpark()` of its Thread.
   Streams, the shell and `Bun.serve()` read pipes on the carrier: a helper makes that take half as long again. Bun also opens a FIFO there if that is done without blocking (streams, `Bun.write()`,
   a `FileSink`, `Bun.serve()`), and closes one there in the shell and for `closeSync()`.
 - **FFI.** With its first call a Thread reserves its carrier, out of the same number as those that block on their descriptor. One that cannot, or that shares its carrier,
