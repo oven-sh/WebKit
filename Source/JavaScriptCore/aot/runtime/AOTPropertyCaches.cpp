@@ -3723,7 +3723,12 @@ void PropertyCaches::fillSiteAnswers(uint32_t place, JSCell* base, uint32_t iden
         slot = std::nullopt;
     bool placeMayNotCallGetter = slot && slot->kind == Slot::Kind::Getter && slot->has(Slot::isOwn) && compiledObjectStructureOrNull(structure);
     std::optional<AnswersAtSites::AnswerByStructure> answer = slot && !testsForPresence && !readsForOtherReceiver ? getterFieldAnswer(use, *slot) : std::nullopt;
-    if (!answer && slot && slot->kind == Slot::fieldOfGetter) {
+    // Where every read of a getter is known at build time, nothing files it for the sites that only look the getter up.
+    auto mayBeGetterAboveCompiledObject = [&] {
+        Object* object = compiledObjectOrNull(base);
+        return use == SiteUse::Call && object && !object->fieldNamed(m_state, name.uid) && !object->hasExtraProperties() && !hasPendingStars(*object) && !belongsToOneObject(structure);
+    };
+    if (!answer && (slot ? slot->kind == Slot::fieldOfGetter : mayBeGetterAboveCompiledObject())) {
         ChainWalk above = walkChain({ m_state.instance.globalObject, structure, asObject(base), ChainWalkMode::AllocatesNothing, ChainWalkUse::KeptForReadsThatAskObjects }, name.uid);
         if (above.result == ChainWalkResult::Found && above.holder && isValidOffset(above.offset) && (above.attributes & PropertyAttribute::Accessor))
             slot = Slot::createInStorage(id, Slot::Kind::Getter, Slot::dependsOnChain, above.holder, above.offset);
