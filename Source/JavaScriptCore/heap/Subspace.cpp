@@ -57,9 +57,7 @@ Subspace::~Subspace() = default;
 #if BUSE(HARDENED_MALLOC)
 void Subspace::releaseRetiredMemory()
 {
-    m_retiredLargeCells.removeAll([&](void* memory) {
-        m_alignedMemoryAllocator->freeMemory(memory);
-    });
+    m_retiredLargeCells.freeAll(m_space, *m_alignedMemoryAllocator);
     forEachDirectory([&](BlockDirectory& directory) {
         directory.releaseRetiredMemory();
     });
