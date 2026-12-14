@@ -2749,9 +2749,9 @@ JSC_DEFINE_JIT_OPERATION(operationAOTStringSplitWithOwnStorage, JSCell*, (Instan
 struct ShortKeyCharacters {
     std::span<const Latin1Character> span() const LIFETIME_BOUND { return std::span { characters }.first(length); }
 
-    std::array<Latin1Character, StringKeyCache::maxCachedKeyLength + maxJSONIntegerLength> characters;
+    std::array<Latin1Character, StringKeyCache::maxCachedKeyLength + jsonNumberBytes> characters;
     size_t length { 0 };
-    bool hasRopePart { false };
+    bool isFoundByParts { true };
     bool mayBeIndex { true };
 };
 static_assert(StringKeyCache::maxCachedKeyLength >= StringKeyCache::minReadableBytes);
@@ -2788,15 +2788,18 @@ static ALWAYS_INLINE bool tryWriteShortKey(std::span<const EncodedJSValue> primi
                 key.mayBeIndex &= !size || isASCIIDigit(from.back());
             } else {
                 string->resolveToBuffer(std::span<Latin1Character> { cursor, size });
-                key.hasRopePart |= !isRepeatedSubstringKey(string);
+                key.isFoundByParts &= isRepeatedSubstringKey(string);
             }
             cursor += size;
             continue;
         }
-        std::optional<int32_t> integer = primitive.tryGetAsInt32();
-        if (!integer)
+        if (std::optional<int32_t> integer = primitive.tryGetAsInt32())
+            cursor = appendJSONInteger(cursor, *integer);
+        else if (primitive.isDouble() && std::isfinite(primitive.asDouble())) {
+            cursor = appendJSONNumber(cursor, primitive.asDouble());
+            key.isFoundByParts = false;
+        } else
             return false;
-        cursor = appendJSONInteger(cursor, *integer);
         if (cursor > limit)
             return false;
     }
@@ -2881,6 +2884,7 @@ static JSString* tryJoinShortPrimitives(VM& vm, std::span<const EncodedJSValue> 
 {
     static constexpr size_t maxLengthOfPart = 48;
     static constexpr size_t maxLength = 256;
+    static_assert(jsonNumberBytes <= maxLengthOfPart);
     std::array<Latin1Character, maxLength + maxLengthOfPart> characters;
     Latin1Character* cursor = characters.data();
     Latin1Character* const limit = cursor + maxLength;
@@ -2889,6 +2893,8 @@ static JSString* tryJoinShortPrimitives(VM& vm, std::span<const EncodedJSValue> 
         JSValue primitive = JSValue::decode(encoded);
         if (primitive.isInt32())
             cursor = appendJSONInteger(cursor, primitive.asInt32());
+        else if (primitive.isDouble() && std::isfinite(primitive.asDouble()))
+            cursor = appendJSONNumber(cursor, primitive.asDouble());
         else {
             JSString* string = primitive.isString() ? asString(primitive) : nullptr;
             if (!string || !string->is8Bit() || string->length() > maxLengthOfPart)
@@ -3046,7 +3052,7 @@ static NEVER_INLINE OperationReturnType<JSCell*> JIT_OPERATION_ATTRIBUTES concat
     }
     ShortKeyCharacters characters;
     if (tryWriteShortKey(unsafeMakeSpan(parts, count), characters) && characters.length >= 2) [[likely]] {
-        if (characters.hasRopePart)
+        if (!characters.isFoundByParts)
             keys.lastLookupByParts().countAndKinds = 0;
         JSString* key;
         unsigned hash;
