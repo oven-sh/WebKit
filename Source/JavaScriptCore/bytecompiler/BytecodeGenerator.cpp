@@ -3312,6 +3312,24 @@ RegisterID* BytecodeGenerator::emitNewPromise(RegisterID* dst)
     return dst;
 }
 
+static bool isMostOfStackFree(VM& vm)
+{
+    auto* limit = static_cast<char*>(vm.softStackLimit());
+    auto* origin = static_cast<char*>(Thread::currentSingleton().stack().origin());
+    auto* top = static_cast<char*>(currentStackPointer());
+    return top > limit && top - limit > origin - top;
+}
+
+void BytecodeGenerator::emitThrowAsyncFunctionBodyErrorIfNeeded()
+{
+    if (!m_asyncFunctionBodyError.isValid()) [[likely]]
+        return;
+    if (m_asyncFunctionBodyError.type() == ParserError::StackOverflow)
+        emitThrowStaticError(ErrorTypeWithExtension::RangeError, "Maximum call stack size exceeded."_s);
+    else
+        emitThrowOutOfMemoryError();
+}
+
 unsigned BytecodeGenerator::emitNewGeneratorBodyFunction(RegisterID* dst, FuncExprNode* body)
 {
     FunctionMetadataNode* metadata = body->metadata();
@@ -3330,7 +3348,10 @@ unsigned BytecodeGenerator::emitNewGeneratorBodyFunction(RegisterID* dst, FuncEx
     UnlinkedFunctionCodeBlock* bodyCodeBlock = executable->unlinkedCodeBlockFor(m_vm, executable->linkedSourceCode(m_scopeNode->source()), CodeSpecializationKind::CodeForCall, m_codeGenerationMode, error, executable->parseMode(), optimizeBody, UnlinkedFunctionExecutable::UpdateCodeCache::No);
     if (!bodyCodeBlock) {
         ASSERT(error.isValid());
-        m_generatorBodyError = error;
+        if (isAsyncFunctionWrapperParseMode(parseMode()) && error.type() != ParserError::SyntaxError && isMostOfStackFree(m_vm))
+            m_asyncFunctionBodyError = error;
+        else
+            m_generatorBodyError = error;
         return 0;
     }
     return numberOfGeneratorFrameSlots(bodyCodeBlock);
