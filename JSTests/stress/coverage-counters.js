@@ -103,3 +103,28 @@ for (const marked of [`@1 1; @1 ; @1 `, `@1 1; @1 { @1 }`, `@1 1; @1 @!1 if (fal
     counted(2 * half);
     shouldBe($vm.coverageCounts(counted), [2 * half, half, half, half], "OSR entry");
 }
+
+// The places change what a generator saves, and its size is fixed before its body is generated again.
+{
+    const bodies = [`o["x"] = yield; (1) + (yield); 2;`, `o[@1 "x"] = yield; (@1 1) + (yield); @1 2;`, `o["x"] = yield; (1) + (yield); @1 2;`];
+    const all = [...bodies, ...bodies].map((body) => {
+        const { source, places, expected } = parse(`(function* (o) { ${body} return o; })`);
+        const f = $vm.evaluateWithCoverage(source, places, expected.length);
+        return { f, expected, generator: f({}) };
+    });
+    const { source, places, expected } = parse(`export function f() { } f[@1 "x"] = await pause(); (@1 1) + (await pause()); @1 2;`);
+    globalThis.pause = () => new Promise((resolve) => {
+        $vm.deleteAllCodeWhenIdle();
+        setTimeout(() => {
+            fullGC();
+            for (const { generator } of all) generator.next(3);
+            resolve(3);
+        }, 0);
+    });
+    asyncTestStart(1);
+    $vm.evaluateWithCoverage(source, places, expected.length, Symbol()).then(({ f }) => {
+        shouldBe([f.x, $vm.coverageCounts(f)], [3, expected], "top-level await");
+        for (const { f, expected, generator } of all) shouldBe([generator.next().value, $vm.coverageCounts(f)], [{ x: 3 }, expected], "generator");
+        asyncTestPassed();
+    });
+}
