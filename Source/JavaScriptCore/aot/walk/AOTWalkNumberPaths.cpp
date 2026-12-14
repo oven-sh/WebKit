@@ -622,6 +622,7 @@ static bool buildArithmeticOnUnknownValues(Walker& walker, const BodyValue& firs
 {
     static constexpr OpcodeSet arithmetic { Opcode::Add, Opcode::Sub, Opcode::Mul, Opcode::Div };
     static constexpr size_t mostValuesChecked = 12;
+    static constexpr uint32_t mostOperatorsOfStretch = 32;
     if (!arithmetic.contains(firstOperator.opcode()) || !walker.isInLoop() || walker.canRestartIteration() || !walker.has(Mechanism::TypedOperations) || !walker.has(Mechanism::UnboxedNumbers) || walker.isUnreachable())
         return false;
     const BodyIndex& index = walker.currentBodyIndex();
@@ -667,7 +668,7 @@ static bool buildArithmeticOnUnknownValues(Walker& walker, const BodyValue& firs
             continue;
         if (opcodesThatStateTypes.contains(opcode) && isNumberOfStretch(operation.operand(0)))
             continue;
-        if (!arithmetic.contains(opcode))
+        if (!arithmetic.contains(opcode) || numberOfOperators == mostOperatorsOfStretch)
             break;
         size_t checkedBefore = checked.size();
         bool mayTakeAnything = opcode != Opcode::Add || isNumberOrBigInt(operation.operand(0)) || isNumberOrBigInt(operation.operand(1));
@@ -681,7 +682,23 @@ static bool buildArithmeticOnUnknownValues(Walker& walker, const BodyValue& firs
         ++numberOfOperators;
         end = place + 1;
     }
-    if (numberOfOperators < 2 || !shouldOpenGuess(walker, checked[0], TypeTable::number, true, numberOfOperators))
+    if (end == begin)
+        return false;
+    static constexpr uint32_t operatorsThatPayForBox = 3;
+    Vector<uint32_t, 32> mentions;
+    mentions.fill(0, end - begin);
+    for (uint32_t place = begin; place < end; ++place) {
+        index.value(ValueID(firstValue + place)).forEachOperand([&](ValueID operand, uint32_t) {
+            if (isNumberOfStretch(operand))
+                ++mentions[operand.index() - firstValue - begin];
+        });
+    }
+    uint32_t numberOfBoxes = 0;
+    for (uint32_t place = begin; place < end; ++place) {
+        uint32_t uses = index.useCount(ValueID(firstValue + place));
+        numberOfBoxes += uses == BodyIndex::maxCountedUses || uses > mentions[place - begin];
+    }
+    if (numberOfOperators < operatorsThatPayForBox * numberOfBoxes || !shouldOpenGuess(walker, checked[0], TypeTable::number, true, numberOfOperators))
         return false;
     return walkStretchBehindTestsOfNumbers(walker, tests.span(), block.id(), begin, end, BlockFrequency::Rare);
 }
