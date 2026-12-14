@@ -108,7 +108,7 @@ public:
     }
     bool walkApartFromClosedWays();
     bool walkApartFromWaysThatForgotView();
-    bool walkApartFromWaysThatBringNoNumber();
+    bool walkNumericWaysSeparately();
     bool walkApartFromWaysThatDidSomething();
     bool walkForEachWayThatBringsObjectInSight();
     bool walkScalarReturnsApart();
@@ -829,7 +829,7 @@ bool KnownThreading::readsViewThatClosedWaysForgot(std::span<const uint32_t> pas
     });
 }
 
-bool KnownThreading::walkApartFromWaysThatBringNoNumber()
+bool KnownThreading::walkNumericWaysSeparately()
 {
     Walker& walker = m_walker;
     LoopID loop = m_index.loopOf(m_block.id());
@@ -1118,13 +1118,13 @@ ALWAYS_INLINE bool KnownThreading::walkApartFromClosedWays()
     for (uint32_t place : ways.places)
         (walker.m_openEdges[place].isLedByClosedArm ? closed : passing).append(place);
     uint32_t numbersBoxed = isShort || mayBeWalkedApartFromClosedWays(maxOperationsAfterManyNumbers) ? countNumbersThatClosedWaysBox(passing.span(), closed.span()) : 0;
-    uint32_t mostOperationsWithNumbers = std::min(maxOperationsAfterForgottenView + operationsForEachNumber * numbersBoxed, maxOperationsAfterManyNumbers);
-    bool keepsNumbersUnboxed = numbersBoxed && (isShort || mayBeWalkedApartFromClosedWays(mostOperationsWithNumbers));
+    uint32_t maxOperationsWithNumbers = std::min(maxOperationsAfterForgottenView + operationsForEachNumber * numbersBoxed, maxOperationsAfterManyNumbers);
+    bool keepsNumbersUnboxed = numbersBoxed && (isShort || mayBeWalkedApartFromClosedWays(maxOperationsWithNumbers));
     if (!isShort && !keepsNumbersUnboxed && !(leavesInBoundsPaths && mayBeWalkedApartFromClosedWays(maxOperationsAfterBoundsExit)) && !(accessesViewOfVariable() && mayBeWalkedApartFromClosedWays(maxOperationsAfterForgottenView)))
         return false;
     if (!isShort && !keepsNumbersUnboxed && !leavesInBoundsPaths && !readsViewThatClosedWaysForgot(passing.span(), closed.span()) && !leansOnWhatWaysHaveProven(passing.span(), closed.span()))
         return false;
-    uint32_t mostOperations = leavesInBoundsPaths ? maxOperationsAfterBoundsExit : keepsNumbersUnboxed ? mostOperationsWithNumbers : isShort ? mostOperationsOfJoinWalkedForEachWay : maxOperationsAfterForgottenView;
+    uint32_t mostOperations = leavesInBoundsPaths ? maxOperationsAfterBoundsExit : keepsNumbersUnboxed ? maxOperationsWithNumbers : isShort ? mostOperationsOfJoinWalkedForEachWay : maxOperationsAfterForgottenView;
     if (numberOfOperationsBuiltIn(0, m_block.numberOfValues(), mostOperations) + numberOfNamesBroughtApart(closed.span()) > mostOperations)
         return false;
     passing.reverse();
@@ -1865,7 +1865,7 @@ bool Walker::walkBlockApart(BlockID inputBlock)
         return true;
     if (opensGuesses && !m_hasFailed && threading.walkApartFromWaysThatForgotView())
         return true;
-    if (opensGuesses && !m_hasFailed && threading.walkApartFromWaysThatBringNoNumber())
+    if (opensGuesses && !m_hasFailed && threading.walkNumericWaysSeparately())
         return true;
     if (!m_openLoops.isEmpty() && !m_hasFailed && threading.walkApartFromWaysThatDidSomething())
         return true;

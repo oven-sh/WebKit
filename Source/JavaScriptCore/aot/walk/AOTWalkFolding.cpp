@@ -1229,7 +1229,7 @@ static Reference foldIsUnlockedInstance(Walker& walker, const BodyValue& value)
 
 OperatorForm operatorFormFor(Walker&, const Draft&);
 
-static std::optional<int64_t> integerWrittenInFolding(const BodyIndex& index, ValueID value)
+static std::optional<int64_t> literalIntegerInFolding(const BodyIndex& index, ValueID value)
 {
     value = index.stripCasts(value);
     return !index.isParameter(value) && index.opcodeOf(value) == Opcode::Integer ? std::optional(index.value(value).integer()) : std::nullopt;
@@ -1261,12 +1261,12 @@ static bool hasZeroLowBitsInFolding(Walker& walker, ValueID value, unsigned numb
     case Opcode::Integer:
         return isMultiple(made.integer());
     case Opcode::LShift: {
-        std::optional<int64_t> amount = integerWrittenInFolding(index, made.operand(1));
+        std::optional<int64_t> amount = literalIntegerInFolding(index, made.operand(1));
         return amount && static_cast<unsigned>(*amount & 31) >= numberOfBits;
     }
     case Opcode::BitAnd:
         return std::ranges::any_of(std::array { made.operand(0), made.operand(1) }, [&](ValueID operand) {
-            std::optional<int64_t> mask = integerWrittenInFolding(index, operand);
+            std::optional<int64_t> mask = literalIntegerInFolding(index, operand);
             return mask && isMultiple(*mask);
         });
     default:
@@ -1276,7 +1276,7 @@ static bool hasZeroLowBitsInFolding(Walker& walker, ValueID value, unsigned numb
 
 static Reference shiftThatDividesInFolding(Walker& walker, const BodyValue& division)
 {
-    std::optional<int64_t> divisor = integerWrittenInFolding(walker.currentBodyIndex(), division.operand(1));
+    std::optional<int64_t> divisor = literalIntegerInFolding(walker.currentBodyIndex(), division.operand(1));
     if (!divisor || *divisor < 2 || *divisor > (int64_t { 1 } << 30) || !std::has_single_bit(static_cast<uint64_t>(*divisor)))
         return { };
     Reference dividend = walker.referenceOf(division.operand(0));

@@ -2601,12 +2601,12 @@ Boxed AccessEmitter::readAtKeyedPlaceOrElse(const ValueContext& value, StubKey s
         if (m_cellCageBase) {
             LBasicBlock isInherited = newBlock();
             LBasicBlock isNotInherited = newBlock();
-            LValue numberOfWord = m_out.sub(kind, m_out.constInt32(KeyedValuePlace::leastKindOfInheritedValue));
+            LValue numberOfWord = m_out.sub(kind, m_out.constInt32(KeyedValuePlace::minInheritedValueKind));
             m_out.branch(m_out.below(numberOfWord, m_out.constInt32(KeyedValuePlace::numberOfInheritedWordIndices)), normalEdge(isInherited), normalEdge(isNotInherited));
 
             m_out.appendTo(isInherited);
             holders.append(m_out.anchor(m_out.add(m_cellCageBase, m_out.shl(m_out.lShr(word, 32), 3))));
-            indices.append(m_out.anchor(m_out.signExt32To64(m_out.add(numberOfWord, m_out.constInt32(KeyedValuePlace::leastInheritedWordIndex)))));
+            indices.append(m_out.anchor(m_out.signExt32To64(m_out.add(numberOfWord, m_out.constInt32(KeyedValuePlace::minInheritedWordIndex)))));
             m_out.jump(isValue);
 
             m_out.appendTo(isNotInherited);

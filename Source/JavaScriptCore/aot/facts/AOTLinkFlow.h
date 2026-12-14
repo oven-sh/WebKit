@@ -2569,7 +2569,7 @@ private:
     HashSet<std::pair<uint32_t, uint32_t>> m_prototypeHelperCallsListed;
     HashSet<std::pair<uint64_t, uint64_t>> m_namesStoredByHelpers;
     bool markFieldsSkippedByCopies();
-    bool letGoOfCopiesThatMaySkipFields();
+    bool escapeCopiesThatMaySkipFields();
     std::optional<Vector<FunctionID>> m_copyingFunctions;
     std::optional<Vector<std::pair<FunctionID, uint32_t>>> m_copiesThatMakeObjects;
     BitVector m_plainFieldLayouts;

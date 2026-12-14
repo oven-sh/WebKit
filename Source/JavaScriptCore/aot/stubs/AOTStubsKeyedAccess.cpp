@@ -518,12 +518,12 @@ static void rememberInheritedValueOfKeyAndReturn(StubAssembler& jit, const Keyed
     JumpList isNotRemembered;
     jit.urshift64(wordInCellCage, TrustedImm32(32), place);
     isNotRemembered.append(jit.branchTest64(CCallHelpers::NonZero, place));
-    jit.sub32(TrustedImm32(KeyedValuePlace::leastInheritedWordIndex), wordIndex);
+    jit.sub32(TrustedImm32(KeyedValuePlace::minInheritedWordIndex), wordIndex);
     isNotRemembered.append(jit.branch32(CCallHelpers::AboveOrEqual, wordIndex, TrustedImm32(KeyedValuePlace::numberOfInheritedWordIndices)));
     locateKeyedValuePlace(jit, SlotAccess::Read, registers.key, registers.structureID, place);
     jit.storePtr(registers.key, inKeyedValuePlace(place, SlotAccess::Read, OBJECT_OFFSETOF(KeyedValuePlace, key)));
     jit.add32(wordIndex, registers.structureID);
-    jit.add32(TrustedImm32(KeyedValuePlace::leastKindOfInheritedValue), registers.structureID);
+    jit.add32(TrustedImm32(KeyedValuePlace::minInheritedValueKind), registers.structureID);
     jit.store32(registers.structureID, inKeyedValuePlace(place, SlotAccess::Read, OBJECT_OFFSETOF(KeyedValuePlace, structureID)));
     jit.store32(wordInCellCage, inKeyedValuePlace(place, SlotAccess::Read, OBJECT_OFFSETOF(KeyedValuePlace, wordInCellCage)));
     jit.store8(TrustedImm32(1), Address(instanceGPR, AOT_INSTANCE_OFFSET(propertyCaches.placesSayAbsence)));
@@ -537,10 +537,10 @@ static Jump returnInheritedValueByPlace(StubAssembler& jit, const KeyedProbeRegi
     const GPRReg wordIndex = registers.uid;
     const GPRReg holder = kind;
     RELEASE_ASSERT(noOverlap(wordIndex, kind, registers.entry, registers.structureID));
-    jit.sub32(kind, TrustedImm32(KeyedValuePlace::leastKindOfInheritedValue), wordIndex);
+    jit.sub32(kind, TrustedImm32(KeyedValuePlace::minInheritedValueKind), wordIndex);
     Jump isOfOtherKind = jit.branch32(CCallHelpers::AboveOrEqual, wordIndex, TrustedImm32(KeyedValuePlace::numberOfInheritedWordIndices));
     jit.load32(inKeyedValuePlace(registers.entry, SlotAccess::Read, OBJECT_OFFSETOF(KeyedValuePlace, wordInCellCage)), holder);
-    jit.add32(TrustedImm32(KeyedValuePlace::leastInheritedWordIndex), wordIndex);
+    jit.add32(TrustedImm32(KeyedValuePlace::minInheritedWordIndex), wordIndex);
     jit.signExtend32ToPtr(wordIndex, wordIndex);
     Jump isInCell = jit.branchTest64(CCallHelpers::PositiveOrZero, wordIndex);
     jit.loadPtr(BaseIndex(cellCageBaseGPR, holder, CCallHelpers::TimesEight, JSObject::butterflyOffset()), holder);

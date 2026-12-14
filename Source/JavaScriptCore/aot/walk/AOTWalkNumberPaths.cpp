@@ -546,7 +546,7 @@ static bool buildBitsOfUnknownValues(Walker& walker, const BodyValue& firstOpera
 {
     static constexpr size_t mostValuesChecked = 4;
     static constexpr uint32_t fewestMentionsInGenericVersion = 4;
-    static constexpr uint32_t fewestOperatorsOfSums = 3;
+    static constexpr uint32_t minOperatorsInSums = 3;
     bool startsWithSum = walker.isInLoop() && isSumTakenByBitOperator(walker.currentBodyIndex(), firstOperator);
     if ((!startsWithSum && !allBitwiseOperators.contains(firstOperator.opcode())) || !walker.isInLoop() || (!startsWithSum && walker.canRestartIteration() && !walker.copyIsWalkedWhereItsGuardFailed()) || !walker.has(Mechanism::TypedOperations) || !walker.has(Mechanism::UnboxedNumbers) || walker.isUnreachable())
         return false;
@@ -618,7 +618,7 @@ static bool buildBitsOfUnknownValues(Walker& walker, const BodyValue& firstOpera
         if (place == begin && checked.isEmpty())
             return false;
     }
-    if (tests.isEmpty() || (startsWithSum ? numberOfOperators < fewestOperatorsOfSums : mentionsOfChecked <= tests.size()) || (walker.opensGuesses() ? !shouldOpenGuess(walker, checked[0], TypeTable::number, true, numberOfOperators) : mentionsOfChecked < fewestMentionsInGenericVersion))
+    if (tests.isEmpty() || (startsWithSum ? numberOfOperators < minOperatorsInSums : mentionsOfChecked <= tests.size()) || (walker.opensGuesses() ? !shouldOpenGuess(walker, checked[0], TypeTable::number, true, numberOfOperators) : mentionsOfChecked < fewestMentionsInGenericVersion))
         return false;
     walker.count(StatisticID::BitsOfUnknownValuesChecked);
     SetForScope checksBits(walker.checksBitsOfUnknownValues(), true);
@@ -629,7 +629,7 @@ static bool buildArithmeticOnUnknownValues(Walker& walker, const BodyValue& firs
 {
     static constexpr OpcodeSet arithmetic { Opcode::Add, Opcode::Sub, Opcode::Mul, Opcode::Div };
     static constexpr size_t mostValuesChecked = 12;
-    static constexpr uint32_t mostOperatorsOfStretch = 32;
+    static constexpr uint32_t maxOperatorsPerStretch = 32;
     if (!arithmetic.contains(firstOperator.opcode()) || !walker.isInLoop() || walker.canRestartIteration() || !walker.has(Mechanism::TypedOperations) || !walker.has(Mechanism::UnboxedNumbers) || walker.isUnreachable())
         return false;
     const BodyIndex& index = walker.currentBodyIndex();
@@ -679,7 +679,7 @@ static bool buildArithmeticOnUnknownValues(Walker& walker, const BodyValue& firs
             continue;
         if (opcodesThatStateTypes.contains(opcode) && isNumberOfStretch(operation.operand(0)))
             continue;
-        if (!arithmetic.contains(opcode) || numberOfOperators == mostOperatorsOfStretch)
+        if (!arithmetic.contains(opcode) || numberOfOperators == maxOperatorsPerStretch)
             break;
         size_t checkedBefore = checked.size();
         bool mayTakeAnything = opcode != Opcode::Add || isNumberOrBigInt(operation.operand(0)) || isNumberOrBigInt(operation.operand(1));

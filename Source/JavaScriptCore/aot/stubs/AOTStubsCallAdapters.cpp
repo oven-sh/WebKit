@@ -543,7 +543,7 @@ void generateStartModule(StubAssembler& jit)
     Label findsStatusOfRequests = jit.label();
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(modules.status)), table);
     Label takesNextRequest = jit.label();
-    Jump hasTakenEveryRequest = jit.branchPtr(CCallHelpers::Equal, operand, step);
+    Jump isPastLastRequest = jit.branchPtr(CCallHelpers::Equal, operand, step);
     jit.load8(Address(operand, 2), operation);
     jit.and32(TrustedImm32(ModuleRequestData::maxTarget >> 16), operation);
     jit.lshift32(TrustedImm32(16), operation);
@@ -560,7 +560,7 @@ void generateStartModule(StubAssembler& jit)
     jit.storePtr(operand, nextRequestInFrame);
     jit.storePtr(step, endOfRequestsInFrame);
     jit.jump().linkTo(startsFoundModule, &jit);
-    hasTakenEveryRequest.link(&jit);
+    isPastLastRequest.link(&jit);
     jit.store64(TrustedImm32(0), endOfRequestsInFrame);
     jit.jump().linkTo(takesNextStep, &jit);
 

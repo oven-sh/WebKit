@@ -2476,11 +2476,11 @@ private:
             settleOrdinaryRequiresSlowCase();
     }
     void settleOrdinaryRequiresSlowCase();
-    void forgetLastRequires() { m_lastRequires.fill(0); }
+    void forgetLastRequires() { m_recentRequires.fill(0); }
     HashMap<ModuleID, std::unique_ptr<WaysToModule>> m_waysToModules;
     NumbersOfModules m_firstRequirers;
-    static constexpr size_t numberOfLastRequires = 1024;
-    Vector<uint64_t> m_lastRequires;
+    static constexpr size_t maxRecentRequires = 1024;
+    Vector<uint64_t> m_recentRequires;
     Vector<uint64_t> m_ordinaryRequires;
 
     struct DynamicExport {

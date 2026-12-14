@@ -1729,9 +1729,9 @@ public:
             const BlockFrequency frequencyOfProtocol = passesGeneratorsOn ? BlockFrequency::Normal : BlockFrequency::Unlikely;
             BlockID byProtocol = addBlock(iteration.isStringOrArray && iteration.contents == ContentsStepped::Text ? BlockFrequency::Normal : frequencyOfProtocol);
             if ((iteration.isStringOrArray || iteration.isBytesOrArray) && !m_walker.opensGuesses()) {
-                m_whereNeitherOfTwoIsStepped = addBlock();
+                m_blockForNeitherKind = addBlock();
                 BlockID holdsOneOfThem = addBlock(BlockFrequency::Unlikely);
-                branch(testType(iteration.list, TypeTable::undefined), m_whereNeitherOfTwoIsStepped, holdsOneOfThem);
+                branch(testType(iteration.list, TypeTable::undefined), m_blockForNeitherKind, holdsOneOfThem);
                 continueIn(holdsOneOfThem);
             }
             list = continueIfIndexedIteration(iteration, byProtocol);
@@ -2092,7 +2092,7 @@ public:
         continueIn(byProtocol);
         if (iteration.isStringOrArray || iteration.isBytesOrArray) {
             BlockID neitherOfTwo = addBlock(BlockFrequency::Unlikely);
-            continueIfIndexedIteration(overOtherOfTwo(iteration), neitherOfTwo);
+            continueIfIndexedIteration(iterationOverOtherKind(iteration), neitherOfTwo);
             jumpTo(after);
             continueIn(neitherOfTwo);
         }
@@ -3357,7 +3357,7 @@ private:
         continueIn(byValue);
     }
 
-    static Walker::IndexedIteration overOtherOfTwo(const Walker::IndexedIteration& iteration)
+    static Walker::IndexedIteration iterationOverOtherKind(const Walker::IndexedIteration& iteration)
     {
         Walker::IndexedIteration other = iteration;
         if (iteration.contents != ContentsStepped::List) {
@@ -3370,13 +3370,13 @@ private:
         return other;
     }
 
-    void stepOtherOfTwo(const Walker::IndexedIteration& iteration, BlockID after)
+    void stepOtherKind(const Walker::IndexedIteration& iteration, BlockID after)
     {
-        BlockID otherwise = std::exchange(m_whereNeitherOfTwoIsStepped, BlockID());
+        BlockID otherwise = std::exchange(m_blockForNeitherKind, BlockID());
         if (!otherwise)
             otherwise = addBlock(BlockFrequency::Unlikely);
         SetForScope asUsualAsText(m_frequencyOfBlocksAdded, iteration.contents == ContentsStepped::Text ? BlockFrequency::Normal : m_frequencyOfBlocksAdded);
-        Walker::IndexedIteration other = overOtherOfTwo(iteration);
+        Walker::IndexedIteration other = iterationOverOtherKind(iteration);
         Reference holder = continueIfIndexedIteration(other, otherwise);
         stepByIndex(other, holder, lengthOf(other, holder), false, after);
         continueIn(otherwise);
@@ -3411,7 +3411,7 @@ private:
             return;
         }
         if (iteration.isStringOrArray || iteration.isBytesOrArray)
-            stepOtherOfTwo(iteration, after);
+            stepOtherKind(iteration, after);
         if (iteration.isArrayOrMap)
             stepMapInsteadOfList(iteration, after);
         FunctionID stepsForTheOddOne = !iteration.state && iteration.canSkipDoneChecks && m_protocolIsForTheOddOne ? findHelper(IterationHelper::StepIterator) : FunctionID();
@@ -4199,7 +4199,7 @@ private:
     Reference m_sentToDelegate;
     bool m_stepsDelegate { false };
     bool m_protocolIsForTheOddOne { false };
-    BlockID m_whereNeitherOfTwoIsStepped;
+    BlockID m_blockForNeitherKind;
     BlockID m_doneBlock;
     ValueID m_valueThatStepHandsToArithmeticAlone;
     bool m_isStepUsedAsIndex { false };

@@ -305,7 +305,7 @@ static void testIdleSpanPagesAreReleasedAtNextCollection()
 }
 
 #if OS(MACOS)
-static void testPagesNeverTouchedStayAway()
+static void testUntouchedPagesStayNonresident()
 {
     TestVM test;
     CacheRegistry registry;
@@ -599,7 +599,7 @@ std::span<const NativeTest> cacheRegistryTests()
         { "wholePagesOfSpanAreGivenBackAndWhatLiesBesideItStays"_s, testWholePagesOfSpanAreGivenBackAndWhatLiesBesideItStays },
         { "idleSpanPagesAreReleasedAtNextCollection"_s, testIdleSpanPagesAreReleasedAtNextCollection },
 #if OS(MACOS)
-        { "pagesNeverTouchedStayAway"_s, testPagesNeverTouchedStayAway },
+        { "pagesNeverTouchedStayAway"_s, testUntouchedPagesStayNonresident },
 #endif
         { "weakOwnerIsAskedAtEveryCollection"_s, testWeakOwnerIsAskedAtEveryCollection },
         { "weakOwnerSweepsNoRegionInEdenUntilRecordAll"_s, testWeakOwnerSweepsNoRegionInEdenUntilRecordAll },

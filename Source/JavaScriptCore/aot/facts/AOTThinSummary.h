@@ -382,7 +382,7 @@ struct SummaryChange {
     bool descriptorSetsFlagsAlone { false };
     bool isEntryWrittenInMap { false };
     bool laysAccessorAsWritten { false };
-    bool laysSetterOfDecorator { false };
+    bool definesDecoratorSetter { false };
     bool laysNewValueOfNativeCode { false };
     bool laysTextNumberOrBooleanThatIsWritten { false };
     bool definesValueWithAttributes { false };

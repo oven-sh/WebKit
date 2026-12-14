@@ -946,7 +946,7 @@ private:
     bool tableListsMemberAbove(BuiltinID firstHolder);
     bool isNameUndefinedFrom(BuiltinID firstHolder);
     bool isNameUndefinedFrom(BuiltinID firstHolder, PropertyKeyID, const MembersUnderKey&, uint8_t distance, LinkFlow::LockAbsentName);
-    bool nothingIsLaidAbove(BuiltinClassID, PropertyKeyID, uint8_t distance);
+    bool noPropertyIsDefinedAbove(BuiltinClassID, PropertyKeyID, uint8_t distance);
     bool isNameUndefinedOn(BuiltinID);
     bool isNameUndefinedAbove(BuiltinClassID);
     std::optional<HoldersPassed> passHoldersUpToMemberFrom(BuiltinID firstHolder);
@@ -1174,7 +1174,7 @@ private:
     bool handlerMayBeThere(RowCall&, const BuiltinPlace& callee);
     using PathIntoLiteral = PathIntoLiteralInLinkCalls;
     bool isTakenApart(const RowCall&, std::optional<BuiltinOperand>) const;
-    bool isWhatReturnWasHanded(const RowCall&, const BuiltinTransfer&) const;
+    bool isValuePassedToReturn(const RowCall&, const BuiltinTransfer&) const;
     uint32_t nodeOfWrittenParts(const RowCall&, ContentsSlot) const;
     bool mayTakeApartLiteralAt(RowCall&, const BuiltinParameter&, bool byFields = false);
     bool stepsAreFieldsOrAbsent(RowCall&, const BuiltinParameter&, std::span<const PathIntoLiteral>);
@@ -3309,7 +3309,7 @@ bool CallInLinkCalls::isNameUndefinedAbove(BuiltinClassID builtinClass)
     return false;
 }
 
-bool CallInLinkCalls::nothingIsLaidAbove(BuiltinClassID builtinClass, PropertyKeyID key, uint8_t distance)
+bool CallInLinkCalls::noPropertyIsDefinedAbove(BuiltinClassID builtinClass, PropertyKeyID key, uint8_t distance)
 {
     BuiltinName name = m_program.builtinNameOf(key);
     if (!builtinClass || m_program.at(key).kind == PropertyKeyKind::PrivateName || m_builtins.mayDefineOnNewInstances(builtinClass, name))
@@ -5118,7 +5118,7 @@ void CallInLinkCalls::applyRow(RowCall& call)
     for (const BuiltinTransfer& transfer : row.flow.transfers) {
         if (isTakenApart(call, transfer.from.operand))
             continue;
-        if (!m_shared && m_call.handsReturnOn && isWhatReturnWasHanded(call, transfer))
+        if (!m_shared && m_call.handsReturnOn && isValuePassedToReturn(call, transfer))
             continue;
         const BuiltinParameter* source = transfer.from.kind == BuiltinPlaceKind::OwnValues ? m_builtins.parameterFor(row, *transfer.from.operand) : nullptr;
         if (source && source->roles.contains(BuiltinOperandRole::ArraysAmongContentsAreFlattened)) {
@@ -5157,7 +5157,7 @@ void CallInLinkCalls::applyRow(RowCall& call)
 }
 
 // A delegating generator hands on what its own return() was handed. A step that finishes by it answers whoever called return(), and is none of the steps that the delegating generator yields.
-bool CallInLinkCalls::isWhatReturnWasHanded(const RowCall& call, const BuiltinTransfer& transfer) const
+bool CallInLinkCalls::isValuePassedToReturn(const RowCall& call, const BuiltinTransfer& transfer) const
 {
     if (transfer.to.kind != BuiltinPlaceKind::ResultField || !transfer.to.holdsOnlyWhatIsStored)
         return false;
@@ -8617,7 +8617,7 @@ bool CallInLinkCalls::mayFind(const LinkType& objects, PropertyKeyID key, uint8_
             return true;
         bool isOwnArgumentsProperty = isArguments && (key == m_program.keyOf(BuiltinNames::length) || key == m_program.keyOf(m_builtins.nameOf(WellKnownSymbol::Iterator)));
         Lookup outcome = isOwnArgumentsProperty ? Lookup::Found : isRecordJustMade ? findAboveRecord(key) : (!isArguments && isOfClassItself(objects, static_cast<uint8_t>(distance + 1)) ? findOnObjectsOfClassItself(above, key) : findOnInstancesOf(above, key)).outcome;
-        if (outcome == Lookup::Unknown && !isArguments && nothingIsLaidAbove(above, key, static_cast<uint8_t>(distance + 1)))
+        if (outcome == Lookup::Unknown && !isArguments && noPropertyIsDefinedAbove(above, key, static_cast<uint8_t>(distance + 1)))
             outcome = Lookup::Absent;
         if (outcome == Lookup::Unknown || (outcome == Lookup::Found && !membersOfTableAnswerNothing))
             return true;
@@ -8655,7 +8655,7 @@ bool CallInLinkCalls::mayFind(const LinkType& objects, PropertyKeyID key, uint8_
         if (layout && m_flow.namesMayBeIncomplete(layout, ClassSide::Static) && (holdsWhatAnswers(m_flow.foundOnClassObjectsFrom(layout)) || holdsWhatAnswers(m_flow.constructorChainStoreNode(layout, key))))
             return true;
         BuiltinClassID closureClass = classOfClosuresForLinkCalls(closed);
-        if (findOnObjectsOfClassItself(closureClass, key).outcome == Lookup::Unknown && !nothingIsLaidAbove(closureClass, key, static_cast<uint8_t>(distance + 1)))
+        if (findOnObjectsOfClassItself(closureClass, key).outcome == Lookup::Unknown && !noPropertyIsDefinedAbove(closureClass, key, static_cast<uint8_t>(distance + 1)))
             return true;
         break;
     }
@@ -8679,7 +8679,7 @@ bool CallInLinkCalls::mayFind(const LinkType& objects, PropertyKeyID key, uint8_
         if (m_flow.lostFunctionsAreAtUnseen(objects) || isPrivateNameInLink(m_program, key) || nameClass == NameClass::Proto || nameClass == NameClass::Prototype || mayBeElementKey(nameClass))
             return true;
         for (BuiltinClassID closureClass : { BuiltinClassID(BuiltinClasses::Function), BuiltinClassID(BuiltinClasses::AsyncFunction), BuiltinClassID(BuiltinClasses::GeneratorFunction), BuiltinClassID(BuiltinClasses::AsyncGeneratorFunction) }) {
-            if (findOnObjectsOfClassItself(closureClass, key).outcome == Lookup::Unknown && !nothingIsLaidAbove(closureClass, key, static_cast<uint8_t>(distance + 1)))
+            if (findOnObjectsOfClassItself(closureClass, key).outcome == Lookup::Unknown && !noPropertyIsDefinedAbove(closureClass, key, static_cast<uint8_t>(distance + 1)))
                 return true;
         }
         LinkType closures;

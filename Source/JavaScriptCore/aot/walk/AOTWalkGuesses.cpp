@@ -104,7 +104,7 @@ struct TestOfGuess {
     bool failingSideIsAsLikely { false };
     bool failingSideKeepsSites { false };
     bool failingSideOpensGuesses { false };
-    bool failingSideGuessesAnew { false };
+    bool failingSideGuessesAgain { false };
     bool typedRunOpensGuesses { false };
     LayoutID knownByStructure;
     bool asksElements { false };
@@ -263,7 +263,7 @@ static bool hasTypedArraysAloneForGuesses(const Walker& walker, TypeID objects)
     });
 }
 
-static DetailedExpectation listsAndBytesBesideHeldViewsForGuesses(const Walker& walker, uint32_t entryParameter, DetailedExpectation held)
+static DetailedExpectation listsAndBytesBesideProvenViewsForGuesses(const Walker& walker, uint32_t entryParameter, DetailedExpectation held)
 {
     TypeArena& types = walker.types();
     if (walker.program().at(walker.currentFunction()).entryParameterKind(entryParameter) != EntryParameter::Parameter || types.isUninformative(held.type) || !types.at(held.type).hasObjects())
@@ -3111,18 +3111,18 @@ static TypeID hierarchyWithNamesUsedFirst(Walker& walker, ValueID input, LayoutI
     const LayoutsByNames& layouts = walker.facts().layoutsByNames();
     std::span<const PropertyKeyID> names = walker.namesUsedOff(input);
     ModuleID own = walker.program().at(walker.currentFunction()).module;
-    bool mayLookInProgram = walker.isInLoop() || isReachedByLoops(walker);
-    if (!own || (only && names.size() < 2) || std::ranges::none_of(names, [&](PropertyKeyID name) { return mayLookInProgram ? layouts.isNameOfSomeHierarchy(name) : layouts.isNameOfHierarchyIn(own, name); }))
+    bool maySearchWholeProgram = walker.isInLoop() || isReachedByLoops(walker);
+    if (!own || (only && names.size() < 2) || std::ranges::none_of(names, [&](PropertyKeyID name) { return maySearchWholeProgram ? layouts.isNameOfSomeHierarchy(name) : layouts.isNameOfHierarchyIn(own, name); }))
         return { };
     NamesUsedFirst used = namesUsedFirst(walker, input);
-    if (used.names.isEmpty() || (used.numberOfUses < fewestUses && !mayLookInProgram))
+    if (used.names.isEmpty() || (used.numberOfUses < fewestUses && !maySearchWholeProgram))
         return { };
     if (areNamesOfAnyObject(walker, input, used.names.span()))
         return { };
     if (only && (!used.isCompared || used.numberOfUses < fewestUses || used.names.size() == names.size()))
         return { };
     std::span<const LayoutID> found = walker.hierarchyWithNames(used.names.span(), Walker::LooksInProgram::No);
-    if (found.empty() && mayLookInProgram)
+    if (found.empty() && maySearchWholeProgram)
         found = walker.hierarchyWithNames(used.names.span(), Walker::LooksInProgram::Yes);
     if (found.empty())
         return { };
@@ -4746,8 +4746,8 @@ static TypeID withoutRecordsMissingUsedNamesForGuesses(Walker& walker, ValueID i
     Type type = types.at(expected);
     if (!type.isJavaScriptValue() || !type.hasObjects() || types.listOf(type.layouts).empty() || type.hasOnlyClosures())
         return expected;
-    static constexpr size_t mostLayoutsOfGuess = 8;
-    if (types.listOf(type.layouts).size() > mostLayoutsOfGuess)
+    static constexpr size_t maxLayoutsPerGuess = 8;
+    if (types.listOf(type.layouts).size() > maxLayoutsPerGuess)
         return expected;
     const LayoutsByNames& byNames = walker.facts().layoutsByNames();
     Vector<PropertyKeyID, 8> names;
@@ -5648,7 +5648,7 @@ static DetailedExpectation findExpectationAnewForGuesses(Walker& walker, ValueID
             if (walker.depthOfCopies() && types.isUninformative(expectation.type))
                 expectation = { typeExpectedOfSlotHandedIntoCopyForGuesses(walker, expecting, input), false };
             if (types.isUninformative(expectation.type))
-                expectation = listsAndBytesBesideHeldViewsForGuesses(walker, input.index(), { typeHeldOfEntryParameterForGuesses(walker, input.index()), true, true });
+                expectation = listsAndBytesBesideProvenViewsForGuesses(walker, input.index(), { typeHeldOfEntryParameterForGuesses(walker, input.index()), true, true });
             if (types.isUninformative(expectation.type))
                 expectation = { recordsThatHoldFunctionForGuesses(walker, input), false };
             if (TypeID classes = isHanded ? TypeID() : findClassesWithUsedNames(walker, input, expectation); classes && types.isUninformative(classes))
@@ -5705,7 +5705,7 @@ static DetailedExpectation findExpectationAnewForGuesses(Walker& walker, ValueID
         if (types.isUninformative(expectation.type))
             expectation = { typeHeldOfResultOfCallForGuesses(walker, definition), true, true };
         if (types.isUninformative(expectation.type))
-            expectation = { typeThatCollectionIsExpectedToGive(walker, definition), true, true };
+            expectation = { expectedResultOfCollectionCall(walker, definition), true, true };
         if (types.isUninformative(expectation.type))
             expectation = { typeOfPoppedElementForGuesses(walker, definition), false };
         if (types.isUninformative(expectation.type))
@@ -9342,7 +9342,7 @@ static void openGuessWithTest(Walker& walker, Reference value, const TestOfGuess
     bool restartCallsAgain = isAllocatedByBuiltinCall(code, value);
     if (restartCallsAgain && walker.canRestartIteration())
         walker.count(StatisticID::SpeculationsCallingOnce);
-    bool failureRestartsIteration = chosen.admitsAllThatIsExpected && !chosen.failingSideAsksFor && !chosen.failingSideAsksForNothing && !chosen.failingSideGuessesAnew && !restartCallsAgain && walker.canRestartIteration();
+    bool failureRestartsIteration = chosen.admitsAllThatIsExpected && !chosen.failingSideAsksFor && !chosen.failingSideAsksForNothing && !chosen.failingSideGuessesAgain && !restartCallsAgain && walker.canRestartIteration();
     bool asksInFrontBehindStores = (!failureRestartsIteration || !walker.isIterationEffectFree()) && chosen.admitsAllThatIsExpected && !chosen.failingSideAsksFor && !chosen.failingSideAsksForNothing && walker.isInSpecializedIteration();
     bool asksKindOfValueAndNothingElse = !chosen.layouts && walker.testOfTypeLooksAtNoShape(chosen.tested) && !chosen.knownByStructure && !chosen.isPassedAlready && stretch.firstAccessesToSlots.isEmpty() && !stretch.looksWhetherValueIsAsMade && stretch.storesThatLookAtCell.isEmpty() && stretch.testsOfStoredValues.isEmpty() && !stretch.orderWordAskedFor && stretch.membersAskedByTheirBytes.isEmpty() && !stretch.someMemberRestsOnByteOfClass;
     Walker::IterationPurity hoistingPurity = !asksInFrontBehindStores ? Walker::IterationPurity::EffectFree : asksKindOfValueAndNothingElse ? Walker::IterationPurity::KnownEffectsOnlyWithInlinees : Walker::IterationPurity::KnownEffectsOnly;
@@ -10060,7 +10060,7 @@ static void openGuessWithTest(Walker& walker, Reference value, const TestOfGuess
                 openGuessWithTest(walker, callee, test, inputBlock, callAfterEndedGuard->place, StretchOfGuess { end, 0, { } });
             } else if (!walker.hasFailed())
                 walker.walkStretch(inputBlock, callAfterEndedGuard->place, end);
-        } else if (chosen.failingSideGuessesAnew) {
+        } else if (chosen.failingSideGuessesAgain) {
             Vector<Walker::RememberedExpectation, 4> expectationsOfNames;
             for (ValueID name : names)
                 expectationsOfNames.append(std::exchange(walker.rememberedExpectationOf(name), Walker::RememberedExpectation { { }, false, false, Walker::RememberedExpectation::IsKnown }));
@@ -11868,7 +11868,7 @@ TypeID expectedCallees(Walker& walker, const BodyValue& call)
     if (isStepped)
         expected = walker.facts().held().resultOfReadByKey(walker.currentFunction(), index.value(given).operand(0));
     else if (index.opcodeOf(given) == Opcode::Call)
-        expected = typeThatCollectionIsExpectedToGive(walker, index.value(given));
+        expected = expectedResultOfCollectionCall(walker, index.value(given));
     else if (isConstruction)
         return classesSeenInCallee(walker, call);
     TypeID closures = expected && !holdsOnlyPrimitives(expected) ? types.withOnlyObjects(expected) : TypeID();
@@ -14433,8 +14433,8 @@ static GuessOpened openGuessAtOperationForGuesses(Walker& walker, const BodyValu
         chosen->admitsAllThatIsExpected = !otherObjectsAnswerNameToo && !readsShadowedMethod && testAdmitsAllThatIsExpectedForGuesses(walker, operation, operand, operandIndex, expectation.type, chosen->tested);
         chosen->failingSideKeepsSites = isInLoop ? expectation.restsOnNamesUsedAlone : isReachedByLoops(walker) && (expectation.restsOnNamesUsedAlone || isParameterThatFrontEndGuessedByNamesAloneForGuesses(walker, operand) || isParameterInferredFromUse(walker, operand));
         chosen->failingSideIsAsLikely |= otherObjectsAnswerNameToo || readsShadowedMethod || (isParameterOfJoinForGuesses(index, index.stripCasts(operand)) && testedLayoutsAnswerNoNameUsedForGuesses(walker, operand, chosen->tested) && nothingIsKnownOfSomeWayIntoJoinForGuesses(walker, operand));
-        chosen->failingSideGuessesAnew = isInLoop && opcode == Opcode::PropGet && operand == object && chosen->layouts && !walker.mayLeaveCopyForCall() && (walker.canRestartIteration() || !walker.isInSpecializedIteration()) && areExpectedOfParsers(walker, chosen->layouts);
-        chosen->failingSideIsAsLikely |= chosen->failingSideGuessesAnew;
+        chosen->failingSideGuessesAgain = isInLoop && opcode == Opcode::PropGet && operand == object && chosen->layouts && !walker.mayLeaveCopyForCall() && (walker.canRestartIteration() || !walker.isInSpecializedIteration()) && areExpectedOfParsers(walker, chosen->layouts);
+        chosen->failingSideIsAsLikely |= chosen->failingSideGuessesAgain;
         if (membersLeftToFailingSide)
             chosen->failingSideAsksFor = membersLeftToFailingSide;
         if (const LinkedCallThatFindsBuiltin* found = callsOfValuesForGuesses.contains(operation.opcode()) ? walker.facts().held().findCallThatFindsBuiltin(walker.currentFunction(), operation.id()) : nullptr) {

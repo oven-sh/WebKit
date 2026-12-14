@@ -557,7 +557,7 @@ static StartsOfModules listStartsOfModules(const TableEncoder& encoder)
 static StartsOfModules nameStartsByRequests(const StartsOfModules& starts, const ModuleLists& lists)
 {
     using Operation = ModuleStartStepData::Operation;
-    constexpr size_t fewestStartsNamedByRequests = 3;
+    constexpr size_t minStartsNamedByRequests = 3;
     if (starts.firstSteps.isEmpty() || lists.requests.size() > ModuleStartStepData::maxOperand)
         return starts;
 
@@ -606,7 +606,7 @@ static StartsOfModules nameStartsByRequests(const StartsOfModules& starts, const
                 endOfRequests = index + 1;
             }
             nextRequest = endOfRequests;
-            if (endOfStarts - step < fewestStartsNamedByRequests)
+            if (endOfStarts - step < minStartsNamedByRequests)
                 result.steps.append(row.subspan(step, endOfStarts - step));
             else {
                 result.steps.append(ModuleStartStepData::create(Operation::CallStartsOfRequests, firstRequest + first));

@@ -4174,7 +4174,7 @@ static bool stubEntersCompiledMethodInWalkBuiltins(Walker& walker, BuiltinID met
     return namesFunction;
 }
 
-TypeID typeThatCollectionIsExpectedToGive(Walker& walker, const BodyValue& call)
+TypeID expectedResultOfCollectionCall(Walker& walker, const BodyValue& call)
 {
     if (call.opcode() != Opcode::Call)
         return { };

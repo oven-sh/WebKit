@@ -32,7 +32,7 @@ static constexpr OpcodeSet stepsByNumberOrFactorOfCountersOfLoops = stepsByNumbe
 static constexpr OpcodeSet operatorsOnBitsOfCountersOfLoops { Opcode::BitOr, Opcode::BitAnd, Opcode::BitXor, Opcode::BitNot, Opcode::LShift, Opcode::RShift };
 static constexpr OpcodeSet accessesUnderKeysInCountersOfLoops { Opcode::ElemGet, Opcode::ElemSet };
 static constexpr size_t mostNamesOfCounterOfLoop = 16;
-static constexpr size_t mostNamesOfStep = 4;
+static constexpr size_t maxNamesPerCounterStep = 4;
 static constexpr size_t maxLoopCounterSteps = 128;
 
 using NamesOfCounterOfLoop = Vector<ValueID, mostNamesOfCounterOfLoop>;
@@ -439,7 +439,7 @@ static bool isSteppedAllRoundInCountersOfLoops(Walker& walker, const BodyIndex& 
     UsersOfNamesInCountersOfLoops usersLeft(users);
     size_t numberOfSteps = 0;
     auto add = [&](ValueID name, bool standsBehindStep) {
-        if (names.size() >= mostNamesOfCounterOfLoop + std::min<size_t>(numberOfSteps * mostNamesOfStep, maxLoopCounterSteps))
+        if (names.size() >= mostNamesOfCounterOfLoop + std::min<size_t>(numberOfSteps * maxNamesPerCounterStep, maxLoopCounterSteps))
             return;
         numberOfSteps += !index.isParameter(name) && (stepsByOneOfCountersOfLoops | stepsByNumberOfCountersOfLoops).contains(index.opcodeOf(name));
         names.append(name);

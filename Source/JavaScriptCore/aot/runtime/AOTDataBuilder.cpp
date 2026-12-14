@@ -387,7 +387,7 @@ static JSArray* tryBuildArrayOfValues(Builder& builder, const ArrayNode& node)
 static JSCellButterfly* tryCreateStorageOfWords(VM& vm, State& state, const ArrayNode& node)
 {
     uint32_t count = static_cast<uint32_t>(node.words.size());
-    if (node.indexingType != ArrayWithContiguous || count < AtomListTable::fewestWordsOfConstantList || count > AtomListTable::maxWords)
+    if (node.indexingType != ArrayWithContiguous || count < AtomListTable::minWordsInConstantList || count > AtomListTable::maxWords)
         return nullptr;
     bool holdsWordsAlone = std::ranges::all_of(node.words, [](uint64_t word) {
         return DataWord::kindOf(word) == DataWord::Kind::StringConstant;

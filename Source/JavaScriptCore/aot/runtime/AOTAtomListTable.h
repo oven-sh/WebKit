@@ -16,7 +16,7 @@ struct AtomListTable {
     static constexpr unsigned sizeInElements = numberOfSlots / sizeof(uint64_t);
     static_assert(!(numberOfSlots % sizeof(uint64_t)) && maxWords < 255);
 
-    static constexpr unsigned fewestWordsOfConstantList = 16;
+    static constexpr unsigned minWordsInConstantList = 16;
 
     static constexpr unsigned factorOfFirst = 5;
     static constexpr unsigned factorOfMiddle = 3;

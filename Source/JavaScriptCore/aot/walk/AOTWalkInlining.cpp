@@ -1354,8 +1354,8 @@ static bool copyPaysAtInlining(const Walker& walker, FunctionID callee, size_t n
         return true;
     const BodyIndex* bodyOfCallee = walker.facts().bodies().find(callee);
     bool storesField = bodyOfCallee && bodyOfCallee->holdsAnyOf(OpcodeSet { Opcode::PropSet, Opcode::PrivateSet });
-    bool fitsCopyAroundIt = storesField && walker.operationsCopiedAtWrittenCall() + operations <= inlineLimitInLoopsWithoutObjects && !isInBlockThatThrows(walker);
-    if (place.caller != walker.unit().function && !fitsCopyAroundIt && (place.caller != walker.currentFunction() || (!walker.isInLoopOfBodyAtWork() && !walker.program().at(callee).has(FunctionFlags::HasRestParameter)) || walker.operationsCopiedAtWrittenCall() + summary.numberOfOperations > window))
+    bool fitsInSurroundingCopy = storesField && walker.operationsCopiedAtWrittenCall() + operations <= inlineLimitInLoopsWithoutObjects && !isInBlockThatThrows(walker);
+    if (place.caller != walker.unit().function && !fitsInSurroundingCopy && (place.caller != walker.currentFunction() || (!walker.isInLoopOfBodyAtWork() && !walker.program().at(callee).has(FunctionFlags::HasRestParameter)) || walker.operationsCopiedAtWrittenCall() + summary.numberOfOperations > window))
         return false;
     if (summary.numberOfOperations > inlineLimitInLoopsWithoutObjects && summary.numberOfOperations <= inlineLimitInLoopsWithoutObjects + maxThrowingOperations) {
         if (const BodyIndex* body = walker.facts().bodies().find(callee); body && summary.numberOfOperations <= inlineLimitInLoopsWithoutObjects + failingPrivateNameCheckOperations(*body))
@@ -3619,7 +3619,7 @@ static bool guardsAskForUndefinedAlone(Walker& walker, FunctionID callee, std::s
     return someGuardAsks;
 }
 
-static bool someGuardAsksForObjectsThatNeverCome(Walker& walker, FunctionID callee, std::span<const Reference> entryArguments)
+static bool hasGuardForObjectsThatNeverArrive(Walker& walker, FunctionID callee, std::span<const Reference> entryArguments)
 {
     for (uint32_t index = 0; index < entryArguments.size(); ++index) {
         if (entryArguments[index].isValue() && parameterIsNoneOfObjects(walker, callee, index, walker.typeOf(entryArguments[index])))
@@ -3714,7 +3714,7 @@ static bool readsParameterElements(Walker& walker, const BodyIndex& index)
 static bool readsElementsOfParameterFields(Walker& walker, const BodyIndex& index)
 {
     static constexpr uint32_t fewestReads = 3;
-    static constexpr uint32_t mostValuesPerRead = 16;
+    static constexpr uint32_t maxValuesPerRead = 16;
     uint32_t reads = 0;
     for (uint32_t number = 0; number < index.numberOfBlocks(); ++number) {
         if (!index.isReachable(BlockID(number)) || index.loopOf(BlockID(number)))
@@ -3735,7 +3735,7 @@ static bool readsElementsOfParameterFields(Walker& walker, const BodyIndex& inde
                 ++reads;
         }
     }
-    return reads >= fewestReads && reads * mostValuesPerRead >= index.numberOfValues();
+    return reads >= fewestReads && reads * maxValuesPerRead >= index.numberOfValues();
 }
 
 bool isKeyOfKnownRange(const BodyIndex& index, ValueID written)
@@ -3761,7 +3761,7 @@ bool isKeyOfKnownRange(const BodyIndex& index, ValueID written)
 static bool readsViewsUnderKeysOfKnownRanges(Walker& walker, const BodyIndex& index)
 {
     static constexpr uint32_t fewestReads = 3;
-    static constexpr uint32_t mostValuesPerRead = 16;
+    static constexpr uint32_t maxValuesPerRead = 16;
     uint32_t reads = 0;
     for (uint32_t number = 0; number < index.numberOfBlocks(); ++number) {
         if (!index.isReachable(BlockID(number)))
@@ -3775,7 +3775,7 @@ static bool readsViewsUnderKeysOfKnownRanges(Walker& walker, const BodyIndex& in
                 ++reads;
         }
     }
-    return reads >= fewestReads && reads * mostValuesPerRead >= index.numberOfValues();
+    return reads >= fewestReads && reads * maxValuesPerRead >= index.numberOfValues();
 }
 
 bool stepsParameterRoundCycle(Walker&);
@@ -4292,7 +4292,7 @@ bool Walker::walkInline(const BodyValue& call, FunctionID callee, std::span<cons
         m_state.forbidRestart();
     callsBack |= isInCallbackCopy();
 
-    if (isInLoop() && !inlinedHeadBlocks && !site.isTailCall && !site.resultIsReturnedAtOnce && ((!canRestartIteration() && guardsAskForUndefinedAlone(*this, callee, entryArguments.span())) || someGuardAsksForObjectsThatNeverCome(*this, callee, entryArguments.span())))
+    if (isInLoop() && !inlinedHeadBlocks && !site.isTailCall && !site.resultIsReturnedAtOnce && ((!canRestartIteration() && guardsAskForUndefinedAlone(*this, callee, entryArguments.span())) || hasGuardForObjectsThatNeverArrive(*this, callee, entryArguments.span())))
         m_walksCopyWhereItsGuardFailed = true;
     auto endWalkWhereGuardFailed = makeScopeExit([&] {
         m_walksCopyWhereItsGuardFailed = false;

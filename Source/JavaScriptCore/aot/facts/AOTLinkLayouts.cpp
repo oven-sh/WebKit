@@ -3822,7 +3822,7 @@ bool LinkFlow::canCopySkipField(LayoutID layout) const
         || layoutsGivenAccessorsByDescriptorsInSight.get(index) || layoutsWithKnownAccessors.get(index) || lostLayouts.get(index) || escapedLayouts.get(index) || m_parserAllocatedLayouts.quickGet(index);
 }
 
-bool LinkFlow::letGoOfCopiesThatMaySkipFields()
+bool LinkFlow::escapeCopiesThatMaySkipFields()
 {
     if (!m_copiesThatMakeObjects) {
         m_copiesThatMakeObjects.emplace();
@@ -8703,7 +8703,7 @@ void WriterOfLinkLayouts::noteAccessorAssignedToClass(FunctionID id, const ThinS
     if (change.kind == SummaryChange::Kind::DefinesByDescriptor && change.laysAccessorAsWritten && change.key && change.other != noSummaryNode && m_flow.reading() == WhatUnseenCodeDoes::OnlyReadsAndCalls) {
         LayoutID decorated = findDecoratedClass(id, change.site);
         if (FunctionID function = decorated ? findOnlyFunctionAt(id, change.other) : FunctionID()) {
-            bool isSetter = change.laysSetterOfDecorator;
+            bool isSetter = change.definesDecoratorSetter;
             noteAccessorAssignedToClass(id, change.site, decorated, change.key, isSetter ? FunctionID() : function, isSetter ? function : FunctionID());
             noteAssignmentOutsideClass(id, change.site, decorated, change.key, { });
         }

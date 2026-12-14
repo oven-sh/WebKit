@@ -6512,9 +6512,9 @@ bool Modules::tryRecordOrdinaryRequire(ModuleID target, ModuleID referrer)
     ModuleStatus current = status(target);
     uint64_t pair = static_cast<uint64_t>(referrer.index() + 1) << 32 | target.index();
     if (current == ModuleStatus::Evaluated || current == ModuleStatus::Evaluating) {
-        if (m_lastRequires.isEmpty()) [[unlikely]]
-            m_lastRequires.fill(0, numberOfLastRequires);
-        if (std::exchange(m_lastRequires[target.index() % numberOfLastRequires], pair) == pair)
+        if (m_recentRequires.isEmpty()) [[unlikely]]
+            m_recentRequires.fill(0, maxRecentRequires);
+        if (std::exchange(m_recentRequires[target.index() % maxRecentRequires], pair) == pair)
             return true;
         constexpr size_t fewestSettledTogether = 1024;
         if (m_ordinaryRequires.size() >= std::max<size_t>(fewestSettledTogether, 2 * m_recordedRequires.size())) [[unlikely]]

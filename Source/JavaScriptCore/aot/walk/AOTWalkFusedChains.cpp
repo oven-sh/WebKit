@@ -470,7 +470,7 @@ static bool stubRunsOnlyMethod(const Walker& walker, const BodyValue& firstCall,
     return (place >= parameters.size() || !isKnownElementType(walker, parameters[place].seenToArrive)) && stubCanRunCallback(walker.program(), walker.facts(), firstMethod, callback, !!chain.start);
 }
 
-static bool listHoldsNoneOfObjectsThatCallbackExpects(Walker& walker, Reference list, FunctionID callback, unsigned placeOfElement)
+static bool listLacksObjectsExpectedByCallback(Walker& walker, Reference list, FunctionID callback, unsigned placeOfElement)
 {
     if (!list || !list.isValue() || placeOfElement >= walker.program().at(callback).numberOfPositionalParameters())
         return false;
@@ -492,7 +492,7 @@ bool fuseChainOfCallbacks(Walker& walker, const BodyValue& firstCall, BuiltinID 
     Reference receiver = walker.referenceOf(firstCall.thisValueOperand());
     if (!chain.links.isEmpty() && receiver && receiver.isValue() && !isKnownPristine(walker, receiver) && isArraySubclassInstance(walker, walker.typeOf(receiver)))
         return false;
-    if (chain.firstCallback && listHoldsNoneOfObjectsThatCallbackExpects(walker, receiver, chain.firstCallback, chain.end == EndOfFusedChain::Reduce && chain.links.isEmpty() ? 1 : 0))
+    if (chain.firstCallback && listLacksObjectsExpectedByCallback(walker, receiver, chain.firstCallback, chain.end == EndOfFusedChain::Reduce && chain.links.isEmpty() ? 1 : 0))
         return false;
     FunctionID text = findTextOfFusedChain(walker, chain);
     const BodyIndex& index = walker.currentBodyIndex();

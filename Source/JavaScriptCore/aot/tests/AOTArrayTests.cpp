@@ -260,7 +260,7 @@ static void testProfileReviewIntervalGrowsWhileNothingChanges()
     AOT_TEST_CHECK(profile.capacity() == 1);
 }
 
-static void testProfileIsReviewedSeldomAlthoughNoArrayIsKnown()
+static void testProfileIsRarelyReviewedWithoutArray()
 {
     ArrayAllocationProfile profile { };
     for (unsigned reviews = 1; reviews < window; ++reviews) {
@@ -314,7 +314,7 @@ std::span<const NativeTest> arrayTests()
         { "arrays/profile/samples-walk-through-the-residues-of-the-interval"_s, testProfileSamplesWalkThroughTheResiduesOfTheInterval },
         { "arrays/profile/learns-nothing-from-lists-that-are-still-empty"_s, testProfileLearnsNothingFromListsThatAreStillEmpty },
         { "arrays/profile/review-interval-grows-while-nothing-changes"_s, testProfileReviewIntervalGrowsWhileNothingChanges },
-        { "arrays/profile/is-reviewed-seldom-although-no-array-is-known"_s, testProfileIsReviewedSeldomAlthoughNoArrayIsKnown },
+        { "arrays/profile/is-reviewed-seldom-although-no-array-is-known"_s, testProfileIsRarelyReviewedWithoutArray },
         { "arrays/recent"_s, testRecentArrays },
     };
     return tests;

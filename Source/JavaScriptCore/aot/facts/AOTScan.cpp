@@ -2046,7 +2046,7 @@ private:
         ValueID resumption;
         uint32_t step { 0 };
         uint32_t block { noBlock };
-        uint32_t blockThatGoesOn { noBlock };
+        uint32_t continuingBlock { noBlock };
     };
     Vector<StepOfReturnHandedOnInScan> m_stepsOfReturnsHandedOn;
     Vector<EdgeLeadingBackInScan> m_edgesLeadingBack;
@@ -4406,7 +4406,7 @@ ListInScan ScanOfBody::listHandedOver(ValueID argument, uint32_t from, BodyTarge
     const StepOfReturnHandedOnInScan& handedOn = m_stepsOfReturnsHandedOn.last();
     BodyValue value = definitionOf(argument.index());
     bool isStep = value && value.opcode() == Opcode::ResultAt && value.as<Opcode::ResultAt>().resultsOperand() == handedOn.resumption && value.as<Opcode::ResultAt>().index() == static_cast<uint32_t>(IteratorResumeResult::Value);
-    return isStep && handedOn.blockThatGoesOn == target.block().index() ? listOfNode(handedOn.step) : listOf(argument);
+    return isStep && handedOn.continuingBlock == target.block().index() ? listOfNode(handedOn.step) : listOf(argument);
 }
 
 ALWAYS_INLINE_INTO_OTHER_FILES void ScanOfBody::readArgumentsOf(uint32_t from, BodyTarget target, KindOfEdgeInScan kind)
@@ -6994,7 +6994,7 @@ void ScanOfBody::addDecoratedAccessor(ValueID site, ListInScan holder, PropertyK
 {
     addChange(SummaryChange::Kind::DefinesByDescriptor, site, holder, key, listOfNode(function));
     m_summary.changes.last().laysAccessorAsWritten = true;
-    m_summary.changes.last().laysSetterOfDecorator = isSetter;
+    m_summary.changes.last().definesDecoratorSetter = isSetter;
 }
 
 void ScanOfBody::readDecoratorsOfMethod(const BodyValue& value)
@@ -8217,7 +8217,7 @@ ALWAYS_INLINE const uint32_t* ScanOfBody::readTerminator(const BodyTerminator& t
     if (!m_stepsOfReturnsHandedOn.isEmpty() && test && test.opcode() == Opcode::ResultAt && test.as<Opcode::ResultAt>().resultsOperand() == m_stepsOfReturnsHandedOn.last().resumption && test.as<Opcode::ResultAt>().index() == static_cast<uint32_t>(IteratorResumeResult::Done)) [[unlikely]] {
         if (terminator.taken().block() != terminator.notTaken().block()) {
             m_stepsOfReturnsHandedOn.last().block = block;
-            m_stepsOfReturnsHandedOn.last().blockThatGoesOn = terminator.notTaken().block().index();
+            m_stepsOfReturnsHandedOn.last().continuingBlock = terminator.notTaken().block().index();
         }
     }
     std::optional<uint32_t> targetWithoutParent = findTargetWithoutParent(test);
