@@ -8039,6 +8039,19 @@ void CodeGenerator::findBoxesOnlyTakenAsNumbers()
     m_boxesOnlyTakenAsNumbers.clearAll();
     if (!code().hasLoops() || !code().opcodesOfValues().contains(Opcode::Box) || !code().opcodesOfValues().contains(Opcode::Narrowed))
         return;
+    Vector<ValueID, 16> boxes;
+    for (BlockID id : m_order) {
+        const Block& block = code().at(id);
+        if (!block.isInLoop || block.frequency != BlockFrequency::Normal)
+            continue;
+        for (ValueID value : code().valuesOf(id)) {
+            const Operation& operation = code().at(value);
+            if (operation.opcode == Opcode::Box && operation.representation == Representation::JSValue && representationOf(operation.valueOperand()) == Representation::Double && !code().isConstant(operation.valueOperand()))
+                boxes.append(value);
+        }
+    }
+    if (boxes.isEmpty())
+        return;
     auto isBoxed = [&](ValueID value) {
         return value && !code().isConstant(value) && representationOf(value) == Representation::JSValue;
     };
@@ -8048,7 +8061,6 @@ void CodeGenerator::findBoxesOnlyTakenAsNumbers()
         if (isBoxed(value) && !takenOtherwise.set(value.index()))
             pending.append(value);
     };
-    Vector<ValueID, 16> boxes;
     Vector<std::pair<ValueID, ValueID>, 32> namesBehind;
     for (BlockID id : m_order) {
         const Block& block = code().at(id);
@@ -8069,8 +8081,6 @@ void CodeGenerator::findBoxesOnlyTakenAsNumbers()
         });
         for (ValueID value : code().valuesOf(id)) {
             const Operation& operation = code().at(value);
-            if (operation.opcode == Opcode::Box && operation.representation == Representation::JSValue && block.isInLoop && block.frequency == BlockFrequency::Normal && representationOf(operation.valueOperand()) == Representation::Double && !code().isConstant(operation.valueOperand()))
-                boxes.append(value);
             operation.forEachOperand([&](ValueID operand, uint32_t operandIndex) {
                 if (!isBoxed(operand))
                     return;
@@ -8085,8 +8095,6 @@ void CodeGenerator::findBoxesOnlyTakenAsNumbers()
             });
         }
     }
-    if (boxes.isEmpty())
-        return;
     std::ranges::sort(namesBehind);
     while (!pending.isEmpty()) {
         ValueID taken = pending.takeLast();

@@ -200,8 +200,24 @@ void ExceptionEmitter::findHandlersThatSeeNothing()
     if (handlers.isEmpty())
         return;
 
+    // What is caught is used nowhere but in blocks that a handler leads to.
+    Vector<BlockID, 16> blocksBehindHandlers;
+    BitVector isBehindHandler;
+    auto addBlock = [&](BlockID id) {
+        if (m_code.isReached(id) && !isBehindHandler.set(id.index()))
+            blocksBehindHandlers.append(id);
+    };
+    for (BlockID handler : handlers)
+        addBlock(handler);
+    for (size_t index = 0; index < blocksBehindHandlers.size(); ++index) {
+        m_code.forEachEdgeOf(blocksBehindHandlers[index], [&](EdgeID, const Edge& edge) {
+            addBlock(edge.to);
+        });
+    }
+
     CaughtValues caught;
-    forEachReachedBlock([&](BlockID id, const Block& block) {
+    for (BlockID id : blocksBehindHandlers) {
+        const Block& block = m_code.at(id);
         for (ValueID value : m_code.valuesOf(id)) {
             const Operation& operation = m_code.at(value);
             operation.forEachOperand([&](ValueID operand, uint32_t) {
@@ -245,7 +261,7 @@ void ExceptionEmitter::findHandlersThatSeeNothing()
                     caught.noteUse(definitionOf(arguments[i]));
             }
         });
-    });
+    }
     caught.finish();
 
     for (BlockID handler : handlers) {
