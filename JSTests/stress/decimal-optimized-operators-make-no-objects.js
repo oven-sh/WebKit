@@ -1,4 +1,4 @@
-//@ requireOptions("--useDecimal=1", "--useDecimalLiterals=1", "--useDecimalOperators=1", "--useConcurrentJIT=0")
+//@ requireOptions("--useDecimal=1", "--useDecimalLiterals=1", "--useDecimalOperators=1", "--useConcurrentJIT=0", "--thresholdForFTLOptimizeAfterWarmUp=1000", "--thresholdForFTLOptimizeSoon=100")
 //@ runDefault
 //@ runDefault("--useDecimalReuse=0")
 // As decimal-optimized-code-makes-no-objects.js.

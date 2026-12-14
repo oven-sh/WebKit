@@ -216,6 +216,8 @@ static bool hasDecimalOperations(CodeBlock* baselineCodeBlock)
 {
     if (CodeBlock* replacement = baselineCodeBlock->replacement(); replacement && replacement->learnsFromExitSitesAlone())
         return true;
+    if (baselineCodeBlock->costOfDecimalOperators())
+        return true;
     bool result = false;
     ConcurrentJSLocker locker(baselineCodeBlock->m_lock);
     baselineCodeBlock->forEachLLIntOrBaselineCallLinkInfo([&](DataOnlyCallLinkInfo& callLinkInfo) {
