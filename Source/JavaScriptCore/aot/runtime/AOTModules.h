@@ -1908,7 +1908,8 @@ public:
     void runFileThatWaitsForItsTurn(ModuleID);
     bool isAskedForBehindLoadInFlight(ModuleID moduleOrFacade);
     void recaptureExports(ModuleID);
-    void takeExportsAnew(ModuleID moduleOrFacade);
+    enum class NamespaceOfOtherThread : bool { IsReplaced, IsKept };
+    void takeExportsAnew(ModuleID moduleOrFacade, NamespaceOfOtherThread = NamespaceOfOtherThread::IsReplaced);
     void didChangeFilesMadeAndNotStored(ModuleID moduleOrFacade, bool hasOneMore)
     {
         m_filesMadeAndNotStored += hasOneMore ? 1 : -1;

@@ -70,6 +70,7 @@ Outside of this section and the one above, "thread" means a carrier.
   On Linux any read, write, open or close of a pipe can, since a blocked `splice()` holds its mutex. For a call that is likely to be brief the carrier waits, and in a burst of them both sides spin.
   It waits for a second if the Thread `holdsForeignLock()`, or if thousands are parked in the same `Lane` and it has no started Thread to run.
   Bun prints uncaught errors and some of its own warnings from the carrier. If a helper did, the other Threads could write into an error, or exit ahead of it, while the reader is slow.
+  A helper has no reference to the `VMGroup`, or it could be the one that destroys it, at any time after the VMs. `destroyThreads()` waits until each has returned from the `unpark()` of its Thread.
   Streams, the shell and `Bun.serve()` read pipes on the carrier: a helper makes that take half as long again. Bun also opens a FIFO there if that is done without blocking (streams, `Bun.write()`,
   a `FileSink`, `Bun.serve()`), and closes one there in the shell and for `closeSync()`.
 - **FFI.** With its first call a Thread reserves its carrier, out of the same number as those that block on their descriptor. One that cannot, or that shares its carrier,
@@ -850,6 +851,8 @@ before that frees the empty blocks of every heap, since their threads may be blo
 
 With `BUSE(HARDENED_MALLOC)` freed memory stays with its kind of cell, in lists that all heaps of the group share (`RetiredMemoryOfGroup`).
 So a cage that one kind has filled has room for that kind on any thread afterwards, and none for a new heap.
+The group has one `RetiredPages`, so one order, one budget and one lock for all of those lists. A sleeping carrier runs no timer, so it releases
+the pages in `sweepWhileIdle()` once no thread takes any. Pages are released without the lock. A thread that takes a piece waits only if that piece is being released.
 
 Compiled code stops for other threads in loops, where it enters a function, and (for a collection only) in allocations. It does
 not at the poll behind an operation or at a late frame setup, of which the optimizer knows nothing. A function that may be part of a
@@ -1034,7 +1037,7 @@ To compile any program with the bit, pass `admit=Threads` to `testaot` or `--aot
 - **When?** What runs before the first thread can start races with nothing. Nothing is known about when a thread ends, but for its result.
 - **Is the object published yet?** Each step that hands objects to another thread is an event, an object has the events that can publish it, and a reference has the events that may have happened since its object was made. So the code that fills an object and then publishes it stays as it is.
 
-A module of start-up *starts alone* if every other one that may start a thread waits for it. None does if unknown code may start a thread and may run during start-up without being called: code from disk, a Worker's script or preload, or what `import defer` evaluates at once. A module that can be found by name counts as a Worker's script if it, or what it loads, names `Thread` or evaluates text. Nor does one start alone that such code may load. The others run beside threads, and on them as soon as any thread runs unknown code, which every load of a module is. That does not rest on which thread the loader picks.
+A module of start-up *starts alone* if every other one that may start a thread waits for it. None does if unknown code may start a thread and may run during start-up without being called: code from disk, a Worker's script or preload, or what `import defer` evaluates at once. A module that can be found by name counts as a Worker's script if it, or what it loads, names `Thread` or evaluates text. Text that it hands to `node:vm` is missed, and the check below stops such a program if it is analyzed. Nor does one start alone that such code may load. The others run beside threads, and on them as soon as any thread runs unknown code, which every load of a module is. That does not rest on which thread the loader picks.
 
 Locks play no part: an access under a `Lock` is `Shared`. A write that may add or move a property makes every access to that object `Shared`, and a store to a field that it was made with only those to that name.
 
@@ -1042,13 +1045,15 @@ A program that takes too much work is followed again more coarsely, and in the e
 
 Nearly every large program has a way to `Function` or to a computed global, and so to `Thread`. The analysis does not take that for a start of a thread, unless the program spells the name in a string or lets the constructor escape. Instead the image lists the functions that the program was seen to start, and `new Thread` refuses any other. The list may be empty, and a bound function counts as its target. The check does not rest on knowing the ways to `Thread`: a listed function that unknown code can reach is taken to be started by it, and where there can be no list, as for a built-in, unknown code is taken to start anything. The same goes for `Thread.current`. Its getter returns a stand-in that has the `id`, is not extensible and cannot be joined, so no object that the analysis follows can be reached through it. Where the program writes `Thread.current` in those words, the front end adds a call of a private function that gives the real object. If the program is seen to read it in any other way, or is likely to, there is no stand-in and the `Thread` objects escape.
 
-The prototypes of an escaped object, and their methods, have not escaped themselves. They count as written only by what the program does with a prototype or a method that it takes from the Unknown object. A thread that settles an escaped promise runs unknown code.
+All that an escaped object leads to has escaped, its prototypes, their methods and their constructors included, because native code has too many ways to hand those out. A thread that settles an escaped promise runs unknown code.
 
-The library counts as writing to those that the program may hand it, under the keys that its reached code stores to. Where it climbs to a prototype by itself it must only read. Both rules rest on seeing the program take the prototype or the method, so they miss one that native code hands it.
+Unknown code is taken to have every built-in object. What the program stores on one escapes, and a lookup that reaches one may find an unknown accessor under any key that the lock leaves open. So `JSON.parse(text).id` runs unknown code, since the value may be an array. So does the use of a member that stays open. The executable locks every other member that a lookup finds (`staysOpen()`). An error escapes when its stack is made, for a hook that unknown code may have set.
 
-Unknown code is taken to have every built-in object, so what the program stores on one escapes. What the program stores on the Unknown object may be found under that key on any built-in. In a program that loads machine code, so may anything under a key that is no built-in member. None of this asks how the object got there, because native code has too many ways to hand one out.
+A program that can load an addon or run unseen code is not analyzed, and no other may call `getProtectedObjects()` of `bun:jsc`. That includes one that calls `process.emit()`, imports a computed name or evaluates text, so what this section says of such programs holds only under `--aot-testing=AssumeNoAddon`, which `CheckSharingAtRunTime` implies. An addon that is loaded out of sight is unknown code like the library.
 
-An error that nothing handles is read, with all that it leads to, on the thread that prints it, and its getters run there.
+A lookup that may find what unknown code has added makes much of a small program shared, which would hide a mistake in any other rule from its test. So the tests also run with `--aot-testing=AssumeNothingAdded`, which takes unknown code to store on no built-in and no prototype. That is unsound.
+
+An error that nothing handles is read, with all that it leads to, on the thread that prints it, and its getters run there. A `name` or `message` that the library has put on its built-in prototype is missed, and code there fails the main-thread check. If there may be a listener, a promise that may be rejected escapes.
 
 The names `undefined`, `null`, `true` and `false`, and the integers that only a BigInt can spell, share the key of elements, because any computed key may be one of them. So an executable with threads refuses them on built-in prototypes, and refuses to store an object, a string or a symbol under them in a typed array.
 
@@ -1060,11 +1065,11 @@ Marks in the table let the analysis follow a few functions of the host on a thre
 
 - `RunsNoLibraryOnThreads` (`setTimeout`, `setInterval`): the host leaves the warning of a delay to the main thread unless the program listens for it. An interval is a job that queues itself. A thread ends after its timers, or ends those that have no reference.
 - `LoadsOnlyModulesForThreads` (`process.nextTick`): the callback is a job. The modules behind it are `Shared`, and the rest of the library at least `ReadOnly`. Not beside a module with `HooksModulesForThreads`.
-- `RunsNoLibraryForPlainData` (`fetch`, reading a `Response`): all that the operands lead to is read. If that has a function, or an instance that is not marked, or has escaped, the call is unknown code too. Not beside such a module either.
+- `RunsNoLibraryForPlainData` (`fetch`, reading a `Response`): all that the operands lead to is read. If that has a function, or an instance that is not marked, or has escaped, the call is unknown code too. Not beside such a module either. At present a `fetch` on a thread always ends up as unknown code, through lookups that reach built-in prototypes.
 
 Otherwise those, and any `node:` module, are by default unknown code on a thread. One such call makes the whole library and all that has escaped `Shared`, on the main thread too. What has not escaped keeps its code. Of twelve small kernels (Linux x64, with assertions) eight took the same time for it, three 1.35 to 1.7 times as long, and one 16 times: `push` and `pop` on arrays that the main thread had emitted.
 
-The rest of this section holds only with `--aot-testing=TellLibraryApart`, which avoids that cost. It is off because it trusts some forty modules, and a VM between two threads, to keep nothing that the marks do not tell of. Each review has found more such ways, and a missed one corrupts the heap.
+The rest of this section holds only with `--aot-testing=TellLibraryApart`, which avoids that cost only where no thread makes such a lookup. It is off because it trusts some forty modules, and a VM between two threads, to keep nothing that the marks do not tell of. Each review has found more such ways, and a missed one corrupts the heap.
 
 With it, a program whose Unknown object comes out `Shared` is followed once more, with `Limits::tellsLibraryApart` (`AOTSharingLibrary.cpp`). The first answer stands unless the second finds that no thread runs unknown code. In the second the library's own code and objects are all `Shared`, and the program's objects only if they can get from one thread to another.
 

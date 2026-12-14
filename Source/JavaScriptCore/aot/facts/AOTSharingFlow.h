@@ -82,7 +82,7 @@ enum class Side : uint8_t { Main, Thread };
 
 enum class Reach : uint8_t {
     Followed,
-    // Unknown code reads and calls it. It is written there only by a program that takes prototypes or methods from the Unknown object.
+    // A variable that unknown code only reads. Or an object that local code reads and calls, and that only a program that climbs to it writes there.
     Exposed,
     Escaped,
 };
@@ -246,6 +246,7 @@ struct AccessData {
     Node loaded;
     Node stored;
     bool isToOtherReceiver { false }; // The name was looked up in another object, so it is defined whatever this one inherits.
+    bool makesPrototype { false }; // The base becomes one. Its own link is not what is read, so it does not help that that is locked.
 };
 
 struct Reaction {
@@ -285,6 +286,8 @@ struct Limits {
     bool givesUpOnFullSet;
     uint64_t work;
     bool tellsLibraryApart { false };
+    // Unsound, for tests: unknown code stores on no built-in, and a prototype or a method that it reaches is only Exposed.
+    bool assumesNothingAdded { false };
 };
 
 // No Node is as good as one that stays empty.
@@ -315,6 +318,7 @@ public:
     std::span<const Object> contentsOf(Object, Key);
     Side sideOf(Step step) { return at(at(step).activation).side; }
     bool tellsLibraryApart() const { return m_limits.tellsLibraryApart; }
+    bool assumesNothingAdded() const { return m_limits.assumesNothingAdded; }
     bool isUnknown(Object object) { return at(object).kind == ObjectKind::Unknown; }
     bool isUnknownProperty(Object object) { return at(object).kind == ObjectKind::UnknownProperty; }
     // Otherwise whatever may be printed has escaped to the listeners.
@@ -331,7 +335,9 @@ public:
     bool hooksStackTraces() { return !objectsOf(m_hooksStackTraces).empty(); }
     bool isOfLibrary(FunctionID) const;
     bool isConstantMember(Object, Key);
-    // For one that is built in or Exposed.
+    BitVector membersToLock(); // Once it is solved.
+    bool isOwnLength(Object, Key);
+    // For one that is Exposed.
     bool mayBeWrittenAsUnknown(Object);
     FunctionID functionOf(RuntimeFunctionID) const;
     Vector<FunctionID> functionsBehind(BuiltinID) const;
@@ -437,6 +443,7 @@ private:
     // Objects.
     Object newObject(ObjectKind, Activation maker = { });
     Object objectOf(BuiltinID, ObjectKind = ObjectKind::Builtin);
+    Object accessorsOfProto();
     Object objectOf(VariableID);
     Object allocate(Step, ObjectKind, BuiltinID prototype = { }, uint32_t tag = 0);
     Object allocateInstance(Step, BuiltinClassID, uint32_t tag = 0);
@@ -461,6 +468,7 @@ private:
     Node givenConstructorOf(Object);
     Node lossOfConstructorOf(Object);
     void mayLoseConstructor(Object);
+    void didDelete(Node base, Key);
     void didDeleteFrom(Node);
     void setPrototype(Step, Node base, Node prototype);
     Node foundIn(Object, Key, Depth);
@@ -476,6 +484,8 @@ private:
     void didRaiseReach(Object, Reach, Object world);
     void leakContents(Object, const Place&, Object world);
     bool isSeenWritten(BuiltinID) const;
+    Node seenWritesTo(Object, Key);
+    Node staysOpen(BuiltinID);
     void mayBeInheritedByUnknown(BuiltinID);
     void didLeakBuiltin(BuiltinID);
     void didSpell(Key);
@@ -674,6 +684,8 @@ private:
     Object m_writesToUnknown; // Has unknownProperty under the keys that the program writes on the Unknown object.
     Object m_writesToPrototypes; // Has unknownProperty under the keys that unknown code may write on Exposed and built-in objects.
     Object m_writesOfLibrary; // The same for the keys that unknown code may write on what it is handed.
+    Object m_accessorsOfProto;
+    Object m_deletedFrom; // Has, under a key, the built-in and unknown objects that the program may delete it from.
     Object m_takenFromUnknown; // Has something under the keys that the program reads of the Unknown object, and not just for a call.
     Object m_aboveUnknown; // Goes with each prototype or constructor that is read of the Unknown object, to tell if unknown code gets one.
     Object m_maybeAboveUnknown; // Likewise with what is read of it under a computed name.
@@ -689,6 +701,7 @@ private:
     Node m_threadsChangeErrorsOfEngine; // Or read what is added to them when they are printed.
     Node m_mayFindThreadUnseen;
     Node m_showsCurrentThread;
+    MapOfWords<Node> m_membersThatMayStayOpen; // By index.
     Node m_threadsRunAnywhere;
     Node m_runsLocalCode;
     Node m_hooksLibrary; // Local code may run unknown code.

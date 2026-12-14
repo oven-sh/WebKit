@@ -126,6 +126,8 @@ public:
     const Vector<FunctionID>* onlyEntriesOfThreads() const;
     // They also need Thread.current to be a stand-in that holds nothing. Only if there is such a list.
     bool mustHideCurrentThread() const;
+    // And these members of built-ins to be locked, beside Facts::builtinMembersLockedAtStartUp().
+    BitVector membersToLock() const;
 
     // Empty unless the build asks for ReportSet::Sharing.
     std::span<const Wire::SharingRemarkRecord> remarks() const;

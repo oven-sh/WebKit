@@ -11,6 +11,7 @@
 #include "ThreadPlatform.h"
 #include "ThreadScheduler.h"
 #include "UGPRPair.h"
+#include <bmalloc/BPlatform.h>
 #include <wtf/FixedVector.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -691,7 +692,10 @@ public:
 
     ThreadCarrier& root() { return m_root; }
     bool isTerminating() const { return m_isTerminating.load(); }
+    void setRefusesThreads(bool value) { m_refusesThreads.store(value); }
     void terminateThreads();
+    // It has a Thread, so the termination cannot have ended.
+    void includeInTermination(ThreadCarrier&);
     // False if no thread is left.
     bool addWaiterForAllThreads(ThreadWaiter&);
     void wakeWaitersForAllThreads();
@@ -776,6 +780,7 @@ private:
     void runMonitor();
     bool watch(ThreadCarrier&, MonotonicTime now, MonotonicTime& next);
     void startOverdueThreads(const Survey&, MonotonicTime);
+    void terminate(ThreadCarrier&);
     void deactivateIfNoThreadIsLeft();
 
     VMGroup& m_group;
@@ -815,6 +820,10 @@ private:
     // The root's event loop is being kept alive.
     std::atomic<bool> m_isActive { false };
     std::atomic<bool> m_isTerminating { false };
+    std::atomic<bool> m_refusesThreads { false };
+#if BUSE(HARDENED_MALLOC)
+    std::atomic<ThreadCarrier*> m_watcherOfRetiredPages { nullptr };
+#endif
     Published<bool> m_cannotGrow;
     std::atomic<bool> m_mayTryAgainAtOnce { false };
 

@@ -33,6 +33,7 @@
 #include <wtf/InlineASM.h>
 #include <wtf/ParkingLot.h>
 #include <wtf/RAMSize.h>
+#include <wtf/Scope.h>
 #include <wtf/SetForScope.h>
 #include <wtf/StackPointer.h>
 
@@ -1501,6 +1502,18 @@ void ThreadCarrier::tidy()
     m_pool.m_group.sweepWhileIdle(*m_vm, hasOtherWork);
     if (hasOtherWork())
         return;
+#if BUSE(HARDENED_MALLOC)
+    // The thread that still takes retired pages may never get here, so one idle carrier comes back for them.
+    auto watchRetiredPages = makeScopeExit([&] {
+        auto& watcher = m_pool.m_watcherOfRetiredPages;
+        ThreadCarrier* other = this;
+        watcher.compare_exchange_strong(other, nullptr);
+        if ((other && other != this && (other->m_inbox.load() & isIdleBit)) || m_vm->heap.objectSpace().retiredPages().isEmpty())
+            return;
+        watcher.store(this);
+        m_timeToTidy = std::min<MonotonicTime>(m_timeToTidy, MonotonicTime::now() + 250_ms);
+    });
+#endif
     leaveBorrowedStack(nullptr);
     takeBackStacks();
     // See tryCommit().
@@ -2221,9 +2234,13 @@ ALWAYS_INLINE bool ThreadCarrier::runFunction(JSThread* thread)
     thread->m_indexOfQueue.store(JSThread::notQueued, std::memory_order_relaxed);
     setCurrentThread(thread);
     if (m_pool.isTerminating()) [[unlikely]] {
-        // Its event loop may still run.
-        thread->takeValues();
-        return false;
+        // terminateThreads() spares this carrier if it is idle by the time it gets here. The client then counts on every Thread that it has requested.
+        bool wasRequested = thread->m_staysOnVM;
+        if (!wasRequested || m_member->isTerminated.load()) {
+            // Its event loop may still run.
+            thread->takeValues();
+            return false;
+        }
     }
     JSGlobalObject* realm = thread->realm();
     if (realm != m_member->realmState->realmOfLastRegExpGlobalData) [[unlikely]] {
@@ -2542,6 +2559,15 @@ ALWAYS_INLINE void ThreadCarrier::runOwnEventLoop(JSThread* thread)
     m_pool.wakeMonitorIfAsleep();
 }
 
+// The frames of an event loop last as long as the Thread. What its script has left in slots that they never write would stay alive with them.
+// Those of a waiting loop take 2.3 KB in a release build of Bun with ASAN.
+static NEVER_INLINE SUPPRESS_ASAN void zeroStackForEventLoop()
+{
+    volatile uintptr_t words[4 * KB / sizeof(uintptr_t)];
+    for (auto& word : words)
+        word = 0;
+}
+
 // The loop cannot tell whose callback it calls. If several Threads of a carrier have started something, one runs it for all.
 void ThreadCarrier::runEventLoop(JSThread* thread)
 {
@@ -2607,12 +2633,16 @@ NEVER_INLINE bool ThreadCarrier::runTurns(ThreadFiber& fiber, JSThread* thread)
         lookAtHost();
         if (m_requestsToResume.load() && m_fibers.size() == 1)
             willUseEventLoop();
+        // terminateThreads() skips an idle carrier, which can still take an unstarted Thread. A late task could keep that one's event loop running for good.
+        if (thread->m_usesEventLoop && m_pool.isTerminating() && !isTerminated()) [[unlikely]]
+            m_pool.includeInTermination(*this);
         if (isTerminated()) {
             m_client->didTerminateThread(vm);
             if (!m_member->isTerminated.load())
                 m_pool.terminateThreads();
         }
         if (thread->m_usesEventLoop) {
+            zeroStackForEventLoop();
             runEventLoop(thread);
             continue;
         }
@@ -2679,6 +2709,8 @@ ALWAYS_INLINE ThreadFiber* ThreadCarrier::runJob(ThreadFiber& fiber)
                 return &fiber;
             }
         }
+        if (thread->m_usesEventLoop)
+            zeroStackForEventLoop();
         isFinished = runTurns(fiber, thread);
     }
     leaveStack(fiber);

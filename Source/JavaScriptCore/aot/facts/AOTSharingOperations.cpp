@@ -894,11 +894,13 @@ Node BodyFollower::followOperation(const BodyValue& value)
         flow.has(step, use(value.objectOperand()), flow.keyOf(value.key()));
         return flow.m_number;
     case Opcode::ElemDelete:
-        flow.convert(step, use(value.propertyOperand()));
-        [[fallthrough]];
     case Opcode::PropDelete: {
         Node object = use(value.objectOperand());
         flow.didDeleteFrom(object);
+        if (value.opcode() == Opcode::PropDelete)
+            flow.didDelete(object, flow.keyOf(value.key()));
+        else
+            flow.forEachKey(step, use(value.propertyOperand()), [&flow, object](Key key) { flow.didDelete(object, key); });
         flow.touch(step, object, AccessKind::Reshape);
         return flow.m_number;
     }

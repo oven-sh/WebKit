@@ -528,6 +528,19 @@ void VMGroup::stopForCollectionIfNecessary(VM& vm)
         sweepForAWhile(vm);
 }
 
+// No more than the functor frees. The rest of the surplus may be what other threads are about to take.
+template<typename Functor>
+static ALWAYS_INLINE auto releasingSurplusPages([[maybe_unused]] MarkedSpace& space, const Functor& functor)
+{
+#if BUSE(HARDENED_MALLOC)
+    auto release = makeScopeExit([&, before = space.capacity()] {
+        if (size_t after = space.capacity(); after < before)
+            space.retiredPages().willTouch(before - after);
+    });
+#endif
+    return functor();
+}
+
 // A thread that never waits does this while it allocates, for a tenth of the time. All of a large heap takes hundreds of milliseconds.
 void VMGroup::sweepForAWhile(VM& vm)
 {
@@ -555,7 +568,7 @@ void VMGroup::sweepForAWhile(VM& vm)
         }
         block->sweep(nullptr);
         if (block->isEmpty())
-            space.freeBlock(block);
+            releasingSurplusPages(space, [&] { space.freeBlock(block); });
         else {
             block->shrink();
             directory->didFinishUsingBlock(block);
@@ -568,13 +581,29 @@ void VMGroup::sweepForAWhile(VM& vm)
     member.m_timeToSweep = MonotonicTime::infinity();
     if (m_numberOfCollections.load() == member.m_collectionsBeforeSweep)
         member.m_hasGarbage.store(false);
-    vm.heap.freeEmptyBlocks();
+    releasingSurplusPages(space, [&] {
+        vm.heap.assertIsAccessHolder();
+        vm.heap.freeEmptyBlocks();
+    });
 }
 
 void VMGroup::sweepWhileIdle(VM& vm, const ScopedLambda<bool()>& hasOtherWork)
 {
     SuspendLocksScope suspendLocks;
     VMGroupMember& member = *vm.groupMember();
+#if BUSE(HARDENED_MALLOC)
+    // Also without garbage: it may have swept while it ran.
+    auto releaseRetiredPages = makeScopeExit([&] {
+        auto shouldStop = [&] {
+            if (hasOtherWork())
+                return true;
+            if (whatMayBeDoneHere(vm, WhileBlocked::Collect))
+                stopAtPoll(vm);
+            return false;
+        };
+        vm.heap.objectSpace().retiredPages().releaseAllUnlessWantedWithin(VMGroupMember::sleepBeforeSweeping / 2, shouldStop);
+    });
+#endif
     if (!whatMayBeDoneHere(vm, WhileBlocked::Collect) || !member.m_hasGarbage.exchange(false))
         return;
     IncrementalSweeper& sweeper = vm.heap.sweeper();
@@ -585,7 +614,7 @@ void VMGroup::sweepWhileIdle(VM& vm, const ScopedLambda<bool()>& hasOtherWork)
             return;
         }
         stopAtPoll(vm);
-    } while (sweeper.sweepAndFreeNextBlock(vm));
+    } while (releasingSurplusPages(vm.heap.objectSpace(), [&] { return sweeper.sweepAndFreeNextBlock(vm); }));
     sweeper.stopSweeping();
     member.m_timeToSweep = MonotonicTime::infinity();
     member.m_sweepIsDue = false;
