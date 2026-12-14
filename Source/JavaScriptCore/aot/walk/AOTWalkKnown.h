@@ -58,6 +58,7 @@ enum class KnownNote : uint8_t {
     LengthOfViewIsFoundAbove,
     ElementReadOffFreshList,
     ElementReadUnderNumber,
+    PropertyStoredUnderKey,
     StructureOfClassIsSeen,
     ArrayNameOfInstance,
     SubclassOfArrayName,
