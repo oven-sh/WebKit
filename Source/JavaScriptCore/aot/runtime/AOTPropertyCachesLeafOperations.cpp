@@ -495,7 +495,10 @@ static bool isPlainObjectWithoutElement(JSGlobalObject* globalObject, JSObject* 
         }
     }
     JSValue prototype = object->getPrototypeDirect();
-    return prototype.isNull() || (prototype == globalObject->objectPrototype() && globalObject->objectPrototypeChainIsSane());
+    if (prototype.isNull())
+        return true;
+    ObjectPrototype* objectPrototype = globalObject->objectPrototype();
+    return prototype == objectPrototype && globalObject->objectPrototypeChainIsSane() && objectPrototype->structure()->materializedPropertyTable();
 }
 
 template<typename CharacterType>

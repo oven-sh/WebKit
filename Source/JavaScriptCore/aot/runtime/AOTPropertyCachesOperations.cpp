@@ -1301,6 +1301,11 @@ static JSValue getFromCellAndCache(Instance* instance, JSValue base, const Ident
     return result;
 }
 
+static void ensurePropertyTableOfObjectPrototype(JSGlobalObject* globalObject)
+{
+    globalObject->objectPrototype()->structure()->propertyTableInOrderOfAddition(globalObject->vm());
+}
+
 JSC_DEFINE_JIT_OPERATION(operationAOTGetByValAndCache, EncodedJSValue, (Instance* instance, EncodedJSValue encodedBase, EncodedJSValue encodedProperty))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTGetByValAndCache);
@@ -1334,6 +1339,8 @@ JSC_DEFINE_JIT_OPERATION(operationAOTGetByValAndCache, EncodedJSValue, (Instance
                 OPERATION_RETURN(scope, JSValue::encode(jsUndefined()));
         }
     }
+    if (!name && property.isString())
+        ensurePropertyTableOfObjectPrototype(globalObject);
     OPERATION_RETURN(scope, JSValue::encode(name ? getFromCellAndCache(instance, base, *name) : getByVal(instance, base, property)));
 }
 
@@ -1549,6 +1556,7 @@ static bool hasByValAndCache(Instance* instance, JSObject* object, JSValue prope
     Identifier identifier = property.toPropertyKey(globalObject);
     RETURN_IF_EXCEPTION(scope, false);
     if ((!property.isString() && !property.isSymbol()) || parseIndex(identifier)) {
+        ensurePropertyTableOfObjectPrototype(globalObject);
         if (isIn)
             RELEASE_AND_RETURN(scope, object->hasProperty(globalObject, identifier));
         PropertySlot slot(object, lookupThatFindsOwnProperty(hasStarsThatWait(object)));
