@@ -168,6 +168,8 @@ public:
     bool hasCompiledCode { false };
     bool mayLockBuiltins { false };
     bool nativeTestChangesObjectsUnseen { false };
+    // The literal that a spread is copying into.
+    const void* spreadTarget { nullptr };
     bool didFinishCollection { false };
     bool hasObjectsBeingFilled { false };
     bool verifiesFastPathAnswers { false };

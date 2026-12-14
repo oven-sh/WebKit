@@ -955,6 +955,8 @@ struct FillOfLiteralInWalkCopies {
 
 } // anonymous namespace
 
+static bool sourceConflictsWithDefinitionAfterSpread(const Walker&, const BodyValue& copy, const SourceOfAssignmentInWalkCopies&, LayoutID literal);
+
 static bool planFillOfLiteralInWalkCopies(const ObjectCopyInWalkCopies& copy, const LiteralInSightInWalkCopies& literal, ValueID target, const BodyValue& operation, unsigned mostArms, FillOfLiteralInWalkCopies& fill)
 {
     Walker& walker = copy.walker;
@@ -964,7 +966,7 @@ static bool planFillOfLiteralInWalkCopies(const ObjectCopyInWalkCopies& copy, co
             return false;
         fill.isCopy = true;
         fill.source = SourceOfAssignmentInWalkCopies { spread.sourceOperand(), walker.referenceOf(spread.sourceOperand()), { }, { }, false, false };
-        return planSourceOfAssignmentInWalkCopies(copy, fill.source, mostArms, walker.isInLoop(), false);
+        return planSourceOfAssignmentInWalkCopies(copy, fill.source, mostArms, walker.isInLoop(), false) && !sourceConflictsWithDefinitionAfterSpread(walker, operation, fill.source, copy.layoutOfLiteral);
     }
     auto definition = operation.as<Opcode::PropDefine>();
     if (definition.objectOperand() != target || literal.names.contains(definition.valueOperand()) || !definition.key())
@@ -1047,6 +1049,44 @@ bool walkCopyApartFromSourceWithoutProperties(Walker& walker, const BodyValue& c
     return true;
 }
 
+// The type of a field that the literal defines after a spread need not include what the spread stores in it.
+bool conflictsWithDefinitionAfterSpread(const Walker& walker, const BodyValue& copy, FieldReference source, LayoutID literal, PropertyKeyID key)
+{
+    const Program& program = walker.program();
+    if (!literal || program.at(literal).kind != LayoutKind::Record)
+        return false;
+    std::optional<FieldReference> field = findField(program, literal, key);
+    if (!field || field->layout != literal)
+        return false;
+    TypeID held = walker.plan().slot(literal, field->field).typeThatStoresAreHeldTo();
+    if (!held)
+        return false;
+    if (source.field < program.at(source.layout).fields.size()) {
+        TypeID brought = walker.plan().slot(source.layout, source.field).typeThatStoresAreHeldTo();
+        if (brought && walker.types().isSubset(brought, held))
+            return false;
+    }
+    const BodyIndex& index = walker.currentBodyIndex();
+    ValueID target = index.stripCasts(copy.as<Opcode::CopyDataProperties>().targetOperand());
+    for (uint32_t id = copy.id().index() + 1; id < index.numberOfValues() && index.blockOf(ValueID(id)) == index.blockOf(copy.id()); ++id) {
+        if (index.opcodeOf(ValueID(id)) != Opcode::PropDefine)
+            continue;
+        auto definition = index.value(ValueID(id)).as<Opcode::PropDefine>();
+        if (definition.key() == key && index.stripCasts(definition.objectOperand()) == target)
+            return true;
+    }
+    return false;
+}
+
+static bool sourceConflictsWithDefinitionAfterSpread(const Walker& walker, const BodyValue& copy, const SourceOfAssignmentInWalkCopies& source, LayoutID literal)
+{
+    return source.orders.containsIf([&](const CopiedOrderInWalkCopies& order) {
+        return std::ranges::any_of(order.fields, [&](FieldIndex field) {
+            return conflictsWithDefinitionAfterSpread(walker, copy, { order.keys.layout, field }, literal, keyOfFieldInWalkCopies(walker, order.keys.layout, field));
+        });
+    });
+}
+
 bool defineOwnKeysOfSourceOnObjectThatStands(Walker& walker, const BodyValue& copy)
 {
     auto spread = copy.as<Opcode::CopyDataProperties>();
@@ -1062,6 +1102,8 @@ bool defineOwnKeysOfSourceOnObjectThatStands(Walker& walker, const BodyValue& co
     if (!planSourceOfAssignmentInWalkCopies(planned, source, maxArmsOfCopiedSource, walker.isInLoop() && walker.opensGuesses(), true) || !source.order().keys.layout)
         return false;
     LayoutID layoutOfTarget = singleLayoutOf(walker.types(), walker.types().at(walker.typeOf(target)));
+    if (sourceConflictsWithDefinitionAfterSpread(walker, copy, source, layoutOfTarget))
+        return false;
     bool bringsName = false;
     bool targetListsEveryName = layoutOfTarget && std::ranges::all_of(source.orders, [&](const CopiedOrderInWalkCopies& order) {
         return std::ranges::all_of(order.fields, [&](FieldIndex field) {

@@ -1193,8 +1193,31 @@ static void observeNewHeirInLinkLayouts(LinkFlow& flow, const ObservedChangeInLi
     notePrototypesLaidAboveOtherObjects(flow, change.subject);
 }
 
-static NodesStoredInLinkLayouts nodesLaidUnderAnyKeyByCopyInLinkLayouts(LinkFlow& flow, const LinkType& subject, bool definesWhatItCopies)
+// The literal defines these fields after the spread, so nobody reads what the spread stores in them.
+static bool hasFieldsOverwrittenAfterSpreadInLinkLayouts(const LinkFlow& flow, const LinkType& subject, const SummaryChange& copy)
 {
+    return copy.fieldsOverwrittenAfterSpread && copy.definesWhatItCopies && subject.objects == LinkType::Objects::Layout && flow.program.at(subject.layout).kind == LayoutKind::Record;
+}
+
+static bool isOverwrittenAfterSpread(const SummaryChange& copy, uint32_t field)
+{
+    return field < 64 && copy.fieldsOverwrittenAfterSpread >> field & 1;
+}
+
+static NodesStoredInLinkLayouts nodesLaidUnderAnyKeyByCopyInLinkLayouts(LinkFlow& flow, const LinkType& subject, const SummaryChange& copy, bool definesWhatItCopies)
+{
+    if (hasFieldsOverwrittenAfterSpreadInLinkLayouts(flow, subject, copy) && !listsAccessorInLinkLayouts(flow, subject.layout)) {
+        NodesStoredInLinkLayouts nodes;
+        nodes.append(FlowNodeID());
+        const auto& fields = flow.program.at(subject.layout).fields;
+        for (uint32_t field = 0; field < fields.size(); ++field) {
+            if (isOverwrittenAfterSpread(copy, field) || !fields[field].key || isPrivateNameInLink(flow.program, fields[field].key))
+                continue;
+            flow.noteLateFieldStore({ subject.layout, field });
+            nodes.append(flow.field({ subject.layout, field }));
+        }
+        return nodes;
+    }
     if (subject.objects != LinkType::Objects::Layout && subject.objects != LinkType::Objects::Set)
         return nodesStoredUnderInLinkLayouts(flow, subject, { }, definesWhatItCopies ? LinkFlow::Lays::Defines : LinkFlow::Lays::Assigns);
     NodesStoredInLinkLayouts nodes;
@@ -1336,7 +1359,7 @@ static bool copyFieldByFieldInLinkLayouts(LinkFlow& flow, FunctionID function, u
     bool keepsTies = subject.objects == LinkType::Objects::Layout && !flow.tellsObserversOnceMore();
     NodesStoredInLinkLayouts underAnyKey;
     if (!assignsNamesOfRecords)
-        underAnyKey = nodesLaidUnderAnyKeyByCopyInLinkLayouts(flow, subject, definesWhatItCopies);
+        underAnyKey = nodesLaidUnderAnyKeyByCopyInLinkLayouts(flow, subject, flow.summaries.at(function).changes[record], definesWhatItCopies);
     const SummaryChange& copy = flow.summaries.at(function).changes[record];
     bool isSpread = copy.definesWhatItCopies && !appendsNames;
     bool namesAppendedFields = !appendsNames && namesAppendedFieldsInLinkLayouts(subject, other, copy);
@@ -1742,7 +1765,9 @@ static CopyWaitsForInLinkLayouts observeCopyInLinkLayouts(LinkFlow& flow, const 
     if (definesWhatItCopies && change.otherNode && !holdsOnlyObjectsWithListedOwnValuesInLinkLayouts(flow, other))
         handToUnseenCodeInLinkLayouts(flow, change.otherNode, other);
     if (!definesWhatItCopies || copiesWhatNobodyLists || read) {
-        for (FlowNodeID stored : nodesLaidUnderAnyKeyByCopyInLinkLayouts(flow, subject, definesWhatItCopies)) {
+        for (FlowNodeID stored : nodesLaidUnderAnyKeyByCopyInLinkLayouts(flow, subject, flow.summaries.at(change.function).changes[change.record], definesWhatItCopies)) {
+            if (!stored)
+                stored = unseen;
             if (copiesWhatNobodyLists)
                 flow.arrive(stored, anything);
             if (read)
@@ -7502,7 +7527,14 @@ ALWAYS_INLINE void WriterOfLinkLayouts::lookAtChanges(FunctionID id, const ThinS
                 });
                 break;
             }
-            noteWrite(subject, { }, { Trait::ComesAfterConstruction, Trait::MayGiveValue });
+            if (hasFieldsOverwrittenAfterSpreadInLinkLayouts(m_flow, subject, change) && !subject.hasUnknownObjects) {
+                const auto& fields = m_program.at(subject.layout).fields;
+                for (uint32_t field = 0; field < fields.size(); ++field) {
+                    if (fields[field].key && !isOverwrittenAfterSpread(change, field))
+                        noteWrite(subject, fields[field].key, { Trait::ComesAfterConstruction, Trait::MayGiveValue });
+                }
+            } else
+                noteWrite(subject, { }, { Trait::ComesAfterConstruction, Trait::MayGiveValue });
             if (change.isSpelledByLoop) {
                 const LinkType& sources = typeAt(id, change.other);
                 forEachLayoutInType(m_flow, sources, [&](LayoutID source) {

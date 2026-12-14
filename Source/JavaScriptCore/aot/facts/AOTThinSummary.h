@@ -372,6 +372,8 @@ struct SummaryChange {
     bool heirIsMadeByCall { false };
     bool definesWhatItCopies { false };
     bool makesObjectItCopiesInto { false };
+    // For a spread in a literal: one bit for each of the layout's first 64 fields that the literal defines after the spread.
+    uint64_t fieldsOverwrittenAfterSpread { 0 };
     bool isSpelledByLoop { false };
     bool subjectIsMadeInBody { false };
     bool isUnderNameThatNobodyElseNames { false };

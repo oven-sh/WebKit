@@ -114,6 +114,7 @@ bool fillLiteralInSight(Walker&, const BodyValue& firstCopy);
 bool walkCopyApartFromSourceWithoutProperties(Walker&, const BodyValue& copy);
 inline constexpr uint16_t primitivesWithoutPropertiesToCopy = Primitive::NumberLike | Primitive::AnySymbol | Primitive::BigInt;
 bool defineOwnKeysOfSourceOnObjectThatStands(Walker&, const BodyValue& copy);
+bool conflictsWithDefinitionAfterSpread(const Walker&, const BodyValue& copy, FieldReference source, LayoutID literal, PropertyKeyID);
 bool mayStandBehindCopy(const Walker&, const BodyIndex&, const BodyValue&, ValueID copy);
 inline constexpr OpcodeSet opcodesThatBuildCopyWithWhatFollowsTakes { Opcode::CopyObject };
 AOT_LINK_OF_WALK(buildCopyWithWhatFollows, opcodesThatBuildCopyWithWhatFollowsTakes)

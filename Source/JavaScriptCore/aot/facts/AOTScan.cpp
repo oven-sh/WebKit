@@ -351,6 +351,14 @@ struct ObjectBeingMadeInScan {
     Vector<PropertyKeyID, 4> definedInTurn;
     Vector<PropertyKeyID, 1> keysThatHoldItself;
     uint32_t copyAtAllocation { ThinSummary::noCopy };
+    struct Spread {
+        uint32_t change;
+        uint32_t numberOfKeysBefore;
+    };
+    Vector<Spread, 1> spreads;
+    Vector<PropertyKeyID, 1> keysDefinedInAllocationBlock;
+    // Set at the first spread into a literal: spreads leave this position alone.
+    std::optional<uint32_t> firstLeftOtherThanBySpread;
 };
 
 struct ObjectHandedToBlockInScan {
@@ -373,7 +381,7 @@ struct BlockThatTookObjectInScan {
     uint32_t root { 0 };
 };
 
-enum class WayOfLeavingInScan : uint8_t { IsSeenFromOutside, IsReturned, IsHandedToParent, HasKnownAccessorDefinition, IsTested };
+enum class WayOfLeavingInScan : uint8_t { IsSeenFromOutside, IsReturned, IsHandedToParent, HasKnownAccessorDefinition, IsTested, IsFilledBySpread };
 
 struct AccessorDefinedInScan {
     ValueID site;
@@ -1748,6 +1756,7 @@ private:
     void leaveFieldsEmptyButFor(LayoutID, std::span<const uint32_t> fieldsHeld);
     void noteCopyAtAllocation(const BodyValue& copy, ValueID target);
     bool deferFieldsToCopy(const ObjectBeingMadeInScan&, LayoutID);
+    bool isTargetOfSpreadInLiteral(const BodyValue& copy, ValueID operand, uint32_t operandIndex) const;
     void listFieldsHeldBy(const ObjectBeingMadeInScan&, const Layout&, Vector<uint32_t>& fieldsHeld);
     bool isListedByAllocation(uint32_t root, PropertyKeyID) const;
     std::span<const FillInScan> fillsOf(uint32_t root, SetsOfFillsInScan::Set) LIFETIME_BOUND;
@@ -4195,6 +4204,14 @@ void ScanOfBody::noteLeavingOfObjectBeingMade(uint32_t root, WayOfLeavingInScan 
         if (!(m_uses[root] & isFollowedWhileMade))
             return;
     }
+    std::optional<uint32_t>& firstLeftOtherThanBySpread = objectBeingMade(root).firstLeftOtherThanBySpread;
+    if (way == WayOfLeavingInScan::IsFilledBySpread) {
+        if (!firstLeftOtherThanBySpread)
+            firstLeftOtherThanBySpread = m_firstLeft[root] < m_position ? m_firstLeft[root] : hasNotLeft;
+        return;
+    }
+    if (firstLeftOtherThanBySpread)
+        firstLeftOtherThanBySpread = std::min(*firstLeftOtherThanBySpread, m_position);
     if (way == WayOfLeavingInScan::IsHandedToParent || way == WayOfLeavingInScan::HasKnownAccessorDefinition)
         return;
     if (way == WayOfLeavingInScan::IsTested) {
@@ -5269,6 +5286,8 @@ void ScanOfBody::readOperand(const BodyValue& value, ValueID operand, uint32_t o
             m_uses[m_roots[operand.index()]] |= hasSecondName;
         } else if (staysUnseenInHalf(value, operand)) [[unlikely]]
             m_objectsHeldByHalves.append(HeldObject { value.id().index(), m_roots[operand.index()] });
+        else if (isTargetOfSpreadInLiteral(value, operand, operandIndex))
+            noteLeaving(operand, WayOfLeavingInScan::IsFilledBySpread);
         else
             noteLeaving(operand, value.opcode() == Opcode::InstanceOf && !operandIndex && waitsForTest(operand) ? WayOfLeavingInScan::IsTested : WayOfLeavingInScan::IsSeenFromOutside);
     }
@@ -6138,12 +6157,29 @@ void ScanOfBody::leaveFieldsEmptyButFor(LayoutID id, std::span<const uint32_t> f
     m_summary.fieldsHeldOfLayoutsLeftEmpty.append(fieldsHeld);
 }
 
+// Code that a spread runs, such as a getter of its source, cannot see the literal.
+bool ScanOfBody::isTargetOfSpreadInLiteral(const BodyValue& copy, ValueID operand, uint32_t operandIndex) const
+{
+    if (copy.opcode() != Opcode::CopyDataProperties || operandIndex != OperandIndex::CopyDataProperties::target)
+        return false;
+    uint32_t root = m_roots[operand.index()];
+    if (!(m_uses[root] & isFollowedWhileMade) || m_blocks[root] != m_blockBeingRead || m_blockBeingReadHasHandler)
+        return false;
+    BodyValue made = definitionOf(root);
+    return made && made.opcode() == Opcode::NewObject && m_program.at(made.as<Opcode::NewObject>().layout()).kind == LayoutKind::Record && copy.as<Opcode::CopyDataProperties>().sourceOperand() != operand;
+}
+
 void ScanOfBody::noteCopyAtAllocation(const BodyValue& copy, ValueID target)
 {
     if (copy.opcode() != Opcode::CopyDataProperties)
         return;
     auto operation = copy.as<Opcode::CopyDataProperties>();
     uint32_t root = m_roots[target.index()];
+    if (isTargetOfSpreadInLiteral(copy, target, OperandIndex::CopyDataProperties::target)) {
+        ObjectBeingMadeInScan& object = objectBeingMade(root);
+        if (object.kind == ObjectBeingMadeKindInScan::OfOneLayout && !object.positionOfFinish && !object.hasLeft && !object.isGivenUp)
+            object.spreads.append({ static_cast<uint32_t>(m_summary.changes.size() - 1), static_cast<uint32_t>(object.keysDefinedInAllocationBlock.size()) });
+    }
     if (!operation.excludedKeys().isEmpty() || !operation.excludedOperands().empty() || !(m_uses[root] & isFollowedWhileMade) || m_blocks[root] != m_blockBeingRead || m_firstLeft[root] < copy.id().index())
         return;
     BodyValue made = definitionOf(root);
@@ -6257,8 +6293,11 @@ void ScanOfBody::noteStoreIntoObject(uint32_t root, PropertyKeyID key, SummaryAc
             return;
     }
     if (kind == SummaryAccess::Kind::Define) {
-        if (ObjectBeingMadeInScan& object = objectBeingMade(root); object.kind == ObjectBeingMadeKindInScan::OfOneLayout)
+        if (ObjectBeingMadeInScan& object = objectBeingMade(root); object.kind == ObjectBeingMadeKindInScan::OfOneLayout) {
             object.definedInTurn.append(key);
+            if (m_blocks[root] == m_blockBeingRead && !object.positionOfFinish)
+                object.keysDefinedInAllocationBlock.append(key);
+        }
     }
     noteFill(root, false, key.bits());
 }
@@ -6292,6 +6331,7 @@ void ScanOfBody::giveUp(uint32_t root)
     object.filled.shrink(0);
     object.hasEnded = true;
     object.filledAtEnd.shrink(0);
+    object.firstLeftOtherThanBySpread = std::nullopt;
     m_firstLeft[root] = 0;
 }
 
@@ -6355,6 +6395,8 @@ void ScanOfBody::takeObjectsHandedTo(const BodyBlock& block)
         }
         ObjectBeingMadeInScan& object = objectBeingMade(handed.root);
         m_firstLeft[handed.root] = std::min(m_firstLeft[handed.root], handed.placeInStream);
+        if (object.firstLeftOtherThanBySpread)
+            object.firstLeftOtherThanBySpread = std::min(*object.firstLeftOtherThanBySpread, handed.placeInStream);
         m_lastLeft[handed.root] = std::max(m_lastLeft[handed.root], handed.placeInStream);
         m_uses[handed.root] |= isAccessedBesideNamedStores;
         if (hasParameter)
@@ -6468,6 +6510,12 @@ void ScanOfBody::listConstructions()
             listDefinitionsBehindAllocation(object);
             LayoutID id = layoutOfAllocation(definitionOf(object.root));
             const Layout& layout = m_program.at(id);
+            for (auto& spread : object.spreads) {
+                for (PropertyKeyID key : object.keysDefinedInAllocationBlock.span().subspan(spread.numberOfKeysBefore)) {
+                    if (std::optional<uint32_t> field = layout.findField(key); field && *field < 64)
+                        m_summary.changes[spread.change].fieldsOverwrittenAfterSpread |= 1ull << *field;
+                }
+            }
             bool goesByLiteralAlone = layout.kind == LayoutKind::Record && !object.endsWhereItLeaves;
             if ((object.hasLeft || goesByLiteralAlone) && !deferFieldsToCopy(object, id))
                 m_placesOfObjectsOfOneLayout.append({ id, static_cast<uint32_t>(&object - m_objectsBeingMade.begin()) });
@@ -8731,9 +8779,14 @@ void ScanOfBody::nameKeysOfMembers()
 
 bool ScanOfBody::isStillAlone(uint32_t root, uint32_t position, uint32_t block)
 {
-    if (!(m_uses[root] & isUnderConstruction) || position >= m_firstLeft[root] || wasShownInVariable(root, position + 1))
+    if (!(m_uses[root] & isUnderConstruction))
         return false;
-    if (m_firstLeft[root] == hasNotLeft || m_innermostLoopHeads.isEmpty())
+    uint32_t firstLeft = m_firstLeft[root];
+    if (m_uses[root] & isFollowedWhileMade)
+        firstLeft = objectBeingMade(root).firstLeftOtherThanBySpread.value_or(firstLeft);
+    if (position >= firstLeft || wasShownInVariable(root, position + 1))
+        return false;
+    if (firstLeft == hasNotLeft || m_innermostLoopHeads.isEmpty())
         return true;
     uint32_t head = m_innermostLoopHeads[block];
     return head == noLoop || head <= m_blocks[root];

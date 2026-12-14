@@ -7987,6 +7987,8 @@ static std::optional<Vector<FieldIndex, 8>> fieldsOfTargetForCopyInTypedAccess(c
         std::optional<FieldReference> field = findField(program, target, key);
         if (!field || field->layout != target || !isPlainPropertyForCopyInTypedAccess(walker, *field))
             return std::nullopt;
+        if (conflictsWithDefinitionAfterSpread(walker, copy, { source, index }, target, key))
+            return std::nullopt;
         copied.append(index);
         fieldsOfTarget.append(field->field);
     }

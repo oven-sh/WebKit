@@ -49,8 +49,37 @@ static constexpr RuntimeCounterID counterFor(SlotExitReason reason)
     RELEASE_ASSERT_NOT_REACHED_UNDER_CONSTEXPR_CONTEXT();
 }
 
+// The literal defines this field after the spread, and no code sees the literal before that. The key takes its place in the key order, and the slot holds an arbitrary value.
+void Object::reserveFieldOverwrittenAfterSpread(VM& vm, const FieldData& field)
+{
+    if (!isInSlot(field)) {
+        SlotRepresentation representation = field.slot.representation();
+        ensureStorageFor(vm, field);
+        if (representation == SlotRepresentation::DeferredClosure)
+            *static_cast<uint32_t*>(slotOf(field)) = uncreatedDeferredClosure;
+        else {
+            SlotTraits traits = traitsOf(representation);
+            JSValue value = field.isAccessor() ? JSValue(GetterSetter::create(vm, structure()->realm(), nullptr, nullptr)) : traits.valueKind == SlotValueKind::Boolean ? jsBoolean(false) : traits.valueKind == SlotValueKind::Cell ? JSValue(this) : jsNumber(0);
+            bool isStored = store(vm, field, value);
+            RELEASE_ASSERT(isStored);
+        }
+    }
+    State& state = this->state();
+    if (!isInKeyOrder(state, field))
+        didCreateField(state, field, false);
+    if (field.isFilledAtBirth)
+        tryFinishBirth();
+}
+
 void Object::moveFieldToExtraProperties(VM& vm, const FieldData& field, LeavingProperty leaving, SlotExitReason reason)
 {
+    if (vm.aotState().spreadTarget == this && reason != SlotExitReason::Delete) [[unlikely]] {
+        ObjectMutation mutation = mutationOf(reason);
+        if (field.getterIsProven || field.setterIsProven || !field.canLeaveSlot() || layout().impossibleMutations().contains(mutation) || field.flags & flagOfFieldsThatCannot(mutation)) {
+            reserveFieldOverwrittenAfterSpread(vm, field);
+            return;
+        }
+    }
     if ((field.getterIsProven || field.setterIsProven) && !vm.aotState().nativeTestChangesObjectsUnseen) [[unlikely]] {
         if (refusesMutation(vm, *this, mutationOf(reason)))
             return;

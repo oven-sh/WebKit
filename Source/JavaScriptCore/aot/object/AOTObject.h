@@ -203,6 +203,7 @@ public:
         unsigned attributes { 0 };
     };
     void moveFieldToExtraProperties(VM&, const FieldData&, LeavingProperty, SlotExitReason);
+    void reserveFieldOverwrittenAfterSpread(VM&, const FieldData&);
     bool tryRepeat(VM&, const FieldExit&, JSValue);
     bool tryRepeat(VM&, const FieldReturn&, JSValue);
     bool tryRepeat(VM&, const AddedExtraProperty&, JSValue);
