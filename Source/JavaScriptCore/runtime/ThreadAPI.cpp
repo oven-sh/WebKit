@@ -867,6 +867,11 @@ static NEVER_INLINE EncodedJSValue performPropertyAtomicUnderLock(JSGlobalObject
         return throwVMTypeError(globalObject, scope, "Atomics operations cannot be performed on a Proxy"_s);
     if (auto* proxy = dynamicDowncast<JSGlobalProxy>(object))
         object = proxy->target();
+#if ENABLE(AOT)
+    // It forwards to an object that has a lock and waiters of its own.
+    if (object->isGlobalObject() && uncheckedDowncast<JSGlobalObject>(object)->contextifiedObject()) [[unlikely]]
+        return throwVMTypeError(globalObject, scope, "Atomics operations cannot be performed on the globalThis of a contextified object"_s);
+#endif
     AtomicProperty property(globalObject, vm, object);
     property.setKey(callFrame->argument(1));
     RETURN_IF_EXCEPTION(scope, { });
