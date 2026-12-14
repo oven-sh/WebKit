@@ -3,6 +3,9 @@
 if (platformSupportsSamplingProfiler()) {
     load("./sampling-profiler/samplesWithoutFrames.js", "caller relative");
 
+    // Two profilers only share their ticks if none has a shorter interval.
+    pauseSamplingProfiler();
+
     // They record samples without frames, so that a pause of the collector is not a stack trace.
     const create = (intervalInMicroseconds = stretchInSlowBuild(200)) => createSamplingProfiler({ intervalInMicroseconds, recordsSamplesWithoutFrames: true });
     const isInReport = ({ frames }) => frames[0] === "report";
@@ -51,7 +54,8 @@ if (platformSupportsSamplingProfiler()) {
         for (let witnessed = 0, rounds = 0; witnessed < 10 || rounds < 10; rounds++) {
             failIfOutOfTime(() => witnessed);
             await new Promise(resolve => {
-                for (let i = 0; i <= rounds % 4; i++)
+                // More each time, as it can take hundreds for a tick to fall within one.
+                for (let i = 0; i <= rounds; i++)
                     setTimeout(reporter.report, stretchInSlowBuild(1));
                 setTimeout(() => setTimeout(resolve, stretchInSlowBuild(1)), stretchInSlowBuild(1));
             });
