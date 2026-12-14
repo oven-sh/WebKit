@@ -193,6 +193,8 @@ public:
         JS_EXPORT_PRIVATE virtual void postTask(VM&, void (*)(VM&));
         // On the root VM's thread.
         JS_EXPORT_PRIVATE virtual void reportUncaughtException(JSGlobalObject*, Exception*);
+        // Whether the client drops the work of a ticket that the current thread has taken in this async context.
+        virtual bool dropsWorkOf(JSGlobalObject*, JSValue /* asyncContext */) { return false; }
     };
 
     explicit ThreadScheduler(VMGroup&);
