@@ -43,7 +43,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 class FixupPhase : public Phase {
 public:
@@ -2271,21 +2271,26 @@ private:
             break;
         }
 
-        case GetFromArguments:
-        case GetInternalField: {
+        case GetFromArguments: {
             fixEdge<KnownCellUse>(node->child1());
             break;
         }
 
-        case PutClosureVar: {
+        case GetInternalField: {
+            fixEdge<KnownCellUse>(node->child1());
+            attemptToMakeDoubleResultForGet(node);
+            break;
+        }
+
+        case PutClosureVar:
+        case PutInternalField: {
             fixEdge<KnownCellUse>(node->child1());
             if (!attemptToMakeDoubleRepForPut(node, node->child2()))
                 speculateForBarrier(node->child2());
             break;
         }
 
-        case PutToArguments:
-        case PutInternalField: {
+        case PutToArguments: {
             fixEdge<KnownCellUse>(node->child1());
             speculateForBarrier(node->child2());
             break;
@@ -6141,7 +6146,7 @@ bool performFixup(Graph& graph)
     return runPhase<FixupPhase>(graph);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

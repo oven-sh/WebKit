@@ -3,6 +3,8 @@
 // Only in this mode: others compile again on purpose.
 // The entry that DFG code leads back to moves for a frame that does not get to it, whatever other frames do.
 
+load("./resources/decimal-rounds.js", "caller relative");
+
 const turns = testLoopCount * 5;
 function fail(shouldThrow) {
     if (shouldThrow)
@@ -39,7 +41,7 @@ function compile(name, loops, list, call = swallow) {
     noInline(run);
     const x = new Decimal(1);
     return (outer, inner, rare = 0, isRight = () => true) => {
-        const [{ exits, inDFG, isInFTL }] = run(x, list, outer, inner, rare, call), seen = { exits, inDFG, isInFTL, rounds: reoptimizationRetryCount(run) };
+        const [{ exits, inDFG, isInFTL }] = run(x, list, outer, inner, rare, call), seen = { exits, inDFG, isInFTL, rounds: roundsOf(run) };
         if ($vm.useFTLJIT() && !isRight(seen))
             throw new Error(`${name}: ${JSON.stringify(seen)}`);
     };
@@ -168,7 +170,7 @@ for (const outer of [1, 2]) {
             total = total.add(x);
             result.inDFG += $vm.dfgTrue() - $vm.ftlTrue();
         }
-        return [result.inDFG, reoptimizationRetryCount(run), total];
+        return [result.inDFG, roundsOf(run), total];
     }
     noInline(run);
     const x = new Decimal(1);

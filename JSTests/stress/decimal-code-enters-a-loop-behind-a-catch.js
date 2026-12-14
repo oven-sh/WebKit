@@ -3,6 +3,8 @@
 //@ defaultRun
 // Only a catch leads to the loop. The first mode also tells which code runs.
 
+load("./resources/decimal-rounds.js", "caller relative");
+
 const checksTiers = jscOptions().thresholdForFTLOptimizeSoon == 10 && $vm.useFTLJIT(), x = new Decimal(1), turns = testLoopCount * 3;
 function fail(shouldThrow) {
     if (shouldThrow)
@@ -40,15 +42,15 @@ for (const [body, value] of [
         if (total.toString() != n + 1 || count != n * 5.5 || result.value != value)
             throw new Error(`${body}: ${total}, ${count}, ${result.value}`);
         if (checksTiers && !isRight(result))
-            throw new Error(`${body}: ${result.isInFTL}, optimized again ${reoptimizationRetryCount(run)} times`);
+            throw new Error(`${body}: ${result.isInFTL}, optimized again ${roundsOf(run)} times`);
     };
 
     // From the DFG code that was kept.
     for (let i = 0; i < 300; ++i)
         check(9, -1);
-    const rounds = reoptimizationRetryCount(run);
+    const rounds = roundsOf(run);
     check(9, -1, ({ isInFTL }) => isInFTL);
-    check(turns, 5, ({ isInFTL }) => isInFTL && reoptimizationRetryCount(run) == rounds);
+    check(turns, 5, ({ isInFTL }) => isInFTL && roundsOf(run) == rounds);
     check(99, 5, ({ isInFTL }) => isInFTL);
 }
 

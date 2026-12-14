@@ -3,6 +3,8 @@
 // Only in this mode: others compile again on purpose.
 // A loop that is inlined has no entry, and is slower in DFG code than in a function that Baseline code calls.
 
+load("./resources/decimal-rounds.js", "caller relative");
+
 if (!$vm.useFTLJIT())
     quit();
 
@@ -39,7 +41,7 @@ function compile(name, constructor, loops) {
         const result = { value: 0, isInDFG: 0, isInFTL: false, rounds: 0 };
         const value = run(x, first, second, inlined, rare, result);
         while (value.next && !value.next().done) { }
-        result.rounds = reoptimizationRetryCount(run);
+        result.rounds = roundsOf(run);
         if (!isRight(result))
             throw new Error(`${name}: ${JSON.stringify(result)}`);
         return result;

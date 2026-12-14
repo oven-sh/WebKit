@@ -41,7 +41,7 @@
 #include <wtf/HashSet.h>
 #include <wtf/IndexMap.h>
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 namespace {
 
@@ -755,7 +755,7 @@ bool performGlobalStoreBarrierInsertion(Graph& graph)
     return runPhase<StoreBarrierInsertionPhase<PhaseMode::Global>>(graph);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)
 

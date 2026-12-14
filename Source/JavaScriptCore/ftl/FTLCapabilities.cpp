@@ -28,7 +28,7 @@
 
 #if ENABLE(FTL_JIT)
 
-namespace JSC { namespace FTL {
+namespace JSC::FTL {
 
 using namespace DFG;
 
@@ -718,7 +718,7 @@ CapabilityLevel canCompile(Graph& graph)
     return result;
 }
 
-} } // namespace JSC::FTL
+} // namespace JSC::FTL
 
 #endif // ENABLE(FTL_JIT)
 

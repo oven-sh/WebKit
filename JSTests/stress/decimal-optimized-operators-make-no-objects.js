@@ -1,5 +1,6 @@
 //@ requireOptions("--useDecimal=1", "--useDecimalLiterals=1", "--useDecimalOperators=1", "--useConcurrentJIT=0")
 //@ runDefault
+//@ runDefault("--useDecimalReuse=0")
 // As decimal-optimized-code-makes-no-objects.js.
 
 function test(body) {

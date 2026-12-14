@@ -2,6 +2,8 @@
 //@ runDefault
 // A variable starts as a Decimal or as null, and the program tells them apart. The code does not leave for that.
 
+load("./resources/decimal-rounds.js", "caller relative");
+
 const x = new Decimal(1), list = new Array(20).fill(x), none = [];
 function test(start, body) {
     const isResumed = start === "yield", counts = { entered: 0, ended: 0 };
@@ -14,6 +16,8 @@ function test(start, body) {
             result.next();
             result.next(value);
         }
+        if (i < 2)
+            edenGC(); // The profile of an argument has the last of them, until a collection takes note.
     }
     if ($vm.useDFGJIT() && $vm.useFTLJIT() && (!counts.entered || counts.entered !== counts.ended))
         throw new Error(`${start}; ${body}: ${counts.ended} of ${counts.entered}`);
@@ -40,7 +44,7 @@ for (const body of ["if (i === 3) total = x.add(x); else if (i === 4) total = to
     const f = Function("x", "total", "n", `for (let i = 0; i < n; ++i) { ${body} } return total;`);
     noInline(f);
     f(x, null, testLoopCount * 20);
-    if (reoptimizationRetryCount(f))
+    if (roundsOf(f))
         throw new Error(`${body}: compiled again`);
 }
 

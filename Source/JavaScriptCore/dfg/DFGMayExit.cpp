@@ -33,7 +33,7 @@
 #include "DFGNullAbstractState.h"
 #include "JSCJSValueInlines.h"
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 namespace {
 
@@ -116,7 +116,6 @@ ExitMode mayExitImpl(Graph& graph, Node* node, StateType& state)
     case PutClosureVar:
     case PutInternalField:
     case PutGlobalVariable:
-    case GetInternalField:
     case RecordRegExpCachedResult:
     case NukeStructureAndSetButterfly:
     case GetButterfly:
@@ -170,6 +169,7 @@ ExitMode mayExitImpl(Graph& graph, Node* node, StateType& state)
 
     case GetByOffset:
     case GetClosureVar:
+    case GetInternalField:
     case GetGlobalLexicalVariable:
     case GetGlobalVar: {
         if (node->hasDoubleResult())
@@ -535,7 +535,7 @@ ExitMode mayExit(Graph& graph, Node* node, AtTailAbstractState& state)
     return mayExitImpl(graph, node, state);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 namespace WTF {
 

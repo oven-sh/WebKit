@@ -3,6 +3,8 @@
 // Only in this mode: others compile again on purpose.
 // DFG code leads back to one entry. That moves to the loop that does not end, and has learned.
 
+load("./resources/decimal-rounds.js", "caller relative");
+
 const turns = testLoopCount * 5;
 function fail(shouldThrow) {
     if (shouldThrow)
@@ -39,7 +41,7 @@ function compile(name, loops, list, call = swallow) {
     noInline(run);
     const x = new Decimal(1);
     return (outer, inner, rare = 0, isRight = () => true) => {
-        const [{ exits, inDFG, isInFTL }] = run(x, list, outer, inner, rare, call), seen = { exits, inDFG, isInFTL, rounds: reoptimizationRetryCount(run) };
+        const [{ exits, inDFG, isInFTL }] = run(x, list, outer, inner, rare, call), seen = { exits, inDFG, isInFTL, rounds: roundsOf(run) };
         if ($vm.useFTLJIT() && !isRight(seen))
             throw new Error(`${name}: ${JSON.stringify(seen)}`);
     };

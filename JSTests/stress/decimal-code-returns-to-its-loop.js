@@ -3,6 +3,8 @@
 // Only in this mode: others compile again on purpose.
 // An exit in a loop leads back to the code that there is, until there have been several.
 
+load("./resources/decimal-rounds.js", "caller relative");
+
 class A { m() { return 1; } }
 class B { m() { return 2; } }
 const usual = { a: 1, b: 1, c: 1 }, marker = { };
@@ -34,8 +36,8 @@ function loop(body) {
         const [total, result] = run(new Decimal(1), list, n, call);
         if (total.toString() != n + 1)
             throw new Error(`${body}: ${total}`);
-        if ($vm.useFTLJIT() && limit !== undefined && (!result.isBack || reoptimizationRetryCount(run) > limit))
-            throw new Error(`${body}: ${result.isBack}, optimized again ${reoptimizationRetryCount(run)} times`);
+        if ($vm.useFTLJIT() && limit !== undefined && (!result.isBack || roundsOf(run) > limit))
+            throw new Error(`${body}: ${result.isBack}, optimized again ${roundsOf(run)} times`);
         return result;
     };
 }

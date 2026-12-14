@@ -4,6 +4,8 @@
 // Only in these modes: others compile again on purpose.
 // Code that is entered in a loop learns of its wrong guesses too.
 
+load("./resources/decimal-rounds.js", "caller relative");
+
 const decimal = new Decimal(1);
 const other = new Intl.Locale("en");
 let numberOfFunctions = 0;
@@ -29,6 +31,6 @@ for (const [usual, rare] of [[{ }, other], [other, decimal]]) {
     const run = Function("list", "n", `let result; for (let i = 0; i < n; ++i) { const which = (i & 8191) == 8000 ? (i >> 13) % 6 : -1; ${operators.join(" ")} } return result; // ${numberOfFunctions++}`);
     noInline(run);
     run([usual, rare, usual, rare], testLoopCount * 100);
-    if ($vm.useFTLJIT() && reoptimizationRetryCount(run) > 2)
-        throw new Error(`optimized again ${reoptimizationRetryCount(run)} times`);
+    if ($vm.useFTLJIT() && roundsOf(run) > 2)
+        throw new Error(`optimized again ${roundsOf(run)} times`);
 }

@@ -3,6 +3,8 @@
 // Only in this mode: others compile again on purpose.
 // Short calls make a replacement alone. If that has nothing to learn, the DFG code that it replaced goes on to make an entry.
 
+load("./resources/decimal-rounds.js", "caller relative");
+
 const x = new Decimal(1), turns = testLoopCount * 5;
 function fail(shouldThrow) {
     if (shouldThrow)
@@ -42,8 +44,8 @@ function compile(name, start, body) {
     noInline(run);
     const call = (n, when, check) => {
         const [result] = run(x, list, n, when, swallow);
-        if (check && (!result.isInFTL || reoptimizationRetryCount(run)))
-            throw new Error(`${name}: ${result.isInFTL}, optimized again ${reoptimizationRetryCount(run)} times`);
+        if (check && (!result.isInFTL || roundsOf(run)))
+            throw new Error(`${name}: ${result.isInFTL}, optimized again ${roundsOf(run)} times`);
         return result;
     };
     const until = key => {
@@ -54,7 +56,7 @@ function compile(name, start, body) {
         }
         return calls;
     };
-    return Object.assign(call, { until, rounds: () => reoptimizationRetryCount(run) });
+    return Object.assign(call, { until, rounds: () => roundsOf(run), counted: () => reoptimizationRetryCount(run) });
 }
 
 if ($vm.useFTLJIT()) {
@@ -87,26 +89,22 @@ if ($vm.useFTLJIT()) {
     if (run.rounds() != 1)
         throw new Error(`watchpoint: optimized again ${run.rounds()} times`);
 
-    // After two rounds the wait for the next is longer than the way, also if there is something to learn.
-    const objects = [{ first: 1, value: 1 }, { second: 1, value: 1 }].map(prototype => Object.create(prototype));
-    [list.first, list.second] = objects;
-    run = compile("two rounds", "result.value = list.first.value + list.second.value;", "result.value = list[+(i == when)] % 2;");
-    for (const object of objects) {
-        run.until("isInFTL");
-        Object.getPrototypeOf(object).value = 3;
+    // After two rounds that count the wait for the next is longer than the way, also if there is something to learn. Not after one.
+    for (const counted of [2, 1]) {
+        const names = Array.from({ length: 8 }, (_, i) => `object${counted}${i}`);
+        for (const name of names)
+            list[name] = Object.create({ [name]: 1, value: 1 });
+        run = compile(`${counted} counted`, `result.value = ${names.map(name => `list.${name}.value`).join(" + ")};`, "result.value = list[+(i == when)] % 2;");
+        for (const name of names) {
+            run.until("isInFTL");
+            if (run.counted() == counted)
+                break;
+            Object.getPrototypeOf(list[name]).value = 3;
+        }
+        const rounds = run.rounds();
+        if (run.counted() != counted || !run(turns * 4, 5).isInFTL || run.rounds() != rounds + 2 - counted)
+            throw new Error(`${counted} counted: optimized again ${rounds}, then ${run.rounds()} times`);
     }
-    run.until("isInFTL");
-    if (!run(turns * 4, 5).isInFTL || run.rounds() != 2)
-        throw new Error(`two rounds: optimized again ${run.rounds()} times`);
-
-    // Not after one.
-    list.third = Object.create({ third: 1, value: 1 });
-    run = compile("one round", "result.value = list.third.value;", "result.value = list[+(i == when)] % 2;");
-    run.until("isInFTL");
-    Object.getPrototypeOf(list.third).value = 3;
-    run.until("isInFTL");
-    if (!run(turns * 4, 5).isInFTL || run.rounds() != 2)
-        throw new Error(`one round: optimized again ${run.rounds()} times`);
 
     // What the DFG code did before does not count.
     run = compile("old exits", "result.value = list[+(when == -2)] % 2;", "call(i == when);");

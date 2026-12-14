@@ -64,6 +64,7 @@
 #include <JavaScriptCore/InspectorFrontendRouter.h>
 #include <JavaScriptCore/MathCommon.h>
 #include <WebCore/FrameLoaderTypes.h>
+#include <WebCore/InspectorResourceUtilities.h>
 #include <WebCore/MIMETypeRegistry.h>
 #include <WebCore/NetworkInterception.h>
 #include <WebCore/PointerEventTypeNames.h>
@@ -541,6 +542,50 @@ static const URL& activeOrInitialURL(WebPageProxy& page)
     auto& activeURL = page.pageLoadState().activeURL();
     return activeURL.isEmpty() ? aboutBlankURL() : activeURL;
 }
+
+String WebAutomationSession::clientWindowHandleForPage(const WebPageProxy& page)
+{
+    auto addResult = m_webPageClientWindowHandleMap.ensure(page.identifier(), [] {
+        return makeString("window-"_s, asASCIIUppercase(createVersion4UUIDString()));
+    });
+    if (addResult.isNewEntry)
+        m_clientWindowHandleWebPageMap.add(addResult.iterator->value, page.identifier());
+    return addResult.iterator->value;
+}
+
+RefPtr<WebPageProxy> WebAutomationSession::webPageProxyForClientWindowHandle(const String& handle)
+{
+    auto iterator = m_clientWindowHandleWebPageMap.find(handle);
+    if (iterator == m_clientWindowHandleWebPageMap.end())
+        return nullptr;
+    return WebProcessProxy::webPage(iterator->value);
+}
+
+WebAutomationSession::ClientWindowState WebAutomationSession::clientWindowStateForPage(WebPageProxy& page)
+{
+#if ENABLE(FULLSCREEN_API)
+    if (RefPtr fullScreenManager = page.fullScreenManager(); fullScreenManager && fullScreenManager->isFullScreen())
+        return ClientWindowState::Fullscreen;
+#endif
+    if (auto platformState = platformClientWindowStateForPage(page))
+        return platformState->state;
+    return ClientWindowState::Normal;
+}
+
+bool WebAutomationSession::isClientWindowActiveForPage(WebPageProxy& page)
+{
+    if (auto platformState = platformClientWindowStateForPage(page))
+        return platformState->isActive;
+    return page.isViewVisible() && page.isViewFocused() && page.isViewWindowActive();
+}
+
+// FIXME: Read the state of the toplevel on WPE too; it is not intrinsically different from GTK.
+#if !PLATFORM(MAC) && !PLATFORM(GTK)
+std::optional<WebAutomationSession::PlatformClientWindowState> WebAutomationSession::platformClientWindowStateForPage(WebPageProxy&)
+{
+    return std::nullopt;
+}
+#endif
 
 Ref<Inspector::Protocol::Automation::BrowsingContext> WebAutomationSession::buildBrowsingContextForPage(WebPageProxy& page, WebCore::FloatRect windowFrame)
 {
@@ -1867,7 +1912,7 @@ void WebAutomationSession::navigationStartedForFrame(const WebFrameProxy& frame,
     recordNavigationIDForPendingBidiNavigation(frame, navigationID);
 
     m_bidiProcessor->emitEventIfEnabled(BidiEventNames::BrowsingContext::NavigationStarted, bidiSubscriptionScopeForFrame(frame), [&] {
-        m_bidiProcessor->browsingContextDomainNotifier().navigationStarted(effectiveHandleForWebFrameProxy(frame), navigationIDToProtocolString(navigationID), bidiTimestampNow(), frame.url().string());
+        m_bidiProcessor->browsingContextDomainNotifier().navigationStarted(effectiveHandleForWebFrameProxy(frame), navigationIDToProtocolString(navigationID), bidiTimestampNow(), frame.provisionalURL().string());
     });
 }
 
@@ -2038,9 +2083,9 @@ void WebAutomationSession::emitContextCreatedEvent(const WebPageProxy& page)
     }
 }
 
-static std::pair<String, String> getClientWindowAndUserContext(const WebPageProxy& page)
+std::pair<String, String> WebAutomationSession::getClientWindowAndUserContext(const WebPageProxy& page)
 {
-    String clientWindow = makeString(page.identifier().toUInt64());
+    String clientWindow = clientWindowHandleForPage(page);
     String userContext = "default"_s;
     // FIXME: https://bugs.webkit.org/show_bug.cgi?id=281941 - Add support for reporting user context
     return { clientWindow, userContext };
@@ -2160,6 +2205,7 @@ void WebAutomationSession::contextDestroyedForPage(const WebPageProxy& page)
 
     m_handleWebPageMap.remove(contextHandle);
     m_webPageHandleMap.remove(page.identifier());
+    m_clientWindowHandleWebPageMap.remove(m_webPageClientWindowHandleMap.take(page.identifier()));
 }
 
 void WebAutomationSession::contextDestroyedForFrame(const WebFrameProxy& frame)
@@ -2991,7 +3037,7 @@ void WebAutomationSession::deleteSingleCookie(const Inspector::Protocol::Automat
     protect(page->legacyMainFrameProcess())->sendWithAsyncReply(Messages::WebAutomationSessionProxy::DeleteCookie(page->webPageIDInMainFrameProcess(), std::nullopt, cookieName), WTF::move(completionHandler));
 }
 
-static String domainByAddingDotPrefixIfNeeded(String domain)
+static String domainByAddingDotPrefixIfNeeded(const String& domain)
 {
     if (domain[0] != '.') {
         // RFC 2965: If an explicitly specified value does not start with a dot, the user agent supplies a leading dot.
@@ -3730,7 +3776,7 @@ static String normalizedBidiScriptEvaluationError(const String& errorType, const
 }
 
 #if ENABLE(WEBDRIVER_BIDI)
-void WebAutomationSession::evaluateBidiScript(const Inspector::Protocol::Automation::BrowsingContextHandle& browsingContextHandle, const Inspector::Protocol::Automation::FrameHandle& frameHandle, const String& expression, bool awaitPromise, std::optional<double> maxObjectDepth, std::optional<double> maxDomDepth, const String& includeShadowTree, BidiScriptResultOwnership resultOwnership, std::optional<double>&& callbackTimeout, CommandCallbackOf<String, RealmIdentifier>&& callback)
+void WebAutomationSession::evaluateBidiScript(const Inspector::Protocol::Automation::BrowsingContextHandle& browsingContextHandle, const Inspector::Protocol::Automation::FrameHandle& frameHandle, const String& expression, bool awaitPromise, std::optional<double> maxObjectDepth, std::optional<double> maxDomDepth, const String& includeShadowTree, BidiScriptResultOwnership resultOwnership, bool userActivation, std::optional<double>&& callbackTimeout, CommandCallbackOf<String, RealmIdentifier>&& callback)
 {
     auto page = webPageProxyForHandle(browsingContextHandle);
     ASYNC_FAIL_WITH_PREDEFINED_ERROR_AND_DETAILS_IF(!page, FrameNotFound, "The browsing context is no longer available."_s);
@@ -3741,7 +3787,7 @@ void WebAutomationSession::evaluateBidiScript(const Inspector::Protocol::Automat
     uint64_t callbackID = m_nextEvaluateJavaScriptCallbackID++;
     m_bidiScriptResultCallbacks.set(callbackID, WTF::move(callback));
 
-    page->sendWithAsyncReplyToProcessContainingFrameWithoutDestinationIdentifier(frameID, Messages::WebAutomationSessionProxy::EvaluateBidiScript(page->webPageIDInProcessForFrame(frameID), frameID, expression, awaitPromise, maxObjectDepth, maxDomDepth, includeShadowTree, resultOwnership, WTF::move(callbackTimeout)), CompletionHandler<void(String&&, std::optional<RealmIdentifier>&&, String&&)> { [protectedThis = Ref { *this }, callbackID](String&& result, std::optional<RealmIdentifier>&& realmIdentifier, String&& errorType) {
+    page->sendWithAsyncReplyToProcessContainingFrameWithoutDestinationIdentifier(frameID, Messages::WebAutomationSessionProxy::EvaluateBidiScript(page->webPageIDInProcessForFrame(frameID), frameID, expression, awaitPromise, maxObjectDepth, maxDomDepth, includeShadowTree, resultOwnership, userActivation, WTF::move(callbackTimeout)), CompletionHandler<void(String&&, std::optional<RealmIdentifier>&&, String&&)> { [protectedThis = Ref { *this }, callbackID](String&& result, std::optional<RealmIdentifier>&& realmIdentifier, String&& errorType) {
         auto callback = protectedThis->m_bidiScriptResultCallbacks.take(callbackID);
         if (!callback)
             return;
@@ -4320,37 +4366,134 @@ void WebAutomationSession::takeScreenshot(const Inspector::Protocol::Automation:
 }
 
 #if ENABLE(WEBDRIVER_BIDI)
-static String logEntryLevelForMessage(const JSC::MessageType& messageType, const MessageLevel& messageLevel)
+void WebAutomationSession::captureBidiScreenshot(const Inspector::Protocol::Automation::BrowsingContextHandle& handle, const Inspector::Protocol::Automation::FrameHandle& frameHandle, bool documentOrigin, std::optional<WebCore::FloatRect>&& clip, std::optional<double>&& maxWidth, std::optional<double>&& maxHeight, CommandCallback<String>&& callback)
 {
-    if (messageType == JSC::MessageType::Assert || messageLevel == JSC::MessageLevel::Error)
-        return "error"_s;
-    if (messageType == JSC::MessageType::Trace || messageLevel == JSC::MessageLevel::Debug)
-        return "debug"_s;
-    if (messageLevel == MessageLevel::Warning)
-        return "warn"_s;
-    return "info"_s;
+    // https://w3c.github.io/webdriver-bidi/#get-a-navigable fails with "no such frame".
+    auto page = webPageProxyForHandle(handle);
+    ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(!page, FrameNotFound);
+
+    bool frameNotFound = false;
+    auto frameID = webFrameIDForHandle(frameHandle, frameNotFound);
+    ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(frameNotFound, FrameNotFound);
+
+    // The process that hosts the navigable's document computes the rect, in its frame view's contents coordinates, and the
+    // bitmap size. WebPageProxy::takeSnapshot() then paints the navigable's own document, rather than what the top-level page
+    // shows of it, and with Site Isolation, it has the frames hosted by other processes drawn too. As with classic screenshots,
+    // the two steps aren't atomic, so the page can scroll or navigate in between.
+    CompletionHandler<void(std::optional<String>&&, WebCore::IntRect&&, WebCore::IntSize&&)> completionHandler = [page = protect(*page), frameID, callback = WTF::move(callback)](std::optional<String>&& optionalError, WebCore::IntRect&& rect, WebCore::IntSize&& bitmapSize) mutable {
+        ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF_SET(optionalError);
+
+        // An empty reply with no error means the WebContent process went away before answering.
+        ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(rect.isEmpty() || bitmapSize.isEmpty(), InternalError);
+
+#if PLATFORM(COCOA)
+        page->takeSnapshot(frameID, rect, bitmapSize, SnapshotOption::Shareable, [callback = WTF::move(callback)](CGImageRef image) mutable {
+            ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(!image, ScreenshotError);
+
+            std::optional<String> base64EncodedData = platformGetBase64EncodedPNGData(image);
+            ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(!base64EncodedData, ScreenshotError);
+
+            callback(base64EncodedData.value());
+        });
+#else
+        page->takeSnapshotLegacy(frameID, rect, bitmapSize, SnapshotOption::Shareable, [callback = WTF::move(callback)](std::optional<ShareableBitmap::Handle>&& imageDataHandle) mutable {
+            ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(!imageDataHandle, ScreenshotError);
+
+            std::optional<String> base64EncodedData = platformGetBase64EncodedPNGData(WTF::move(*imageDataHandle));
+            ASYNC_FAIL_WITH_PREDEFINED_ERROR_IF(!base64EncodedData, ScreenshotError);
+
+            callback(base64EncodedData.value());
+        });
+#endif
+    };
+    page->sendWithAsyncReplyToProcessContainingFrameWithoutDestinationIdentifier(frameID, Messages::WebAutomationSessionProxy::RectForBidiScreenshot(page->webPageIDInProcessForFrame(frameID), frameID, documentOrigin, WTF::move(clip), WTF::move(maxWidth), WTF::move(maxHeight)), WTF::move(completionHandler));
 }
 
-static String logEntryMethodNameForMessage(const JSC::MessageType& messageType, const MessageLevel& messageLevel)
+// The name of the console method that reported a message, or that would have reported it for messages that don't come
+// from the console API.
+static String logEntryMethodForMessage(JSC::MessageType messageType, JSC::MessageLevel messageLevel)
 {
-    if (messageType == JSC::MessageType::Assert)
-        return "assert"_s;
-    if (messageType == JSC::MessageType::Trace)
+    switch (messageType) {
+    case JSC::MessageType::Dir:
+        return "dir"_s;
+    case JSC::MessageType::DirXML:
+        return "dirxml"_s;
+    case JSC::MessageType::Table:
+        return "table"_s;
+    case JSC::MessageType::Trace:
         return "trace"_s;
-    if (messageLevel == JSC::MessageLevel::Warning)
+    case JSC::MessageType::StartGroup:
+        return "group"_s;
+    case JSC::MessageType::StartGroupCollapsed:
+        return "groupCollapsed"_s;
+    case JSC::MessageType::EndGroup:
+        return "groupEnd"_s;
+    case JSC::MessageType::Clear:
+        return "clear"_s;
+    case JSC::MessageType::Assert:
+        return "assert"_s;
+    case JSC::MessageType::Image:
+        return "screenshot"_s;
+    case JSC::MessageType::Log:
+        break;
+    // Only Web Inspector's console agent makes these, for console.time() and the profiling methods, so they don't get
+    // here. See FrameConsoleClient::count().
+    case JSC::MessageType::Timing:
+    case JSC::MessageType::Profile:
+    case JSC::MessageType::ProfileEnd:
+        break;
+    }
+
+    switch (messageLevel) {
+    case JSC::MessageLevel::Log:
+        return "log"_s;
+    case JSC::MessageLevel::Warning:
         return "warn"_s;
-    if (messageLevel == JSC::MessageLevel::Error)
+    case JSC::MessageLevel::Error:
         return "error"_s;
-    if (messageLevel == JSC::MessageLevel::Debug)
+    case JSC::MessageLevel::Debug:
         return "debug"_s;
+    case JSC::MessageLevel::Info:
+        return "info"_s;
+    }
+
+    ASSERT_NOT_REACHED();
     return "log"_s;
 }
 
-static String logEntryTypeForMessage(const JSC::MessageSource& messageSource)
+static Inspector::Protocol::BidiLog::Level logEntryLevelForMethod(const String& method)
 {
-    if (messageSource == JSC::MessageSource::JS)
-        return "javascript"_s;
-    return "console"_s;
+    if (method == "error"_s || method == "assert"_s)
+        return Inspector::Protocol::BidiLog::Level::Error;
+    if (method == "debug"_s || method == "trace"_s)
+        return Inspector::Protocol::BidiLog::Level::Debug;
+    if (method == "warn"_s)
+        return Inspector::Protocol::BidiLog::Level::Warn;
+    return Inspector::Protocol::BidiLog::Level::Info;
+}
+
+static Ref<Inspector::Protocol::BidiScript::StackTrace> logEntryStackTrace(const Vector<Inspector::InitiatorCallFrame>& stackFrames)
+{
+    using namespace Inspector::Protocol;
+
+    auto callFrames = JSON::ArrayOf<BidiScript::StackFrame>::create();
+    for (auto& [functionName, url, sourceID, lineNumber, columnNumber] : borrow(stackFrames)) {
+        // JSC names the code that isn't in a function, and the spec leaves it unnamed.
+        bool isFunction = !functionName.isNull() && functionName != "global code"_s && functionName != "eval code"_s && functionName != "module code"_s;
+        callFrames->addItem(BidiScript::StackFrame::create()
+            // JSC counts lines and columns from 1, and the spec from 0.
+            // FIXME: <https://webkit.org/b/282979> For a call, JSC reports the column of the opening parenthesis, and
+            // other browsers the start of the function name.
+            .setLineNumber(lineNumber ? lineNumber - 1 : 0)
+            .setColumnNumber(columnNumber ? columnNumber - 1 : 0)
+            .setFunctionName(isFunction ? functionName : emptyString())
+            .setUrl(url.isNull() ? emptyString() : url)
+            .release());
+    }
+
+    return BidiScript::StackTrace::create()
+        .setCallFrames(WTF::move(callFrames))
+        .release();
 }
 #endif // ENABLE(WEBDRIVER_BIDI)
 
@@ -4410,41 +4553,87 @@ static RefPtr<WebFrameProxy> frameControlledBySession(const WebAutomationSession
 
     return frame;
 }
-#endif
 
-void WebAutomationSession::logEntryAdded(IPC::Connection& connection, WebCore::FrameIdentifier frameID, const JSC::MessageSource& messageSource, const JSC::MessageLevel& messageLevel, const String& messageText, const JSC::MessageType& messageType, const WallTime& timestamp)
+void WebAutomationSession::logEntryAdded(IPC::Connection& connection, WebCore::FrameIdentifier frameID, RealmIdentifier realmIdentifier, JSC::MessageSource messageSource, JSC::MessageLevel messageLevel, JSC::MessageType messageType, const String& messageText, WallTime timestamp, std::optional<String>&& serializedConsoleArguments, Vector<Inspector::InitiatorCallFrame>&& stackFrames)
 {
-#if ENABLE(WEBDRIVER_BIDI)
+    using namespace Inspector::Protocol;
+
+    Ref process = WebProcessProxy::fromConnection(connection);
+    MESSAGE_CHECK_BASE(realmIdentifier.processIdentifier() == process->coreProcessIdentifier(), connection);
+
     RefPtr frame = frameControlledBySession(*this, connection, frameID);
     if (!frame)
         return;
 
     m_bidiProcessor->emitEventIfEnabled(BidiEventNames::Log::EntryAdded, bidiSubscriptionScopeForFrame(*frame), [&] {
-        // FIXME Support getting source information
-        // https://bugs.webkit.org/show_bug.cgi?id=282978
-        String sourceString;
+        CheckedRef scriptAgent = m_bidiProcessor->scriptAgent();
+        RefPtr source = scriptAgent->sourceForFrame(*frame, realmIdentifier);
+        if (!source)
+            return;
 
-        auto level = logEntryLevelForMessage(messageType, messageLevel);
-        auto method = logEntryMethodNameForMessage(messageType, messageLevel);
-        auto type = logEntryTypeForMessage(messageSource);
-        auto milliseconds = timestamp.secondsSinceEpoch().milliseconds();
+        auto method = logEntryMethodForMessage(messageType, messageLevel);
+        auto level = logEntryLevelForMethod(method);
+        // Time values are whole milliseconds.
+        auto milliseconds = std::floor(timestamp.secondsSinceEpoch().milliseconds());
 
-        // FIXME Get browsing context handle and source info
-        // https://bugs.webkit.org/show_bug.cgi?id=282981
-        m_bidiProcessor->logDomainNotifier().entryAdded(level, sourceString, messageText, milliseconds, type, method);
+        // Only uncaught exceptions are javascript entries. WebCore also reports warnings with this source.
+        if (messageSource == JSC::MessageSource::JS && messageLevel == JSC::MessageLevel::Error) {
+            m_bidiProcessor->logDomainNotifier().entryAdded("javascript"_s, level, source.releaseNonNull(), messageText, milliseconds, logEntryStackTrace(stackFrames), { }, nullptr);
+            return;
+        }
+
+        String text;
+        auto args = JSON::ArrayOf<BidiScript::RemoteValue>::create();
+        if (serializedConsoleArguments) {
+            auto parsedConsoleArguments = JSON::Value::parseJSON(*serializedConsoleArguments);
+            auto consoleArguments = parsedConsoleArguments ? parsedConsoleArguments->asObject() : nullptr;
+            auto serializedArgs = consoleArguments ? consoleArguments->getArray("args"_s) : nullptr;
+            text = consoleArguments ? consoleArguments->getString("text"_s) : String();
+            if (!serializedArgs || text.isNull())
+                return;
+
+            for (auto& serializedArg : *serializedArgs)
+                args->addItem(scriptAgent->remoteValueFromSerializedValue(serializedArg));
+        } else {
+            // Messages that WebKit reports itself, such as failed loads, are reported like console methods that were
+            // called with the message.
+            // FIXME: These aren't console method calls. Report them as another type of log entry, which the spec
+            // allows, or not at all, as Chromium does.
+            text = messageText;
+            auto textArgument = BidiScript::RemoteValue::create()
+                .setType(BidiScript::RemoteValueType::String)
+                .release();
+            textArgument->setValue(JSON::Value::create(messageText));
+            args->addItem(WTF::move(textArgument));
+        }
+
+        m_bidiProcessor->logDomainNotifier().entryAdded("console"_s, level, source.releaseNonNull(), text, milliseconds, logEntryStackTrace(stackFrames), method, WTF::move(args));
     });
+}
+#endif // ENABLE(WEBDRIVER_BIDI)
+
+void WebAutomationSession::didEnsureAutomationSessionProxy(WebProcessProxy& process)
+{
+#if ENABLE(WEBDRIVER_BIDI)
+    if (m_logEntriesEnabled)
+        process.send(Messages::WebAutomationSessionProxy::SetLogEntriesEnabled(true), 0);
 #else
-    UNUSED_PARAM(connection);
-    UNUSED_PARAM(frameID);
-    UNUSED_PARAM(messageSource);
-    UNUSED_PARAM(messageLevel);
-    UNUSED_PARAM(messageText);
-    UNUSED_PARAM(messageType);
-    UNUSED_PARAM(timestamp);
+    UNUSED_PARAM(process);
 #endif
 }
 
 #if ENABLE(WEBDRIVER_BIDI)
+void WebAutomationSession::bidiSubscriptionsDidChange()
+{
+    bool logEntriesEnabled = m_bidiProcessor->hasSubscriptionToEvent(BidiEventNames::Log::EntryAdded);
+    if (logEntriesEnabled == m_logEntriesEnabled)
+        return;
+
+    m_logEntriesEnabled = logEntriesEnabled;
+    if (RefPtr processPool = m_processPool)
+        processPool->sendToAllProcesses(Messages::WebAutomationSessionProxy::SetLogEntriesEnabled(logEntriesEnabled));
+}
+
 void WebAutomationSession::scriptRealmCreated(IPC::Connection& connection, WebCore::FrameIdentifier frameID, RealmIdentifier realmIdentifier, IPC::Untrusted<WebCore::SecurityOriginData>&& untrustedOrigin)
 {
     Ref process = WebProcessProxy::fromConnection(connection);

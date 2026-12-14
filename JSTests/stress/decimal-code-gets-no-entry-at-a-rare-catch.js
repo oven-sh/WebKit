@@ -3,6 +3,8 @@
 // Only in this mode: others compile again on purpose.
 // An entry at a catch slows down the loop around it, and takes a round of compilations.
 
+load("./resources/decimal-rounds.js", "caller relative");
+
 if (!$vm.useFTLJIT())
     quit();
 
@@ -37,7 +39,7 @@ function compile(name, body = "", warmUp = [[9, never], [turns, never]], argumen
     const run = Function("x", "list", "n", "every", "rare", "call", `// ${name} ${loop("n", "every", body)} return [result, total];`);
     noInline(run);
     const call = (n, every, rare = 0, isRight = () => true) => {
-        const seen = { ...run(x, [2, -2], n, every, rare, argument)[0], rounds: reoptimizationRetryCount(run) };
+        const seen = { ...run(x, [2, -2], n, every, rare, argument)[0], rounds: roundsOf(run) };
         if (!isRight(seen))
             throw new Error(`${name}: ${JSON.stringify(seen)}`);
     };
@@ -105,7 +107,7 @@ for (const warmUp of [[[9, never], [900, never]], undefined]) {
     for (let i = 0; i < turns && !run(x, false); ++i) { }
     for (let i = 0; i < 50; ++i)
         run(x, true);
-    if (!run(x, false) || reoptimizationRetryCount(run))
+    if (!run(x, false) || roundsOf(run))
         throw new Error("no loop");
 }
 

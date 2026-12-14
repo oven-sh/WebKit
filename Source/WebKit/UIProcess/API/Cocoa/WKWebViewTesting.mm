@@ -27,6 +27,7 @@
 #import "WKWebViewPrivateForTesting.h"
 
 #import "AudioSessionRoutingArbitratorProxy.h"
+#import "DisplayCaptureSessionManager.h"
 #import "EditingRange.h"
 #import "EndowmentStateTracker.h"
 #import "GPUProcessProxy.h"
@@ -41,6 +42,7 @@
 #import "RemoteLayerTreeNode.h"
 #import "RemoteScrollingCoordinatorProxy.h"
 #import "SuspendedPageProxy.h"
+#import "TabCapturePicker.h"
 #import "UserMediaProcessManager.h"
 #import "VideoPresentationManagerProxy.h"
 #import "ViewGestureController.h"
@@ -304,6 +306,29 @@ static RetainPtr<NSArray<NSDictionary<NSString *, NSString *> *>> devicesForTest
 }
 
 @end
+
+#if PLATFORM(MAC)
+@implementation _WKTabCapturePickerForTesting {
+    WeakPtr<WebKit::TabCapturePicker> _picker;
+}
+
+- (instancetype)_initWithPicker:(WebKit::TabCapturePicker&)picker
+{
+    if (!(self = [super init]))
+        return nil;
+
+    _picker = picker;
+    return self;
+}
+
+- (void)cancel
+{
+    if (RefPtr picker = _picker)
+        picker->cancel();
+}
+
+@end
+#endif // PLATFORM(MAC)
 
 @implementation WKWebView (WKTesting)
 
@@ -915,6 +940,27 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse, _WKCALaye
     return WebKit::processAssertionTypeDescription(*assertionType).createNSString().autorelease();
 }
 
+- (NSString *)_processAssertionTypeForTestingInProcess:(pid_t)processIdentifier
+{
+    if (!_page)
+        return nil;
+
+    std::optional<WebKit::ProcessAssertionType> assertionType;
+    _page->forEachWebContentProcess([&](auto& process, auto) {
+        if (process.processID() == processIdentifier)
+            assertionType = process.throttler().assertionTypeForTesting();
+    });
+    if (!assertionType)
+        return nil;
+
+    return WebKit::processAssertionTypeDescription(*assertionType).createNSString().autorelease();
+}
+
+- (BOOL)_hasDropNearSuspendedAssertionTimerForTesting
+{
+    return _page && protect(protect(_page->legacyMainFrameProcess())->throttler())->isDropNearSuspendedAssertionTimerActiveForTesting();
+}
+
 - (void)_setJetsamBoostEnabledForTesting:(BOOL)enabled
 {
 #if PLATFORM(MAC) && USE(RUNNINGBOARD)
@@ -977,6 +1023,21 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse, _WKCALaye
 #endif
 }
 
+#if PLATFORM(MAC)
+- (_WKTabCapturePickerForTesting *)_showTabCapturePickerForTesting:(void (^)(WKWebView *))completionHandler
+{
+    if (!_page) {
+        completionHandler(nil);
+        return nil;
+    }
+
+    Ref picker = WebKit::DisplayCaptureSessionManager::singleton().showTabPickerForTesting(*_page, [completionHandler = makeBlockPtr(completionHandler)](RefPtr<WebKit::WebPageProxy>&& pickedPage) {
+        completionHandler(pickedPage ? pickedPage->cocoaView().get() : nil);
+    });
+    return adoptNS([[_WKTabCapturePickerForTesting alloc] _initWithPicker:picker]).autorelease();
+}
+#endif // PLATFORM(MAC)
+
 - (void)_setSystemCanPromptForGetDisplayMediaForTesting:(BOOL)canPrompt
 {
 #if ENABLE(MEDIA_STREAM)
@@ -1030,6 +1091,15 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse, _WKCALaye
     }
 #endif
     return std::numeric_limits<double>::quiet_NaN();
+}
+
+- (NSUInteger)_textExtractionTextRecognitionCountForTesting
+{
+#if ENABLE(TEXT_EXTRACTION_FILTER)
+    return _textExtractionTextRecognitionCount;
+#else
+    return 0;
+#endif
 }
 
 - (CGRect)_lastVideoPresentationSetupRectForTesting
@@ -1111,6 +1181,19 @@ static void dumpCALayer(TextStream& ts, CALayer *layer, bool traverse, _WKCALaye
 - (void)_doAfterActivityStateUpdate:(void (^)(void))completionHandler
 {
     _page->addActivityStateUpdateCompletionHandler(makeBlockPtr(completionHandler));
+}
+
+- (BOOL)_hasAudibleMediaActivityForTestingInProcess:(pid_t)processIdentifier
+{
+    if (!_page)
+        return NO;
+
+    bool hasAudibleMediaActivity = false;
+    _page->forEachWebContentProcess([&](auto& process, auto) {
+        if (process.processID() == processIdentifier)
+            hasAudibleMediaActivity = process.hasAudibleMediaActivityForTesting();
+    });
+    return hasAudibleMediaActivity;
 }
 
 - (NSNumber *)_suspendMediaPlaybackCounter

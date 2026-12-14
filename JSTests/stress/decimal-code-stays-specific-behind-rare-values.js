@@ -3,6 +3,8 @@
 // Only in this mode: others compile again on purpose.
 // What an inline cache learns does not make an access or a call generic, whichever code has exited for it.
 
+load("./resources/decimal-rounds.js", "caller relative");
+
 if (!$vm.useFTLJIT())
     quit();
 
@@ -35,8 +37,8 @@ function notices(name, body, calls, n) {
     for (let i = 1; i < calls; ++i)
         run(x, x, list, read, n, -1);
     const [hasNoticed] = run(x, x, list, read, n, n - 1);
-    if (!hasNoticed || !reoptimizationRetryCount(run))
-        throw new Error(`${name}: ${hasNoticed}, optimized again ${reoptimizationRetryCount(run)} times`);
+    if (!hasNoticed || !roundsOf(run))
+        throw new Error(`${name}: ${hasNoticed}, optimized again ${roundsOf(run)} times`);
 }
 notices("replacement", "count += list[third | i == n - 500].value;", 8, turns);
 notices("DFG", "count += list[third | isOptimized & (i & 127) == 100].value;", 1, turns);
@@ -56,8 +58,8 @@ notices("result of an iterator", "const [value] = iterable(list[third | i > n / 
     }
     noInline(run);
     run(x, x, [1, 1.5], turns);
-    if (reoptimizationRetryCount(run) != 1)
-        throw new Error(`arguments: optimized again ${reoptimizationRetryCount(run)} times`);
+    if (roundsOf(run) != 1)
+        throw new Error(`arguments: optimized again ${roundsOf(run)} times`);
 }
 
 // The result tells whether the call is inlined.
@@ -79,6 +81,6 @@ for (const [call, isRare, usual, rare] of [
         return [isInlined, total];`);
     noInline(run);
     const [isInlined] = run(x, x, [usual, rare], inlined, 8192 * 9);
-    if (!isInlined || reoptimizationRetryCount(run) != 1)
-        throw new Error(`${call}: ${isInlined}, optimized again ${reoptimizationRetryCount(run)} times`);
+    if (!isInlined || roundsOf(run) != 1)
+        throw new Error(`${call}: ${isInlined}, optimized again ${roundsOf(run)} times`);
 }

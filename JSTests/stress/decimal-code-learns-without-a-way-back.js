@@ -4,6 +4,8 @@
 // Only in these modes: others compile again on purpose.
 // Where an exit in a loop cannot lead back to the code that there is, the code that follows knows of it.
 
+load("./resources/decimal-rounds.js", "caller relative");
+
 const turns = testLoopCount * 5;
 const nothing = () => { };
 noInline(nothing);
@@ -23,8 +25,8 @@ function loop(body) {
         const [isBack, total] = run(new Decimal(1), list, turns * 2, call);
         if (total.toString() != turns * 2 + 1)
             throw new Error(`${body}: ${total}`);
-        if ($vm.useFTLJIT() && (!isBack || reoptimizationRetryCount(run) > limit))
-            throw new Error(`${body}: ${isBack}, optimized again ${reoptimizationRetryCount(run)} times`);
+        if ($vm.useFTLJIT() && (!isBack || roundsOf(run) > limit))
+            throw new Error(`${body}: ${isBack}, optimized again ${roundsOf(run)} times`);
     };
 }
 
@@ -100,23 +102,89 @@ const makeGarbage = () => [1, 2, 3, 4].forEach(i => Function(`// ${i}`)());
     const x = new Decimal(1);
     for (let i = 0; i < turns && !run(x, [2, -2], 9, -1); ++i) { }
     run(x, [2, -2], turns, 5);
-    if ($vm.useFTLJIT() && (!run(x, [2, -2], 9, 5) || reoptimizationRetryCount(run) != 1))
-        throw new Error(`no entry: optimized again ${reoptimizationRetryCount(run)} times`);
+    if ($vm.useFTLJIT() && (!run(x, [2, -2], 9, 5) || roundsOf(run) != 1))
+        throw new Error(`no entry: optimized again ${roundsOf(run)} times`);
 }
 
-// DFG code without a replacement counts, so the next wait is longer.
-loadString(`{
-    const x = new Decimal(1), list = [2, -2], turnsInBaseline = [0, 0, 0], result = { value: 0 };
+// DFG code without a replacement counts in the end, so the wait gets longer. The first rounds do not, except in a generator.
+const rounds = isWrong => `
+    const x = new Decimal(1), list = [2, -2], turnsInBaseline = [0, 0, 0, 0, 0, 0, 0], result = { value: 0 };
     let total = x;
-    for (let i = 0; i < turns * 3; ++i) {
-        result.value = list[+(i > turns)] % 2;
-        result.value = list[+(i > turns * 2)] % 2;
+    for (let i = 0; i < turns * 7; ++i) {
+        ${[1, 2, 3, 4, 5, 6].map(round => `result.value = list[+(i > turns * ${round})] % 2;`).join(" ")}
         total = total.add(x);
         turnsInBaseline[i / turns | 0] += !$vm.dfgTrue();
     }
-    if ($vm.useFTLJIT() && turnsInBaseline[2] < turnsInBaseline[1] * 2)
-        throw new Error(\`global code: \${turnsInBaseline} turns in Baseline code\`);
-}`);
+    if ($vm.useFTLJIT() && (${isWrong}))
+        throw new Error(\`\${turnsInBaseline} turns in Baseline code\`);`;
+loadString(`{ ${rounds("turnsInBaseline[3] > turnsInBaseline[1] * 1.5 || turnsInBaseline[6] < turnsInBaseline[1] * 2")} }`);
+(function* () { }).constructor(rounds("turnsInBaseline[3] < turnsInBaseline[1] * 2"))().next();
+
+// A round counts by what the code that is entered in the loop has left for: not in the function itself, but in one that is inlined.
+for (const isInlined of [false, true]) {
+    const inlined = value => value % 2;
+    noDFG(inlined);
+    const run = Function("x", "list", "n", "inlined", `
+        let total = x;
+        const result = { value: 0 };
+        for (let i = 0; i < n; ++i) {
+            const value = list[+(i > n / 2)];
+            result.value = ${isInlined ? "inlined(value)" : "value % 2"};
+            total = total.add(x);
+        }
+        return total;`);
+    noInline(run);
+    run(new Decimal(1), [2, -2], turns * 2, inlined);
+    if ($vm.useFTLJIT() && (roundsOf(run) != 1 || reoptimizationRetryCount(run) != isInlined))
+        throw new Error(`${isInlined}: ${reoptimizationRetryCount(run)} of ${roundsOf(run)} rounds count`);
+}
+
+// Not by what did not lead to it: the DFG code left before it was replaced, or the code that is entered in another loop left once.
+for (const isInTier of ["$vm.dfgTrue()", "$vm.ftlTrue()"]) {
+    const inlined = Function("value", `return value % 3; // ${isInTier}`);
+    noDFG(inlined);
+    const run = Function("inlined", `return function (x, list, first, second, state) {
+        let total = x;
+        for (let i = 0; i < first; ++i) {
+            const isDue = state.isDue & ${isInTier};
+            state.isDue &= !isDue;
+            state.value = inlined(list[isDue]);
+            total = total.add(x);
+        }
+        for (let i = 0; i < second; ++i) {
+            state.value = list[state.isLate & i] % 3;
+            total = total.add(x);
+        }
+    }`)(inlined);
+    noInline(run);
+    const x = new Decimal(1), state = { isDue: 1, isLate: 1, value: 0 };
+    state.isLate = 0;
+    for (const first of [5, 5, 5, 5, 5, turns])
+        run(x, [3, -3], first, 5, state);
+    state.isLate = 1;
+    run(x, [3, -3], 1, turns, state);
+    if ($vm.useFTLJIT() && (state.isDue || roundsOf(run) != 1 || reoptimizationRetryCount(run)))
+        throw new Error(`${isInTier}: ${reoptimizationRetryCount(run)} of ${roundsOf(run)} rounds count`);
+}
+
+// Nor by attempts to enter the replacement, which follow an exit behind the call of next().
+{
+    const results = [{ value: 1, done: false }, { done: false, value: 1 }], state = { which: 0 };
+    const next = () => results[state.which], iterable = { next, [Symbol.iterator]() { return this; } };
+    noInline(next);
+    function run(x, n) {
+        let total = x;
+        for (let i = 0; i < n; ++i) {
+            state.which = +(i > n / 2);
+            const [value] = iterable;
+            total = total.add(x);
+        }
+    }
+    noInline(run);
+    run(new Decimal(1), turns * 2);
+    if ($vm.useFTLJIT() && (roundsOf(run) != 1 || reoptimizationRetryCount(run)))
+        throw new Error(`attempts: ${reoptimizationRetryCount(run)} of ${roundsOf(run)} rounds count`);
+}
 
 // Too many exits are not let off.
 {
@@ -136,6 +204,6 @@ loadString(`{
         for (let i = 0; i < 1000; ++i)
             run(x, list, 1);
     }
-    if ($vm.useFTLJIT() && reoptimizationRetryCount(run) != 1)
-        throw new Error(`optimized again ${reoptimizationRetryCount(run)} times`);
+    if ($vm.useFTLJIT() && roundsOf(run) != 1)
+        throw new Error(`optimized again ${roundsOf(run)} times`);
 }

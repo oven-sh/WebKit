@@ -35,6 +35,7 @@
 #include "EditingInlines.h"
 #include "Editor.h"
 #include "ElementAncestorIteratorInlines.h"
+#include "ElementInlines.h"
 #include "FloatQuad.h"
 #include "FrameSelection.h"
 #include "FrameView.h"
@@ -110,7 +111,7 @@
 #include <wtf/WeakRandomNumber.h>
 #include <wtf/text/TextStream.h>
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
 #include <WebKitAdditions/AXCustomColorSVGClassifier.h>
 #endif
 
@@ -1615,7 +1616,7 @@ void RenderObject::outputRenderSubTreeAndMark(TextStream& stream, const RenderOb
     outputRenderObject(stream, markedObject == this, depth);
 
     if (auto* blockFlow = dynamicDowncast<RenderBlockFlow>(*this)) {
-        blockFlow->outputFloatingObjects(stream, depth + 1);
+        blockFlow->outputPlacedFloats(stream, depth + 1);
         blockFlow->outputLineTree(stream, depth + 1);
     }
 
@@ -1702,8 +1703,27 @@ bool RenderObject::shouldUseTransformFromContainer(const RenderElement* containe
     return false;
 }
 
+std::optional<TransformationMatrix> RenderObject::canvasTransform() const
+{
+    if (auto* element = dynamicDowncast<Element>(node()))
+        return element->canvasTransform();
+    return std::nullopt;
+}
+
+std::optional<TransformationMatrix> RenderObject::inverseCanvasTransform() const
+{
+    if (auto canvasTransform = this->canvasTransform())
+        return canvasTransform->inverse();
+    return std::nullopt;
+}
+
+bool RenderObject::hasCanvasTransform() const
+{
+    return canvasTransform().has_value();
+}
+
 // FIXME: Now that it's no longer passed a container maybe this should be renamed?
-void RenderObject::getTransformFromContainer(const LayoutSize& offsetInContainer, TransformationMatrix& transform) const
+void RenderObject::getTransformFromContainer(const LayoutSize& offsetInContainer, TransformationMatrix& transform, IncludePerspective includePerspective) const
 {
     transform.makeIdentity();
     transform.translate(offsetInContainer.width(), offsetInContainer.height());
@@ -1715,6 +1735,9 @@ void RenderObject::getTransformFromContainer(const LayoutSize& offsetInContainer
             transform.multiply(TransformationMatrix(svgTransform));
     }
 
+    if (includePerspective == IncludePerspective::No)
+        return;
+
     CheckedPtr perspectiveObject = parent();
     if (!perspectiveObject || !perspectiveObject->hasLayer())
         return;
@@ -1725,7 +1748,7 @@ void RenderObject::getTransformFromContainer(const LayoutSize& offsetInContainer
 
     // Perspective on the container affects us, so we have to factor it in here.
     ASSERT(perspectiveObject->hasLayer());
-    FloatPoint perspectiveOrigin = downcast<RenderLayerModelObject>(*perspectiveObject).layer()->perspectiveOrigin();
+    FloatPoint perspectiveOrigin = protect(downcast<RenderLayerModelObject>(*perspectiveObject).layer())->perspectiveOrigin();
 
     TransformationMatrix perspectiveMatrix;
     perspectiveMatrix.applyPerspective(Style::evaluate<float>(style->perspective(), style->usedZoomForLength()));
@@ -1968,7 +1991,7 @@ void RenderObject::willBeDestroyed()
 
 void RenderObject::insertedIntoTree()
 {
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     AXCustomColorSVGClassifier::invalidateCharacteristics(*this);
 #endif
 }
@@ -1979,7 +2002,7 @@ void RenderObject::willBeRemovedFromTree()
     // Update cached boundaries in SVG renderers, if a child is removed.
     parent()->invalidateCachedBoundaries();
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     AXCustomColorSVGClassifier::invalidateCharacteristics(*this);
 #endif
 }
@@ -2072,11 +2095,6 @@ void RenderObject::updateHitTestResult(HitTestResult& result, const LayoutPoint&
         result.setPseudoElementIdentifier((isRenderText() ? parent()->style() : style()).pseudoElementIdentifier());
         result.setLocalPoint(point);
     }
-}
-
-bool RenderObject::nodeAtPoint(const HitTestRequest&, HitTestResult&, const HitTestLocation& /*locationInContainer*/, const LayoutPoint& /*accumulatedOffset*/, HitTestAction)
-{
-    return false;
 }
 
 int RenderObject::caretMinOffset() const
@@ -2524,14 +2542,14 @@ Vector<FloatRect> RenderObject::clientTextRects(const SimpleRange& range)
 ScrollAnchoringController* RenderObject::searchParentChainForScrollAnchoringController(const RenderObject& renderer)
 {
     if (renderer.hasLayer()) {
-        if (auto* scrollableArea = downcast<RenderLayerModelObject>(renderer).layer()->scrollableArea()) {
+        if (CheckedPtr scrollableArea = downcast<RenderLayerModelObject>(renderer).layer()->scrollableArea()) {
             auto* controller = scrollableArea->scrollAnchoringController();
             if (controller && controller->hasAnchorElement())
                 return controller;
         }
     }
     for (CheckedPtr enclosingLayer = renderer.enclosingLayer(); enclosingLayer; enclosingLayer = enclosingLayer->parent()) {
-        if (RenderLayerScrollableArea* scrollableArea = enclosingLayer->scrollableArea()) {
+        if (CheckedPtr scrollableArea = enclosingLayer->scrollableArea()) {
             auto* controller = scrollableArea->scrollAnchoringController();
             if (controller && controller->hasAnchorElement())
                 return controller;

@@ -230,7 +230,18 @@ static JSObject* holderOfNamesWithoutField(JSObject* object)
     return compiledObject ? extraPropertiesIfCreated(*compiledObject) : object;
 }
 
-static std::optional<PropertyOffset> findInKnownStructure(JSCellButterfly* token, uint32_t field, JSObject* object)
+static std::optional<PropertyOffset> findAtRememberedLocation(const State& state, JSCellButterfly* token, uint32_t field, JSObject* object)
+{
+    uint32_t structureID = object->structureID().bits();
+    const auto& place = state.objects->classes.placeOfLocationOfPrivateName(token, structureID, field);
+    if (place.token != token || place.structureID != structureID || place.field != field)
+        return std::nullopt;
+    if (place.locationOfBrand && object->getDirect(offsetAt(place.locationOfBrand)) != JSValue(token))
+        return std::nullopt;
+    return offsetAt(place.locationOfValue);
+}
+
+static std::optional<PropertyOffset> findInKnownStructure(const State& state, JSCellButterfly* token, uint32_t field, JSObject* object)
 {
     JSValue records = token->get(ClassToken::knownStructuresSlot);
     if (!records) [[unlikely]]
@@ -246,10 +257,10 @@ static std::optional<PropertyOffset> findInKnownStructure(JSCellButterfly* token
             return std::nullopt;
         return offsetAt(butterfly->get(first + ClassToken::LocationOfValue).asInt32());
     }
-    return std::nullopt;
+    return findAtRememberedLocation(state, token, field, object);
 }
 
-static void addKnownStructure(VM& vm, JSCellButterfly* token, uint32_t field, Structure* structure, PropertyOffset value, std::optional<PropertyOffset> brand)
+static void addKnownStructure(VM& vm, State& state, JSCellButterfly* token, uint32_t field, Structure* structure, PropertyOffset value, std::optional<PropertyOffset> brand)
 {
     JSValue records = token->get(ClassToken::knownStructuresSlot);
     if (!records)
@@ -265,6 +276,8 @@ static void addKnownStructure(VM& vm, JSCellButterfly* token, uint32_t field, St
         butterfly->setIndex(vm, first + ClassToken::StructureNumber, jsNumber(static_cast<int32_t>(structure->id().bits())));
         return;
     }
+    uint32_t structureID = structure->id().bits();
+    state.objects->classes.placeOfLocationOfPrivateName(token, structureID, field) = { token, structureID, field, locationOf(value), brand ? locationOf(*brand) : 0 };
 }
 
 static void rememberDefinition(VM& vm, JSCellButterfly* token, uint32_t field, Structure* before, Structure* after, std::optional<PropertyOffset> brand)
@@ -466,6 +479,7 @@ static PrivateProperty findPrivateProperty(VM& vm, State& state, JSObject* objec
 
 static PrivateLocation locatePrivateName(VM& vm, State& state, JSObject* object, JSCellButterfly* token, uint32_t fieldIndex)
 {
+    countEvent(vm, RuntimeCounterID::PrivateNamesLocated);
     const LayoutData& declaringLayout = declaringLayoutOf(state, token);
     const FieldData& declared = declaredFieldOf(declaringLayout, fieldIndex);
     const FieldData* brand = brandOf(state, declaringLayout, token);
@@ -492,7 +506,7 @@ static PrivateLocation locatePrivateName(VM& vm, State& state, JSObject* object,
     return location;
 }
 
-static void rememberLocation(VM& vm, JSObject* object, JSCellButterfly* token, uint32_t fieldIndex, const PrivateLocation& found)
+static void rememberLocation(VM& vm, State& state, JSObject* object, JSCellButterfly* token, uint32_t fieldIndex, const PrivateLocation& found)
 {
     JSObject* holder = holderOfNamesWithoutField(object);
     if (!holder || !found.name || (found.property.attributes & ~attributesOfNameWithoutField) || !isValidOffset(found.property.offset) || holder->structure()->isDictionary())
@@ -503,7 +517,7 @@ static void rememberLocation(VM& vm, JSObject* object, JSCellButterfly* token, u
     if (holder->structure()->mayHaveImmutableProperties())
         return;
     holder->structure()->didReplaceProperty(found.property.offset);
-    addKnownStructure(vm, token, fieldIndex, holder->structure(), found.property.offset, needsBrand ? std::optional(found.brand.offset) : std::nullopt);
+    addKnownStructure(vm, state, token, fieldIndex, holder->structure(), found.property.offset, needsBrand ? std::optional(found.brand.offset) : std::nullopt);
 }
 
 static JSObject* createAbsentNameError(JSGlobalObject* globalObject, const PrivateLocation& absent)
@@ -651,7 +665,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPrivateGet, EncodedJSValue, (Instance* inst
     JSObject* base = JSValue::decode(object).toObject(globalObject);
     OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
     if (JSObject* holder = holderOfNamesWithoutField(base)) {
-        if (std::optional<PropertyOffset> offset = findInKnownStructure(classToken, field, holder))
+        if (std::optional<PropertyOffset> offset = findInKnownStructure(*instance->state, classToken, field, holder))
             OPERATION_RETURN(scope, JSValue::encode(holder->getDirect(*offset)));
     }
     if (JSValue value = tryReadFromSlot(vm, *instance->state, base, classToken, field))
@@ -661,7 +675,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPrivateGet, EncodedJSValue, (Instance* inst
         throwException(globalObject, scope, createAbsentNameError(globalObject, location));
         OPERATION_RETURN(scope, encodedJSValue());
     }
-    rememberLocation(vm, base, classToken, field, location);
+    rememberLocation(vm, *instance->state, base, classToken, field, location);
     OPERATION_RETURN(scope, JSValue::encode(location.property.value));
 }
 
@@ -679,12 +693,12 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPrivateHas, EncodedJSValue, (Instance* inst
     if (hasNoPlaceForName(vm, *instance->state, holder, classToken, field))
         OPERATION_RETURN(scope, JSValue::encode(jsBoolean(false)));
     JSObject* holderWithoutField = holderOfNamesWithoutField(holder);
-    if ((holderWithoutField && findInKnownStructure(classToken, field, holderWithoutField)) || tryReadFromSlot(vm, *instance->state, holder, classToken, field))
+    if ((holderWithoutField && findInKnownStructure(*instance->state, classToken, field, holderWithoutField)) || tryReadFromSlot(vm, *instance->state, holder, classToken, field))
         OPERATION_RETURN(scope, JSValue::encode(jsBoolean(true)));
     if (isKnownToLackName(classToken, field, holder) || hasNoPlaceForName(vm, *instance->state, holder, classToken, field))
         OPERATION_RETURN(scope, JSValue::encode(jsBoolean(false)));
     PrivateLocation location = locatePrivateName(vm, *instance->state, holder, classToken, field);
-    rememberLocation(vm, holder, classToken, field, location);
+    rememberLocation(vm, *instance->state, holder, classToken, field, location);
     if (!location.name && !location.compiledObject && !location.underDeclaredName.value && !holder->structure()->isDictionary())
         rememberStructureWithoutName(vm, classToken, field, holder->structure());
     OPERATION_RETURN(scope, JSValue::encode(jsBoolean(!!location.name)));
@@ -703,7 +717,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPrivateSet, void, (Instance* instance, Enco
     OPERATION_RETURN_IF_EXCEPTION(scope);
     JSValue stored = JSValue::decode(value);
     if (JSObject* holder = holderOfNamesWithoutField(base)) {
-        if (std::optional<PropertyOffset> offset = findInKnownStructure(classToken, field, holder)) {
+        if (std::optional<PropertyOffset> offset = findInKnownStructure(*instance->state, classToken, field, holder)) {
             Structure* structure = holder->structure();
             if (!structure->mayHaveImmutableProperties()) [[likely]] {
                 structure->didReplaceProperty(*offset);
@@ -715,7 +729,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPrivateSet, void, (Instance* instance, Enco
     if (tryStoreIntoFilledSlot(vm, *instance->state, base, classToken, field, stored))
         OPERATION_RETURN(scope);
     PrivateLocation location = locatePrivateName(vm, *instance->state, base, classToken, field);
-    rememberLocation(vm, base, classToken, field, location);
+    rememberLocation(vm, *instance->state, base, classToken, field, location);
     if (!location.name) {
         throwException(globalObject, scope, createAbsentNameError(globalObject, location));
         OPERATION_RETURN(scope);

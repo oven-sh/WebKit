@@ -500,13 +500,14 @@ void WebPageProxy::handleTwoFingerTapAtPointInFrame(std::optional<FrameIdentifie
 
     frame->notifyActivated(MonotonicTime::now());
 
-    sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::HandleTwoFingerTapAtPoint(frameID, point, modifiers, requestID), Messages::WebPage::HandleTwoFingerTapAtPoint::Reply { [weakThis = WeakPtr { *this }, modifiers, requestID](auto remoteUserInputEventData) {
-        if (!remoteUserInputEventData)
-            return;
+    sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::HandleTwoFingerTapAtPoint(frameID, point, modifiers, requestID), ReplyWithConnection<Messages::WebPage::HandleTwoFingerTapAtPoint> { [weakThis = WeakPtr { *this }, frameID, modifiers, requestID](IPC::Connection* connection, std::optional<WebCore::RemoteUserInputEventData> remoteUserInputEventData) {
         RefPtr protectedThis = weakThis;
-        if (!protectedThis)
+        if (!protectedThis || !remoteUserInputEventData)
             return;
-        protectedThis->handleTwoFingerTapAtPointInFrame(remoteUserInputEventData->targetFrameID, roundedIntPoint(FloatPoint { remoteUserInputEventData->transformedPoint }), modifiers, requestID);
+        RefPtr targetFrame = protectedThis->frameForRemoteUserInputEventRedispatch(connection, frameID, remoteUserInputEventData->targetFrameID);
+        if (!targetFrame)
+            return;
+        protectedThis->handleTwoFingerTapAtPointInFrame(targetFrame->frameID(), roundedIntPoint(FloatPoint { remoteUserInputEventData->transformedPoint }), modifiers, requestID);
     } });
 }
 
@@ -836,13 +837,14 @@ void WebPageProxy::tapHighlightAtPositionInFrame(std::optional<FrameIdentifier> 
     if (!frame || frame->page() != this)
         return;
 
-    sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::TapHighlightAtPosition(frameID, requestID, position), Messages::WebPage::TapHighlightAtPosition::Reply { [weakThis = WeakPtr { *this }, requestID](auto remoteUserInputEventData) {
-        if (!remoteUserInputEventData)
-            return;
+    sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::TapHighlightAtPosition(frameID, requestID, position), ReplyWithConnection<Messages::WebPage::TapHighlightAtPosition> { [weakThis = WeakPtr { *this }, frameID, requestID](IPC::Connection* connection, std::optional<WebCore::RemoteUserInputEventData> remoteUserInputEventData) {
         RefPtr protectedThis = weakThis;
-        if (!protectedThis)
+        if (!protectedThis || !remoteUserInputEventData)
             return;
-        protectedThis->tapHighlightAtPositionInFrame(remoteUserInputEventData->targetFrameID, FloatPoint { remoteUserInputEventData->transformedPoint }, requestID);
+        RefPtr targetFrame = protectedThis->frameForRemoteUserInputEventRedispatch(connection, frameID, remoteUserInputEventData->targetFrameID);
+        if (!targetFrame)
+            return;
+        protectedThis->tapHighlightAtPositionInFrame(targetFrame->frameID(), FloatPoint { remoteUserInputEventData->transformedPoint }, requestID);
     } });
 }
 
@@ -859,13 +861,14 @@ void WebPageProxy::attemptSyntheticClickInFrame(std::optional<FrameIdentifier> f
 
     frame->notifyActivated(MonotonicTime::now());
 
-    sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::AttemptSyntheticClick(frameID, point, modifiers, layerTreeTransactionIdAtLastTouchStart), Messages::WebPage::AttemptSyntheticClick::Reply { [weakThis = WeakPtr { *this }, modifiers, layerTreeTransactionIdAtLastTouchStart](auto remoteUserInputEventData) {
-        if (!remoteUserInputEventData)
-            return;
+    sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::AttemptSyntheticClick(frameID, point, modifiers, layerTreeTransactionIdAtLastTouchStart), ReplyWithConnection<Messages::WebPage::AttemptSyntheticClick> { [weakThis = WeakPtr { *this }, frameID, modifiers, layerTreeTransactionIdAtLastTouchStart](IPC::Connection* connection, std::optional<WebCore::RemoteUserInputEventData> remoteUserInputEventData) {
         RefPtr protectedThis = weakThis;
-        if (!protectedThis)
+        if (!protectedThis || !remoteUserInputEventData)
             return;
-        protectedThis->attemptSyntheticClickInFrame(remoteUserInputEventData->targetFrameID, roundedIntPoint(FloatPoint { remoteUserInputEventData->transformedPoint }), modifiers, layerTreeTransactionIdAtLastTouchStart);
+        RefPtr targetFrame = protectedThis->frameForRemoteUserInputEventRedispatch(connection, frameID, remoteUserInputEventData->targetFrameID);
+        if (!targetFrame)
+            return;
+        protectedThis->attemptSyntheticClickInFrame(targetFrame->frameID(), roundedIntPoint(FloatPoint { remoteUserInputEventData->transformedPoint }), modifiers, layerTreeTransactionIdAtLastTouchStart);
     } });
 }
 
@@ -1783,22 +1786,25 @@ void WebPageProxy::willOpenAppLink()
     });
 }
 
-void WebPageProxy::processWillBecomeSuspended()
+void WebPageProxy::processWillBecomeSuspended(WebProcessProxy& process)
 {
     if (!hasRunningProcess())
         return;
 
-    m_hasNetworkRequestsOnSuspended = pageLoadState().networkRequestsInProgress();
-    if (m_hasNetworkRequestsOnSuspended)
-        setNetworkRequestsInProgress(false);
+    // m_hasNetworkRequestsInProgress only tracks the main frame process.
+    if (&process == &siteIsolatedProcess()) {
+        m_hasNetworkRequestsOnSuspended = m_hasNetworkRequestsInProgress;
+        if (m_hasNetworkRequestsOnSuspended)
+            setNetworkRequestsInProgress(false);
+    }
 }
 
-void WebPageProxy::processWillBecomeForeground()
+void WebPageProxy::processWillBecomeForeground(WebProcessProxy& process)
 {
     if (!hasRunningProcess())
         return;
 
-    if (m_hasNetworkRequestsOnSuspended) {
+    if (&process == &siteIsolatedProcess() && m_hasNetworkRequestsOnSuspended) {
         setNetworkRequestsInProgress(true);
         m_hasNetworkRequestsOnSuspended = false;
     }
@@ -1862,14 +1868,17 @@ void WebPageProxy::shouldDismissKeyboardAfterTapAtPointInFrame(std::optional<Fra
     if (frameID)
         unobscuredContentWidth = unobscuredContentRect().width();
 
-    sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::ShouldDismissKeyboardAfterTapAtPoint(frameID, point, unobscuredContentWidth), Messages::WebPage::ShouldDismissKeyboardAfterTapAtPoint::Reply { [weakThis = WeakPtr { *this }, completion = WTF::move(completion)](Variant<bool, RemoteUserInputEventData>&& result) mutable {
+    sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::ShouldDismissKeyboardAfterTapAtPoint(frameID, point, unobscuredContentWidth), ReplyWithConnection<Messages::WebPage::ShouldDismissKeyboardAfterTapAtPoint> { [weakThis = WeakPtr { *this }, frameID, completion = WTF::move(completion)](IPC::Connection* connection, Variant<bool, RemoteUserInputEventData>&& result) mutable {
         auto* remoteUserInputEventData = std::get_if<RemoteUserInputEventData>(&result);
         if (!remoteUserInputEventData)
             return completion(std::get<bool>(result));
         RefPtr protectedThis = weakThis;
         if (!protectedThis)
             return completion(false);
-        protectedThis->shouldDismissKeyboardAfterTapAtPointInFrame(remoteUserInputEventData->targetFrameID, FloatPoint { remoteUserInputEventData->transformedPoint }, WTF::move(completion));
+        RefPtr targetFrame = protectedThis->frameForRemoteUserInputEventRedispatch(connection, frameID, remoteUserInputEventData->targetFrameID);
+        if (!targetFrame)
+            return completion(false);
+        protectedThis->shouldDismissKeyboardAfterTapAtPointInFrame(targetFrame->frameID(), FloatPoint { remoteUserInputEventData->transformedPoint }, WTF::move(completion));
     } });
 }
 
@@ -1879,7 +1888,7 @@ Color WebPageProxy::platformUnderPageBackgroundColor() const
     if (!pageClient)
         return WebCore::Color::white;
 
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
+#if ENABLE(ADAPTIVE_DARK_MODE)
     if (auto color = axCustomColorModeUnderPageBackgroundColor(); color.isValid())
         return color;
 #endif
@@ -1988,7 +1997,7 @@ void WebPageProxy::setInitialPDFDisplayMode(PDFPluginDisplayMode mode)
 
 #if ENABLE(DRAG_SUPPORT)
 
-void WebPageProxy::setPromisedDataForImage(IPC::Connection&, const String&, SharedMemory::Handle&&, const String&, const String&, const String&, const String&, const String&, SharedMemory::Handle&&, const String&)
+void WebPageProxy::setPromisedDataForImage(IPC::Connection&, const String&, Ref<WebCore::SharedBuffer>&&, const String&, RefPtr<WebCore::SharedBuffer>&&, const String&, const String&, const String&, const String&, const String&, RefPtr<WebCore::SharedBuffer>&&, const String&)
 {
     notImplemented();
 }

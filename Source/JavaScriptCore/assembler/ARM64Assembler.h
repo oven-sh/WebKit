@@ -3879,23 +3879,25 @@ public:
         return label();
     }
     
-    static void* getRelocatedAddress(void* code, AssemblerLabel label)
+    static void* getRelocatedAddress(void* code, const AssemblerLabel& label)
     {
-        ASSERT(label.isSet());
-        return reinterpret_cast<void*>(reinterpret_cast<ptrdiff_t>(code) + label.offset());
+        uint32_t offset = label.offset();
+        ASSERT(AssemblerLabel::isSetOffset(offset));
+        return reinterpret_cast<void*>(reinterpret_cast<ptrdiff_t>(code) + offset);
     }
     
-    static int getDifferenceBetweenLabels(AssemblerLabel a, AssemblerLabel b)
+    static int getDifferenceBetweenLabels(const AssemblerLabel& a, const AssemblerLabel& b)
     {
         return b.offset() - a.offset();
     }
 
     size_t codeSize() const { return m_buffer.codeSize(); }
 
-    static unsigned getCallReturnOffset(AssemblerLabel call)
+    static unsigned getCallReturnOffset(const AssemblerLabel& call)
     {
-        ASSERT(call.isSet());
-        return call.offset();
+        uint32_t offset = call.offset();
+        ASSERT(AssemblerLabel::isSetOffset(offset));
+        return offset;
     }
 
     // Linking & patching:
@@ -3906,68 +3908,80 @@ public:
     // writable region of memory; to modify the code in an execute-only execuable
     // pool the 'repatch' and 'relink' methods should be used.
 
-    void linkJump(AssemblerLabel from, AssemblerLabel to, JumpType type, Condition condition)
+    void linkJump(const AssemblerLabel& from, const AssemblerLabel& to, JumpType type, Condition condition)
     {
-        ASSERT(to.isSet());
-        ASSERT(from.isSet());
-        m_jumpsToLink.append(LinkRecord(this, from.offset(), to.offset(), type, condition, ThunkOrNot::NotThunk));
+        uint32_t fromOffset = from.offset();
+        uint32_t toOffset = to.offset();
+        ASSERT(AssemblerLabel::isSetOffset(toOffset));
+        ASSERT(AssemblerLabel::isSetOffset(fromOffset));
+        m_jumpsToLink.append(LinkRecord(this, fromOffset, toOffset, type, condition, ThunkOrNot::NotThunk));
     }
 
-    void linkJump(AssemblerLabel from, AssemblerLabel to, JumpType type, Condition condition, bool is64Bit, RegisterID compareRegister)
+    void linkJump(const AssemblerLabel& from, const AssemblerLabel& to, JumpType type, Condition condition, bool is64Bit, RegisterID compareRegister)
     {
-        ASSERT(to.isSet());
-        ASSERT(from.isSet());
-        m_jumpsToLink.append(LinkRecord(this, from.offset(), to.offset(), type, condition, is64Bit, compareRegister, ThunkOrNot::NotThunk));
+        uint32_t fromOffset = from.offset();
+        uint32_t toOffset = to.offset();
+        ASSERT(AssemblerLabel::isSetOffset(toOffset));
+        ASSERT(AssemblerLabel::isSetOffset(fromOffset));
+        m_jumpsToLink.append(LinkRecord(this, fromOffset, toOffset, type, condition, is64Bit, compareRegister, ThunkOrNot::NotThunk));
     }
 
-    void linkJump(AssemblerLabel from, AssemblerLabel to, JumpType type, Condition condition, unsigned bitNumber, RegisterID compareRegister)
+    void linkJump(const AssemblerLabel& from, const AssemblerLabel& to, JumpType type, Condition condition, unsigned bitNumber, RegisterID compareRegister)
     {
-        ASSERT(to.isSet());
-        ASSERT(from.isSet());
-        m_jumpsToLink.append(LinkRecord(this, from.offset(), to.offset(), type, condition, bitNumber, compareRegister, ThunkOrNot::NotThunk));
+        uint32_t fromOffset = from.offset();
+        uint32_t toOffset = to.offset();
+        ASSERT(AssemblerLabel::isSetOffset(toOffset));
+        ASSERT(AssemblerLabel::isSetOffset(fromOffset));
+        m_jumpsToLink.append(LinkRecord(this, fromOffset, toOffset, type, condition, bitNumber, compareRegister, ThunkOrNot::NotThunk));
     }
 
-    void linkJumpThunk(AssemblerLabel from, void* to, JumpType type, Condition condition)
-    {
-        ASSERT(to);
-        ASSERT(from.isSet());
-        m_jumpsToLink.append(LinkRecord(this, from.offset(), std::bit_cast<intptr_t>(to), type, condition, ThunkOrNot::Thunk));
-    }
-
-    void linkJumpThunk(AssemblerLabel from, void* to, JumpType type, Condition condition, bool is64Bit, RegisterID compareRegister)
-    {
-        ASSERT(to);
-        ASSERT(from.isSet());
-        m_jumpsToLink.append(LinkRecord(this, from.offset(), std::bit_cast<intptr_t>(to), type, condition, is64Bit, compareRegister, ThunkOrNot::Thunk));
-    }
-
-    void linkJumpThunk(AssemblerLabel from, void* to, JumpType type, Condition condition, unsigned bitNumber, RegisterID compareRegister)
+    void linkJumpThunk(const AssemblerLabel& from, void* to, JumpType type, Condition condition)
     {
         ASSERT(to);
-        ASSERT(from.isSet());
-        m_jumpsToLink.append(LinkRecord(this, from.offset(), std::bit_cast<intptr_t>(to), type, condition, bitNumber, compareRegister, ThunkOrNot::Thunk));
+        uint32_t fromOffset = from.offset();
+        ASSERT(AssemblerLabel::isSetOffset(fromOffset));
+        m_jumpsToLink.append(LinkRecord(this, fromOffset, std::bit_cast<intptr_t>(to), type, condition, ThunkOrNot::Thunk));
     }
 
-    void linkNearCallThunk(AssemblerLabel from, void* to)
+    void linkJumpThunk(const AssemblerLabel& from, void* to, JumpType type, Condition condition, bool is64Bit, RegisterID compareRegister)
     {
         ASSERT(to);
-        ASSERT(from.isSet());
-        m_jumpsToLink.append(LinkRecord(this, from.offset() - sizeof(int), std::bit_cast<intptr_t>(to), ThunkOrNot::Thunk));
+        uint32_t fromOffset = from.offset();
+        ASSERT(AssemblerLabel::isSetOffset(fromOffset));
+        m_jumpsToLink.append(LinkRecord(this, fromOffset, std::bit_cast<intptr_t>(to), type, condition, is64Bit, compareRegister, ThunkOrNot::Thunk));
     }
 
-    static BranchEncoding linkJump(void* code, AssemblerLabel from, void* to)
+    void linkJumpThunk(const AssemblerLabel& from, void* to, JumpType type, Condition condition, unsigned bitNumber, RegisterID compareRegister)
+    {
+        ASSERT(to);
+        uint32_t fromOffset = from.offset();
+        ASSERT(AssemblerLabel::isSetOffset(fromOffset));
+        m_jumpsToLink.append(LinkRecord(this, fromOffset, std::bit_cast<intptr_t>(to), type, condition, bitNumber, compareRegister, ThunkOrNot::Thunk));
+    }
+
+    void linkNearCallThunk(const AssemblerLabel& from, void* to)
+    {
+        ASSERT(to);
+        uint32_t fromOffset = from.offset();
+        ASSERT(AssemblerLabel::isSetOffset(fromOffset));
+        m_jumpsToLink.append(LinkRecord(this, fromOffset - sizeof(int), std::bit_cast<intptr_t>(to), ThunkOrNot::Thunk));
+    }
+
+    static BranchEncoding linkJump(void* code, const AssemblerLabel& from, void* to)
     {
         ASSERT(from.isSet());
-        return relinkJumpOrCall<BranchType_JMP>(addressOf(code, from), addressOf(code, from), to);
+        int* fromLocation = addressOf(code, from);
+        return relinkJumpOrCall<BranchType_JMP>(fromLocation, fromLocation, to);
     }
 
-    static void linkCall(void* code, AssemblerLabel from, void* to)
+    static void linkCall(void* code, const AssemblerLabel& from, void* to)
     {
         ASSERT(from.isSet());
-        linkJumpOrCall<BranchType_CALL>(addressOf(code, from) - 1, addressOf(code, from) - 1, to);
+        int* fromLocation = addressOf(code, from) - 1;
+        linkJumpOrCall<BranchType_CALL>(fromLocation, fromLocation, to);
     }
 
-    static void linkPointer(void* code, AssemblerLabel where, void* valuePtr)
+    static void linkPointer(void* code, const AssemblerLabel& where, void* valuePtr)
     {
         linkPointer<jitMemcpyRepatch>(addressOf(code, where), valuePtr);
     }
@@ -4075,15 +4089,22 @@ public:
 
     static void replaceWithJump(void* where, void* to)
     {
-#if ENABLE(JUMP_ISLANDS)
-        if (!canEmitJump(where, to))
-            to = ExecutableAllocator::singleton().getJumpIslandToUsingJITMemcpy(where, to);
-#endif
+        replaceWithUnconditionalBranch(UnconditionalBranchKind::Jump, where, to);
+    }
 
-        int insn = unconditionalBranchImmediate(false, branchDisplacement(where, to));
-        RELEASE_ASSERT(roundUpToMultipleOf<instructionSize>(where) == where);
-        performJITMemcpy<jitMemcpyRepatchAtomic>(where, &insn, sizeof(int));
-        cacheFlush(where, sizeof(int));
+    static void replaceWithCall(void* where, void* to)
+    {
+        replaceWithUnconditionalBranch(UnconditionalBranchKind::Call, where, to);
+    }
+
+    static constexpr ptrdiff_t callReplacementSize()
+    {
+        return 4;
+    }
+
+    static constexpr ptrdiff_t jumpReplacementSize()
+    {
+        return 4;
     }
 
     static void replaceWithNops(void* where, size_t memoryToFillWithNopsInBytes)
@@ -4355,6 +4376,8 @@ public:
         return linkType;
     }
 
+    void reserveJumpsToLink(size_t count) { m_jumpsToLink.reserveCapacity(count); }
+
     void linkNearCall(AssemblerLabel from, AssemblerLabel to)
     {
         ASSERT(to.isSet());
@@ -4523,6 +4546,21 @@ public:
     }
 
 protected:
+    enum class UnconditionalBranchKind : bool { Jump, Call };
+
+    static void replaceWithUnconditionalBranch(UnconditionalBranchKind kind, void* where, void* to)
+    {
+#if ENABLE(JUMP_ISLANDS)
+        if (!canEmitJump(where, to))
+            to = ExecutableAllocator::singleton().getJumpIslandToUsingJITMemcpy(where, to);
+#endif
+
+        int insn = unconditionalBranchImmediate(kind == UnconditionalBranchKind::Call, branchDisplacement(where, to));
+        RELEASE_ASSERT(roundUpToMultipleOf<instructionSize>(where) == where);
+        performJITMemcpy<jitMemcpyRepatchAtomic>(where, &insn, sizeof(int));
+        cacheFlush(where, sizeof(int));
+    }
+
     template<Datasize size>
     static bool checkMovk(int insn, int _hw, RegisterID _rd)
     {
@@ -4713,7 +4751,7 @@ protected:
         return BranchEncoding::Direct;
     }
 
-    static int* addressOf(void* code, AssemblerLabel label)
+    static int* addressOf(void* code, const AssemblerLabel& label)
     {
         return reinterpret_cast<int*>(static_cast<char*>(code) + label.offset());
     }

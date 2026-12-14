@@ -1,6 +1,7 @@
 //@ requireOptions("--useDecimal=1", "--useDecimalLiterals=1", "--useConcurrentJIT=0")
 //@ runDefault
-// Only in this mode: in others the code may not have reached the FTL. No result tells whether the compiler knew the function that is
+//@ runDefault("--useDecimalReuse=0")
+// Only in these modes: in others the code may not have reached the FTL. No result tells whether the compiler knew the function that is
 // called, but the number of objects does: one in each turn takes 32 bytes. The heap counts in blocks, of up to 64 KB.
 
 function test(what, body) {

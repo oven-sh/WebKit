@@ -27,18 +27,16 @@
 #import "WKNSDictionary.h"
 
 #import "WKNSArray.h"
-#import <WebCore/WebCoreObjCExtras.h>
 #import <wtf/AlignedStorage.h>
 
 @implementation WKNSDictionary {
     AlignedStorage<API::Dictionary> _dictionary;
 }
 
+WK_OBJECT_DEALLOC_ON_MAIN_THREAD(WKNSDictionary);
+
 - (void)dealloc
 {
-    if (WebCoreObjCScheduleDeallocateOnMainRunLoop(WKNSDictionary.class, self))
-        return;
-
     protect(*_dictionary)->~Dictionary();
 
     [super dealloc];
@@ -81,7 +79,7 @@
 
 - (id)copyWithZone:(NSZone *)zone
 {
-    return [self retain];
+    return retainPtr(self).leakRef();
 }
 
 #pragma mark WKObject protocol implementation

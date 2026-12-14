@@ -67,7 +67,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 static constexpr bool dumpOSRAvailabilityData = false;
 
@@ -1986,9 +1986,20 @@ MethodOfGettingAValueProfile Graph::methodOfGettingAValueProfileFor(Node* curren
                     if (!inlineCallFrame)
                         return { }; // TailCall in the outermost function.
 
-                    CodeOrigin* codeOrigin = inlineCallFrame->getCallerSkippingTailCalls();
+                    InlineCallFrame::Kind callerCallKind;
+                    CodeOrigin* codeOrigin = inlineCallFrame->getCallerSkippingTailCalls(&callerCallKind);
                     if (!codeOrigin)
                         return { };
+
+                    switch (callerCallKind) {
+                    case InlineCallFrame::SetterCall:
+                    case InlineCallFrame::ProxyObjectStoreCall:
+                    case InlineCallFrame::ProxyObjectInCall:
+                    case InlineCallFrame::ArraySortComparatorCall:
+                        return { };
+                    default:
+                        break;
+                    }
 
                     CodeBlock* callerBlock = baselineCodeBlockFor(*codeOrigin);
                     if (!callerBlock->tryGetValueProfileForBytecodeIndex(codeOrigin->bytecodeIndex()))
@@ -2441,7 +2452,7 @@ HashMap<Node*, uint32_t> Graph::collectIRDumpDebugInfo(IRDumpDebugInfo& debugInf
     return nodeToLineIndex;
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

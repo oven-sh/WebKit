@@ -142,8 +142,6 @@ public:
     WTF_EXPORT_PRIVATE SWIFT_UNSAFE RetainPtr<NSString> createNSStringWithoutCopying() const;
 #endif
 
-    WTF_EXPORT_PRIVATE ASCIICString ascii() const;
-
     template<size_t N>
     class UpconvertedCharactersWithSize;
     using UpconvertedCharacters = UpconvertedCharactersWithSize<32>;
@@ -315,6 +313,8 @@ NODELETE inline bool codePointCompareLessThan(StringView a, StringView b)
 }
 
 WTF_EXPORT_PRIVATE size_t utf8Length(StringView);
+// Needs a buffer of exactly utf8Length(). Unpaired surrogates become replacement characters.
+WTF_EXPORT_PRIVATE void convertToUTF8(StringView, std::span<char8_t>);
 
 WTF_EXPORT_PRIVATE std::expected<UTF8CString, UTF8ConversionError> tryMakeUTF8CString(StringView, ConversionMode = ConversionMode::Lenient);
 WTF_EXPORT_PRIVATE std::expected<UTF8CString, UTF8ConversionError> tryMakeUTF8CString(std::span<const Latin1Character>);
@@ -323,13 +323,15 @@ WTF_EXPORT_PRIVATE UTF8CString makeUTF8CString(StringView, ConversionMode = Conv
 WTF_EXPORT_PRIVATE UTF8CString makeUTF8CString(std::span<const Latin1Character>);
 WTF_EXPORT_PRIVATE UTF8CString makeUTF8CString(std::span<const char16_t>, ConversionMode = ConversionMode::Lenient);
 
+WTF_EXPORT_PRIVATE ASCIICString makeLossyASCIICString(StringView);
+
 template<typename Func>
 std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> tryGetUTF8(NOESCAPE const Func&, StringView, ConversionMode = ConversionMode::Lenient);
 template<typename Func>
 std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> tryGetUTF8(NOESCAPE const Func&, std::span<const Latin1Character>);
 template<typename Func>
 std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> tryGetUTF8(NOESCAPE const Func&, std::span<const char16_t>, ConversionMode = ConversionMode::Lenient);
-WTF_EXPORT_PRIVATE std::expected<void, UTF8ConversionError> convertToUTF8(std::span<const char16_t>, Vector<char8_t, 1024>&, ConversionMode);
+WTF_EXPORT_PRIVATE std::expected<void, UTF8ConversionError> tryConvertToUTF8(std::span<const char16_t>, Vector<char8_t, 1024>&, ConversionMode);
 
 } // namespace WTF
 
@@ -343,8 +345,8 @@ struct StringViewWithUnderlyingString {
     WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(StringViewWithUnderlyingString);
     StringViewWithUnderlyingString() = default;
 
-    StringViewWithUnderlyingString(StringView passedView, String passedUnderlyingString)
-        : underlyingString(WTF::move(passedUnderlyingString))
+    StringViewWithUnderlyingString(StringView passedView, const String& passedUnderlyingString)
+        : underlyingString(passedUnderlyingString)
         , view(WTF::move(passedView))
     { }
 
@@ -1642,7 +1644,7 @@ inline std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8C
         return function(nonNullEmptyUTF8Span());
 
     Vector<char8_t, 1024> bufferVector;
-    if (auto result = convertToUTF8(characters, bufferVector, mode); !result)
+    if (auto result = tryConvertToUTF8(characters, bufferVector, mode); !result)
         return makeUnexpected(result.error());
     return function(bufferVector.span());
 }
@@ -1682,9 +1684,11 @@ using WTF::StringView;
 using WTF::StringViewWithUnderlyingString;
 using WTF::hasUnpairedSurrogate;
 using WTF::utf8Length;
+using WTF::convertToUTF8;
 using WTF::tryGetUTF8;
 using WTF::makeUTF8CString;
 using WTF::tryMakeUTF8CString;
+using WTF::makeLossyASCIICString;
 using WTF::nullStringView;
 using WTF::emptyStringView;
 using WTF::codePointCompare;

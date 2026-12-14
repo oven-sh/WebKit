@@ -70,7 +70,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 inline TriState foldComparisonWithRange(NodeType op, int64_t min, int64_t max, int64_t right)
 {
@@ -4481,6 +4481,11 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         break;
 
     case GetInternalField: {
+        if (node->hasDoubleResult()) {
+            setTypeForNode(node, SpecBytecodeDouble);
+            break;
+        }
+
         AbstractValue& child = forNode(node->child1());
         if (child.m_type && !(child.m_type & ~SpecProxyObject)) {
             if (node->internalFieldIndex() == static_cast<unsigned>(ProxyObject::Field::Target)) {
@@ -6402,7 +6407,7 @@ void AbstractInterpreter<AbstractStateType>::executeDoubleUnaryOpEffects(Node* n
     setNonCellTypeForNode(node, type);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 
