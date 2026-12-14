@@ -1259,15 +1259,25 @@ static void cacheFieldOfCompiledObject(VM& vm, CodeBlock* codeBlock, JSGlobalObj
 }
 #endif
 
-LLINT_SLOW_PATH_DECL(slow_path_get_by_id)
+LLINT_SLOW_PATH_DECL(slow_path_get_by_id_with_threads)
 {
+    assumeThreadsEnabledIs<true>();
     LLINT_BEGIN();
     auto bytecode = pc->as<OpGetById>();
     auto& metadata = bytecode.metadata(codeBlock);
     const Identifier& ident = codeBlock->identifier(bytecode.m_property);
     JSValue baseValue = getOperand(callFrame, bytecode.m_base);
-    if (threadsEnabled()) [[unlikely]]
-        LLINT_RETURN_PROFILED(PropertyCacheOfThread::of(vm).get(globalObject, baseValue, baseValue, ident, &metadata.m_modeMetadata));
+    LLINT_RETURN_PROFILED(PropertyCacheOfThread::of(vm).get(globalObject, baseValue, baseValue, ident, &metadata.m_modeMetadata));
+}
+
+LLINT_SLOW_PATH_DECL(slow_path_get_by_id)
+{
+    assumeThreadsEnabledIs<false>();
+    LLINT_BEGIN();
+    auto bytecode = pc->as<OpGetById>();
+    auto& metadata = bytecode.metadata(codeBlock);
+    const Identifier& ident = codeBlock->identifier(bytecode.m_property);
+    JSValue baseValue = getOperand(callFrame, bytecode.m_base);
 #if ENABLE(AOT)
     if (vm.hasCompiledCode()) [[unlikely]] {
         bool isCompiledObject = baseValue.isCell() && baseValue.asCell()->type() == CompiledObjectType;
@@ -1362,8 +1372,10 @@ LLINT_SLOW_PATH_DECL(slow_path_aot_get_by_symbol)
 }
 #endif
 
-LLINT_SLOW_PATH_DECL(slow_path_get_length)
+template<bool withThreads>
+static ALWAYS_INLINE UGPRPair getLengthSlowPath(CallFrame* callFrame, const JSInstruction* pc)
 {
+    assumeThreadsEnabledIs<withThreads>();
     LLINT_BEGIN();
     auto bytecode = pc->as<OpGetLength>();
     auto& metadata = bytecode.metadata(codeBlock);
@@ -1374,6 +1386,16 @@ LLINT_SLOW_PATH_DECL(slow_path_get_length)
         metadata.m_arrayProfile.observeStructure(baseValue.asCell()->structure());
     JSValue result = performLLIntGetByID(codeBlock->bytecodeIndex(pc), codeBlock, globalObject, baseValue, ident, metadata.m_modeMetadata);
     LLINT_RETURN_PROFILED(result);
+}
+
+LLINT_SLOW_PATH_DECL(slow_path_get_length)
+{
+    return getLengthSlowPath<false>(callFrame, pc);
+}
+
+LLINT_SLOW_PATH_DECL(slow_path_get_length_with_threads)
+{
+    return getLengthSlowPath<true>(callFrame, pc);
 }
 
 LLINT_SLOW_PATH_DECL(slow_path_iterator_open_get_next)

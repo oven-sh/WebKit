@@ -3404,7 +3404,7 @@ llintOpWithMetadata(op_profile_control_flow, OpProfileControlFlow, macro (size, 
     dispatch()
 end)
 
-llintOpWithMetadata(op_instanceof, OpInstanceof, macro (size, get, dispatch, metadata, return)
+macro instanceofImpl(size, get, dispatch, metadata, performGetByID, osrExitReturnPoint)
 
     macro getAndLoadConstantOrVariable(fieldName, index, value)
         get(fieldName, index)
@@ -3436,7 +3436,7 @@ llintOpWithMetadata(op_instanceof, OpInstanceof, macro (size, get, dispatch, met
     macro getByID(fieldName, modeMetadata, valueProfile, slowPath, return)
         getAndLoadConstantOrVariable(fieldName, t0, t3)
         metadata(t2, t0)
-        performGetByIDInAnyMode(OpInstanceof, modeMetadata, valueProfile, .getSlow, size, return)
+        performGetByID(OpInstanceof, modeMetadata, valueProfile, .getSlow, size, return)
     
     .getSlow:
         callSlowPath(slowPath)
@@ -3455,9 +3455,7 @@ llintOpWithMetadata(op_instanceof, OpInstanceof, macro (size, get, dispatch, met
     # This can only be reached if we're exiting to the LLInt and we're exiting 
     # from an inlined getter for Symbol.hasInstance. Other exits e.g. for a "prototype" 
     # getter will exit directly to op_checkpoint_osr_exit_from_inlined_call_trampoline.
-    getterSetterOSRExitReturnPoint(op_instanceof, size)
-    valueProfile(size, OpInstanceof, m_hasInstanceValueProfile, r0, t2)
-    store(r0, m_hasInstanceOrPrototype)
+    osrExitReturnPoint(store)
 
 .getPrototype:
     overridesHasInstance(m_hasInstanceOrPrototype, m_constructor, .instanceofCustom)
@@ -3482,6 +3480,14 @@ llintOpWithMetadata(op_instanceof, OpInstanceof, macro (size, get, dispatch, met
 .false:
     store(ValueFalse, m_dst)
     dispatch()
+end
+
+llintOpWithMetadata(op_instanceof, OpInstanceof, macro (size, get, dispatch, metadata, return)
+    instanceofImpl(size, get, dispatch, metadata, performGetByIDHelper, macro (store)
+        getterSetterOSRExitReturnPoint(op_instanceof, size)
+        valueProfile(size, OpInstanceof, m_hasInstanceValueProfile, r0, t2)
+        store(r0, m_hasInstanceOrPrototype)
+    end)
 end)
 
 macro iteratorOpenGenericImpl(size, get, dispatch, metadata, opcodeStruct, opcodeName, tryFastNarrow, tryFastWide16, tryFastWide32, getNextSlowPath, updateArrayProfile)
