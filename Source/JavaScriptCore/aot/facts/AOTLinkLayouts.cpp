@@ -4494,6 +4494,7 @@ private:
     bool canNameAppendedField(LayoutID, PropertyKeyID) const;
     bool isListedByClassBelow(LayoutID, PropertyKeyID) const;
     bool noteNameNotListed(LayoutID, PropertyKeyID);
+    bool spreadsRecordsIntoRecords(const LinkType& subject, FunctionID, const SummaryChange&) const;
     bool isStoredOnlyAtAllocation(LayoutID, PropertyKeyID) const;
     void noteStoreOnPrototypeObjects(const LinkType&, PropertyKeyID);
     FunctionID findMethodOnlyFromClass(LayoutID, PropertyKeyID) const;
@@ -7529,11 +7530,14 @@ ALWAYS_INLINE void WriterOfLinkLayouts::lookAtChanges(FunctionID id, const ThinS
             }
             noteWriteOfPrototypeProperty(subject, { });
             noteNameDefinedPastLists(subject, { }, change.definesWhatItCopies);
+            auto noteIsBroughtByCopy = [&](LayoutID target, PropertyKeyID key) {
+                if (auto noted = m_pairsNotListed.find(static_cast<uint64_t>(target.index()) << 32 | key.bits()); noted != m_pairsNotListed.end())
+                    m_namesNotListed[noted->value].isBroughtByCopy = true;
+            };
             auto noteNameCopied = [&](PropertyKeyID key) {
                 noteWrite(subject, key, { Trait::AddsWhatIsNotListed, Trait::ComesAfterConstruction, Trait::MayGiveValue });
                 m_flow.forEachLayoutOf(subject, [&](LayoutID target) {
-                    if (auto noted = m_pairsNotListed.find(static_cast<uint64_t>(target.index()) << 32 | key.bits()); noted != m_pairsNotListed.end())
-                        m_namesNotListed[noted->value].isBroughtByCopy = true;
+                    noteIsBroughtByCopy(target, key);
                 });
             };
             if (!change.definesWhatItCopies && change.other != noSummaryNode && m_flow.assignedNamesOfRecords(subject, typeAt(id, change.other))) {
@@ -7553,6 +7557,33 @@ ALWAYS_INLINE void WriterOfLinkLayouts::lookAtChanges(FunctionID id, const ThinS
                 }
             } else
                 noteWrite(subject, { }, { Trait::ComesAfterConstruction, Trait::MayGiveValue });
+            if (spreadsRecordsIntoRecords(subject, id, change)) {
+                const LinkType spread = typeAt(id, change.other);
+                Vector<PropertyKeyID> names;
+                HashMap<uint32_t, uint32_t, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> numberOfSourcesWithName;
+                uint32_t numberOfSources = 0;
+                forEachLayoutInType(m_flow, spread, [&](LayoutID source) {
+                    ++numberOfSources;
+                    for (const LinkFlow::OwnValue& value : m_flow.findOwnValues(source)) {
+                        if (value.key && !numberOfSourcesWithName.add(value.key.bits(), 0).iterator->value++)
+                            names.append(value.key);
+                    }
+                });
+                // A name that some copies lack would lie out of line, and filling it there costs more than a second object does.
+                bool everySourceBringsEveryName = !spread.primitives && std::ranges::all_of(names, [&](PropertyKeyID name) {
+                    return numberOfSourcesWithName.get(name.bits()) == numberOfSources;
+                });
+                if (everySourceBringsEveryName) {
+                    m_flow.forEachLayoutOf(subject, [&](LayoutID target) {
+                        for (PropertyKeyID name : names) {
+                            if (findField(m_program, target, name))
+                                continue;
+                            noteWriteInto(target, name, { Trait::AddsWhatIsNotListed, Trait::ComesAfterConstruction, Trait::MayGiveValue });
+                            noteIsBroughtByCopy(target, name);
+                        }
+                    });
+                }
+            }
             if (change.isSpelledByLoop) {
                 const LinkType& sources = typeAt(id, change.other);
                 forEachLayoutInType(m_flow, sources, [&](LayoutID source) {
@@ -7566,6 +7597,17 @@ ALWAYS_INLINE void WriterOfLinkLayouts::lookAtChanges(FunctionID id, const ThinS
         }
         }
     }
+}
+
+bool WriterOfLinkLayouts::spreadsRecordsIntoRecords(const LinkType& subject, FunctionID id, const SummaryChange& copy) const
+{
+    if (!copy.definesWhatItCopies || copy.isSpelledByLoop || copy.other == noSummaryNode || (subject.objects != LinkType::Objects::Layout && subject.objects != LinkType::Objects::Set))
+        return false;
+    bool fillsRecordsAlone = true;
+    m_flow.forEachLayoutOf(subject, [&](LayoutID target) {
+        fillsRecordsAlone &= m_program.at(target).kind == LayoutKind::Record;
+    });
+    return fillsRecordsAlone && m_flow.assignedNamesOfRecords(subject, typeAt(id, copy.other));
 }
 
 void WriterOfLinkLayouts::noteChangeOfClosure(const LinkType& subject, PropertyKeyID key)
