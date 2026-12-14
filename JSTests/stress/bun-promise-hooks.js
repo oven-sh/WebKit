@@ -80,3 +80,25 @@ shouldBe(calls, testLoopCount * 13);
     if (!seen.length || seen.some(promise => promise instanceof other.Promise))
         throw new Error("a hook saw the promise of another realm");
 }
+
+// Unless both realms share them.
+for (const [here, there] of [[true, true], [true, false], [false, true]]) {
+    const other = $vm.createGlobalObject();
+    globalThis.sharesPromiseHooks = here;
+    other.sharesPromiseHooks = there;
+    const makeThere = other.eval("() => { const parent = Promise.resolve(); return [parent, parent.then(() => { })]; }");
+    const makeHere = () => { const parent = Promise.resolve(); return [parent, parent.then(() => { })]; };
+    const source = "(log, name) => (promise, parent) => { log.push([name, promise, parent]); }";
+    for (const [makeHook, make] of [[eval(source), makeThere], [other.eval(source), makeHere]]) {
+        const log = [];
+        $vm.setPromiseHooks(...["init", "before", "after", "settled"].map(name => makeHook(log, name)));
+        const [parent, child] = make();
+        drainMicrotasks();
+        $vm.setPromiseHooks();
+        const ofChild = log.filter(entry => entry[1] === child);
+        shouldBe(ofChild.map(entry => entry[0]).join(), here && there ? "init,before,settled,after" : "");
+        if (here && there)
+            shouldBe(ofChild[0][2], parent);
+    }
+    delete globalThis.sharesPromiseHooks;
+}

@@ -732,9 +732,16 @@ public:
     // v8::Context::SetPromiseHooks(), for every realm of the VM. A null function is no hook.
     // Refused where code was compiled ahead of time: that code rests on having seen all that reaches its promises.
     enum class PromiseHook : uint8_t { Init, Before, After, Settled };
-    JS_EXPORT_PRIVATE bool setPromiseHooks(JSObject* init, JSObject* before, JSObject* after, JSObject* settled);
+    // A hook sees the promises of its own realm, and those of another if this says yes of both. It must not run script.
+    using SharesPromiseHooks = bool (*)(JSGlobalObject*);
+    JS_EXPORT_PRIVATE bool setPromiseHooks(JSObject* init, JSObject* before, JSObject* after, JSObject* settled, SharesPromiseHooks = nullptr);
+    bool promiseHookSees(JSGlobalObject* realmOfHook, JSGlobalObject* realmOfPromise) const
+    {
+        return realmOfHook == realmOfPromise || (realmOfHook && m_sharesPromiseHooks && m_sharesPromiseHooks(realmOfHook) && m_sharesPromiseHooks(realmOfPromise));
+    }
     JSObject* promiseHook(PromiseHook hook) const { return m_promiseHooks[static_cast<unsigned>(hook)].get(); }
     std::array<WriteBarrier<JSObject>, 4> m_promiseHooks;
+    SharesPromiseHooks m_sharesPromiseHooks { nullptr };
 #endif
     bool hasJobObservers() const { return m_jobObservers; }
     bool hasPromiseHooks() const { return m_jobObservers & CallsPromiseHooks; }

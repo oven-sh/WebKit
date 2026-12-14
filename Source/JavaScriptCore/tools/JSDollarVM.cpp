@@ -4576,7 +4576,11 @@ JSC_DEFINE_HOST_FUNCTION(functionSetPromiseHooks, (JSGlobalObject* globalObject,
 {
     DollarVMAssertScope assertScope;
     auto hook = [&](unsigned index) { return callFrame->argument(index).isCallable() ? asObject(callFrame->argument(index)) : nullptr; };
-    globalObject->vm().setPromiseHooks(hook(0), hook(1), hook(2), hook(3));
+    auto shares = [](JSGlobalObject* realm) {
+        VM& vm = realm->vm();
+        return realm->getDirect(vm, Identifier::fromString(vm, "sharesPromiseHooks"_s)) == jsBoolean(true);
+    };
+    globalObject->vm().setPromiseHooks(hook(0), hook(1), hook(2), hook(3), shares);
     return JSValue::encode(jsUndefined());
 }
 

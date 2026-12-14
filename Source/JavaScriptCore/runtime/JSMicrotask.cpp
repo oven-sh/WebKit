@@ -272,7 +272,8 @@ JSC_FOR_EACH_INTERNAL_MICROTASK(JSC_DECLARE_INTERNAL_MICROTASK_JOB)
 NEVER_INLINE void JSPromise::callHook(VM& vm, VM::PromiseHook which, JSPromise* parent)
 {
     JSObject* hook = vm.promiseHook(which);
-    if (hook->realmMayBeNull() != realm() || vm.hasExceptionsAfterHandlingTraps())
+    JSGlobalObject* globalObject = hook->realmMayBeNull();
+    if (!vm.promiseHookSees(globalObject, realm()) || vm.hasExceptionsAfterHandlingTraps())
         return;
 
     // The overflow is for the script that used up the stack to catch.
@@ -281,17 +282,16 @@ NEVER_INLINE void JSPromise::callHook(VM& vm, VM::PromiseHook which, JSPromise* 
         return;
 
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
-    JSGlobalObject* globalObject = realm();
-    JSValue parentInRealm = parent && parent->realm() == globalObject ? JSValue(parent) : jsUndefined();
+    JSValue visibleParent = parent && vm.promiseHookSees(globalObject, parent->realm()) ? JSValue(parent) : jsUndefined();
     unsigned argumentCount = which == VM::PromiseHook::Init ? 2 : 1;
     // The cache takes neither a host function nor one with more parameters than it gets, and each miss would link an entry again.
     auto* function = hook->type() == JSFunctionType ? uncheckedDowncast<JSFunction>(hook) : nullptr;
     CodeBlock* codeBlock = function && !function->isHostFunction() ? function->jsExecutable()->codeBlockForCall() : nullptr;
     if (!codeBlock || codeBlock->numParameters() > 1 + argumentCount || !vm.entryScope || vm.disallowVMEntryCount) [[unlikely]] {
-        auto arguments = WTF::toArray<EncodedJSValue>({ JSValue::encode(this), JSValue::encode(parentInRealm) });
+        auto arguments = WTF::toArray<EncodedJSValue>({ JSValue::encode(this), JSValue::encode(visibleParent) });
         call(globalObject, hook, JSC::getCallData(hook), jsUndefined(), ArgList { arguments.data(), argumentCount });
     } else if (which == VM::PromiseHook::Init)
-        callMicrotask(globalObject, hook, jsUndefined(), nullptr, "hook is not a function"_s, &vm.syncResumeCallCache(), JSValue(this), parentInRealm);
+        callMicrotask(globalObject, hook, jsUndefined(), nullptr, "hook is not a function"_s, &vm.syncResumeCallCache(), JSValue(this), visibleParent);
     else
         callMicrotask(globalObject, hook, jsUndefined(), nullptr, "hook is not a function"_s, &vm.syncResumeCallCache(), JSValue(this));
     vm.didEnterVM = true;

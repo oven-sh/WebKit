@@ -2482,11 +2482,12 @@ void VM::clearMicrotaskCallCaches()
 }
 
 #if USE(BUN_JSC_ADDITIONS)
-bool VM::setPromiseHooks(JSObject* init, JSObject* before, JSObject* after, JSObject* settled)
+bool VM::setPromiseHooks(JSObject* init, JSObject* before, JSObject* after, JSObject* settled, SharesPromiseHooks sharesPromiseHooks)
 {
     if (hasCompiledCode())
         return false;
 
+    m_sharesPromiseHooks = sharesPromiseHooks;
     m_promiseHooks[static_cast<unsigned>(PromiseHook::Init)].setWithoutWriteBarrier(init);
     m_promiseHooks[static_cast<unsigned>(PromiseHook::Before)].setWithoutWriteBarrier(before);
     m_promiseHooks[static_cast<unsigned>(PromiseHook::After)].setWithoutWriteBarrier(after);
