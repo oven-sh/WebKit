@@ -650,18 +650,20 @@ static ALWAYS_INLINE void captureRun(VM& vm, RunWalk& walk, CapturedRun& run, si
     run.foundConstructorToSkip = !lastConstructorToSkip;
 }
 
-static void fillTrace(ReturnAddressTrace& trace, Instance* instance, const CapturedRun& run, size_t maxStackSize, const FramesAboveRun& framesAbove, bool calleeOfFirstFrameWasEntered, std::span<const uint32_t> awaitingCallers)
+static void fillTrace(ReturnAddressTrace& trace, Instance* instance, const CapturedRun& run, size_t maxStackSize, const FramesAboveRun& framesAbove, bool calleeOfFirstFrameWasEntered, std::span<const uint32_t> awaitingCallers, bool isFull)
 {
-    trace.instance = instance;
-    trace.limit = std::min<size_t>(maxStackSize, ReturnAddressTrace::maxLimit);
-    trace.isFull = false;
-    trace.isOfCaptureStackTrace = false;
-    trace.omittedFrameCount = run.numberOmitted;
-    trace.numberOfReturnAddresses = run.returnAddresses.size();
-    trace.numberOfFramesOnTop = framesAbove.numberShown;
-    trace.numberOfAwaitingCallers = awaitingCallers.size();
-    trace.isBelowOtherFrames = framesAbove.exist;
-    trace.calleeOfFirstFrameWasEntered = calleeOfFirstFrameWasEntered;
+    trace = ReturnAddressTrace {
+        .instance = instance,
+        .limit = static_cast<uint32_t>(std::min<size_t>(maxStackSize, ReturnAddressTrace::maxLimit)),
+        .isFull = isFull,
+        .omittedFrameCount = static_cast<uint32_t>(run.numberOmitted),
+        .isBelowOtherFrames = framesAbove.exist,
+        .calleeOfFirstFrameWasEntered = calleeOfFirstFrameWasEntered,
+        .isOfCaptureStackTrace = false,
+        .numberOfReturnAddresses = static_cast<uint32_t>(run.returnAddresses.size()),
+        .numberOfFramesOnTop = static_cast<uint32_t>(framesAbove.numberShown),
+        .numberOfAwaitingCallers = static_cast<uint32_t>(awaitingCallers.size()),
+    };
     ASSERT(run.flagWords.size() == ReturnAddressTrace::numberOfFlagWords(run.returnAddresses.size()));
     memcpySpan(trace.returnAddresses(), run.returnAddresses.span());
     if (!awaitingCallers.empty()) [[unlikely]]
@@ -905,14 +907,17 @@ static ALWAYS_INLINE ReturnAddressTrace* tryMakeTrace(VM& vm, JSCell* owner, siz
     auto* trace = static_cast<ReturnAddressTrace*>(allocate(ReturnAddressTrace::allocationSize(run.returnAddresses.size(), addressesOfCallers.size())));
     if (!trace)
         return nullptr;
-    fillTrace(*trace, instance, run, maxStackSize, framesAbove, calleeOfFirstFrameWasEntered, addressesOfCallers);
+    bool isFull = numberOfFramesAbove - framesAbove.numberShown + otherFrames.size() + addressesOfCallers.size() >= maxStackSize;
+    fillTrace(*trace, instance, run, maxStackSize, framesAbove, calleeOfFirstFrameWasEntered, addressesOfCallers, isFull);
+    if (!mayHaveFramesOnStack && !awaiter) [[likely]]
+        return trace;
 
     if (mayHaveFramesOnStack) {
         appendFramesBelowOnStack(vm, owner, otherFrames, walk, {
             .entryFrameOfFramesAbove = entryFrameOfFramesAbove,
             .numberOfFramesAbove = numberOfFramesAbove - framesAbove.numberShown,
         }, maxStackSize);
-    } else if (awaiter)
+    } else
         appendAwaitingCallersBelow(vm, owner, otherFrames, awaiter, maxStackSize);
     trace->isFull = numberOfFramesAbove - framesAbove.numberShown + otherFrames.size() + addressesOfCallers.size() >= maxStackSize;
     return trace;
