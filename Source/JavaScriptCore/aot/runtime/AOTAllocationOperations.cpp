@@ -332,7 +332,8 @@ JSC_DEFINE_JIT_OPERATION(operationAOTNewTemplateObject, JSCell*, (Instance* inst
     objectConstructorFreeze(globalObject, cooked);
     RELEASE_ASSERT(cooked->getDirect(firstOutOfLineOffset) == raw);
     TablesLocker tablesLocker { vm };
-    if (threadsEnabled()) [[unlikely]] {
+    // See hasTemplateObjectsOfEachRun(). Threads agree on those by a variable that has KeepsFirstObject.
+    if (threadsEnabled() && !instance->state->modules->data(ModuleID(module)).runsAgainAfterThrow()) [[unlikely]] {
         ProgramStatics& statics = *instance->state->statics;
         if (JSCell* madeByOtherThread = statics.at<JSCell*>(offsetOfCell))
             OPERATION_RETURN(scope, madeByOtherThread);
