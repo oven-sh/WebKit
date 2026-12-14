@@ -314,8 +314,8 @@ public:
     }
 
 #if OS(WINDOWS)
-    void* lowestPreCommittedStackAddress() const { return m_lowestPreCommittedStackAddress; }
-    void setLowestPreCommittedStackAddress(void* address) { m_lowestPreCommittedStackAddress = address; }
+    void* lowestPreCommittedStackAddress() const { return m_lowestPreCommittedStackAddress.load(); }
+    void setLowestPreCommittedStackAddress(void* address) { m_lowestPreCommittedStackAddress.store(address); }
 #endif
 
 #if OS(DARWIN)
@@ -469,7 +469,7 @@ protected:
     void* m_savedStackPointerAtVMEntry { nullptr };
     void* m_savedLastStackTop;
 #if OS(WINDOWS)
-    void* m_lowestPreCommittedStackAddress { nullptr };
+    Atomic<void*> m_lowestPreCommittedStackAddress { nullptr };
 #endif
 public:
     void* m_apiData { nullptr };
