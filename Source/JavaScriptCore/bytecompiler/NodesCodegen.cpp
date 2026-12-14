@@ -2862,13 +2862,13 @@ RefPtr<RegisterID> PostfixNode::emitResolve(BytecodeGenerator& generator, Regist
         if (threwException)
             return value;
     }
-    RefPtr<RegisterID> oldValue = emitPostIncOrDec(generator, generator.finalDestination(dst), value.get(), m_operator);
+    RefPtr<RegisterID> oldValue = emitPostIncOrDec(generator, generator.tempDestination(dst), value.get(), m_operator);
     if (!var.isReadOnly()) {
         generator.emitPutToScope(scope.get(), var, value.get(), generator.ecmaMode().isStrict() ? ThrowIfNotFound : DoNotThrowIfNotFound, InitializationMode::NotInitialization);
         generator.emitProfileType(value.get(), var, divotStart(), divotEnd());
     }
 
-    return oldValue;
+    return generator.move(dst, oldValue.get());
 }
 
 RefPtr<RegisterID> PostfixNode::emitBracket(BytecodeGenerator& generator, RegisterID* dst)
@@ -4029,7 +4029,7 @@ RefPtr<RegisterID> ReadModifyResolveNode::emitBytecode(BytecodeGenerator& genera
     if (RegisterID* local = var.local()) {
         generator.emitTDZCheckIfNecessary(var, local, nullptr);
         if (var.isReadOnly()) {
-            RefPtr<RegisterID> result = emitReadModifyAssignment(generator, generator.finalDestination(dst), local, m_right, m_operator, OperandTypes(ResultType::unknownType(), m_right->resultDescriptor()), nullptr, &var);
+            RefPtr<RegisterID> result = emitReadModifyAssignment(generator, generator.tempDestination(dst), local, m_right, m_operator, OperandTypes(ResultType::unknownType(), m_right->resultDescriptor()), nullptr, &var);
             generator.emitProfileType(result.get(), divotStart(), divotEnd());
             return result;
         }
@@ -4052,13 +4052,12 @@ RefPtr<RegisterID> ReadModifyResolveNode::emitBytecode(BytecodeGenerator& genera
     RefPtr<RegisterID> scope = generator.emitResolveScope(nullptr, var);
     RefPtr<RegisterID> value = generator.emitGetFromScope(generator.newTemporary(), scope.get(), var, ThrowIfNotFound);
     generator.emitTDZCheckIfNecessary(var, value.get(), nullptr);
-    RefPtr<RegisterID> result = emitReadModifyAssignment(generator, generator.finalDestination(dst, value.get()), value.get(), m_right, m_operator, OperandTypes(ResultType::unknownType(), m_right->resultDescriptor()), this, var.isReadOnly() ? &var : nullptr);
-    RegisterID* returnResult = result.get();
+    RefPtr<RegisterID> result = emitReadModifyAssignment(generator, generator.tempDestination(dst), value.get(), m_right, m_operator, OperandTypes(ResultType::unknownType(), m_right->resultDescriptor()), this, var.isReadOnly() ? &var : nullptr);
     if (!var.isReadOnly()) {
-        returnResult = generator.emitPutToScope(scope.get(), var, result.get(), generator.ecmaMode().isStrict() ? ThrowIfNotFound : DoNotThrowIfNotFound, InitializationMode::NotInitialization);
+        generator.emitPutToScope(scope.get(), var, result.get(), generator.ecmaMode().isStrict() ? ThrowIfNotFound : DoNotThrowIfNotFound, InitializationMode::NotInitialization);
         generator.emitProfileType(result.get(), var, divotStart(), divotEnd());
     }
-    return returnResult;
+    return generator.move(dst, result.get());
 }
 
 // ------------------------------ ShortCircuitReadModifyResolveNode -----------------------------------
@@ -4199,7 +4198,7 @@ RefPtr<RegisterID> AssignResolveNode::emitBytecode(BytecodeGenerator& generator,
         RefPtr<RegisterID> result;
 
         if (isReadOnly) {
-            result = generator.emitNode(dst, m_right); // Execute side effects first.
+            result = generator.emitNode(generator.tempDestination(dst), m_right); // Execute side effects first.
 
             if (m_assignmentContext == AssignmentContext::AssignmentExpression) {
                 generator.emitExpressionInfo(newDivot, divotStart(), newDivot);
@@ -4243,7 +4242,8 @@ RefPtr<RegisterID> AssignResolveNode::emitBytecode(BytecodeGenerator& generator,
     }
     if (dst == generator.ignoredResult())
         dst = nullptr;
-    RefPtr<RegisterID> result = generator.emitNode(dst, m_right); // Execute side effects first.
+    RefPtr<RegisterID> value = generator.destinationForAssignResult(dst);
+    RefPtr<RegisterID> result = generator.emitNode(value.get(), m_right); // Execute side effects first.
     generator.emitExpressionInfo(newDivot, divotStart(), newDivot);
     if (isReadOnly) {
         bool threwException = generator.emitReadOnlyExceptionIfNeeded(var);
@@ -4261,7 +4261,7 @@ RefPtr<RegisterID> AssignResolveNode::emitBytecode(BytecodeGenerator& generator,
 
     if (m_assignmentContext != AssignmentContext::AssignmentExpression)
         generator.liftTDZCheckIfPossible(var);
-    return returnResult;
+    return generator.move(dst, returnResult);
 }
 
 // ------------------------------ AssignDotNode -----------------------------------
@@ -4288,12 +4288,12 @@ RefPtr<RegisterID> ReadModifyDotNode::emitBytecode(BytecodeGenerator& generator,
     RefPtr<RegisterID> thisValue;
     RefPtr<RegisterID> value = emitGetPropertyValue(generator, generator.tempDestination(dst), base.get(), thisValue);
 
-    RefPtr<RegisterID> updatedValue = emitReadModifyAssignment(generator, generator.finalDestination(dst, value.get()), value.get(), m_right, m_operator, OperandTypes(ResultType::unknownType(), m_right->resultDescriptor()));
+    RefPtr<RegisterID> updatedValue = emitReadModifyAssignment(generator, generator.tempDestination(dst), value.get(), m_right, m_operator, OperandTypes(ResultType::unknownType(), m_right->resultDescriptor()));
 
     generator.emitExpressionInfo(divot(), divotStart(), divotEnd());
-    RefPtr<RegisterID> ret = emitPutProperty(generator, base.get(), updatedValue.get(), thisValue);
+    emitPutProperty(generator, base.get(), updatedValue.get(), thisValue);
     generator.emitProfileType(updatedValue.get(), divotStart(), divotEnd());
-    return ret;
+    return generator.move(dst, updatedValue.get());
 }
 
 // ------------------------------ ShortCircuitReadModifyDotNode -----------------------------------
@@ -4398,7 +4398,7 @@ RefPtr<RegisterID> ReadModifyBracketNode::emitBytecode(BytecodeGenerator& genera
         value = generator.emitGetByVal(generator.tempDestination(dst), base.get(), thisValue.get(), property.get());
     } else
         value = generator.emitGetByVal(generator.tempDestination(dst), base.get(), property.get());
-    RefPtr<RegisterID> updatedValue = emitReadModifyAssignment(generator, generator.finalDestination(dst, value.get()), value.get(), m_right, m_operator, OperandTypes(ResultType::unknownType(), m_right->resultDescriptor()));
+    RefPtr<RegisterID> updatedValue = emitReadModifyAssignment(generator, generator.tempDestination(dst), value.get(), m_right, m_operator, OperandTypes(ResultType::unknownType(), m_right->resultDescriptor()));
 
     generator.emitExpressionInfo(divot(), divotStart(), divotEnd());
     if (m_base->isSuperNode())
@@ -4407,7 +4407,7 @@ RefPtr<RegisterID> ReadModifyBracketNode::emitBytecode(BytecodeGenerator& genera
         generator.emitPutByVal(base.get(), property.get(), updatedValue.get());
     generator.emitProfileType(updatedValue.get(), divotStart(), divotEnd());
 
-    return updatedValue;
+    return generator.move(dst, updatedValue.get());
 }
 
 // ------------------------------ ShortCircuitReadModifyBracketNode -----------------------------------
