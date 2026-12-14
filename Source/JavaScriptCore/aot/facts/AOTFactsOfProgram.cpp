@@ -180,7 +180,9 @@ static ALWAYS_INLINE bool mayHoldObjectInProgramFacts(const BuiltinTable& builti
             return true;
         const BuiltinType& held = builtins.at(row.result.type);
         bool namesEveryObject = std::ranges::all_of(held.parts, [&](const BuiltinTypePart& part) {
-            return part.kind == BuiltinTypePartKind::Builtin && builtins.at(builtins.canonicalID(part.builtin)).flags.contains(BuiltinFlag::ListsAllMembers);
+            if (part.kind == BuiltinTypePartKind::Builtin)
+                return builtins.at(builtins.canonicalID(part.builtin)).flags.contains(BuiltinFlag::ListsAllMembers);
+            return part.kind == BuiltinTypePartKind::Instance && part.contents.empty() && builtins.at(part.builtinClass).origin == BuiltinOrigin::Engine && !builtins.hasClassBelow(part.builtinClass);
         });
         return held.flags.containsAny({ BuiltinTypeFlag::IsAnything, BuiltinTypeFlag::HasAnyObject, BuiltinTypeFlag::HasAnyFunction, BuiltinTypeFlag::HasPlainData }) || !namesEveryObject;
     });
@@ -4733,6 +4735,7 @@ public:
     bool programMayReachPrototypes() const;
     bool writersMayRunUnseen() const;
     bool readersMayBeHandedAnyKey() const;
+    bool isPartOfMakerOfLightForm(FunctionID) const;
     bool isOutOfSight(BuiltinID canonical) const { return m_uses[canonical.index()].contains(BuiltinUse::Escaped) || m_isOutOfSight.quickGet(canonical.index()); }
     bool isInReach(BuiltinID canonical) const { return !(m_uses[canonical.index()] - OptionSet<BuiltinUse> { BuiltinUse::Tested }).isEmpty(); }
     bool machineCodeMayBeLoaded() const;
@@ -5259,6 +5262,22 @@ bool BuilderOfProgramFacts::writersMayRunUnseen() const
     return false;
 }
 
+// What it constructs is the light form itself: LightFormIsAskedForMore says where somebody asks that for a name that the form does not serve.
+bool BuilderOfProgramFacts::isPartOfMakerOfLightForm(FunctionID id) const
+{
+    if (!id)
+        return false;
+    RuntimeFunctionID enclosing = m_source.at(id).enclosingRuntimeFunction;
+    return std::ranges::any_of(m_rows.conditionsOnLightForms, [&](const BuiltinCondition* condition) {
+        return std::ranges::any_of(m_builtins.calledFunctionsOf(m_builtins.canonicalID(condition->isAskedForOtherNames)), [&](const BuiltinCalledFunction& called) {
+            if (called.condition)
+                return false;
+            const RuntimeFunctionEntry* made = findRuntimeFunction(m_source, called.function);
+            return enclosing == called.function || (made && made->function == id);
+        });
+    });
+}
+
 bool BuilderOfProgramFacts::readersMayBeHandedAnyKey() const
 {
     const BitVector& handedOn = m_inputs.linked.lookups.builtinsLetGo;
@@ -5378,6 +5397,8 @@ void BuilderOfProgramFacts::take(std::span<const Finding> findings)
             m_mayBePassedOptionThatRunsCode.quickSet(finding.subject);
             break;
         case Finding::Kind::InstanceThatMayAnswerEveryName:
+            if (isPartOfMakerOfLightForm(FunctionID(finding.witness.function)))
+                break;
             if (finding.key == Wire::none)
                 m_objectsMayHaveMethodCalledWithStartupLoads = true;
             else
@@ -6139,7 +6160,8 @@ void BuilderOfProgramFacts::findMembersOffUnknownValues(BuiltinID canonicalHolde
     }
     if (formatterWalksPrototype(canonicalHolder))
         noteGettersThatFormatterRuns(canonicalHolder);
-    if (mayHoldObjectInProgramFacts(m_builtins, canonicalHolder) && !m_builtins.at(objectAnsweredByBindingInProgramFacts(m_builtins, canonicalHolder)).flags.containsAny({ BuiltinFlag::ListsAllMembers, BuiltinFlag::IsGlobalObject }) && !liesInModuleThatProgramHolds(canonicalHolder) && (m_readsUnderComputedKeys || m_isReadUnderComputedKeys.quickGet(canonicalHolder.index()) || m_readsUnderNamesThatLoopsGave || !m_namesRead.isEmpty()))
+    bool onlyAnswersWhatTableDescribes = m_builtins.exposesOnlyDescribedObjects(canonicalHolder) || (m_builtins.at(canonicalHolder).origin == BuiltinOrigin::Engine && !standsForObjectInProgramFacts(m_builtins, canonicalHolder));
+    if (!onlyAnswersWhatTableDescribes && mayHoldObjectInProgramFacts(m_builtins, canonicalHolder) && !m_builtins.at(objectAnsweredByBindingInProgramFacts(m_builtins, canonicalHolder)).flags.containsAny({ BuiltinFlag::ListsAllMembers, BuiltinFlag::IsGlobalObject }) && !liesInModuleThatProgramHolds(canonicalHolder) && (m_readsUnderComputedKeys || m_isReadUnderComputedKeys.quickGet(canonicalHolder.index()) || m_readsUnderNamesThatLoopsGave || !m_namesRead.isEmpty()))
         m_objectsMayHaveMethodCalledWithStartupLoads = true;
     BuiltinClassID classOfHolder = m_classOfPrototype[canonicalHolder.index()];
     bool defersMembers = defersMembersOf(canonicalHolder);
