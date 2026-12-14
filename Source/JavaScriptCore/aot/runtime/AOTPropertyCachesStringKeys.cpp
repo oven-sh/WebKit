@@ -132,7 +132,8 @@ JSString* StringKeyCache::textOfInt32(VM& vm, int32_t integer)
 {
     if (integer < static_cast<int32_t>(NumericStrings::cacheSize)) {
         JSString* text = int32ToString(vm, integer, 10);
-        text->tryGetValueImpl()->hash();
+        if (integer >= 0)
+            text->tryGetValueImpl()->hash();
         return text;
     }
     if (JSString* text = tryFindIntegerKey(static_cast<uint32_t>(integer)))
