@@ -14081,6 +14081,22 @@ static bool callGetterByClass(Walker& walker, const BodyValue& read, bool isGues
     return true;
 }
 
+static ValueID equalityWithAnotherCharacterForGuesses(Walker& walker, const BodyBlock& block, const BodyValue& characterRead)
+{
+    const BodyIndex& index = walker.currentBodyIndex();
+    ValueID equality = onlyUserBehindWhatWireExpectsForGuesses(index, characterRead.id());
+    if (!equality || !block.holds(equality) || index.isParameter(equality))
+        return { };
+    if (Opcode opcode = index.opcodeOf(equality); opcode != Opcode::StrictEq && opcode != Opcode::Eq)
+        return { };
+    ValueID left = index.stripCasts(index.value(equality).operand(0));
+    ValueID other = left == characterRead.id() ? index.stripCasts(index.value(equality).operand(1)) : left;
+    if (!index.isParameter(other) && index.opcodeOf(other) == Opcode::ElemGet)
+        return equality;
+    Reference character = walker.referenceOf(other);
+    return character && character.isRecord() && codePointOfCharacterInSight(walker, character) ? equality : ValueID();
+}
+
 static GuessOpened openGuessAtOperationForGuesses(Walker& walker, const BodyValue& operation, bool shouldSpeculateSoleHolder)
 {
     Opcode opcode = operation.opcode();
@@ -14383,6 +14399,10 @@ static GuessOpened openGuessAtOperationForGuesses(Walker& walker, const BodyValu
             ValueID test = last.opcode() == Opcode::Mod ? findTestOfRemainder(walker, last) : findTestOfEndThatTakesJoinApart(walker, last, value);
             if (test && test.index() < firstValue + limit)
                 stretch.end = test.index() + 1 - firstValue;
+            bool readsCharacter = opcode == Opcode::ElemGet && operand == operation.objectOperand() && isInLoop && walker.types().at(chosen->tested).isAnyString();
+            ValueID equality = readsCharacter ? equalityWithAnotherCharacterForGuesses(walker, block, operation) : ValueID();
+            if (equality && equality.index() < firstValue + limit && mayAllBeInStretchOfArms(walker, firstValue + begin, equality.index() + 1))
+                stretch.end = std::max(stretch.end, equality.index() + 1 - firstValue);
         }
         if (isCallbackIteration && stretch.numberOfTypedOperations < least) {
             stretch.end = index.onlyUsingValue(operation.id()).index() + 1 - block.firstValue().index();
