@@ -1,4 +1,5 @@
 //@ runDefault
+//@ run("no-regexp-jit", "--useRegExpJIT=0")
 //@ run("image", "--useRegExpImageMode=1")
 //@ run("flat-program", "--useRegExpImageMode=1", "--useRegExpJIT=0")
 

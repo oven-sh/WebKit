@@ -1,7 +1,9 @@
-//@ requireOptions("--useRegExpLinearFallback=0")
 //@ runDefault("--useRegExpJIT=0", "--validateRegExpFlatProgram=1", "--maxRegExpStackSize=65536")
 //@ runDefault("--useRegExpJIT=0", "--validateRegExpFlatProgram=1")
 //@ runDefault
+//@ runRegExpBacktrackingOnly("--useRegExpJIT=0", "--validateRegExpFlatProgram=1", "--maxRegExpStackSize=65536")
+//@ runRegExpBacktrackingOnly("--useRegExpJIT=0", "--validateRegExpFlatProgram=1")
+//@ runRegExpBacktrackingOnly
 
 // A group that is repeated a fixed number of times and makes no choice keeps no frame for a turn, so it takes any number of turns in 65536 bytes, which hold 4096 frames.
 function shouldBe(actual, expected, what) {

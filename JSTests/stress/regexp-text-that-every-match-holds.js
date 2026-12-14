@@ -3,6 +3,11 @@
 //@ runDefault("--useRegExpImageMode=1", "--verifyRegExpJITReads=1")
 //@ runDefault("--useRegExpJIT=0")
 //@ runDefault("--useRegExpJIT=0", "--validateRegExpFlatProgram=1")
+//@ runRegExpBacktrackingOnly
+//@ runRegExpBacktrackingOnly("--useRegExpImageMode=1")
+//@ runRegExpBacktrackingOnly("--useRegExpImageMode=1", "--verifyRegExpJITReads=1")
+//@ runRegExpBacktrackingOnly("--useRegExpJIT=0")
+//@ runRegExpBacktrackingOnly("--useRegExpJIT=0", "--validateRegExpFlatProgram=1")
 
 // Every match of these patterns holds some text, or seems to. Each is searched for in subjects where that text is absent, at the start, at the end,
 // parted by a surrogate pair, in the other case, too far behind the start, there twice. The answer is held to that of the same pattern with the flag y,

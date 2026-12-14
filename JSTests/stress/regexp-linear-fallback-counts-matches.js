@@ -1,0 +1,50 @@
+//@ runDefault
+//@ run("no-regexp-jit", "--useRegExpJIT=0")
+//@ run("image", "--useRegExpImageMode=1")
+
+function countsOf(action) {
+    const before = $vm.regExpLinearEngineCounts();
+    action();
+    const after = $vm.regExpLinearEngineCounts();
+    return [after.overBudget - before.overBudget, after.answeredByLinearEngine - before.answeredByLinearEngine, after.givenUp - before.givenUp];
+}
+
+function shouldBe(actual, expected) {
+    if (JSON.stringify(actual) !== JSON.stringify(expected))
+        throw new Error(`expected ${JSON.stringify(expected)} but got ${JSON.stringify(actual)}`);
+}
+
+shouldBe(countsOf(() => /^(a+)+$/.test("a".repeat(1000))), [0, 0, 0]);
+shouldBe(countsOf(() => /^(a+)+$/.test("a".repeat(1000) + "!")), [1, 1, 0]);
+
+// Only the first matches of a search go over budget.
+const regExp = /a*b|a/g;
+const [overBudget, answered, givenUp] = countsOf(() => shouldBe("a".repeat(10000).match(regExp).length, 10000));
+if (overBudget > 1000 || answered < 9000 || givenUp)
+    throw new Error(`${overBudget} matches over budget, ${answered} answered, ${givenUp} given up`);
+
+// The table of a search that was abandoned goes with its subject.
+function sizeOfRegExps() {
+    const { nodes, nodeClassNames } = generateHeapSnapshot();
+    let size = 0;
+    for (let i = 0; i < nodes.length; i += 4) {
+        if (nodeClassNames[nodes[i + 2]] === "RegExp")
+            size += nodes[i + 1];
+    }
+    return size;
+}
+const length = 200000;
+function abandonSearch(end) {
+    const subject = "a".repeat(length) + end;
+    for (regExp.lastIndex = 1; regExp.lastIndex < 100;)
+        regExp.exec(subject);
+    return subject;
+}
+const kept = abandonSearch("-");
+const sizeOfOne = sizeOfRegExps();
+(function recurse(depth) { depth ? recurse(depth - 1) : "+=~".split("").forEach(abandonSearch); })(20);
+fullGC();
+const size = sizeOfRegExps();
+if (sizeOfOne < length || size > 2.5 * sizeOfOne)
+    throw new Error(`${sizeOfOne} bytes for one subject, ${size} bytes after the others are dead`);
+shouldBe(kept.length, length + 1);

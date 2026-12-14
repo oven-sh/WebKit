@@ -2,7 +2,9 @@
 //@ run("no-regexp-jit", "--useRegExpJIT=0")
 //@ run("image", "--useRegExpImageMode=1")
 //@ run("flat-program", "--useRegExpImageMode=1", "--useRegExpJIT=0")
+//@ run("forced", "--forceRegExpLinearEngine=1", "--useRegExpLinearAutomata=0")
 //@ run("evicted", "--regExpLinearMemoryLimit=0")
+//@ run("forced-small-memory", "--forceRegExpLinearEngine=1", "--regExpLinearMemoryLimit=1000")
 
 // The matches of a search share a table of its subject. It must answer for no other.
 
@@ -41,4 +43,17 @@ for (const end of "-b-b") {
 shouldBe(run.replace(regExp, () => "aab-a".replace(regExp, "[$1]")), "[]-[a]".repeat(count), "nested");
 shouldBe("123".repeat(count).replace(/\B(?=(\d{3})+(?!\d))/g, "[$1]"), "123[123]".repeat(count - 1) + "123", "captures of a lookahead");
 shouldBe(`x${run}`.replace(/(?<=(x)(a*))a/g, (_, x, before) => x + before.length), "x" + Array.from(run, (_, i) => "x" + i).join(""), "captures of a lookbehind");
+// The table has 64 positions to a word. A lookahead that comes to where an earlier one has been ends as that did, if it goes on the same way.
+for (let length = 1; length < 130; ++length)
+    shouldBe(`${"a".repeat(length)}y${"b".repeat(62)}`.replace(/a(?=a*(y))/g, "$1"), "y".repeat(length + 1) + "b".repeat(62), `captures ${length} before the end`);
+shouldBe(`${"ab".repeat(50)}${"a".repeat(90)}y`.replace(/(?=ba*(y)|a[ab]*(y))./g, (_, first) => first ? 1 : 2), `${"2b".repeat(49)}21${"2".repeat(90)}y`, "captures of two alternatives");
+
+shouldBe(/(([^]|)[^]*?\2\B)+/.exec("ééa"), ["é", "é", ""], "backreferences that forget in the middle of a match");
+
+// Two searches take the memory from each other.
+const other = /b*c|(b)/g;
+const otherSubject = "b".repeat(count) + "-";
+for (let i = regExp.lastIndex = 0; i < count; ++i)
+    shouldBe([regExp.exec(run)[1], regExp.lastIndex, other.exec(otherSubject)[1], other.lastIndex], ["a", i + 1, "b", i + 1], "alternating searches");
+
 shouldBe("word ".repeat(count).match(/(\w+\s?)+:|\w+/g).length, count, "every match over budget");

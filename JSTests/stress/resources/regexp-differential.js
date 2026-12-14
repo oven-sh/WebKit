@@ -2,7 +2,7 @@
 // For a long run: jsc <options> regexp-differential.js -e 'print(JSON.stringify(compareRegExpWithSpecification(1, 1e5)))'
 
 function compareRegExpWithSpecification(firstSeed, patternCount, report = message => { throw new Error(message); }) {
-    let seed, groupCount, hasReferences, highestReference, isUnicode, atoms;
+    let seed, groupCount, hasReferences, highestReference, groupsNamed, namesOnPath, isUnicode, atoms;
     function random(n) {
         seed = seed + 0x6d2b79f5 | 0;
         let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
@@ -45,11 +45,13 @@ function compareRegExpWithSpecification(firstSeed, patternCount, report = messag
     }
 
     function backReference(flags, direction) {
+        const name = !random(3) && pick([...groupsNamed.keys()]);
         const id = 1 + random(groupCount + (!groupCount || direction < 0 || !random(4)));
-        highestReference = Math.max(highestReference, id);
+        highestReference = Math.max(highestReference, name ? 0 : id);
         const charactersOf = text => isUnicode ? [...text] : text.split("");
-        return { source: `\\${id}`, match(i, captures, k) {
-            const text = subject.slice(...captures[id] ?? [0, 0]), j = i + text.length * direction;
+        return { source: name ? `\\k<${name}>` : `\\${id}`, match(i, captures, k) {
+            const group = name ? groupsNamed.get(name).find(group => captures[group]) : id;
+            const text = subject.slice(...captures[group] ?? [0, 0]), j = i + text.length * direction;
             if ((steps += 1 + (text.length >> 2)) > 4000)
                 throw tooSlow;
             if (j < 0 || j > subject.length || splitsPair(j))
@@ -84,8 +86,13 @@ function compareRegExpWithSpecification(firstSeed, patternCount, report = messag
             const body = disjunction({ ...flags, [flag]: !flags[flag] }, direction, depth);
             return { source: `(?${flag && flags[flag] ? "-" : ""}${flag}:${body.source})`, match: body.match };
         }
-        const id = ++groupCount, body = disjunction(flags, direction, depth);
-        return { source: `(${body.source})`, match: (i, captures, k) => body.match(i, captures, (j, inner) => k(j, inner.with(id, [Math.min(i, j), Math.max(i, j)]))) };
+        const id = ++groupCount, name = !random(3) && pick(["n", "o"].filter(name => !namesOnPath.has(name)));
+        if (name) {
+            namesOnPath.add(name);
+            groupsNamed.set(name, [...groupsNamed.get(name) ?? [], id]);
+        }
+        const body = disjunction(flags, direction, depth);
+        return { source: `(${name ? `?<${name}>` : ""}${body.source})`, match: (i, captures, k) => body.match(i, captures, (j, inner) => k(j, inner.with(id, [Math.min(i, j), Math.max(i, j)]))) };
     }
 
     function term(flags, direction, depth) {
@@ -121,7 +128,16 @@ function compareRegExpWithSpecification(firstSeed, patternCount, report = messag
     }
 
     function disjunction(flags, direction, depth) {
-        const alternatives = Array.from({ length: pick([1, 1, 1, 2, 2, 3]) }, () => alternative(flags, direction, depth));
+        // Only different alternatives can have groups of the same name.
+        const names = namesOnPath;
+        let allNames = names;
+        const alternatives = Array.from({ length: pick([1, 1, 1, 2, 2, 3]) }, () => {
+            namesOnPath = new Set(names);
+            const result = alternative(flags, direction, depth);
+            allNames = allNames.union(namesOnPath);
+            return result;
+        });
+        namesOnPath = allNames;
         return { source: alternatives.map(node => node.source).join("|"), match: (i, captures, k) => alternatives.reduce((result, node) => result ?? node.match(i, captures, k), null) };
     }
 
@@ -129,6 +145,8 @@ function compareRegExpWithSpecification(firstSeed, patternCount, report = messag
     for (let patternSeed = firstSeed; patternSeed < firstSeed + patternCount; ++patternSeed) {
         seed = Math.imul(patternSeed, 0x9e3779b1);
         groupCount = highestReference = 0;
+        groupsNamed = new Map;
+        namesOnPath = new Set;
         hasReferences = !random(3);
         isUnicode = !random(3);
         atoms = random(3) ? ["a", "b", pick(allAtoms), pick(allAtoms), pick(isUnicode ? unicodeAtoms : allAtoms)] : ["a", "a", "b", "."];

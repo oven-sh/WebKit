@@ -33,8 +33,8 @@ if (growthOf(n => cheap.forEach(([regExp, subjectOf]) => regExp.test(subjectOf(n
 
 // These take few steps unless alternatives and fixed counts are counted.
 const words = Array.from({ length: 200 }, (_, i) => `[a${String.fromCharCode(0x100 + i)}]{40}\\d`);
-for (const regExp of [new RegExp(`(?:${words.join("|")})\\s*;|!`), /\w{1000}\d\s*;|!/, /(?:\wa){500}\d|!/]) {
-    if (!growthOf(subject => regExp.test(subject), "!", "a".repeat(1500) + "!0;"))
+for (const regExp of [new RegExp(`(?:${words.join("|")})\\s*;|!`), /\w{1000}\d\s*;|!/, /a{1000}\d\s*;|!/, /(?:\wa){500}\d|!/, /\u{1f600}{1000}\d\s*;|!/u, /[\u{1f600}\u{1f601}]{1000}\d\s*;|!/u, /[\u{1f600}\u{20000}]{1000}\d\s*;|!/u]) {
+    if (!growthOf(subject => regExp.test(subject), "!", (regExp.unicode ? "\u{1f600}" : "a").repeat(1500) + "!0;"))
         throw new Error(`${regExp.source.slice(0, 20)} stayed within its budget`);
 }
 

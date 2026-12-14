@@ -1,7 +1,9 @@
-//@ requireOptions("--useRegExpLinearFallback=0")
 //@ runDefault("--useRegExpJIT=0", "--validateRegExpFlatProgram=1", "--maxRegExpStackSize=65536")
 //@ runDefault("--useRegExpJIT=0", "--validateRegExpFlatProgram=1")
 //@ runDefault
+//@ runRegExpBacktrackingOnly("--useRegExpJIT=0", "--validateRegExpFlatProgram=1", "--maxRegExpStackSize=65536")
+//@ runRegExpBacktrackingOnly("--useRegExpJIT=0", "--validateRegExpFlatProgram=1")
+//@ runRegExpBacktrackingOnly
 
 // Duplicate named groups, a class with strings and a lookbehind make a pattern run as bytecode where there is no JIT. There a group that is repeated a fixed number of times and makes no choice
 // keeps the contexts of its first and its last turn, so it takes any number of turns in 65536 bytes.

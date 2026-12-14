@@ -1,7 +1,9 @@
-//@ requireOptions("--useRegExpLinearFallback=0")
 //@ runDefault("--useRegExpJIT=0", "--validateRegExpFlatProgram=1")
 //@ runDefault("--useRegExpImageMode=1")
 //@ runDefault
+//@ runRegExpBacktrackingOnly("--useRegExpJIT=0", "--validateRegExpFlatProgram=1")
+//@ runRegExpBacktrackingOnly("--useRegExpImageMode=1")
+//@ runRegExpBacktrackingOnly
 
 // Unbounded runs that start at many positions of one stretch of matching characters, with and without backreferences. The flat program memoizes where the rest of such a run has failed, keys its
 // entries only by the capture bounds that a backreference can still read, and records a failed search under the bounds it started with. Validation runs the flat programs next to the bytecode

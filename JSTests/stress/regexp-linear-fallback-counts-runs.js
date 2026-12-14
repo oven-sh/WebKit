@@ -1,4 +1,5 @@
 //@ runDefault
+//@ run("no-regexp-jit", "--useRegExpJIT=0")
 //@ run("image", "--useRegExpImageMode=1")
 //@ run("flat-program", "--useRegExpImageMode=1", "--useRegExpJIT=0")
 
@@ -12,6 +13,15 @@ for (const regExp of [/(?:a|c)a*b|!/, /(?:a|c)[a-]*b|!/, /(?:a|c).*?b|!/, /(?=a*
     if (match?.index !== subject.length - 1)
         throw new Error(`${regExp} matched at ${match?.index}`);
 }
-if (/.*a.*$/.test(subject))
+if (/.*a.*$/.test(subject) || /^.*?a.*$/.test(subject))
     throw new Error("matched a line that is not the last");
+if (/(a+)\1b|!/.exec("a".repeat(500000) + "!")?.[0] !== "!")
+    throw new Error("did not match");
+
+// In a longer subject the JIT runs out of memory, which ends the search on the bytecode.
+const group = /(?:a|c)(?:\w|\s)*?:|!/, short = "a".repeat(30000) + "!";
+for (let i = 0; i < 150 && jscOptions().useRegExpJIT; ++i) {
+    if (group.exec(short)?.[0] !== "!")
+        throw new Error(`${group} did not match`);
+}
 shouldNotHaveTakenMinutes();

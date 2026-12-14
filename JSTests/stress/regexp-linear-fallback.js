@@ -48,6 +48,10 @@ for (const regExp of [/(?:a+)+b|a*!/g, /(?:a+)+b|a*!/y]) {
     shouldBe([regExp.test(a + "!" + a), regExp.lastIndex], [false, 0], regExp);
 }
 
+// How far from the end a match can begin, and what can be before one.
+check(/[^]{2}$/u, "a\u{1f600}\u{1f600}", ["\u{1f600}\u{1f600}"]);
+check(/(?<=a|cd)x/, "bdx", null);
+
 // The engines have to agree that nothing matches inside a surrogate pair.
 check(/^.*\B.*$/u, "a\u{1f600}b", null);
 

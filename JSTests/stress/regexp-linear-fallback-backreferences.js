@@ -1,5 +1,6 @@
 //@ runDefault
 //@ run("no-regexp-jit", "--useRegExpJIT=0")
+//@ run("forced", "--forceRegExpLinearEngine=1")
 //@ run("image", "--useRegExpImageMode=1")
 //@ run("flat-program", "--useRegExpImageMode=1", "--useRegExpJIT=0")
 
@@ -29,4 +30,20 @@ check(/(?:a+)+b|(?<=\1(x+))!/, a + "xxxxx!", ["!", "xx"]);
 check(/(?:a+)+b|(?=(x+))\1x|!/, a + "xxx!", ["!", undefined]);
 check(/(?:a+)+b|(\ud83d)\1|!/u, a + "\ud83d\u{1f600}!", ["!", undefined]);
 check(/(?:a+)+b|(?:(?<n>x)|(?<n>y))+\k<n>/, a + "xyyx", ["xyy", undefined, "y"]);
+check(/(?:a+)+b|(?:(?<n>x)|(?<n>y))z\k<n>$/, a + "yzy", ["yzy", undefined, "y"]);
 shouldBe(/(?:a+)+b|(?:(?<n>x)|(?<n>y))\k<n>/.exec(a + "xyy").groups.n, "y", "duplicate names");
+
+// Only the forced engine gets these. The table has 64 positions to a word, and a reference can end in another one.
+for (let length = 0; length < 130; ++length)
+    check(/(ab)\1c+$/, "-".repeat(length) + "abab" + "c".repeat(70), ["abab" + "c".repeat(70), "ab"]);
+check(/(a)(?!b\1)b./, "abac abx", ["abx", "a"]);
+// The second way to the same place has the same characters in other groups.
+check(/^(?:(a)(bc)|(ab)(c))d*(?:\1\2x|\3\4!)/, "abcddabc!", ["abcddabc!", undefined, undefined, "ab", "c"]);
+// A lookbehind and what is behind it come to the same place.
+check(/()(?<=\1a*)b*/, "", ["", ""]);
+// What the first search has learned of empty iterations holds for the second.
+const repeated = /((a?\1?)*){2,}\1/g;
+for (let i = 0; i < 2; ++i) {
+    repeated.lastIndex = 1;
+    shouldBe(repeated.exec("cac"), ["a", "", undefined], "repeated search");
+}

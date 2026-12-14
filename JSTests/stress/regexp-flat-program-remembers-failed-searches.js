@@ -1,5 +1,5 @@
-//@ requireOptions("--useRegExpLinearFallback=0")
 //@ runDefault("--useRegExpJIT=0", "--validateRegExpFlatProgram=1")
+//@ runRegExpBacktrackingOnly("--useRegExpJIT=0", "--validateRegExpFlatProgram=1")
 
 // A flat program whose search goes back far more often than its subject is long keeps a table of the places where the search has failed, and does not search from them again.
 // A flat program that counts turns takes the turns of a search that it leaves out off the limit. The validation runs both beside the bytecode on every match, with the table from the start,

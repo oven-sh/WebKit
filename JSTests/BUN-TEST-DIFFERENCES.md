@@ -1,6 +1,6 @@
 # Where this fork's tests differ from upstream's, and why
 
-`JSTests/`, `LayoutTests/js` and the PerformanceTests collections are upstream's tests. This fork changes 139 of them and
+`JSTests/`, `LayoutTests/js` and the PerformanceTests collections are upstream's tests. This fork changes 144 of them and
 three runner scripts. Every change is listed here by the reason for it, so that after an upstream sync a failing test can
 be sorted into one of three piles:
 
@@ -199,8 +199,11 @@ Rules for an edit to an upstream test:
 - Files: `LayoutTests/fast/regex/script-tests/slow.js` and `slow-expected.txt`, one expectation;
   `stress/regexp-fixedcount-zero-length-content-backtrack.js` and `stress/regexp-legacy-static-properties-rematch-failure.js` are about
   a backtracking engine that gives up, and run with that option.
-- The fallback also hides a backtracking engine that has become slow or runs out of memory. A test for that runs with the option too,
-  by its own `//@` line or in the mode `regexp-backtracking-only`.
+- The fallback also hides a backtracking engine that has become slow or runs out of memory. Every RegExp test without `//@ run` lines
+  of its own runs with the option too, in the mode `regexp-backtracking-only`. One that has such lines, and patterns that go over budget,
+  needs `//@ runRegExpBacktrackingOnly` beside them. Of upstream's, these got one: `stress/regexp-deep-nested.js`,
+  `-fixedcount-multi-alt-backtracking.js`, `-lookbehind-jit-vs-interpreter.js`, `-nested-fixedcount-paren-context-backtrack.js`,
+  `-paren-context-stack-exhaustion.js`.
 
 ---
 
@@ -299,7 +302,8 @@ Not upstream's: a sync neither brings nor changes them. Most are named `stress/b
 | `stress/regexp-linear-engine-matches-specification.js` | the non-backtracking engine gives what the specification's matcher gives on random patterns |
 | `stress/regexp-linear-fallback.js`, `-from-inlined-test.js`, `-counts-runs.js`, `-split-pairs.js` | each way of backtracking without end is counted and handed to the non-backtracking engine, from the code of an image, a flat program and a `test()` that the DFG or FTL inlined too |
 | `stress/regexp-linear-fallback-many-captures.js`, `-counted-captures.js` | captures that give an automaton too many states are found with the table, in a lookaround too |
-| `stress/regexp-linear-fallback-many-matches.js`, `-shares-table.js` | the matches of a search take linear time together, and its table answers for no other subject |
+| `stress/regexp-linear-fallback-many-matches.js`, `-long-lookarounds.js`, `-shares-table.js` | the matches of a search take linear time together, also where each captures far ahead, and its table answers for no other subject, gives each match its captures, and can be thrown away in the middle of the search |
+| `stress/regexp-linear-fallback-counts-matches.js` | `$vm.regExpLinearEngineCounts()` counts what goes over budget, and the table of an abandoned search goes with its subject |
 | `stress/regexp-linear-fallback-backreferences.js`, `-last-turn.js` | a pattern with backreferences gets its answer, and so does one that needs no budget but runs out of memory |
 | `stress/regexp-linear-fallback-memory.js` | the matchers of a VM stay within `regExpLinearMemoryLimit`, cheap lookarounds and restarts make none, and wide alternations and long fixed counts do |
 | `stress/regexp-linear-fallback-pays-for-reading.js` | a global search stays linear where an automaton reads further than backtracking does |
