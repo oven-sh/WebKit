@@ -3489,9 +3489,10 @@ void PropertyCaches::fillReadGroupPlace(JSCell* base, uint32_t identifierNumber,
     if (place != ReadGroupCache::placeIsNotKnown)
         return;
     place = ReadGroupCache::placeIsAskedOfStub;
+    UniquedStringImpl* uid = nameOf(identifierNumber).uid;
     JSObject* holder = asObject(base);
     if (!row.wordOfExtension && holder->structure()->isCompiledStructure()) {
-        const FieldData* field = uncheckedDowncast<Object>(base)->fieldNamed(m_state, nameOf(identifierNumber).uid);
+        const FieldData* field = uncheckedDowncast<Object>(base)->fieldNamed(m_state, uid);
         std::optional<uint32_t> offset = field ? offsetOfPlainValueInCell(*field) : std::nullopt;
         if (offset && *offset / sizeof(EncodedJSValue) <= static_cast<size_t>(INT16_MAX))
             place = static_cast<int16_t>(*offset / sizeof(EncodedJSValue));
@@ -3500,12 +3501,12 @@ void PropertyCaches::fillReadGroupPlace(JSCell* base, uint32_t identifierNumber,
     if (row.wordOfExtension) {
         auto* object = uncheckedDowncast<Object>(base);
         holder = object->extraProperties();
-        if (wordOfExtraProperties(*object, m_state.instance.options().useWideReferences()) != row.wordOfExtension || object->fieldNamed(m_state, nameOf(identifierNumber).uid))
+        if (wordOfExtraProperties(*object, m_state.instance.options().useWideReferences()) != row.wordOfExtension || object->fieldNamed(m_state, uid))
             return;
     }
     unsigned attributes;
-    std::optional<PropertyOffset> offset = holder->structure()->getWithoutMaterializing(nameOf(identifierNumber).uid, attributes);
-    if (mayBeAbsent && !row.wordOfExtension && offset && !isValidOffset(*offset) && isAbsentFromPlainObject(holder, nameOf(identifierNumber).uid)) {
+    std::optional<PropertyOffset> offset = holder->structure()->getWithoutMaterializing(uid, attributes);
+    if (mayBeAbsent && !row.wordOfExtension && offset && !isValidOffset(*offset) && isAbsentFromPlainObject(holder, uid)) {
         row.absentReads |= 1u << index;
         m_state.instance.propertyCaches.readGroupsSayAbsence = 1;
         return;
