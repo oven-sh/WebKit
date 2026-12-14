@@ -128,7 +128,8 @@ void JSWebAssemblyMemory::associateArrayBuffer(JSGlobalObject* globalObject, boo
     m_buffer->makeWasmMemory();
 
     auto* arrayBuffer = createBufferWrapper(vm, globalObject);
-    if (m_buffer->isResizableNonShared())
+    // A thread cannot search the heap of another for the memory of a view.
+    if (m_buffer->isResizableNonShared() || (threadsEnabled() && !m_buffer->isShared()))
         arrayBuffer->setAssociatedWasmMemoryWrapper(vm, this);
     if (m_memory->sharingMode() == MemorySharingMode::Shared) {
         objectConstructorFreeze(globalObject, arrayBuffer);

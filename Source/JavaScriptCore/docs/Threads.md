@@ -445,6 +445,7 @@ buffer can change at any time, and code that makes two passes over them works on
 
 A WebAssembly instance runs only on the thread that made it, and tables and unshared memories belong to a thread too
 (`wasm/WasmThreads.h`). Threads that run one module each instantiate it. All tiers poll in loops and around calls.
+The buffer of an unshared memory points to that memory, so the embedder can finish a read into it on any thread after it has grown (`willBeUsedByAnotherThread()`).
 
 An FFI call pins its arguments and counts as blocked. A callback runs on the thread that the native code calls it on.
 

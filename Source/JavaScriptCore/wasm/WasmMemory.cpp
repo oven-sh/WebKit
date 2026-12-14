@@ -374,8 +374,8 @@ std::expected<PageCount, GrowFailReason> Memory::grow(VM& vm, PageCount delta)
             change();
             didGrow();
         };
-        // Other threads get at the memory through an ArrayBuffer only, which has a reference to the handle.
-        if (m_handle->hasOneRef())
+        // Other threads first get at the memory through an ArrayBuffer, which has a reference to the handle.
+        if (m_handle->hasOneRef() && !m_isUsedByOtherThreads.load())
             commit();
         else
             ArrayBuffer::whileNoThreadAccessesData(vm, commit);
