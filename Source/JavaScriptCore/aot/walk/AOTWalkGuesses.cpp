@@ -19016,9 +19016,38 @@ static bool loopsTellTextFromListForGuesses(Walker& walker, ValueID parameter, s
     return (readInLoops->haveElementsComparedWithCharacters.get(parameter.index()) || readInLoops->haveElementsHeldAgainstElements.get(parameter.index())) && readInLoops->leaveFrontStanding(parameter);
 }
 
+static ValueID keyBeforeConversionForGuesses(const BodyIndex& index, ValueID key)
+{
+    if (!index.isParameter(key) || index.isInBlock(key, entryBlock))
+        return key;
+    BlockID join = index.blockOf(key);
+    if (index.numberOfIncomingEdges(join) != 2 || index.isLoopHead(join) || index.isEnteredByHandlerEdge(join))
+        return key;
+    BodyTerminator fork = index.terminator(index.immediateDominator(join));
+    if (!fork.isConditionalBranch())
+        return key;
+    uint32_t position = key.index() - index.block(join).firstParameter().index();
+    ValueID converted;
+    ValueID unconverted;
+    for (BodyTarget way : fork.targets()) {
+        BodyTerminator end = index.terminator(way.block());
+        if (end.kind() != TerminatorKind::Jump)
+            return key;
+        BodyTarget target = *end.targets().begin();
+        if (target.block() != join || position >= target.arguments().size())
+            return key;
+        ValueID handed = index.stripCasts(target.arguments()[position]);
+        if (!index.isParameter(handed) && index.opcodeOf(handed) == Opcode::ToPropertyKey)
+            converted = valueBehindCastsAndTestsForGuesses(index, index.value(handed).operand(0));
+        else
+            unconverted = valueBehindCastsAndTestsForGuesses(index, handed);
+    }
+    return converted && converted == unconverted ? converted : key;
+}
+
 static bool keySpeaksForIndexForGuesses(const BodyIndex& index, const BodyValue& access)
 {
-    ValueID key = index.stripCasts(access.propertyOperand());
+    ValueID key = keyBeforeConversionForGuesses(index, index.stripCasts(access.propertyOperand()));
     if (index.isParameter(key))
         return index.isLoopHead(index.blockOf(key));
     Opcode maker = index.opcodeOf(key);
