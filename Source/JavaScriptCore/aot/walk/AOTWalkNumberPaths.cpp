@@ -17,6 +17,7 @@
 #include "AOTRepresentationRules.h"
 #include "AOTTypeArena.h"
 #include "AOTTypeTable.h"
+#include "AOTWalkSharing.h"
 #include <algorithm>
 #include <optional>
 #include <span>
@@ -604,7 +605,11 @@ static bool isPushedOntoArray(Walker& walker, const BodyValue& call, ValueID pus
         return false;
     BodyValue method = index.value(callee);
     Reference array = walker.referenceOf(pushCall.thisValueOperand());
-    if (method.isFreeName() || method.key() != walker.program().keyOf(BuiltinNames::push) || !array || !array.isValue() || !callsArrayPush(walker, call, array))
+    if (method.isFreeName() || method.key() != walker.program().keyOf(BuiltinNames::push) || !array || !array.isValue())
+        return false;
+    // Only the form of the number depends on the answer, so a note that another thread may have made stale will do, and is not a proof to check.
+    bool pushes = mayBeChangedByAnotherThread(walker, method) ? hasKind(walker.types(), walker.typeOf(array), OperandKind::Array) && isKnownPristine(walker, array) : callsArrayPush(walker, call, array);
+    if (!pushes)
         return false;
     return arrayStorageDeclaredBy(walker.program(), walker.types(), walker.typeOf(array)).predicted() != ArrayStorage::Double;
 }
