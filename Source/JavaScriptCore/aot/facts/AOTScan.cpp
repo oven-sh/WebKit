@@ -3236,11 +3236,19 @@ void ScanOfBody::addNatural(const BodyValue& value, const NaturalType& written)
     }
     bool copiesWholeObject = isCopyOfWholeObject(value);
     uint32_t made = copiesWholeObject ? newJoin() : constant(written.isFunction && !written.isObject ? TypeTable::function : TypeTable::object);
-    addNode(made);
-    if (value.opcode() == Opcode::CopyObject) {
-        addOperand(value, 0);
+    if (value.opcode() == Opcode::CopyObject)
         m_objectCopiedInto = made;
+    if (copiesWholeObject) {
+        uint32_t result = newJoin();
+        addEdge(made, result);
+        if (ValueID source = value.operand(0))
+            flowInto(listOf(source), result);
+        addNode(result);
+        return;
     }
+    addNode(made);
+    if (value.opcode() == Opcode::CopyObject)
+        addOperand(value, 0);
 }
 
 bool ScanOfBody::prototypeMaySelectOtherObject(const BodyValue& value, LayoutID layout) const
