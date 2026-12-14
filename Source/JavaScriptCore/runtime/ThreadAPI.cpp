@@ -673,28 +673,50 @@ private:
             RETURN_IF_EXCEPTION(scope, false);
             // A definition can stop the others, which lets go of the locks unless they are stopped already.
             m_vm.group()->runWithOtherThreadsStopped(m_vm, [&] {
-                didReplace = read(Intent::Write) == loaded && m_contextWithProperty;
-                RETURN_IF_EXCEPTION(scope, void());
-                if (didReplace)
-                    m_object->createDataProperty(m_globalObject, m_name, value, shouldThrow);
+                didReplace = tryAddToObject(loaded, value);
             });
+            RETURN_IF_EXCEPTION(scope, false);
+            return didReplace;
         }
         RETURN_IF_EXCEPTION(scope, false);
         if (!didReplace || m_index)
             return didReplace;
+        storeInContexts(value);
+        RETURN_IF_EXCEPTION(scope, false);
+        return true;
+    }
 
-        // Each context has a copy, which an assignment changes under the same locks. Its code reads a var from there.
+    // All in one stop: after it the other threads go on before this one has its locks again.
+    bool tryAddToObject(JSValue loaded, JSValue value)
+    {
+        auto scope = DECLARE_THROW_SCOPE(m_vm);
+        JSValue current = read(Intent::Write);
+        RETURN_IF_EXCEPTION(scope, false);
+        if (current != loaded || !m_contextWithProperty)
+            return false;
+        constexpr bool shouldThrow = false;
+        m_object->createDataProperty(m_globalObject, m_name, value, shouldThrow);
+        RETURN_IF_EXCEPTION(scope, false);
+        scope.release();
+        storeInContexts(value);
+        return true;
+    }
+
+    // Each context has a copy, which an assignment changes under the same locks. Its code reads a var from there.
+    NEVER_INLINE void storeInContexts(JSValue value)
+    {
+        auto scope = DECLARE_THROW_SCOPE(m_vm);
+        constexpr bool shouldThrow = false;
         publicationFence();
         for (JSObject* context = m_receiver; context != m_object; context = objectBehindContext(context)) {
             constexpr bool ignoreReadOnlyErrors = false;
             bool didPut = false;
             bool isVariable = symbolTablePutTouchWatchpointSet(uncheckedDowncast<JSGlobalObject>(context), m_globalObject, m_name, value, shouldThrow, ignoreReadOnlyErrors, didPut);
-            RETURN_IF_EXCEPTION(scope, false);
+            RETURN_IF_EXCEPTION(scope, void());
             unsigned attributes = 0;
             if (!isVariable && (context->getDirect(m_vm, m_name, attributes) ? !(attributes & PropertyAttribute::ReadOnlyOrAccessorOrCustomAccessorOrValue) : context->isStructureExtensible()))
                 context->putDirect(m_vm, m_name, value, attributes);
         }
-        return true;
     }
 
     PropertyOffset offsetInPlainObject() const
