@@ -1658,8 +1658,16 @@ void CodeGenerator::findRowGuards()
     if (m_keepsValuesInHeapFrame || code().hasSuspensions() || program().admitsReplacedBuiltins)
         return;
     static constexpr unsigned mostCounts = 4;
+    BitVector isInLoopThatTestsEveryRow;
     for (BlockID id : m_order) {
         const Block& block = code().at(id);
+        if (std::optional<BitVector> blocks = block.isLoopHead && block.testsEveryRow ? blocksOfLoop(id) : std::nullopt)
+            isInLoopThatTestsEveryRow.merge(*blocks);
+    }
+    for (BlockID id : m_order) {
+        const Block& block = code().at(id);
+        if (isInLoopThatTestsEveryRow.get(id.index()))
+            continue;
         if (!block.isInLoop || block.terminator.kind != TerminatorKind::Branch || opcodeOf(block.terminator.conditionOperand()) != Opcode::IsElementPresent)
             continue;
         for (RowKind kind : { RowKind::Numbers, RowKind::Doubles, RowKind::Any }) {

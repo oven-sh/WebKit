@@ -697,6 +697,7 @@ struct Block {
     BlockFrequency frequency { BlockFrequency::Normal };
     bool isInLoop { false };
     bool isLoopHead { false };
+    bool testsEveryRow { false };
     bool isEntry { false };
     bool meetsStepWrittenByHand { false };
     bool keepsSitesThoughRare { false };
@@ -1163,6 +1164,7 @@ public:
     BlockID addBlock(BlockRole = BlockRole::Ordinary, BlockFrequency = BlockFrequency::Normal);
     BlockID addBlockBehindEdge(EdgeID, BlockFrequency, bool isInLoop);
     void setLoopMarks(BlockID, bool isInLoop, bool isLoopHead);
+    void setTestsEveryRow(BlockID);
     void markRareBlockThatKeepsSites(BlockID);
     void markBlockInRareLoop(BlockID);
     void noteBeliefAheadOfEdges(BlockID, BeliefAheadOfEdges);

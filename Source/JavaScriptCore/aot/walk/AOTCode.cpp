@@ -490,6 +490,12 @@ void Code::setLoopMarks(BlockID blockID, bool isInLoop, bool isLoopHead)
         m_hasLoops = true;
 }
 
+void Code::setTestsEveryRow(BlockID loopHead)
+{
+    RELEASE_ASSERT(!m_isSwept);
+    m_blocks[checkedIndexInCode(loopHead, m_blocks.size())].testsEveryRow = true;
+}
+
 void Code::noteBeliefAheadOfEdges(BlockID blockID, BeliefAheadOfEdges belief)
 {
     RELEASE_ASSERT(!m_isSwept);

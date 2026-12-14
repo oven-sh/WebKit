@@ -8763,6 +8763,8 @@ void Walker::enterLoopHead(BlockID inputHead)
 
     BlockID head = m_code.addBlock(BlockRole::Ordinary, frequency);
     m_code.setLoopMarks(head, !m_coldCopyDepth, true);
+    if (isLargeLoopBuiltForOneKind(currentBodyIndex(), currentBodyIndex().loopOf(inputHead)))
+        m_code.setTestsEveryRow(head);
     Vector<ValueID, 8> parameters;
     for (uint32_t index = 0; index < numberOfParameters; ++index) {
         TypeID type = preview.typesOfParameters[index];
