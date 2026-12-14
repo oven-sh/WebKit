@@ -340,6 +340,35 @@ public:
         return ends;
     }
 
+    Vector<std::pair<ValueID, ValueID>, 4> findTotals(const BitVector& reusedValues)
+    {
+        Vector<std::pair<Candidate*, Candidate*>, 8> operandsOfSums;
+        for (Candidate& sum : m_candidates) {
+            std::optional<DecimalCall> call = sum.isResult() ? m_runs.callAt(sum.value) : std::nullopt;
+            if (!call || call->operation > DecimalOperation::Subtract)
+                continue;
+            for (ValueID value : { call->receiver, call->otherDecimal }) {
+                if (Candidate* operand = find(value); operand && (operand->isResult() || reusedValues.get(value.index())))
+                    operandsOfSums.append({ operand, &sum });
+            }
+        }
+        Vector<Vector<Candidate*, 2>> sumsOfGroups(m_candidates.size());
+        for (auto [operand, sum] : operandsOfSums)
+            sumsOfGroups[groupOf(*operand).group].append(sum);
+
+        Vector<std::pair<ValueID, ValueID>, 4> totals;
+        for (auto [operand, sum] : operandsOfSums) {
+            BitVector groupsReached;
+            for (Vector<Candidate*, 8> pending { sum }; !pending.isEmpty();) {
+                if (uint32_t group = groupOf(*pending.takeLast()).group; !groupsReached.set(group))
+                    pending.appendVector(sumsOfGroups[group]);
+            }
+            if (groupsReached.get(groupOf(*operand).group))
+                totals.append({ operand->value, sum->value });
+        }
+        return totals;
+    }
+
     void forEachGroupWorthIt(NOESCAPE const Invocable<void(std::span<Candidate* const>)> auto& functor)
     {
         Vector<Vector<Candidate*, 4>> groups(m_candidates.size());
@@ -709,6 +738,12 @@ private:
         return false;
     }
 
+    bool isReadBehindItsRun(const Candidate& candidate) const
+    {
+        std::optional<DecimalRun> run = m_runs.find(candidate.home, m_code.valuesOf(candidate.home).subspan(candidate.position - 1), { }, ReusedDecimals());
+        return run && run->parts.first().isReadBehindRun;
+    }
+
     // A loop that makes a value and lets the object go in each turn loses by it, which is made up for by a loop inside.
     bool isWorthIt(std::span<Candidate* const> group) const
     {
@@ -733,7 +768,7 @@ private:
             Ways ways = someWayRoundAvoids(loop, candidate->home, Ways::Usual, { }, { }) ? Ways::Usual : Ways::All;
             if (!someWayRoundAvoids(loop, candidate->home, ways, blocksThatLetGo, edgesThatLetGo))
                 losses.append({ candidate, &loop });
-            else if (group.size() > 1 || candidate->place || !candidate->isAliveAtHead.isEmpty())
+            else if (group.size() > 1 || candidate->place || !candidate->isAliveAtHead.isEmpty() || isReadBehindItsRun(*candidate))
                 gains.append(candidate->home);
         }
         for (auto [candidate, loop] : losses)
@@ -832,6 +867,8 @@ ReusedDecimals::ReusedDecimals(const Inputs& inputs)
             }
             ++m_numberOfObjects;
         }
+        if (m_numberOfObjects)
+            m_totals = finder.findTotals(m_values);
         m_readersThatLeaveObject = finder.takeReadersThatLeaveObject();
         m_endsOfWaits = finder.endsOfWaits();
         return;
