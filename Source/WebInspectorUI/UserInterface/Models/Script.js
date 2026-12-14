@@ -156,7 +156,7 @@ WI.Script = class Script extends WI.SourceCode
         }
 
         if (this._url && !this._dynamicallyAddedScriptElement)
-            return WI.displayNameForURL(this._url, this.urlComponents);
+            return this.displayNameWithAffix();
 
         if (isWebInspectorConsoleEvaluationScript(this._sourceURL)) {
             console.assert(this._uniqueDisplayNameNumber);
@@ -181,6 +181,8 @@ WI.Script = class Script extends WI.SourceCode
 
     get displayURL()
     {
+        // Overridden by subclasses if needed.
+
         if (isWebInspectorBootstrapScript(this._sourceURL || this._url)) {
             console.assert(WI.NetworkManager.supportsBootstrapScript());
             return WI.UIString("Inspector Bootstrap Script");

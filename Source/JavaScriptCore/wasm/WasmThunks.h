@@ -37,7 +37,9 @@ namespace JSC {
 
 class CCallHelpers;
 
-namespace Wasm {
+} // namespace JSC
+
+namespace JSC::Wasm {
 
 typedef MacroAssemblerCodeRef<JITThunkPtrTag> (*ThunkGenerator)(const AbstractLocker&);
 
@@ -88,6 +90,6 @@ private:
     Lock m_lock;
 };
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 #endif // ENABLE(WEBASSEMBLY) && ENABLE(CODE_GENERATION)

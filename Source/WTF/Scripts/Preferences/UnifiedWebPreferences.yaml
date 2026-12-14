@@ -134,7 +134,7 @@ AXCustomColorModeEnabled:
   getter: axCustomColorModeEnabled
   webcoreName: axCustomColorModeEnabled
   webcoreOnChange: axCustomColorModeStateChanged
-  condition: ENABLE(AX_CUSTOM_COLOR_MODE)
+  condition: ENABLE(ADAPTIVE_DARK_MODE)
   defaultValue: false
 
 AcceleratedCompositingEnabled:
@@ -1313,11 +1313,11 @@ CSSSingleAxisScrollContainersEnabled:
 
 CSSSizeShorthandEnabled:
   type: bool
-  status: stable
+  status: preview
   category: css
   humanReadableName: "CSS size shorthands"
   humanReadableDescription: "Enable the size, min-size and max-size shorthands for the width, height, min-width, min-height, max-width and max-height properties"
-  defaultValue: true
+  defaultValue: false
 
 CSSStretchFunctionEnabled:
   type: bool
@@ -7439,12 +7439,12 @@ WebCodecsHEVCEnabled:
 
 WebCodecsHighBitDepthEnabled:
   type: bool
-  status: testable
+  status: stable
   category: media
   humanReadableName: "WebCodecs high bit depth video"
   humanReadableDescription: "Enable WebCodecs 10 and 12 bit video pixel formats"
   condition: ENABLE(WEB_CODECS)
-  defaultValue: false
+  defaultValue: true
 
 WebCodecsImageEnabled:
   type: bool

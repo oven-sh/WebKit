@@ -31,9 +31,7 @@
 #include "WasmEntryPlan.h"
 #include "WasmIPIntGenerator.h"
 
-namespace JSC {
-
-namespace Wasm {
+namespace JSC::Wasm {
 
 class IPIntCallee;
 struct ModuleInImage;
@@ -89,6 +87,6 @@ private:
     bool m_calleesAlreadyRegistered { false };
 };
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 #endif // ENABLE(WEBASSEMBLY)

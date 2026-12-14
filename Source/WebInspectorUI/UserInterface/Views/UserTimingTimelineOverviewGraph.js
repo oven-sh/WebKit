@@ -1,0 +1,123 @@
+/*
+ * Copyright (C) 2026 Devin Rousso <webkit@devinrousso.com>. All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS''
+ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
+ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS
+ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
+ * THE POSSIBILITY OF SUCH DAMAGE.
+ */
+
+WI.UserTimingTimelineOverviewGraph = class UserTimingTimelineOverviewGraph extends WI.RecordBarTimelineOverviewGraph
+{
+    constructor(timeline, timelineOverview)
+    {
+        console.assert(timeline instanceof WI.Timeline);
+        console.assert(timeline.type === WI.TimelineRecord.Type.UserTiming);
+
+        super(timelineOverview);
+
+        this.element.classList.add("user-timing");
+
+        this.reset();
+
+        for (let record of timeline.records)
+            this._processRecord(record);
+
+        timeline.addEventListener(WI.Timeline.Event.RecordAdded, this._handleRecordAdded, this);
+        timeline.addEventListener(WI.Timeline.Event.TimesUpdated, this._handleTimesUpdated, this);
+    }
+
+    // Static
+
+    static get maximumRowCount()
+    {
+        return 6;
+    }
+
+    // Public
+
+    reset()
+    {
+        super.reset();
+
+        this._nextDumpRow = 0;
+        this._timelineRecordGridRows = Array.from({length: UserTimingTimelineOverviewGraph.maximumRowCount}, () => []);
+    }
+
+    // Protected
+
+    layout()
+    {
+        super.layout();
+
+        if (this.hidden)
+            return;
+
+        if (isNaN(this.timelineOverview.scrollContainerWidth)) {
+            this.clearCanvas();
+            return;
+        }
+
+        this.beginRecordBarLayout();
+        for (let [rowIndex, records] of this._timelineRecordGridRows.entries())
+            this.addRecordBars(records, 3 + rowIndex * 5, 4, 2, false);
+        this.updateCanvas();
+    }
+
+    // Private
+
+    _processRecord(record)
+    {
+        console.assert(record instanceof WI.UserTimingTimelineRecord);
+
+        function compareByStartTime(a, b) {
+            return a.startTime - b.startTime;
+        }
+
+        let minimumBarPaddingTime = WI.TimelineOverview.MinimumDurationPerPixel * (WI.TimelineRecordBar.MinimumWidthPixels + WI.TimelineRecordBar.MinimumMarginPixels);
+
+        // Try to find a row that has room and does not overlap a previous record.
+        for (let i = 0; i < this._timelineRecordGridRows.length; ++i) {
+            let records = this._timelineRecordGridRows[i];
+            let lastRecord = records.lastValue;
+            if (!lastRecord || lastRecord.endTime + minimumBarPaddingTime <= record.startTime) {
+                insertObjectIntoSortedArray(record, records, compareByStartTime);
+                this._nextDumpRow = i + 1;
+                return;
+            }
+        }
+
+        // We didn't find a empty spot, so dump into the designated dump row.
+        if (this._nextDumpRow >= UserTimingTimelineOverviewGraph.maximumRowCount)
+            this._nextDumpRow = 0;
+        insertObjectIntoSortedArray(record, this._timelineRecordGridRows[this._nextDumpRow++], compareByStartTime);
+    }
+
+    _handleRecordAdded(event)
+    {
+        this._processRecord(event.data.record);
+
+        this.needsLayout();
+    }
+
+    _handleTimesUpdated(event)
+    {
+        this.needsLayout();
+    }
+};

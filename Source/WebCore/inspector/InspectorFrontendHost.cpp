@@ -294,7 +294,7 @@ float InspectorFrontendHost::zoomFactor()
     return client ? client->pageZoomFactor() : 1.0;
 }
 
-void InspectorFrontendHost::setForcedAppearance(String appearance)
+void InspectorFrontendHost::setForcedAppearance(const String& appearance)
 {
     if (appearance == "light"_s) {
         if (m_frontendPage)
@@ -495,10 +495,10 @@ bool InspectorFrontendHost::canSave(SaveMode saveMode)
     return false;
 }
 
-void InspectorFrontendHost::save(Vector<SaveData>&& saveDatas, bool forceSaveAs)
+void InspectorFrontendHost::save(SaveMode mode, Vector<SaveData>&& saveDatas, bool forceSaveAs)
 {
     if (RefPtr client = m_client)
-        client->save(WTF::move(saveDatas), forceSaveAs);
+        client->save(mode, WTF::move(saveDatas), forceSaveAs);
 }
 
 bool InspectorFrontendHost::canLoad()
@@ -789,7 +789,7 @@ void InspectorFrontendHost::logDiagnosticEvent(const String& eventName, const St
     DiagnosticLoggingClient::ValueDictionary dictionary;
     for (auto& [key, value] : *payloadObject) {
         if (auto valuePayload = valuePayloadFromJSONValue(WTF::move(value)))
-            dictionary.set(key, WTF::move(valuePayload.value()));
+            dictionary.set(String { key }, WTF::move(valuePayload.value()));
     }
 
     if (RefPtr client = m_client)
@@ -863,7 +863,7 @@ ExceptionOr<JSC::JSValue> InspectorFrontendHost::evaluateScriptInExtensionTab(HT
     ValueOrException result = script->evaluateInWorld(ScriptSourceCode(scriptSource, JSC::SourceTaintedOrigin::Untainted), mainThreadNormalWorldSingleton());
     
     if (!result)
-        return Exception { ExceptionCode::InvalidStateError, result.error().message };
+        return Exception { ExceptionCode::InvalidStateError, WTF::move(result.error().message) };
 
     return WTF::move(result.value());
 }

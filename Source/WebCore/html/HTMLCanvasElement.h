@@ -92,12 +92,17 @@ public:
     std::optional<CanvasElementSnapshot> canvasDrawableSnapshot(Element&) const;
     ExceptionOr<Ref<CanvasElementImage>> captureElementImage(Element&) const;
 
-    ExceptionOr<void> updateElementGeometry(const CanvasElementImageSource&, std::optional<UpdateElementGeometryOptions>);
+    ExceptionOr<Ref<Element>> canvasDrawableElement(const CanvasElementImageSource&) const;
+    FloatSize paintScaleFactor() const;
+    ExceptionOr<void> updateElementCanvasTransform(Element&, const std::optional<TransformationMatrix>& canvasTransform);
+    ExceptionOr<void> updateElementGeometry(Element&, const std::optional<TransformationMatrix>& canvasTransform);
+
+    ExceptionOr<void> updateElementGeometry(const CanvasElementImageSource&, const UpdateElementGeometryOptions&);
     ExceptionOr<void> clearElementGeometry(const CanvasElementImageSource&);
     ExceptionOr<Ref<DOMMatrix>> getElementTransform(const Element&);
 
     NODELETE CanvasRenderingContext* renderingContext() const LIFETIME_BOUND final { return m_context.get(); }
-    ExceptionOr<std::optional<RenderingContext>> getContext(JSC::JSGlobalObject&, const String& contextId, FixedVector<JSC::Strong<JSC::Unknown>>&& arguments);
+    ExceptionOr<std::optional<RenderingContext>> getContext(JSC::JSGlobalObject&, const String& contextId, JSC::JSValue options);
 
     RefPtr<CanvasRenderingContext> getContext(const String&);
 
@@ -173,6 +178,9 @@ private:
     HTMLCanvasElement(const QualifiedName&, Document&);
 
     bool isHTMLCanvasElement() const final { return true; }
+#if ENABLE(OFFSCREEN_CANVAS)
+    void didChangeObservers() final;
+#endif
 
     // ActiveDOMObject.
     bool virtualHasPendingActivity() const final;

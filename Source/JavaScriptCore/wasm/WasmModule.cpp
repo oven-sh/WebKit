@@ -41,7 +41,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace Wasm {
+namespace JSC::Wasm {
 
 Module::Module(IPIntPlan& plan, Name&& sourceURL)
     : m_moduleInformation(plan.takeModuleInformation())
@@ -214,7 +214,7 @@ std::unique_ptr<MergedProfile> Module::createMergedProfile(const IPIntCallee& ca
     return result;
 }
 
-} } // namespace JSC::Wasm
+} // namespace JSC::Wasm
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

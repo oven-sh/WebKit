@@ -1751,8 +1751,6 @@ NODELETE static JSGenerator::Field generatorInternalFieldIndex(BytecodeIntrinsic
         return JSGenerator::Field::Next;
     if (node->entry().emitter() == &BytecodeIntrinsicNode::emit_intrinsic_generatorFieldThis)
         return JSGenerator::Field::This;
-    if (node->entry().emitter() == &BytecodeIntrinsicNode::emit_intrinsic_generatorFieldFrame)
-        return JSGenerator::Field::Frame;
     RELEASE_ASSERT_NOT_REACHED();
     return JSGenerator::Field::State;
 }
@@ -5615,7 +5613,8 @@ void FunctionNode::emitBytecode(BytecodeGenerator& generator, RegisterID*)
         FuncExprNode* funcExpr = static_cast<FuncExprNode*>(expr);
 
         RefPtr<RegisterID> next = generator.newTemporary();
-        generator.emitNode(next.get(), funcExpr);
+        unsigned numberOfFrameSlots = generator.emitNewGeneratorBodyFunction(next.get(), funcExpr);
+        generator.emitCreateGeneratorObject(numberOfFrameSlots);
 
         if (funcExpr->metadata()->superBinding() == SuperBinding::Needed) {
             RefPtr<RegisterID> homeObject = emitHomeObjectForCallee(generator);
@@ -5756,7 +5755,8 @@ void FunctionNode::emitBytecode(BytecodeGenerator& generator, RegisterID*)
         FuncExprNode* funcExpr = static_cast<FuncExprNode*>(expr);
 
         RefPtr<RegisterID> next = generator.newTemporary();
-        generator.emitNode(next.get(), funcExpr);
+        unsigned numberOfFrameSlots = generator.emitNewGeneratorBodyFunction(next.get(), funcExpr);
+        generator.emitCreateGeneratorObject(numberOfFrameSlots);
 
         if (funcExpr->metadata()->superBinding() == SuperBinding::Needed || (generator.parseMode() == SourceParseMode::AsyncArrowFunctionMode && generator.isSuperUsedInInnerArrowFunction())) {
             RefPtr<RegisterID> homeObject = emitHomeObjectForCallee(generator);
@@ -5787,13 +5787,12 @@ void FunctionNode::emitBytecode(BytecodeGenerator& generator, RegisterID*)
 
         RefPtr<RegisterID> nextResult = generator.newTemporary();
         {
-            CallArguments nextArgs(generator, nullptr, 5);
+            CallArguments nextArgs(generator, nullptr, 4);
             generator.move(nextArgs.thisRegister(), generatorThis.get());
             generator.move(nextArgs.argumentRegister(0), generator.generatorRegister());
             generator.emitLoad(nextArgs.argumentRegister(1), jsNumber(static_cast<int32_t>(JSGenerator::State::Init)));
             generator.emitLoad(nextArgs.argumentRegister(2), jsUndefined());
             generator.emitLoad(nextArgs.argumentRegister(3), jsNumber(static_cast<int32_t>(JSGenerator::ResumeMode::NormalMode)));
-            generator.emitLoad(nextArgs.argumentRegister(4), jsUndefined());
 
             nextResult = generator.emitCall(nextResult.get(), next.get(), NoExpectedFunction, nextArgs, divot, divot, divot, DebuggableCall::No);
         }
@@ -6239,7 +6238,7 @@ void ArrayPatternNode::bindValue(BytecodeGenerator& generator, RegisterID* rhs) 
         RefPtr<RegisterID> iteratorSymbol = generator.emitGetById(generator.newTemporary(), iterable.get(), generator.propertyNames().iteratorSymbol.impl());
         CallArguments args(generator, nullptr, 0);
         generator.move(args.thisRegister(), iterable.get());
-        generator.emitIteratorOpen(iterator.get(), nextOrIndex.get(), iteratorSymbol.get(), args, this);
+        generator.emitIteratorOpen(iterator.get(), nextOrIndex.get(), iteratorSymbol.get(), args, this, /* isImmediatelyStepped */ false);
     }
 
     if (m_targetPatterns.isEmpty()) {

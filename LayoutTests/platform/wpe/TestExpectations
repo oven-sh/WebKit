@@ -1018,7 +1018,6 @@ webkit.org/b/309575 imported/w3c/web-platform-tests/uievents/textInput/enter-tex
 
 webkit.org/b/310273 imported/w3c/web-platform-tests/uievents/textInput/basic.html [ Pass Failure ]
 
-webkit.org/b/310741 [ Release ] imported/w3c/web-platform-tests/navigation-api/navigate-event/defer/tentative/defer-restore-callback-abort.html [ Pass Timeout ]
 webkit.org/b/310743 imported/w3c/web-platform-tests/css/css-position/sticky/position-sticky-table-td-right.html [ Pass ImageOnlyFailure ]
 
 webkit.org/b/310543 imported/w3c/web-platform-tests/css/css-contain/content-visibility/content-visibility-082.html [ ImageOnlyFailure ]
@@ -1211,8 +1210,6 @@ webkit.org/b/329157 [ arm64 ] imported/w3c/web-platform-tests/html/browsers/brow
 
 webkit.org/b/329221 http/tests/misc/image-blocked-src-change.html [ Pass Crash ]
 
-webkit.org/b/329527 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/invalidation-during-onpaint.tentative.html [ ImageOnlyFailure Pass ]
-webkit.org/b/329530 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/privacy/selection-painted-overlay-path.tentative.html [ ImageOnlyFailure ]
 
 webkit.org/b/328381 imported/w3c/web-platform-tests/svg/text/scripted/range-getboundingclientrect-scaled.html [ Failure ]
 
@@ -1242,3 +1239,9 @@ imported/w3c/web-platform-tests/css/css-backgrounds/background-clip/clip-border-
 
 webkit.org/b/333079 [ Release x86_64 ] http/tests/media/media-source/media-source-video-fit-fill.html [ Crash Pass ]
 webkit.org/b/333080 [ arm64 ] imported/w3c/web-platform-tests/custom-elements/pseudo-class-defined-customized-builtins.html [ Pass Timeout ]
+webkit.org/b/334134 [ arm64 ] fast/visual-viewport/client-rects-relative-to-layout-viewport-zoomed.html [ Failure ]
+webkit.org/b/334134 [ arm64 ] http/wpt/webcodecs/webgl-texImage2D-videoFrame-I420.html [ Failure ]
+webkit.org/b/334134 [ arm64 ] imported/w3c/web-platform-tests/webaudio/the-audio-api/the-audioparam-interface/k-rate-audiobuffersource-connections.html [ Failure ]
+webkit.org/b/334134 [ arm64 ] imported/w3c/web-platform-tests/webaudio/the-audio-api/the-audioparam-interface/k-rate-dynamics-compressor-connections.html [ Failure ]
+webkit.org/b/334134 [ arm64 ] fast/scrolling/scroll-anchoring/heuristic-disabled-above-threshold.html [ Failure Pass ]
+webkit.org/b/334139 [ arm64 ] imported/w3c/web-platform-tests/custom-elements/perform-microtask-checkpoint-before-construction.html [ Failure Pass Timeout ]

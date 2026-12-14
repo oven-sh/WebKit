@@ -271,7 +271,7 @@ WI.DOMNodeDetailsSidebarPanel = class DOMNodeDetailsSidebarPanel extends WI.DOMD
             if (this.domNode !== domNode)
                 return;
 
-            console.assert(false, "Cannot resolve node.", error, domNode);
+            console.assert(false, error, domNode);
         });
 
         function nodePrototypesReady(error, object, wasThrown)
@@ -317,7 +317,7 @@ WI.DOMNodeDetailsSidebarPanel = class DOMNodeDetailsSidebarPanel extends WI.DOMD
 
                 let mode = initialSection ? WI.ObjectTreeView.Mode.Properties : WI.ObjectTreeView.Mode.PureAPI;
                 let objectTree = new WI.ObjectTreeView(prototype, mode, propertyPath);
-                objectTree.showOnlyProperties();
+                objectTree.hideThis();
                 objectTree.setPrototypeNameOverride(prototypeName);
 
                 let detailsSection = new WI.DetailsSection(prototype.description.hash + "-prototype-properties", title, null, null, true);
@@ -437,7 +437,8 @@ WI.DOMNodeDetailsSidebarPanel = class DOMNodeDetailsSidebarPanel extends WI.DOMD
 
                 let objectTree = element.__objectTree;
                 if (objectTree) {
-                    objectTree.showOnlyJSON();
+                    objectTree.hideThis();
+                    objectTree.hidePrototype();
                     objectTree.expand();
                 }
 
@@ -890,7 +891,7 @@ WI.DOMNodeDetailsSidebarPanel = class DOMNodeDetailsSidebarPanel extends WI.DOMD
         case Node.PROCESSING_INSTRUCTION_NODE:
             return WI.UIString("Processing Instruction");
         default:
-            console.error("Unknown DOM node type: ", this.domNode.nodeType());
+            console.assert(false, this.domNode.nodeType());
             return this.domNode.nodeType();
         }
     }
@@ -908,7 +909,7 @@ WI.DOMNodeDetailsSidebarPanel = class DOMNodeDetailsSidebarPanel extends WI.DOMD
         case WI.DOMNode.CustomElementState.Failed:
             return WI.UIString("Failed to upgrade");
         }
-        console.error("Unknown DOM custom element state: ", state);
+        console.assert(false, state);
         return null;
     }
 };

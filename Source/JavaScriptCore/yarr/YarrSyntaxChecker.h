@@ -30,7 +30,7 @@
 #include <wtf/OptionSet.h>
 #include <wtf/text/WTFString.h>
 
-namespace JSC { namespace Yarr {
+namespace JSC::Yarr {
 
 // What the Parser alone (no YarrPattern) reports about a pattern.
 struct SyntaxSummary {
@@ -46,4 +46,4 @@ struct SyntaxSummary {
 ErrorCode checkSyntax(StringView pattern, StringView flags);
 SyntaxSummary checkSyntax(StringView pattern, OptionSet<Flags>);
 
-}} // JSC::Yarr
+} // namespace JSC::Yarr

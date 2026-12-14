@@ -927,10 +927,10 @@ function(_WEBKIT_ADD_CODE_SIGN _target)
         return ()
     endif ()
 
-    set(_stamp "${CMAKE_CURRENT_BINARY_DIR}/${_target}-codesign.stamp")
+    set(_codesign_stamp "${CMAKE_CURRENT_BINARY_DIR}/${_target}-codesign.stamp")
 
     add_custom_command(
-        OUTPUT ${_stamp}
+        OUTPUT ${_codesign_stamp}
         DEPENDS $<TARGET_FILE:${_target}> ${_arg_DEPENDS}
         # Work around rdar://145010536 when a previous codesign task was interrupted.
         COMMAND rm -f ${_cstemp_path}
@@ -938,12 +938,26 @@ function(_WEBKIT_ADD_CODE_SIGN _target)
             ${WEBKITADDITIONS_CODESIGN_PRELUDE}
             /usr/bin/codesign --force --sign ${_identity} ${_extra_flags} ${_entitlements} ${_sign_path} 2>&1 |
             sed "/replacing existing signature/d"
-        COMMAND ${CMAKE_COMMAND} -E touch ${_stamp}
+        COMMAND ${CMAKE_COMMAND} -E touch ${_codesign_stamp}
         VERBATIM
         COMMENT "Code signing ${_target}")
-    add_custom_target(${_target}_CodeSign ALL DEPENDS ${_stamp})
+
+    # Consumers link-depend on this stamp so a re-sign alone does not relink them.
+    set(_uuid_file "${CMAKE_CURRENT_BINARY_DIR}/${_target}-uuid.txt")
+    set(_link_stamp "${CMAKE_CURRENT_BINARY_DIR}/${_target}-link.stamp")
+    add_custom_command(
+        TARGET ${_target} POST_BUILD
+        BYPRODUCTS ${_uuid_file}
+        COMMAND ${DWARFDUMP_EXECUTABLE} --uuid $<TARGET_FILE:${_target}> > ${_uuid_file}
+        VERBATIM)
+    add_custom_command(
+        OUTPUT ${_link_stamp}
+        DEPENDS ${_codesign_stamp} ${_uuid_file}
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_uuid_file} ${_link_stamp}
+        VERBATIM)
+    add_custom_target(${_target}_CodeSign ALL DEPENDS ${_codesign_stamp} ${_link_stamp})
     add_dependencies(${_target}_CodeSign ${_target})
-    set_target_properties(${_target} PROPERTIES CODESIGN_STAMP ${_stamp})
+    set_target_properties(${_target} PROPERTIES LINK_STAMP ${_link_stamp})
 endfunction()
 
 macro(_WEBKIT_TARGET_INTERFACE _target)
@@ -961,12 +975,12 @@ macro(_WEBKIT_TARGET_INTERFACE _target)
         target_compile_definitions(${_target}_PostBuild INTERFACE "STATICALLY_LINKED_WITH_${_target}")
     endif ()
     if (TARGET ${_target}_CodeSign)
-        get_target_property(_codesign_stamp ${_target} CODESIGN_STAMP)
-        if (_codesign_stamp)
+        get_target_property(_link_stamp ${_target} LINK_STAMP)
+        if (_link_stamp)
             # add_dependencies() on a utility target would order every consumer's
             # objects behind signing; only linking reads the signed binary.
             set_property(TARGET ${_target}_PostBuild APPEND PROPERTY
-                INTERFACE_LINK_DEPENDS ${_codesign_stamp})
+                INTERFACE_LINK_DEPENDS ${_link_stamp})
         else ()
             # Executables sign in POST_BUILD and have no stamp.
             add_dependencies(${_target}_PostBuild ${_target}_CodeSign)
@@ -1105,6 +1119,28 @@ function(_WEBKIT_ADD_SYMLINK_COMMANDS _dst_files_var _srcs _dsts)
     set(${_dst_files_var} ${${_dst_files_var}} ${_dsts} PARENT_SCOPE)
 endfunction()
 
+# Deletes what <target_name> installed the last time CMake ran but no longer installs. Nothing else
+# removes a copy or symlink whose source was dropped from a file list, and module maps that name a
+# destination directory as an `umbrella` keep compiling it. Changing a file list edits a CMake file,
+# which reruns CMake, so this is where to notice. What was installed is recorded next to the target.
+function(_WEBKIT_REMOVE_STALE_INSTALLED_FILES target_name)
+    set(installed ${ARGN})
+    list(REMOVE_DUPLICATES installed)
+    set(manifest "${CMAKE_CURRENT_BINARY_DIR}/${target_name}.copied-files")
+    if (EXISTS "${manifest}")
+        file(STRINGS "${manifest}" stale ENCODING UTF-8)
+        if (installed)
+            list(REMOVE_ITEM stale ${installed})
+        endif ()
+        foreach (file IN LISTS stale)
+            message(STATUS "Removing ${file}, which ${target_name} no longer installs")
+            file(REMOVE "${file}")
+        endforeach ()
+    endif ()
+    list(JOIN installed "\n" contents)
+    file(WRITE "${manifest}" "${contents}\n")
+endfunction()
+
 function(WEBKIT_COPY_FILES target_name)
     set(options FLATTENED NO_SYMLINK)
     set(oneValueArgs DESTINATION)
@@ -1150,6 +1186,7 @@ function(WEBKIT_COPY_FILES target_name)
         list(APPEND dst_files ${dst_file})
     endforeach ()
     _WEBKIT_ADD_SYMLINK_COMMANDS(dst_files "${link_srcs}" "${link_dsts}")
+    _WEBKIT_REMOVE_STALE_INSTALLED_FILES(${target_name} ${dst_files})
     add_custom_target(${target_name} ALL DEPENDS ${dst_files})
 endfunction()
 
@@ -1193,6 +1230,7 @@ function(WEBKIT_SYMLINK_FILES target_name)
         list(APPEND dst_files ${dst_file})
     endforeach ()
     _WEBKIT_ADD_SYMLINK_COMMANDS(dst_files "${link_srcs}" "${link_dsts}")
+    _WEBKIT_REMOVE_STALE_INSTALLED_FILES(${target_name} ${dst_files})
     add_custom_target(${target_name} ALL DEPENDS ${dst_files})
 endfunction()
 
@@ -1783,6 +1821,14 @@ macro(WEBKIT_SETUP_SWIFT_AND_GENERATE_SWIFT_CPP_INTEROP_HEADER _target _module_n
             list(APPEND _swift_options "-import-underlying-module")
             # Don't fire the module's own cross-import overlay while compiling it.
             list(APPEND _swift_options "-Xfrontend -disable-cross-import-overlays")
+        else ()
+            # libstdc++ gates coroutine support in <bits/version.h> behind
+            # __glibcxx_want_coroutine.  Swift's Clang 21 compiles <bits/version.h>
+            # as a PCM before that flag is set, so __cpp_lib_coroutine stays
+            # undefined and std::coroutine_handle is not available.  Pre-defining
+            # the flag ensures the PCM gets the right feature-test value.
+            # rdar://175928621
+            list(APPEND _swift_options "-Xcc -D__glibcxx_want_coroutine=1")
         endif ()
         if (${_target}_SWIFT_INTEROP_MODULE_PATH_SWIFT_ONLY)
             list(APPEND _swift_options "-I${_interop_module_path}")

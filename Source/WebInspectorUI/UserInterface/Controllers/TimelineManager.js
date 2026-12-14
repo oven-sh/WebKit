@@ -33,6 +33,7 @@ WI.TimelineManager = class TimelineManager extends WI.Object
 
         WI.Frame.addEventListener(WI.Frame.Event.ProvisionalLoadStarted, this._provisionalLoadStarted, this);
         WI.Frame.addEventListener(WI.Frame.Event.MainResourceDidChange, this._mainResourceDidChange, this);
+        WI.TimelineRecording.addEventListener(WI.TimelineRecording.Event.Reset, this._recordingReset, this);
 
         WI.consoleManager.addEventListener(WI.ConsoleManager.Event.MessageAdded, this._handleMessageAdded, this);
 
@@ -44,6 +45,8 @@ WI.TimelineManager = class TimelineManager extends WI.Object
         this._capturingState = TimelineManager.CapturingState.Inactive;
         this._capturingStartTime = NaN;
         this._capturingEndTime = NaN;
+
+        this._openConsoleTimeRecords = new WeakMap;
 
         // The target that started capturing on its own (with `console.profile()` or auto-capture), if any. The
         // frontend does not start it, since it has already started its own domains, and a target that the frontend
@@ -138,10 +141,13 @@ WI.TimelineManager = class TimelineManager extends WI.Object
 
         if (WI.sharedApp.debuggableType === WI.DebuggableType.ServiceWorker) {
             // FIXME: Support Network Timeline in ServiceWorker.
-            return [
+            let defaultTypes = [
                 WI.TimelineRecord.Type.Script,
                 WI.TimelineRecord.Type.HeapAllocations,
             ];
+            if (WI.UserTimingInstrument.supported())
+                defaultTypes.push(WI.TimelineRecord.Type.UserTiming);
+            return defaultTypes;
         }
 
         let defaultTypes = [];
@@ -155,6 +161,9 @@ WI.TimelineManager = class TimelineManager extends WI.Object
         defaultTypes.push(WI.TimelineRecord.Type.RenderingFrame);
         defaultTypes.push(WI.TimelineRecord.Type.CPU);
 
+        if (WI.UserTimingInstrument.supported())
+            defaultTypes.push(WI.TimelineRecord.Type.UserTiming);
+
         return defaultTypes;
     }
 
@@ -164,8 +173,9 @@ WI.TimelineManager = class TimelineManager extends WI.Object
         if (WI.sharedApp.debuggableType === WI.DebuggableType.JavaScript || WI.sharedApp.debuggableType === WI.DebuggableType.ServiceWorker || WI.sharedApp.debuggableType === WI.DebuggableType.ITML)
             return types;
 
-        types.push(WI.TimelineRecord.Type.Memory);
-        types.push(WI.TimelineRecord.Type.HeapAllocations);
+        let cpuIndex = types.indexOf(WI.TimelineRecord.Type.CPU);
+        types.insertAtIndex(WI.TimelineRecord.Type.Memory, cpuIndex + 1);
+        types.insertAtIndex(WI.TimelineRecord.Type.HeapAllocations, cpuIndex + 2);
 
         types.insertAtIndex(WI.TimelineRecord.Type.Media, types.indexOf(WI.TimelineRecord.Type.Layout) + 1);
 
@@ -177,6 +187,7 @@ WI.TimelineManager = class TimelineManager extends WI.Object
         message = WI.UIString("Timeline Recording Import Error: %s").format(message);
 
         if (window.InspectorTest) {
+            // eslint-disable-next-line no-console
             console.error(message);
             return;
         }
@@ -195,6 +206,9 @@ WI.TimelineManager = class TimelineManager extends WI.Object
     {
         if (this._capturingState === TimelineManager.CapturingState.Starting || this._capturingState === TimelineManager.CapturingState.Active)
             this.stopCapturing();
+
+        for (let recording of this._recordings ?? [])
+            recording.close();
 
         this._recordings = [];
         this._activeRecording = null;
@@ -655,7 +669,7 @@ WI.TimelineManager = class TimelineManager extends WI.Object
 
             if (entry.index < recordPayloads.length) {
                 var recordPayload = recordPayloads[entry.index];
-                var record = this._processEvent(target, recordPayload, entry.parent);
+                var record = this._processRecord(target, recordPayload, entry.parent);
                 if (record) {
                     record.parent = entry.parentRecord;
                     records.push(record);
@@ -1274,6 +1288,51 @@ WI.TimelineManager = class TimelineManager extends WI.Object
             this._webTimelineScriptRecordsExpectingScriptProfilerEventsForTarget.getOrInsert(target, []).push(record);
             return record;
 
+        case InspectorBackend.Enum.Timeline.EventType.TimeStamp: {
+            let eventMarker = new WI.TimelineMarker(startTime, WI.TimelineMarker.Type.TimeStamp, recordPayload.data.message);
+            this._activeRecording.addEventMarker(eventMarker);
+            return null;
+        }
+
+        case InspectorBackend.Enum.Timeline.EventType.PerformanceMark: {
+            let eventMarker = new WI.TimelineMarker(startTime, WI.TimelineMarker.Type.PerformanceMark, recordPayload.data.message);
+            this._activeRecording.addEventMarker(eventMarker);
+            return null;
+        }
+
+        case InspectorBackend.Enum.Timeline.EventType.Time: {
+            if (!this._activeRecording.timelines.has(WI.TimelineRecord.Type.UserTiming))
+                return null;
+
+            let label = recordPayload.data.message;
+            let openRecords = this._openConsoleTimeRecords.getOrInsert(target, new Map);
+            if (openRecords.has(label))
+                return null;
+            let record = new WI.UserTimingTimelineRecord(WI.UserTimingTimelineRecord.EventType.ConsoleTime, label, startTime, stackTrace, sourceCodeLocation);
+            openRecords.set(label, record);
+            return record;
+        }
+
+        case InspectorBackend.Enum.Timeline.EventType.TimeEnd: {
+            let label = recordPayload.data.message;
+            let record = this._openConsoleTimeRecords.get(target)?.take(label);
+            if (!record)
+                return null;
+            record.finish(startTime);
+            return null;
+        }
+
+        case InspectorBackend.Enum.Timeline.EventType.PerformanceMeasure: {
+            let label = recordPayload.data.message;
+            let measureStartTime = this._activeRecording.computeElapsedTime(recordPayload.data.startTime);
+            let measureEndTime = this._activeRecording.computeElapsedTime(recordPayload.data.endTime);
+            return new WI.UserTimingTimelineRecord(WI.UserTimingTimelineRecord.EventType.PerformanceMeasure, label, measureStartTime, stackTrace, sourceCodeLocation, {
+                endTime: measureEndTime,
+                target,
+                detail: recordPayload.data.detail || null,
+            });
+        }
+
         case InspectorBackend.Enum.Timeline.EventType.ConsoleProfile:
             return new WI.ScriptTimelineRecord(target, WI.ScriptTimelineRecord.EventType.ConsoleProfileRecorded, startTime, endTime, {
                 stackTrace,
@@ -1292,7 +1351,7 @@ WI.TimelineManager = class TimelineManager extends WI.Object
             // FunctionCall always happens as a child of another record, and since the FunctionCall record
             // has useful info we just make the timeline record here (combining the data from both records).
             if (!parentRecordPayload) {
-                console.warn("Unexpectedly received a FunctionCall timeline record without a parent record");
+                console.assert(false, recordPayload);
                 break;
             }
 
@@ -1361,7 +1420,7 @@ WI.TimelineManager = class TimelineManager extends WI.Object
                 break;
 
             default:
-                console.assert(false, "Missed FunctionCall embedded inside of: " + parentRecordPayload.type);
+                console.assert(false, parentRecordPayload);
                 break;
             }
 
@@ -1431,31 +1490,8 @@ WI.TimelineManager = class TimelineManager extends WI.Object
             return new WI.ScreenshotsTimelineRecord(startTime, recordPayload.data.imageData);
 
         default:
-            console.error("Missing handling of Timeline Event Type: " + recordPayload.type);
-        }
-
-        return null;
-    }
-
-    _processEvent(target, recordPayload, parentRecordPayload)
-    {
-        console.assert(this.isCapturing());
-
-        switch (recordPayload.type) {
-        case InspectorBackend.Enum.Timeline.EventType.TimeStamp:
-            var timestamp = this._activeRecording.computeElapsedTime(recordPayload.startTime);
-            var eventMarker = new WI.TimelineMarker(timestamp, WI.TimelineMarker.Type.TimeStamp, recordPayload.data.message);
-            this._activeRecording.addEventMarker(eventMarker);
+            console.assert(false, recordPayload);
             break;
-
-        case InspectorBackend.Enum.Timeline.EventType.Time:
-        case InspectorBackend.Enum.Timeline.EventType.TimeEnd:
-            // FIXME: <https://webkit.org/b/150690> Web Inspector: Show console.time/timeEnd ranges in Timeline
-            // FIXME: Make use of "message" payload properties.
-            break;
-
-        default:
-            return this._processRecord(target, recordPayload, parentRecordPayload);
         }
 
         return null;
@@ -1480,9 +1516,17 @@ WI.TimelineManager = class TimelineManager extends WI.Object
         if (oldRecording)
             oldRecording.unloaded();
 
+        this._openConsoleTimeRecords = new WeakMap;
+
         this._activeRecording = newRecording;
 
         this.dispatchEventToListeners(WI.TimelineManager.Event.RecordingLoaded, {oldRecording});
+    }
+
+    _recordingReset(event)
+    {
+        if (event.target === this._activeRecording)
+            this._openConsoleTimeRecords = new WeakMap;
     }
 
     _stackTraceFromPayload(target, payload)
@@ -1774,13 +1818,13 @@ WI.TimelineManager = class TimelineManager extends WI.Object
 
             // Profiler Record is entirely after the Web Record. This would mean an empty web record.
             if (profilerRecord.startTime > webRecord.endTime) {
-                console.warn("Unexpected case of a Timeline record not containing a ScriptProfiler event and profile data");
+                console.assert(false, profilerRecord, webRecord);
                 webRecord = nextWebTimelineRecord();
                 continue;
             }
 
             // Non-wrapped profiler record.
-            console.warn("Unexpected case of a ScriptProfiler event not being contained by a Timeline record");
+            console.assert(false, profilerRecord, webRecord);
             this._addRecord(profilerRecord);
             profilerRecord = nextScriptProfilerRecord();
         }
@@ -1816,6 +1860,7 @@ WI.TimelineManager = class TimelineManager extends WI.Object
                 case WI.TimelineRecord.Type.Network:
                 case WI.TimelineRecord.Type.RenderingFrame:
                 case WI.TimelineRecord.Type.Layout:
+                case WI.TimelineRecord.Type.UserTiming:
                     instrumentSet.add(InspectorBackend.Enum.Timeline.Instrument.Timeline);
                     break;
                 case WI.TimelineRecord.Type.CPU:

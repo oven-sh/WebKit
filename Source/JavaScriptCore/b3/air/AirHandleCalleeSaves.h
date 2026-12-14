@@ -31,7 +31,7 @@ namespace JSC {
 
 class RegisterSet;
 
-namespace B3 { namespace Air {
+namespace B3::Air {
 
 class Code;
 
@@ -46,6 +46,7 @@ class Code;
 void handleCalleeSaves(Code&);
 void handleCalleeSaves(Code&, RegisterSet);
 
-} } } // namespace JSC::B3::Air
+} // namespace B3::Air
+} // namespace JSC
 
 #endif // ENABLE(B3_JIT)
