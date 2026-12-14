@@ -35,6 +35,7 @@
 #include "JITWorklist.h"
 #include "JSCellInlines.h"
 #include "ProfilerSupport.h"
+#include "ThreadsEnabled.h"
 #include "VMInlines.h"
 #include <wtf/CompilationThread.h>
 #include <wtf/StringPrintStream.h>
@@ -56,6 +57,8 @@ JITPlan::JITPlan(JITCompilationMode mode, CodeBlock* codeBlock)
     , m_signpostMessage(signpostMessage())
 {
     ASSERT(!isCompilationThread());
+    // Neither JIT code nor some of the operations that it calls take the locks of threads.
+    RELEASE_ASSERT(!threadsEnabled());
     // Every plan is created on the mutator; the block it will read on a compiler thread is completed here at the latest.
     codeBlock->baselineAlternative()->prepareLazyStateForConcurrentCompilation();
     m_vm->changeNumberOfActiveJITPlans(1);
