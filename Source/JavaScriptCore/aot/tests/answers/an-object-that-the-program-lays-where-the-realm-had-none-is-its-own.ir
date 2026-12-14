@@ -1,0 +1,206 @@
+# A realm without Temporal had none when its built-ins were locked. The program then lays an object of its own under the name, by a key that the build does not see.
+# That object is the program's: no cell of the table takes it for Temporal, and the calls below the name go to what the program laid, a function of its own and one of the engine.
+# -- source: main.js
+# const name = "Tempo" + (print.name === "print" ? "ral" : "");
+# globalThis[name] ??= { Now: { instant: () => ({ epochMilliseconds: 5 }) }, Instant: { from: Date.parse } };
+# let own = 0;
+# for (let turn = 0; turn < 3; turn++) {
+#     try {
+#         if (Temporal.Now.instant().epochMilliseconds === 5)
+#             own++;
+#     } catch (error) {
+#         print(error.constructor.name + ": " + error.message);
+#     }
+# }
+# print(own);
+# let parsed = 0;
+# for (let turn = 0; turn < 3; turn++) {
+#     try {
+#         if (Temporal.Instant.from("1970-01-01T00:00Z") === 0)
+#             parsed++;
+#     } catch (error) {
+#         print(error.constructor.name + ": " + error.message);
+#     }
+# }
+# print(parsed);
+# -- end of source
+# RUN(WITH): run-in-shell
+# WITH: 0
+# WITH-NEXT: 0
+# WITH-NEXT: exited with 0
+# WITH-NEXT: the source prints the same
+# RUN(WITHOUT): run-in-shell --useTemporal=0
+# WITHOUT: 3
+# WITHOUT-NEXT: 3
+# WITHOUT-NEXT: exited with 0
+# WITHOUT-NEXT: the source prints the same
+
+module m0 path="main.js" displayPath="main.js" body=f0 namespaceLayout=L(m0)
+entry module=m0
+layout L0 module=m0 position=146 fields=[{key="from" declared={type=anything} flags=[IsRequired]}] place=146 ownFieldCount=1
+layout L1 module=m0 position=108 fields=[{key="epochMilliseconds" declared={type=anything} flags=[IsRequired]}] place=108 ownFieldCount=1
+layout L2 module=m0 position=83 fields=[{key="Instant" declared={type=anything} flags=[IsRequired]}, {key="Now" declared={type=anything} flags=[IsRequired]}] declaredOrder=[1, 0] place=83 ownFieldCount=2
+layout L3 module=m0 position=90 fields=[{key="instant" declared={type=anything} flags=[IsRequired]}] place=90 ownFieldCount=1
+data d0 root=Object{layout=L1 members=[{key="epochMilliseconds" value=Number{value=5}}]} module=m0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = String string="Tempo" @13
+    v1 = Builtin builtin=GlobalThis @24
+    v2 = PropGet v1 key="print" [isFreeName] @24
+    v3 = PropGet v2 key="name" @24
+    v4 = String string="print" @39
+    v5 = StrictEq v3, v4 @24
+    Branch v5 -> taken b1(), notTaken b2() @24
+  b1():
+    v6 = String string="ral" @49
+    Jump -> next b3(v6) @49
+  b2():
+    v7 = String string="" @57
+    Jump -> next b3(v7) @57
+  b3(v8):
+    v9 = Add v0, v8 @13
+    v10 = Builtin builtin=GlobalThis @62
+    v11 = PropGet v10 key="globalThis" [isFreeName] @62
+    v12 = Convert v11 declared={type=builtin(GlobalThis) flags=[IsExpected]} @62
+    v13 = RequireObjectCoercible v12 nullishAccess=Update @62
+    v14 = TypeTest v9 testedType=object @62
+    Branch v14 -> taken b4(| 0), notTaken b5(| 0) @62
+  b4(v15):
+    v16 = ToPropertyKey v15 @62
+    Jump -> next b6(v16) @62
+  b5(v17):
+    Jump -> next b6(v17) @62
+  b6(v18):
+    v19 = ElemGet v12, v18 @62
+    v20 = TypeTest v19 testedType=undefined|null @62
+    Branch v20 -> taken b7(| 0), notTaken b8() @62
+  b7(v21):
+    v22 = NewClosure function=f1 @101
+    v23 = NewObject -, v22 layout=L3 fields=[0] @90
+    v24 = FinishObject v23 @90
+    v25 = Builtin builtin=GlobalThis @154
+    v26 = PropGet v25 key="Date" [isFreeName] @154
+    v27 = Convert v26 declared={type=builtin(Date) flags=[IsExpected]} @154
+    v28 = PropGet v27 key="parse" @154
+    v29 = Convert v28 declared={type=builtin(DateParse) flags=[IsExpected]} @154
+    v30 = NewObject -, v29 layout=L0 fields=[0] @146
+    v31 = FinishObject v30 @146
+    v32 = NewObject -, v24, v31 layout=L2 fields=[1, 0] @83
+    v33 = FinishObject v32 @83
+    ElemSet v12, v18, v33 @62
+    Jump -> next b8() @62
+  b8():
+    v35 = Integer @180
+    v36 = Convert v35 declared={type=number flags=[IsExpected]} @180
+    v37 = Integer @199
+    v38 = Convert v37 declared={type=number flags=[IsExpected]} @199
+    Jump -> next b9(v36, v38) @192
+  b9(v39, v40):
+    LoopHint @192
+    v42 = Integer integer=3 @209
+    v43 = Less v40, v42 @202
+    Branch v43 -> taken b10(), notTaken b17() @202
+  b10():
+    Jump -> next b11() @226
+  b11() handler=b15(v39):
+    v44 = Builtin builtin=GlobalThis @244
+    v45 = PropGet v44 key="Temporal" [isFreeName] @244
+    v46 = Convert v45 declared={type=builtin(Temporal) flags=[IsExpected]} @244
+    v47 = PropGet v46 key="Now" @244
+    v48 = Convert v47 declared={type=builtin(TemporalNow) flags=[IsExpected]} @244
+    v49 = PropGet v48 key="instant" @253
+    v50 = Convert v49 declared={type=builtin(TemporalNowInstant) flags=[IsExpected]} @244
+    v51 = Call v50, v48 calleeKey="instant" calleeName="Temporal.Now.instant" @257
+    v52 = PropGet v51 key="epochMilliseconds" @265
+    v53 = Integer integer=5 @289
+    v54 = StrictEq v52, v53 @244
+    Branch v54 -> taken b12(), notTaken b14(v39) @244
+  b12() handler=b15(v39):
+    v55 = Increment v39 @304
+    v56 = Convert v55 declared={type=number flags=[IsExpected]} @304
+    Jump -> next b13() @304
+  b13() handler=b15(v56):
+    Jump -> next b14(v56) @304
+  b14(v57) handler=b15(v57):
+    Jump -> next b16(v57) @304
+  b15(v58) role=CatchHandler:
+    v59 = CatchValue @331
+    v60 = Builtin builtin=GlobalThis @341
+    v61 = PropGet v60 key="print" [isFreeName] @341
+    v62 = PropGet v59 key="constructor" @347
+    v63 = PropGet v62 key="name" @353
+    v64 = String string=": " @372
+    v65 = Add v63, v64 @347
+    v66 = PropGet v59 key="message" @379
+    v67 = Add v65, v66 @347
+    v68 = Call v61, -, v67 calleeName="print" @341
+    Jump -> next b16(v58) @341
+  b16(v69):
+    v70 = Increment v40 @212
+    v71 = Convert v70 declared={type=number flags=[IsExpected]} @212
+    Jump -> next b9(v69, v71) @212
+  b17():
+    v72 = Builtin builtin=GlobalThis @403
+    v73 = PropGet v72 key="print" [isFreeName] @403
+    v74 = Call v73, -, v39 calleeName="print" @403
+    v75 = Integer @428
+    v76 = Convert v75 declared={type=number flags=[IsExpected]} @428
+    v77 = Integer @447
+    v78 = Convert v77 declared={type=number flags=[IsExpected]} @447
+    Jump -> next b18(v76, v78) @440
+  b18(v79, v80):
+    LoopHint @440
+    v82 = Integer integer=3 @457
+    v83 = Less v80, v82 @450
+    Branch v83 -> taken b19(), notTaken b26() @450
+  b19():
+    Jump -> next b20() @474
+  b20() handler=b24(v79):
+    v84 = Builtin builtin=GlobalThis @492
+    v85 = PropGet v84 key="Temporal" [isFreeName] @492
+    v86 = Convert v85 declared={type=builtin(Temporal) flags=[IsExpected]} @492
+    v87 = PropGet v86 key="Instant" @492
+    v88 = Convert v87 declared={type=builtin(TemporalInstant) flags=[IsExpected]} @492
+    v89 = PropGet v88 key="from" @501
+    v90 = Convert v89 declared={type=builtin(TemporalInstantFrom) flags=[IsExpected]} @492
+    v91 = String string="1970-01-01T00:00Z" @514
+    v92 = Call v90, v88, v91 calleeKey="from" calleeName="Temporal.Instant.from" @509
+    v93 = Integer @539
+    v94 = StrictEq v92, v93 @492
+    Branch v94 -> taken b21(), notTaken b23(v79) @492
+  b21() handler=b24(v79):
+    v95 = Increment v79 @554
+    v96 = Convert v95 declared={type=number flags=[IsExpected]} @554
+    Jump -> next b22() @554
+  b22() handler=b24(v96):
+    Jump -> next b23(v96) @554
+  b23(v97) handler=b24(v97):
+    Jump -> next b25(v97) @554
+  b24(v98) role=CatchHandler:
+    v99 = CatchValue @584
+    v100 = Builtin builtin=GlobalThis @594
+    v101 = PropGet v100 key="print" [isFreeName] @594
+    v102 = PropGet v99 key="constructor" @600
+    v103 = PropGet v102 key="name" @606
+    v104 = String string=": " @625
+    v105 = Add v103, v104 @600
+    v106 = PropGet v99 key="message" @632
+    v107 = Add v105, v106 @600
+    v108 = Call v101, -, v107 calleeName="print" @594
+    Jump -> next b25(v98) @594
+  b25(v109):
+    v110 = Increment v80 @460
+    v111 = Convert v110 declared={type=number flags=[IsExpected]} @460
+    Jump -> next b18(v109, v111) @460
+  b26():
+    v112 = Builtin builtin=GlobalThis @656
+    v113 = PropGet v112 key="print" [isFreeName] @656
+    v114 = Call v113, -, v79 calleeName="print" @656
+    v115 = Undefined @656
+    Return v115 @656
+}
+function f1 name="instant" module=m0 position=101 kind=Arrow thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Data data=d0 @108
+    Return v0 @108
+}

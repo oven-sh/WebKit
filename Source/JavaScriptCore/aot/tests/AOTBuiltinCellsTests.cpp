@@ -52,6 +52,11 @@ function f0 name="main" kind=Module results=[{type=anything}] {
 }
 )IR"_s;
 
+static constexpr ASCIILiteral noCellBelowWhatOptionsTookAwayTest = "builtin-cells/what-lies-below-what-an-option-took-away-has-no-cell"_s;
+static constexpr ASCIILiteral noCellBelowWebAssemblyTest = "builtin-cells/what-lies-below-webassembly-has-no-cell-where-the-engine-runs-none"_s;
+static constexpr ASCIILiteral lockedRowThatRealmLacksStopsTest = "builtin-cells/a-locked-row-that-the-realm-lacks-stops-the-process"_s;
+static constexpr ASCIILiteral lockedRowBelowObjectThatIsThereStopsTest = "builtin-cells/a-locked-row-that-the-realm-lacks-below-an-object-that-may-be-absent-and-is-there-stops-the-process"_s;
+
 static BuiltinCells& cellsOf(LoadedProgram& program)
 {
     return *program.state().builtinCells;
@@ -172,6 +177,74 @@ static void checkPerModuleMember(LoadedProgram& program)
         AOT_TEST_CHECK(!cells.readMember(realm, program.realms().object(realm, holder), Builtins::ModuleObjectExports));
 }
 
+// Each row is locked by the table and lies below a row that may be absent. The realm lacks what lies above it, and the program of the test locks nothing there:
+// the lookup finds nothing, fills no word and stops no process.
+static void checkNoCell(LoadedProgram& program, BuiltinCellKey keyOfImage, BuiltinID lockedRow)
+{
+    const BuiltinTable& table = BuiltinTable::singleton();
+    AOT_TEST_CHECK(table.at(lockedRow).mutability == BuiltinMutability::AlwaysLocked && !table.has(BuiltinMark::MayBeAbsent, lockedRow));
+    AOT_TEST_CHECK(!findInRealm(program.realm(), BuiltinCellKey::object(lockedRow)));
+    uint32_t number = putKeyInPlaceOf(program, keyOfImage, BuiltinCellKey::object(lockedRow));
+    AOT_TEST_CHECK(!cellsOf(program).cell(number) && !wordOf(program, number));
+}
+
+static void checkNoCellBelowWhatOptionsTookAway(LoadedProgram& program)
+{
+    AOT_TEST_CHECK(!Options::useTemporal() && !Options::useExplicitResourceManagement() && !Options::useJSPI());
+    checkNoCell(program, BuiltinCellKey::object(Builtins::ArrayBuffer), Builtins::TemporalInstantPrototype);
+    checkNoCell(program, BuiltinCellKey::object(Builtins::ArrayBufferPrototype), Builtins::DisposableStackPrototype);
+    checkNoCell(program, nativeGetterKeyOf(), Builtins::WebAssemblySuspendingPrototype);
+}
+
+static void checkNoCellBelowWebAssembly(LoadedProgram& program)
+{
+    AOT_TEST_CHECK(!Options::useWasm());
+    checkNoCell(program, BuiltinCellKey::object(Builtins::ArrayBuffer), Builtins::WebAssemblyModulePrototype);
+    checkNoCell(program, BuiltinCellKey::object(Builtins::ArrayBufferPrototype), Builtins::WebAssemblySuspendErrorPrototype);
+}
+
+static void noCellBelowWhatOptionsTookAway()
+{
+    runWithLoadedProgram(noCellBelowWhatOptionsTookAwayTest, programText, checkNoCellBelowWhatOptionsTookAway, { }, { "--useTemporal=0"_s, "--useExplicitResourceManagement=0"_s, "--useJSPI=0"_s });
+}
+
+static void noCellBelowWebAssembly()
+{
+    runWithLoadedProgram(noCellBelowWebAssemblyTest, programText, checkNoCellBelowWebAssembly, { }, { "--useWasm=0"_s });
+}
+
+// No realm has a getter under the name of a method, so the lookup of one misses as does the lookup of a row that the realm lacks.
+static void askForGetterOfMethod(LoadedProgram& program, BuiltinID method)
+{
+    const BuiltinTable& table = BuiltinTable::singleton();
+    AOT_TEST_CHECK(table.at(method).mutability == BuiltinMutability::AlwaysLocked && !table.has(BuiltinMark::MayBeAbsent, method));
+    AOT_TEST_CHECK(findInRealm(program.realm(), BuiltinCellKey::object(method)));
+    uint32_t number = putKeyInPlaceOf(program, nativeGetterKeyOf(), BuiltinCellKey::getter(method));
+    cellsOf(program).cell(number);
+}
+
+static void askForGetterOfMathAbs(LoadedProgram& program)
+{
+    askForGetterOfMethod(program, Builtins::MathAbs);
+}
+
+// Only what the realm lacked when its built-ins were locked excuses the rows below it. This realm has SharedArrayBuffer.
+static void askForGetterOfMethodBelowSharedArrayBuffer(LoadedProgram& program)
+{
+    AOT_TEST_CHECK(BuiltinTable::singleton().has(BuiltinMark::MayBeAbsent, Builtins::SharedArrayBuffer));
+    askForGetterOfMethod(program, Builtins::SharedArrayBufferPrototypeSlice);
+}
+
+static void lockedRowThatRealmLacksStops()
+{
+    runWithLoadedProgramThatStops(lockedRowThatRealmLacksStopsTest, programText, askForGetterOfMathAbs, "Math.abs is not in this realm"_s);
+}
+
+static void lockedRowBelowObjectThatIsThereStops()
+{
+    runWithLoadedProgramThatStops(lockedRowBelowObjectThatIsThereStopsTest, programText, askForGetterOfMethodBelowSharedArrayBuffer, "SharedArrayBuffer.prototype.slice is not in this realm"_s);
+}
+
 static size_t stackAboveSoftLimit(VM& vm)
 {
     uintptr_t stackPointer = std::bit_cast<uintptr_t>(currentStackPointer());
@@ -198,6 +271,10 @@ std::span<const NativeTest> builtinCellsTests()
         { "builtin-cells/getter-of-custom-accessor-survives-a-collection"_s, withProgram<checkGetterOfCustomAccessorSurvivesACollection> },
         { "builtin-cells/built-in-outside-the-realm"_s, withProgram<checkBuiltinOutsideTheRealm> },
         { "builtin-cells/per-module-member"_s, withProgram<checkPerModuleMember> },
+        { noCellBelowWhatOptionsTookAwayTest, noCellBelowWhatOptionsTookAway },
+        { noCellBelowWebAssemblyTest, noCellBelowWebAssembly },
+        { lockedRowThatRealmLacksStopsTest, lockedRowThatRealmLacksStops },
+        { lockedRowBelowObjectThatIsThereStopsTest, lockedRowBelowObjectThatIsThereStops },
     };
     return tests;
 }

@@ -5337,9 +5337,6 @@ int jscmain(int argc, char** argv)
     {
         Options::AllowUnfinalizedAccessScope scope;
         processConfigFile(Options::configFile(), "jsc"_s);
-#if ENABLE(AOT)
-        AOT::Shell::enableBuiltinTableGlobals();
-#endif
     }
 
     JSC::initialize();

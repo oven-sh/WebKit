@@ -1,0 +1,128 @@
+# Where the engine runs no WebAssembly the realm has none. The program then lays an object of its own under the name, by a key that the build does not see.
+# That object is the program's: no cell of the table takes it for WebAssembly, and the calls below the name go to what the program laid.
+# -- source: main.js
+# const name = "Web" + (print.name === "print" ? "Assembly" : "");
+# if (typeof WebAssembly === "undefined")
+#     globalThis[name] = { Module: { exports: () => "laid by the program" }, validate: Date.parse };
+# const told = [];
+# for (let turn = 0; turn < 3; turn++) {
+#     try {
+#         told.push(WebAssembly.Module.exports({ }), WebAssembly.validate("1970-01-01T00:00Z"));
+#     } catch (error) {
+#         told.push(error.constructor.name);
+#     }
+# }
+# print(told.join(","));
+# -- end of source
+# RUN(WITH): run-in-shell
+# WITH: TypeError,TypeError,TypeError
+# WITH-NEXT: exited with 0
+# WITH-NEXT: the source prints the same
+# RUN(WITHOUT): run-in-shell --useWasm=0
+# WITHOUT: laid by the program,0,laid by the program,0,laid by the program,0
+# WITHOUT-NEXT: exited with 0
+# WITHOUT-NEXT: the source prints the same
+
+module m0 path="main.js" displayPath="main.js" body=f0 namespaceLayout=L(m0)
+entry module=m0
+layout L0 module=m0 position=315 place=315
+layout L1 module=m0 position=128 fields=[{key="Module" declared={type=anything} flags=[IsRequired]}, {key="validate" declared={type=anything} flags=[IsRequired]}] place=128 ownFieldCount=2
+layout L2 module=m0 position=138 fields=[{key="exports" declared={type=anything} flags=[IsRequired]}] place=138 ownFieldCount=1
+data d0 root=Array{contents=anything} module=m0
+data d1 root=Object{layout=L0} module=m0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = String string="Web" @13
+    v1 = Builtin builtin=GlobalThis @22
+    v2 = PropGet v1 key="print" [isFreeName] @22
+    v3 = PropGet v2 key="name" @22
+    v4 = String string="print" @37
+    v5 = StrictEq v3, v4 @22
+    Branch v5 -> taken b1(), notTaken b2() @22
+  b1():
+    v6 = String string="Assembly" @47
+    Jump -> next b3(v6) @47
+  b2():
+    v7 = String string="" @60
+    Jump -> next b3(v7) @60
+  b3(v8):
+    v9 = Add v0, v8 @13
+    v10 = Builtin builtin=GlobalThis @76
+    v11 = PropGet v10 key="WebAssembly" [isFreeName, isForTypeOf] @76
+    v12 = Convert v11 declared={type=builtin(WebAssembly) flags=[IsExpected]} @76
+    v13 = TypeTest v12 testedType=undefined @69
+    Branch v13 -> taken b4(| 0), notTaken b5() @69
+  b4(v14):
+    v15 = Builtin builtin=GlobalThis @109
+    v16 = PropGet v15 key="globalThis" [isFreeName] @109
+    v17 = Convert v16 declared={type=builtin(GlobalThis) flags=[IsExpected]} @109
+    v18 = NewClosure function=f1 @149
+    v19 = NewObject -, v18 layout=L2 fields=[0] @138
+    v20 = FinishObject v19 @138
+    v21 = Builtin builtin=GlobalThis @190
+    v22 = PropGet v21 key="Date" [isFreeName] @190
+    v23 = Convert v22 declared={type=builtin(Date) flags=[IsExpected]} @190
+    v24 = PropGet v23 key="parse" @190
+    v25 = Convert v24 declared={type=builtin(DateParse) flags=[IsExpected]} @190
+    v26 = NewObject -, v20, v25 layout=L1 fields=[0, 1] @128
+    v27 = FinishObject v26 @128
+    ElemSet v17, v9, v27 @109
+    Jump -> next b5() @109
+  b5():
+    v29 = Data data=d0 @217
+    v30 = Integer @237
+    v31 = Convert v30 declared={type=number flags=[IsExpected]} @237
+    Jump -> next b6(v31) @230
+  b6(v32):
+    LoopHint @230
+    v34 = Integer integer=3 @247
+    v35 = Less v32, v34 @240
+    Branch v35 -> taken b7(), notTaken b11() @240
+  b7():
+    Jump -> next b8() @264
+  b8() handler=b9():
+    v36 = PropGet v29 key="push" @278
+    v37 = Builtin builtin=GlobalThis @288
+    v38 = PropGet v37 key="WebAssembly" [isFreeName] @288
+    v39 = Convert v38 declared={type=builtin(WebAssembly) flags=[IsExpected]} @288
+    v40 = PropGet v39 key="Module" @288
+    v41 = Convert v40 declared={type=builtin(WebAssemblyModule) flags=[IsExpected]} @288
+    v42 = PropGet v41 key="exports" @300
+    v43 = Convert v42 declared={type=builtin(WebAssemblyModuleExports) flags=[IsExpected]} @288
+    v44 = Data data=d1 @315
+    v45 = Call v43, v41, v44 calleeKey="exports" calleeName="WebAssembly.Module.exports" @307
+    v46 = Builtin builtin=GlobalThis @321
+    v47 = PropGet v46 key="WebAssembly" [isFreeName] @321
+    v48 = Convert v47 declared={type=builtin(WebAssembly) flags=[IsExpected]} @321
+    v49 = PropGet v48 key="validate" @321
+    v50 = Convert v49 declared={type=builtin(WebAssemblyValidate) flags=[IsExpected]} @321
+    v51 = String string="1970-01-01T00:00Z" @342
+    v52 = Call v50, v48, v51 calleeKey="validate" calleeName="WebAssembly.validate" @333
+    v53 = Call v36, v29, v45, v52 calleeKey="push" calleeName="told.push" @283
+    Jump -> next b10() @278
+  b9() role=CatchHandler:
+    v54 = CatchValue @385
+    v55 = PropGet v29 key="push" @395
+    v56 = PropGet v54 key="constructor" @405
+    v57 = PropGet v56 key="name" @411
+    v58 = Call v55, v29, v57 calleeKey="push" calleeName="told.push" @400
+    Jump -> next b10() @395
+  b10():
+    v59 = Increment v32 @250
+    v60 = Convert v59 declared={type=number flags=[IsExpected]} @250
+    Jump -> next b6(v60) @250
+  b11():
+    v61 = Builtin builtin=GlobalThis @438
+    v62 = PropGet v61 key="print" [isFreeName] @438
+    v63 = PropGet v29 key="join" @444
+    v64 = String string="," @454
+    v65 = Call v63, v29, v64 calleeKey="join" calleeName="told.join" @449
+    v66 = Call v62, -, v65 calleeName="print" @438
+    v67 = Undefined @438
+    Return v67 @438
+}
+function f1 name="exports" module=m0 position=149 kind=Arrow thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = String string="laid by the program" @155
+    Return v0 @155
+}

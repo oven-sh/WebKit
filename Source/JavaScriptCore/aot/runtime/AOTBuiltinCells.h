@@ -84,6 +84,8 @@ public:
 
     bool didLock(BuiltinID, JSObject*);
     bool hasLocked(BuiltinID id) const { return m_lockedBuiltins.get(id.index()); }
+    void noteThatRealmLacks(BuiltinID id) { m_rowsThatRealmLacks.set(id.index()); }
+    bool liesAtOrBelowWhatRealmLacks(BuiltinID) const;
     BuiltinID builtinOfLockedObject(JSObject*) const;
     void awaitConstructor(JSObject* prototype, BuiltinID constructor) { m_awaitedConstructors.append({ prototype, constructor }); }
     BuiltinID takeAwaitedConstructor(JSObject* prototype)
@@ -163,6 +165,7 @@ private:
     Vector<CellAwaitingModule> m_cellsAwaitingModules;
     ObjectsByBuiltin m_lockedObjects;
     BitVector m_lockedBuiltins;
+    BitVector m_rowsThatRealmLacks;
     HashMap<JSObject*, uint32_t> m_builtinsOfLockedObjects;
     BitVector m_builtinsToLock;
     BitVector m_holdersThatTellOfWrites;

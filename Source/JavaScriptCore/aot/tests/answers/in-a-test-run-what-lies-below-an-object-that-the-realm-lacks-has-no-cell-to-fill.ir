@@ -1,0 +1,14 @@
+# A test run admits stores that replace built-ins, and so it locks other objects than an executable does. Its lock asks for what may be absent
+# as the lock of an executable does: what lies below Temporal has no cell to fill in a realm without Temporal.
+# OPTIONS: admit=ReplacedBuiltins
+# PROGRAM-OF: what-lies-below-an-object-that-the-realm-lacks-has-no-cell-to-fill.ir
+# RUN(WITH): run-in-shell
+# WITH: 0
+# WITH-NEXT: 0
+# WITH-NEXT: 3 0
+# WITH-NEXT: exited with 0
+# RUN(WITHOUT): run-in-shell --useTemporal=0
+# WITHOUT: 3
+# WITHOUT-NEXT: 0
+# WITHOUT-NEXT: 0 6
+# WITHOUT-NEXT: exited with 0

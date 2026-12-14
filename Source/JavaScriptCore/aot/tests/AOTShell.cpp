@@ -159,15 +159,6 @@ static std::optional<MappedImage> mapFile(const char* path)
 }
 #endif
 
-void enableBuiltinTableGlobals()
-{
-    if (!Options::aotImagePath())
-        return;
-    Options::alwaysUseSharedArrayBuffer() = true;
-    Options::useTemporal() = true;
-    Options::useExplicitResourceManagement() = true;
-}
-
 void mapImageFromOptions()
 {
     const char* path = byteCast<char>(Options::aotImagePath());

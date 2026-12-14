@@ -159,10 +159,12 @@ bool isNamedInTextOfLoadedProgram(const LayoutData& layout, ASCIILiteral name)
     return false;
 }
 
-static void runInChildProcess(ASCIILiteral testName, const String& imagePath)
+static void runInChildProcess(ASCIILiteral testName, const String& imagePath, std::initializer_list<ASCIILiteral> optionsOfEngine)
 {
     ChildProcessLauncher launcher(String(programPath()), { });
     Vector<String> arguments { String(nativeSubcommandName), String(singleProcessFlag), String(testName), makeString("--aotImagePath="_s, imagePath) };
+    for (ASCIILiteral option : optionsOfEngine)
+        arguments.append(String(option));
     ChildProcessResult result = launcher.run(arguments.span());
     if (!result.exitedWith(0)) {
         dataLogLn(result.output);
@@ -171,7 +173,7 @@ static void runInChildProcess(ASCIILiteral testName, const String& imagePath)
     }
 }
 
-void runWithLoadedProgram(ASCIILiteral testName, ASCIILiteral programText, LoadedProgramTest body, std::initializer_list<ASCIILiteral> optionWords)
+void runWithLoadedProgram(ASCIILiteral testName, ASCIILiteral programText, LoadedProgramTest body, std::initializer_list<ASCIILiteral> optionWords, std::initializer_list<ASCIILiteral> optionsOfEngine)
 {
     if (const char* imagePath = byteCast<char>(Options::aotImagePath())) {
         if (!Image::isRegistered())
@@ -183,7 +185,7 @@ void runWithLoadedProgram(ASCIILiteral testName, ASCIILiteral programText, Loade
     }
 
     TemporaryFile file(".image"_s, compileProgramText(programText, optionWords).span());
-    runInChildProcess(testName, file.path());
+    runInChildProcess(testName, file.path(), optionsOfEngine);
 }
 
 void runWithLoadedProgramThatStops(ASCIILiteral testName, ASCIILiteral programText, LoadedProgramTest body, ASCIILiteral lastWords, std::initializer_list<ASCIILiteral> optionWords)
