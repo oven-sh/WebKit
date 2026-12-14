@@ -265,7 +265,8 @@ public:
     {
         m_stack = StackBounds(origin, end);
 #if OS(WINDOWS)
-        m_lowestPreCommittedStackAddress = end;
+        // The sampling profiler suspends this thread before it reads it.
+        m_lowestPreCommittedStackAddress.storeRelaxed(end);
 #endif
     }
 

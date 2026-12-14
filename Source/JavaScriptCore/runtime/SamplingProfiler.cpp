@@ -621,6 +621,12 @@ void SamplingProfiler::takeSample(Seconds& stackTraceProcessingTime)
         ThreadSuspendLocker threadSuspendLocker;
         auto didSuspend = m_jscExecutionThread->suspend(threadSuspendLocker);
         if (didSuspend) {
+            // A carrier has no entry scope while it switches stacks, when its bounds can be half of one stack and half of another.
+            if (threadsEnabled() && !m_vm.entryScope) {
+                m_jscExecutionThread->resume(threadSuspendLocker);
+                return;
+            }
+
             // While the JSC thread is suspended, we can't do things like malloc because the JSC thread
             // may be holding the malloc lock.
             void* machineFrame;
