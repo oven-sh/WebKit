@@ -15,6 +15,7 @@
 #include "AOTBarrierEmitter.h"
 #include "AOTCallEmitter.h"
 #include "AOTCallingConventions.h"
+#include "AOTCellFormat.h"
 #include "AOTCodeRecords.h"
 #include "AOTConstantEmitter.h"
 #include "AOTControlEmitter.h"
@@ -28,6 +29,7 @@
 #include "AOTHintEmitter.h"
 #include "AOTIRProgram.h"
 #include "AOTInliningAcrossFiles.h"
+#include "AOTKeyOrders.h"
 #include "AOTOperatorEmitter.h"
 #include "AOTPrimitiveEmitter.h"
 #include "AOTRepresentationRules.h"
@@ -438,6 +440,22 @@ const PlacedSlot* CodeGenerator::slotOfScopeReadInPlaceOfClosureSlow(ValueID id,
     return scope;
 }
 
+bool mayNameAccessorMadeByDefinition(const Program& program, PropertyKeyID key)
+{
+    return program.types.hasStableNumber(key) && program.at(key).kind == PropertyKeyKind::Text;
+}
+
+bool mayBeMadeByDefinitionOfAccessors(const Program& program, const Plan& plan, FunctionID function)
+{
+    const Function& made = program.at(function);
+    if (made.captures.size() || made.constructedClass || !plan.conventions().exists(plan.conventions().closureEntryOf(function)))
+        return false;
+    if (plan.functionKind(program, plan.conventions().closureEntryOf(function)).isConstructor)
+        return false;
+    ClosureForm form = plan.slots().closureFormOf(function);
+    return form == ClosureForm::Slim || form == ClosureForm::Full;
+}
+
 bool CodeGenerator::isDeferredClosureSlow(const Operation& named) const
 {
     if (named.representation != Representation::Void)
@@ -446,6 +464,172 @@ bool CodeGenerator::isDeferredClosureSlow(const Operation& named) const
     while (definition->opcode == Opcode::Narrowed)
         definition = &code().at(definition->valueOperand());
     return definition->opcode == Opcode::NewClosure && definition->closureForm() == ClosureForm::Deferred;
+}
+
+bool CodeGenerator::mayLeaveClosuresToTables(BlockID block) const
+{
+    return !m_keepsValuesInHeapFrame && !code().at(block).isInLoop && program().at(code().function()).isModuleBody();
+}
+
+std::optional<CodeGenerator::DefinitionOfAccessor> CodeGenerator::findDefinitionOfAccessor(BlockID block, ValueID id)
+{
+    static constexpr OptionSet<PropertyDescriptorFlags> attributesOfLiteral { PropertyDescriptorFlags::HasEnumerable, PropertyDescriptorFlags::IsEnumerable, PropertyDescriptorFlags::HasConfigurable, PropertyDescriptorFlags::IsConfigurable };
+    static constexpr OptionSet<PropertyDescriptorFlags> halves { PropertyDescriptorFlags::HasGet, PropertyDescriptorFlags::HasSet };
+    const Operation& definition = code().at(id);
+    if (definition.descriptorFlags() - halves != attributesOfLiteral || code().useCountOf(id) || !typeOf(definition.objectOperand()).isObject())
+        return std::nullopt;
+    std::optional<FieldAccess> created = emitter<SlotAccessEmitter>().fieldCreatedByDefinition(definition);
+    if (!created || !created->slot.indexInLayoutRecord)
+        return std::nullopt;
+
+    DefinitionOfAccessor found { .object = definition.objectOperand(), .knowsOrderWord = !!definition.orderWordAfter() };
+    if (!found.knowsOrderWord) {
+        found.layout = singleLayoutOf(inputs().types, typeOf(definition.objectOperand()));
+        if (!found.layout || !plan().layout(found.layout).holdsCompiledObjects() || plan().shapes().shapesOf(found.layout).count != 1)
+            return std::nullopt;
+        std::optional<FieldIndex> field = plan().slots().findField(program(), found.layout, created->key);
+        if (!field)
+            return std::nullopt;
+        found.field = *field;
+    }
+    if (const Operation& object = code().at(found.object); object.opcode == Opcode::Box)
+        found.object = object.operand(0);
+    for (ValueID half : { definition.getterOperand(), definition.setterOperand() }) {
+        if (!half)
+            continue;
+        ValueID user = id;
+        ValueID closure = half;
+        if (code().at(closure).opcode == Opcode::Box) {
+            if (code().onlyUserOf(closure) != user)
+                return std::nullopt;
+            found.values.append(closure);
+            user = closure;
+            closure = code().at(closure).operand(0);
+        }
+        if (code().isConstant(closure) || code().onlyUserOf(closure) != user || !mayLeaveClosureToTable(block, closure))
+            return std::nullopt;
+        FunctionID function = code().at(closure).function();
+        if (plan().slots().closureFormOf(function) != ClosureForm::Slim || program().at(function).has(FunctionFlags::IsAsync) || program().at(function).has(FunctionFlags::IsGenerator))
+            return std::nullopt;
+        found.values.append(closure);
+        found.keysAndFunctions.append(*created->slot.indexInLayoutRecord);
+        found.keysAndFunctions.append(AccessorMentioned { code().at(closure).function(), half == definition.getterOperand() }.encoded());
+    }
+    return found;
+}
+
+bool CodeGenerator::mayLeaveClosureToTable(BlockID block, ValueID closure) const
+{
+    const Operation& made = code().at(closure);
+    return made.opcode == Opcode::NewClosure && made.storage() == AllocationStorage::Heap && !made.isHeldByClosureTable() && !made.isMadeOnDemand()
+        && code().blockOf(closure) == block && mayBeMadeByDefinitionOfAccessors(program(), plan(), made.function());
+}
+
+void CodeGenerator::findTablesOfAccessors(BlockID block)
+{
+    m_blockWhoseTablesOfAccessorsAreFound = block;
+    m_tablesOfAccessors.shrink(0);
+    if (!mayLeaveClosuresToTables(block))
+        return;
+    TableOfAccessors table;
+    Vector<ValueID, 16> left;
+    ValueID object;
+    bool knowsOrderWord = false;
+    LayoutID layout;
+    ValueID objectWithListedFields;
+    Vector<FieldIndex, 16> listedFields;
+    size_t numberListedInFront = 0;
+    auto findOrderWords = [&] {
+        if (knowsOrderWord)
+            return true;
+        const KeyOrders& orders = plan().keyOrders();
+        std::optional<uint32_t> before = numberListedInFront ? orders.findOrderWord(layout, listedFields.span().first(numberListedInFront)) : std::optional(unorderedOrderWord);
+        table.orderWord = orders.findOrderWord(layout, listedFields.span());
+        table.expectedOrderWord = before.value_or(0);
+        return before && table.orderWord;
+    };
+    auto end = [&] {
+        if (table.keysAndFunctions.size() > 4 && findOrderWords()) {
+            m_valuesLeftToTables.ensureSize(code().numberOfValues());
+            for (ValueID id : left) {
+                if (id != table.lastDefinition)
+                    m_valuesLeftToTables.quickSet(id.index());
+            }
+            m_tablesOfAccessors.append(WTF::move(table));
+        }
+        table = { };
+        left.shrink(0);
+        object = { };
+    };
+    for (ValueID id : code().valuesOf(block)) {
+        const Operation& operation = code().at(id);
+        if (operation.opcode == Opcode::NewClosure || (operation.opcode == Opcode::Box && code().at(operation.operand(0)).opcode == Opcode::NewClosure))
+            continue;
+        std::optional<DefinitionOfAccessor> definition = operation.opcode == Opcode::DefineOwnProperty ? findDefinitionOfAccessor(block, id) : std::nullopt;
+        if (!definition || object != definition->object || knowsOrderWord != definition->knowsOrderWord)
+            end();
+        if (!definition)
+            continue;
+        knowsOrderWord = definition->knowsOrderWord;
+        if (!knowsOrderWord) {
+            if (objectWithListedFields != definition->object) {
+                const Operation& made = code().at(definition->object);
+                if (made.opcode != Opcode::NewObject || code().blockOf(definition->object) != block || !made.fields().empty()) {
+                    end();
+                    continue;
+                }
+                objectWithListedFields = definition->object;
+                listedFields.shrink(0);
+            }
+            if (!object)
+                numberListedInFront = listedFields.size();
+            if (listedFields.contains(definition->field)) {
+                end();
+                listedFields.shrink(0);
+                objectWithListedFields = { };
+                continue;
+            }
+            layout = definition->layout;
+            listedFields.append(definition->field);
+        }
+        object = definition->object;
+        table.lastDefinition = id;
+        table.keysAndFunctions.appendVector(definition->keysAndFunctions);
+        left.appendVector(definition->values);
+        left.append(id);
+    }
+    end();
+}
+
+bool CodeGenerator::isLeftToTableOfAccessors(BlockID block, ValueID id)
+{
+    if (m_blockWhoseTablesOfAccessorsAreFound != block)
+        findTablesOfAccessors(block);
+    return id.index() < m_valuesLeftToTables.size() && m_valuesLeftToTables.quickGet(id.index());
+}
+
+const CodeGenerator::TableOfAccessors* CodeGenerator::findTableOfAccessors(ValueID lastDefinition) const
+{
+    auto found = std::ranges::find(m_tablesOfAccessors, lastDefinition, &TableOfAccessors::lastDefinition);
+    return found == m_tablesOfAccessors.end() ? nullptr : &*found;
+}
+
+bool CodeGenerator::definitionMakesAccessors(ValueID id, BlockID block) const
+{
+    const Operation& definition = code().at(id);
+    if (!mayLeaveClosuresToTables(block) || definition.enumerableMask() != UINT32_MAX >> (32 - definition.keys().size()))
+        return false;
+    return std::ranges::all_of(definition.keys(), [&](PropertyKeyID key) {
+        return mayNameAccessorMadeByDefinition(program(), key);
+    }) && std::ranges::all_of(definition.functionsOperands(), [&](ValueID closure) {
+        return !code().isConstant(closure) && code().onlyUserOf(closure) == id && mayLeaveClosureToTable(block, closure);
+    });
+}
+
+bool CodeGenerator::isLeftToDefinitionOfAccessors(BlockID block, ValueID closure) const
+{
+    ValueID user = code().onlyUserOf(closure);
+    return user && code().at(user).opcode == Opcode::DefineAccessors && code().blockOf(user) == block && definitionMakesAccessors(user, block);
 }
 
 void CodeGenerator::computeEffectsOf(const OperationContext& context) const
@@ -3433,6 +3617,13 @@ ALWAYS_INLINE_INTO_OTHER_FILES void CodeGenerator::generateValue(BlockID block, 
         return;
     if (!m_valuesLeftOutOfTurnsLaidOut.isEmpty() && isLeftOutOfTurn(block, id, operation)) [[unlikely]]
         return;
+    static constexpr OpcodeSet opcodesLeftToTables { Opcode::DefineOwnProperty, Opcode::NewClosure, Opcode::Box };
+    if (opcodesLeftToTables.contains(operation.opcode) && code().opcodesOfValues().contains(Opcode::DefineOwnProperty) && isLeftToTableOfAccessors(block, id)) [[unlikely]] {
+        // The fence that keeps earlier cells in front of what follows.
+        if (operation.opcode == Opcode::NewClosure && !laterFenceCovers(id))
+            emitter<BarrierEmitter>().fenceAfterInitialization();
+        return;
+    }
     const bool mayBeMadeElsewhere = opcodesMadeElsewhere.contains(operation.opcode);
     const bool isMadeByOperator = operation.opcode == Opcode::ToString || operation.opcode == Opcode::Mul;
     if (mayBeMadeElsewhere && !isMadeByOperator) {
@@ -3440,6 +3631,11 @@ ALWAYS_INLINE_INTO_OTHER_FILES void CodeGenerator::generateValue(BlockID block, 
             return;
         if (isDeferredClosure(operation))
             return;
+        if (operation.opcode == Opcode::NewClosure && isLeftToDefinitionOfAccessors(block, id)) [[unlikely]] {
+            if (!laterFenceCovers(id))
+                emitter<BarrierEmitter>().fenceAfterInitialization();
+            return;
+        }
         if (sumsThatMayStayBoxed.contains(operation.opcode) && isLeftToBackEdge(id, operation)) [[unlikely]] {
             m_stepsLeftToBackEdge.append(id);
             return;

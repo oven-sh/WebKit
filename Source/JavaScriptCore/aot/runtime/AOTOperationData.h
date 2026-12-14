@@ -304,6 +304,19 @@ struct ImportChecksRequest {
 };
 static_assert(sizeof(ImportChecksRequest) == 4 && sizeof(ImportChecksRequest::Check) == 8);
 
+struct AccessorsOfLiteralRequest {
+    struct Accessor {
+        // The place of the field in the record of its layout, where the slots are known.
+        uint32_t nameOrField;
+        uint32_t isGetter : 1;
+        uint32_t closureNumber : 31;
+    };
+
+    uint32_t count;
+    Accessor accessors[];
+};
+static_assert(sizeof(AccessorsOfLiteralRequest) == 4 && sizeof(AccessorsOfLiteralRequest::Accessor) == 8);
+
 struct PrefetchRequest {
     struct Step {
         uint32_t name;

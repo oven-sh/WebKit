@@ -83,6 +83,9 @@ inline ValueID valueOfOrigin(Machine::Origin origin)
     return origin && origin.bits() < firstOriginOfTerminators ? ValueID(origin.bits() - 1) : ValueID();
 }
 
+bool mayNameAccessorMadeByDefinition(const Program&, PropertyKeyID);
+bool mayBeMadeByDefinitionOfAccessors(const Program&, const Plan&, FunctionID);
+
 class CodeGenerator {
     WTF_MAKE_NONCOPYABLE(CodeGenerator);
 public:
@@ -236,6 +239,15 @@ public:
     }
     bool ownerIsYoung(ValueID store) const { return !m_keepsValuesInHeapFrame && code().marksOf(store).contains(SweepMark::OwnerIsYoung); }
     bool laterFenceCovers(ValueID allocation) const { return !m_keepsValuesInHeapFrame && code().marksOf(allocation).contains(SweepMark::LaterFenceCovers); }
+    bool definitionMakesAccessors(ValueID, BlockID) const;
+    struct TableOfAccessors {
+        ValueID lastDefinition;
+        Vector<uint32_t, 16> keysAndFunctions;
+        // The run time holds the order word of the object against the first and writes the second, unless the code knows them.
+        uint32_t expectedOrderWord { 0 };
+        std::optional<uint32_t> orderWord;
+    };
+    const TableOfAccessors* findTableOfAccessors(ValueID lastDefinition) const;
     bool isDeferredClosure(ValueID id) const { return isDeferredClosure(code().at(id)); }
     std::optional<ArrayStorage> kindOfListFoundInFrontOfTurnsLaidOut(ValueID list) const;
     bool liesInsideByQuestionInFrontOfTurnsLaidOut(ValueID read) const;
@@ -586,6 +598,23 @@ private:
         return isDeferredClosureSlow(definition);
     }
     bool isDeferredClosureSlow(const Operation&) const;
+    bool isLeftToDefinitionOfAccessors(BlockID, ValueID closure) const;
+    struct DefinitionOfAccessor {
+        ValueID object;
+        LayoutID layout;
+        FieldIndex field;
+        bool knowsOrderWord { false };
+        Vector<uint32_t, 4> keysAndFunctions;
+        Vector<ValueID, 4> values;
+    };
+    bool mayLeaveClosuresToTables(BlockID) const;
+    bool mayLeaveClosureToTable(BlockID, ValueID closure) const;
+    std::optional<DefinitionOfAccessor> findDefinitionOfAccessor(BlockID, ValueID);
+    void findTablesOfAccessors(BlockID);
+    bool isLeftToTableOfAccessors(BlockID, ValueID);
+    BlockID m_blockWhoseTablesOfAccessorsAreFound;
+    Vector<TableOfAccessors, 1> m_tablesOfAccessors;
+    BitVector m_valuesLeftToTables;
     const PlacedSlot* slotOfScopeReadInPlaceOfClosureSlow(ValueID, const Operation&) const;
     ValueID m_closureReadForItsScope;
 public:

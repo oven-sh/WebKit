@@ -667,12 +667,12 @@ static UniquedStringImpl* atomOf(JSValue key)
     return text && text->isAtom() ? static_cast<UniquedStringImpl*>(text) : nullptr;
 }
 
-bool Object::tryDefineAccessorsOfLiteral(VM& vm, JSGlobalObject* globalObject, std::span<const EncodedJSValue> keysAndFunctions, uint32_t getters, uint32_t enumerable)
+bool Object::tryDefineAccessorsOfLiteral(VM& vm, JSGlobalObject* globalObject, std::span<const NamedAccessor> accessors, uint32_t getters, uint32_t enumerable)
 {
     State& state = this->state();
     constexpr size_t widthOfMasks = 8 * sizeof(getters);
     static_assert(sizeof(getters) == sizeof(enumerable) && widthOfMasks < AccessorDefinitionPlan::noDefinition);
-    size_t count = keysAndFunctions.size() / 2;
+    size_t count = accessors.size();
     if (!count || count > widthOfMasks)
         return false;
     if (hasFlagsInOrderWord() || hasOutOfLineKeyOrder() || structure()->mayBePrototype())
@@ -680,8 +680,7 @@ bool Object::tryDefineAccessorsOfLiteral(VM& vm, JSGlobalObject* globalObject, s
     RuntimeLayoutTable& layouts = state.objects->layouts;
     AccessorDefinitionPlan made;
     for (size_t index = 0; index < count; ++index) {
-        UniquedStringImpl* name = atomOf(JSValue::decode(keysAndFunctions[index * 2]));
-        JSCell* function = JSValue::decode(keysAndFunctions[index * 2 + 1]).asCell();
+        auto [name, function] = accessors[index];
         const FieldData* field = name ? layouts.field(vm, layout(), name) : nullptr;
         unsigned attributes = PropertyAttribute::Accessor | (enumerable >> index & 1 ? PropertyAttribute::None : PropertyAttribute::DontEnum);
         if (!field || !field->isAccessor() || field->isOutOfLine() || field->isFilledAtBirth || attributes != attributesOf(*field))
@@ -712,9 +711,9 @@ bool Object::tryDefineAccessorsOfLiteral(VM& vm, JSGlobalObject* globalObject, s
             setter = held->isSetterNull() ? nullptr : held->setter();
         }
         if (slot.getter != AccessorDefinitionPlan::noDefinition)
-            getter = asObject(JSValue::decode(keysAndFunctions[slot.getter * 2 + 1]));
+            getter = accessors[slot.getter].function;
         if (slot.setter != AccessorDefinitionPlan::noDefinition)
-            setter = asObject(JSValue::decode(keysAndFunctions[slot.setter * 2 + 1]));
+            setter = accessors[slot.setter].function;
         auto* accessor = GetterSetter::create(vm, globalObject, getter, setter);
         bool isWritten = tryWriteSlot(state.instance, slot.field->slot.representation(), slotOf(*slot.field), accessor);
         RELEASE_ASSERT(isWritten);

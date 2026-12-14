@@ -293,6 +293,8 @@ constexpr ArgumentBufferAccess argumentBufferAccessOf(Entry entry)
     v(PropertyDescriptorOperations, CallCustomGetter) \
     v(PropertyDescriptorOperations, DefineAccessor) \
     v(PropertyDescriptorOperations, DefineAccessors) \
+    v(PropertyDescriptorOperations, DefineAccessorsInSlots) \
+    v(PropertyDescriptorOperations, DefineAccessorsOfLiteral) \
     v(PropertyDescriptorOperations, DefineOwnProperty) \
     v(PropertyDescriptorOperations, GetOwnProperty) \
     v(PropertyDescriptorOperations, GetOwnPropertyDescriptor) \

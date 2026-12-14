@@ -182,6 +182,15 @@ public:
 
     void callStub(const BodyValue&, StubKey, std::initializer_list<StraightArgument>, const StraightCallOptions& = { });
     void callStub(Origin, StubKey, std::span<const StraightArgument>, const StraightCallOptions&);
+    struct LiteralWithAccessors {
+        ValueID lastDefinition;
+        Vector<uint32_t, 16> keysAndFunctions;
+    };
+    const LiteralWithAccessors* literalWhoseAccessorsEndWith(ValueID definition) const
+    {
+        auto found = std::ranges::find(m_literalsWithAccessors, definition, &LiteralWithAccessors::lastDefinition);
+        return found == m_literalsWithAccessors.end() ? nullptr : &*found;
+    }
     void callOperation(const BodyValue&, RuntimeOperation, std::initializer_list<StraightArgument>, const StraightCallOptions& = { });
     void callOperation(Origin, RuntimeOperation, std::span<const StraightArgument>, const StraightCallOptions&);
     void callByConvention(const BodyValue&, StubKey, std::span<const StraightArgument> stubOperands, std::optional<StraightArgument> callee, std::optional<StraightArgument> thisValue, std::span<const ValueID> arguments, const StraightCallOptions&);
@@ -284,6 +293,7 @@ private:
 
     static const OpcodeSet& opcodesWithStraightForm();
     void findValuesNobodyReads();
+    void findLiteralsWithAccessors();
     bool isReadByNobody(ValueID value) const { return value.index() < m_valuesNobodyReads.size() && m_valuesNobodyReads.quickGet(value.index()); }
     bool mayCallOnlyCalleeDirectly(const BodyValue&, ValueID& checkThatPasses);
     bool callsOnlyCalleeDirectly(ValueID call) const { return call.index() < m_callsOfOnlyCallees.size() && m_callsOfOnlyCallees.quickGet(call.index()); }
@@ -390,6 +400,7 @@ private:
     bool m_hasHandlers { false };
     BitVector m_blocksGenerated;
     BitVector m_valuesNobodyReads;
+    Vector<LiteralWithAccessors> m_literalsWithAccessors;
     BitVector m_callsOfOnlyCallees;
     std::span<const BlockID> m_blocksNeverEntered;
     uint32_t m_wordsOfScratchArea { 0 };

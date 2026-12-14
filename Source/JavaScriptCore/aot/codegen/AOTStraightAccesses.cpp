@@ -229,6 +229,11 @@ static void generatePropDelete(StraightEmitter& emitter, const BodyValue& value)
 
 static void generateAccessorDefinition(StraightEmitter& emitter, const BodyValue& value, uint32_t accessorFlags)
 {
+    if (const StraightEmitter::LiteralWithAccessors* literal = emitter.literalWhoseAccessorsEndWith(value.id())) {
+        uint32_t request = emitter.mentions().request(RequestKind::AccessorsOfLiteral, literal->keysAndFunctions.span());
+        emitter.callOperation(value, RuntimeOperation::DefineAccessorsOfLiteral, { value.objectOperand(), StraightArgument::number(request) });
+        return;
+    }
     StraightArgument key = keyArgumentInStraightAccess(emitter, value, operationArgumentGPR(2));
     emitter.callOperation(value, RuntimeOperation::DefineAccessor, { value.objectOperand(), key, value.functionOperand(), StraightArgument::word(accessorFlags) });
 }

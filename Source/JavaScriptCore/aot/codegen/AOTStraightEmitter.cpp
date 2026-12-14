@@ -135,6 +135,7 @@ StraightEmitter::StraightEmitter(BuildContext& build, TypeArena& types, const Co
     , m_blocksNeverEntered(inputs.facts.summaries().at(unit.function).blocksNeverEntered.span())
 {
     findValuesNobodyReads();
+    findLiteralsWithAccessors();
     if (isResumeBody(inputs, unit)) {
         m_generatorFrame.emplace(index);
         findResumableBlocks();
@@ -223,6 +224,61 @@ void StraightEmitter::findValuesNobodyReads()
                 --readsLeft[operand.index()];
         });
     }
+}
+
+void StraightEmitter::findLiteralsWithAccessors()
+{
+    if (!m_index.holdsAnyOf({ Opcode::DefineGetter, Opcode::DefineSetter }) || isResumeBody(m_inputs, m_unit))
+        return;
+    m_index.body().forEachBlock([&](BodyBlock block) {
+        if (isNeverEntered(block.id()))
+            return;
+        LiteralWithAccessors literal;
+        Vector<ValueID, 16> made;
+        ValueID object;
+        auto end = [&] {
+            if (literal.keysAndFunctions.size() > 2) {
+                m_valuesNobodyReads.ensureSize(m_index.numberOfValues());
+                for (ValueID id : made) {
+                    if (id != literal.lastDefinition)
+                        m_valuesNobodyReads.quickSet(id.index());
+                }
+                m_literalsWithAccessors.append(WTF::move(literal));
+            }
+            literal = { };
+            made.shrink(0);
+            object = { };
+        };
+        for (BodyValue value : block.values()) {
+            Opcode opcode = value.opcode();
+            if (opcode == Opcode::NewClosure || opcode == Opcode::String)
+                continue;
+            bool isGetter = opcode == Opcode::DefineGetter;
+            if ((!isGetter && opcode != Opcode::DefineSetter) || !value.key() || !mayNameAccessorMadeByDefinition(program(), value.key())) {
+                end();
+                continue;
+            }
+            ValueID closure = value.functionOperand();
+            if (m_index.isParameter(closure) || m_index.opcodeOf(closure) != Opcode::NewClosure || !m_index.hasOneUse(closure) || !block.holds(closure)) {
+                end();
+                continue;
+            }
+            FunctionID function = m_index.value(closure).as<Opcode::NewClosure>().function();
+            if (!mayBeMadeByDefinitionOfAccessors(program(), plan(), function)) {
+                end();
+                continue;
+            }
+            if (object != value.objectOperand())
+                end();
+            object = value.objectOperand();
+            literal.lastDefinition = value.id();
+            literal.keysAndFunctions.append(value.key().index());
+            literal.keysAndFunctions.append(AccessorMentioned { function, isGetter }.encoded());
+            made.append(closure);
+            made.append(value.id());
+        }
+        end();
+    });
 }
 
 void StraightEmitter::measureFrame()

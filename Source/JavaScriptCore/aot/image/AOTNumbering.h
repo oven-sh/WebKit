@@ -176,6 +176,16 @@ enum class RequestKind : uint32_t {
     FormatPattern,
     ImportChecks,
     Prefetch,
+    AccessorsOfLiteral,
+    AccessorsInSlots,
+};
+
+struct AccessorMentioned {
+    uint32_t encoded() const { return function.index() << 1 | isGetter; }
+    static AccessorMentioned decode(uint32_t word) { return { FunctionID(word >> 1), !!(word & 1) }; }
+
+    FunctionID function;
+    bool isGetter;
 };
 
 constexpr bool usuallyFitsUInt16(NumberSpace space)
