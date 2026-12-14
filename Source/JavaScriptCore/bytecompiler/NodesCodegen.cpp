@@ -6258,7 +6258,9 @@ void ArrayPatternNode::bindValue(BytecodeGenerator& generator, RegisterID* rhs) 
                         // handlers are not emitted on the fast path and `done` won't be checked in case of an abrupt completion.
                         generator.emitLoad(done.get(), jsBoolean(true));
                     }
-                    generator.emitIteratorNext(done.get(), value.get(), iterable.get(), nextOrIndex.get(), nextArgs, this);
+                    RefPtr<RegisterID> isDone = bindValueOrDefaultValueCanThrow ? generator.newTemporary() : done.get();
+                    generator.emitIteratorNext(isDone.get(), value.get(), iterable.get(), nextOrIndex.get(), nextArgs, this);
+                    generator.move(done.get(), isDone.get());
                     generator.emitJumpIfFalse(done.get(), valueIsSet.get());
                     generator.emitLabel(iterationSkipped.get());
                     generator.emitLoad(value.get(), jsUndefined());
@@ -6301,7 +6303,9 @@ void ArrayPatternNode::bindValue(BytecodeGenerator& generator, RegisterID* rhs) 
                         // handlers are not emitted on the fast path and `done` won't be checked in case of an abrupt completion.
                         generator.emitLoad(done.get(), jsBoolean(true));
                     }
-                    generator.emitIteratorNext(done.get(), value.get(), iterable.get(), nextOrIndex.get(), nextArgs, this);
+                    RefPtr<RegisterID> isDone = bindValueOrDefaultValueCanThrow ? generator.newTemporary() : done.get();
+                    generator.emitIteratorNext(isDone.get(), value.get(), iterable.get(), nextOrIndex.get(), nextArgs, this);
+                    generator.move(done.get(), isDone.get());
                     generator.emitJumpIfTrue(done.get(), iterationDone.get());
                 }
 

@@ -3407,16 +3407,19 @@ static void handleIteratorNextCheckpoint(VM& vm, CallFrame* callFrame, JSGlobalO
 
     auto& doneRegister = callFrame->uncheckedR(bytecode.m_done);
     if (checkpointIndex == OpIteratorNext::getDone) {
-        doneRegister = iteratorResultObject.get(globalObject, vm.propertyNames->done);
+        JSValue done = iteratorResultObject.get(globalObject, vm.propertyNames->done);
         RETURN_IF_EXCEPTION(scope, void());
+        doneRegister = done;
     }
 
-    scope.release();
     auto& valueRegister = callFrame->uncheckedR(bytecode.m_value);
-    if (doneRegister.jsValue().toBoolean(globalObject))
+    if (doneRegister.jsValue().toBoolean(globalObject)) {
         valueRegister = jsUndefined();
-    else
-        valueRegister = iteratorResultObject.get(globalObject, vm.propertyNames->value);
+        return;
+    }
+    JSValue value = iteratorResultObject.get(globalObject, vm.propertyNames->value);
+    RETURN_IF_EXCEPTION(scope, void());
+    valueRegister = value;
 }
 
 static void handleOpInstanceofCheckpoint(VM& vm, CallFrame* callFrame, JSGlobalObject* globalObject, const OpInstanceof& bytecode, CheckpointOSRExitSideState& sideState)
