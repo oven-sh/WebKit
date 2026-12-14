@@ -105,16 +105,33 @@ static JSObject* createExtraPropertiesWithElement(Instance* instance, uint32_t i
     return JSFinalObject::createWithButterfly(vm, instance->realm.extraPropertiesWithElementsStructure, butterfly);
 }
 
-
-static void rememberStructureWithFirstElement(Instance* instance, const CompiledStructure& before, const CompiledStructure& after, const JSObject& extra)
+static bool hasObjectPrototypeFromCreation(Instance* instance, const CompiledStructure& structure)
 {
-    Structure* withElements = instance->realm.extraPropertiesWithElementsStructure;
-    if (extra.structure() != withElements || !before.extraPropertiesSlot() || before.hasOtherPrototype() || before.hasKeyOrderOfOneObject())
-        return;
-    if (before.storedPrototype() != JSValue(instance->realm.objectPrototype) || before.typeInfoBlob() != after.typeInfoBlob())
-        return;
-    EncodedJSValue inPlaceOfPrototype = std::bit_cast<EncodedJSValue>(withElements);
+    return !structure.hasOtherPrototype() && structure.storedPrototype() == JSValue(instance->realm.objectPrototype);
+}
+
+static bool mayGetElementsFromStub(Instance* instance, Object& object)
+{
+    const CompiledStructure& structure = object.compiledStructure();
+    if (!structure.extraPropertiesSlot() || structure.hasKeyOrderOfOneObject())
+        return false;
+    return hasObjectPrototypeFromCreation(instance, structure) || (!object.state().objects->classes.mayNameMemberByIndex(object.layout()) && !object.needsSlowPutIndexing());
+}
+
+static void rememberStructureWithElement(Instance* instance, const CompiledStructure& before, const CompiledStructure& after)
+{
+    EncodedJSValue inPlaceOfPrototype = std::bit_cast<EncodedJSValue>(instance->realm.extraPropertiesWithElementsStructure);
     std::span { instance->objects.prototypeTransitions, numberOfPrototypeTransitions }[indexOfPrototypeTransition(before.id().bits(), inPlaceOfPrototype)] = { inPlaceOfPrototype, before.id().bits(), after.id().bits() };
+}
+
+static void rememberStructureWithFirstElement(Instance* instance, const CompiledStructure& before, Object& object, const JSObject& extra)
+{
+    const CompiledStructure& after = object.compiledStructure();
+    if (extra.structure() != instance->realm.extraPropertiesWithElementsStructure || !before.extraPropertiesSlot() || before.hasKeyOrderOfOneObject())
+        return;
+    if (before.typeInfoBlob() != after.typeInfoBlob() || !mayGetElementsFromStub(instance, object))
+        return;
+    rememberStructureWithElement(instance, before, after);
 }
 
 static bool mayAddElement(VM& vm, Object& object, uint32_t index)
@@ -152,7 +169,7 @@ static ALWAYS_INLINE bool tryStoreElementOfCompiledObject(Instance* instance, JS
             extra->putDirectIndex(instance->globalObject, index, value, 0, PutDirectIndexShouldThrow);
         }
         compiled->adoptExtraProperties(vm, extra);
-        rememberStructureWithFirstElement(instance, *before, compiled->compiledStructure(), *extra);
+        rememberStructureWithFirstElement(instance, *before, *compiled, *extra);
         ensureStillAliveHere(before);
         return true;
     }
@@ -161,6 +178,8 @@ static ALWAYS_INLINE bool tryStoreElementOfCompiledObject(Instance* instance, JS
         extra->putDirectIndex(instance->globalObject, index, value, 0, PutDirectIndexShouldThrow);
     if (extra->structureID() != structureBefore)
         compiled->didChangeExtraProperties(vm);
+    else if (!isThere && !hasObjectPrototypeFromCreation(instance, compiled->compiledStructure()) && mayGetElementsFromStub(instance, *compiled))
+        rememberStructureWithElement(instance, compiled->compiledStructure(), compiled->compiledStructure());
     return true;
 }
 

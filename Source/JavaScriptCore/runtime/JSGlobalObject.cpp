@@ -3091,6 +3091,11 @@ void JSGlobalObject::haveABadTime(VM& vm)
     if (isHavingABadTime())
         return;
 
+#if ENABLE(AOT)
+    if (vm.hasCompiledCode())
+        AOT::RuntimeHooks::willInterceptIndexedAccesses(vm);
+#endif
+
     DeferGC deferGC(vm);
 
     // Consider the following objects and prototype chains:
@@ -3223,6 +3228,11 @@ void JSGlobalObject::haveABadTime(VM& vm, JSObject* interceptor)
         haveABadTime(vm);
         return;
     }
+
+#if ENABLE(AOT)
+    if (vm.hasCompiledCode())
+        AOT::RuntimeHooks::willInterceptIndexedAccesses(vm);
+#endif
 
     DeferGC deferGC(vm);
 
