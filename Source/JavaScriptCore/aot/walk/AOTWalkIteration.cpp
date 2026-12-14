@@ -2912,6 +2912,9 @@ private:
             return believed;
         };
         if (iteration.contents == ContentsStepped::View) {
+            hoistViewMemoryTest(m_walker, list, m_origin);
+            if (m_walker.hasFailed() || m_walker.isUnreachable())
+                return { };
             return heldAgainstMemory([&] {
                 Draft length = draft(Opcode::GetTypedArrayLength);
                 length.setViewOperand(list);

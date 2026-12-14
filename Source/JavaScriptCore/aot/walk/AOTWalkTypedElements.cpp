@@ -4459,7 +4459,7 @@ static Reference lengthForOneAccess(Walker& walker, Reference view, const Checke
     return built;
 }
 
-static void hoistViewMemoryTest(Walker& walker, Reference view, Origin origin)
+void hoistViewMemoryTest(Walker& walker, Reference view, Origin origin)
 {
     constexpr Walker::IterationPurity purity = Walker::IterationPurity::KnownEffectsOnly;
     if (!walker.isInLoop() || !walker.canRestartIteration() || !view.isValue() || !viewMayFollowSharedMemoryThatGrows(walker, view) || !walker.isInvariantInSpecializedVersion(view, purity) || !walker.iterationsPreserveTypedArrays(purity) || walker.leavesOutQuestionThatEveryTurnWouldAsk(Walker::QuestionIsAsked::Anywhere))

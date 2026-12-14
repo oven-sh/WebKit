@@ -5639,6 +5639,7 @@ bool readsOffEntryParameterThatStaysAsMade(Walker&, const BodyValue& access, Typ
 bool someThreadMayGrowSharedMemory(const Walker&);
 bool isViewOverUnsharedMemory(const Walker&, Reference view);
 bool viewMayFollowSharedMemoryThatGrows(const Walker&, Reference view);
+void hoistViewMemoryTest(Walker&, Reference view, Origin);
 enum class WordOfBodyOnAsMade : bool { IsNotTaken, IsTaken };
 bool receiverStaysAsMadeByLink(Walker&, const BodyValue& operation, WordOfBodyOnAsMade = WordOfBodyOnAsMade::IsNotTaken);
 bool linksWordCanBeHeldAgainst(const Walker&, Reference object);
