@@ -264,6 +264,7 @@ public:
     JS_EXPORT_PRIVATE void willPrintFatalError(VM&);
 
     // From any thread. The running threads end as soon as they can, and no other starts until they have.
+    // A requested Thread that has been made counts as started, and may run until its VM is terminated.
     JS_EXPORT_PRIVATE void terminateThreads();
     // From before the first of them is interrupted until the last has ended.
     JS_EXPORT_PRIVATE bool isTerminatingThreads() const;
