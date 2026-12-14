@@ -436,6 +436,15 @@ private:
 
         bool isDeferred() const { return m_isDeferred; }
 
+        // For a generator that reads what the host removes together with the registry entry. Only with threads, under the ModuleLocker.
+        void setServesOneEntry() { m_entriesLeft = EntriesLeft::One; }
+        bool isUsedUp() const { return m_entriesLeft == EntriesLeft::Zero; }
+        void willBeUsedForRecord()
+        {
+            if (m_entriesLeft == EntriesLeft::One)
+                m_entriesLeft = EntriesLeft::Zero;
+        }
+
         unsigned hash() const final
         {
             return m_source.impl()->hash();
@@ -469,6 +478,8 @@ private:
         SyntheticSourceGenerator m_generator;
         LazySyntheticSourceGenerator m_lazyGenerator;
         bool m_isDeferred { false };
+        enum class EntriesLeft : uint8_t { Any, One, Zero };
+        EntriesLeft m_entriesLeft { EntriesLeft::Any };
     };
 
 #if ENABLE(WEBASSEMBLY)
