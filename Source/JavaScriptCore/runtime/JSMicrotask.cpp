@@ -2614,8 +2614,7 @@ static void runBunPerformMicrotaskJob(JSGlobalObject* globalObject, VM& vm, Inte
         return;
 
 #if ENABLE(AOT)
-    if (vm.hasCompiledCode() && argument2.isEmpty() && argument3.isEmpty() && argument1.isUndefined() && AOT::canEnterJobFunction(globalObject, vm, job)
-        && (!vm.isAsyncContextTrackingEnabled() || AsyncContextSwapScope::current(vm, globalObject).isUndefined())) {
+    if (vm.hasCompiledCode() && argument2.isEmpty() && argument3.isEmpty() && AOT::canEnterJobFunction(globalObject, vm, job)) {
         scope.release();
         LEAVE_FOR_COMPILED_JOB(AOT::runFunctionJob(globalObject, vm, task, payload, job, argument1, argument2, argument3, microtaskCallCache));
     }

@@ -178,9 +178,9 @@ struct LazyStringWords {
     uint64_t capacity;
 };
 
-enum class InlineAllocation : unsigned { Promise, Map, BoundFunction, BigInt, RegExpObject, NullPrototypeObject, RegExpMatchesArray, Set, GetterSetter, Arguments, MappedArguments, DefaultFinalObject, SmallNullPrototypeObject, MapIterator, SetIterator, ArrayIterator, Proxy, WeakMap, WeakSet };
-static constexpr unsigned numberOfInlineAllocations = 19;
-static_assert(static_cast<unsigned>(InlineAllocation::WeakSet) + 1 == numberOfInlineAllocations);
+enum class InlineAllocation : unsigned { Promise, Map, BoundFunction, BigInt, RegExpObject, NullPrototypeObject, RegExpMatchesArray, Set, GetterSetter, Arguments, MappedArguments, DefaultFinalObject, SmallNullPrototypeObject, MapIterator, SetIterator, ArrayIterator, Proxy, WeakMap, WeakSet, FullPromiseReaction };
+static constexpr unsigned numberOfInlineAllocations = 20;
+static_assert(static_cast<unsigned>(InlineAllocation::FullPromiseReaction) + 1 == numberOfInlineAllocations);
 static constexpr unsigned smallObjectInlineCapacity = 2;
 
 struct InlineAllocationData {
