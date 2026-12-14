@@ -55,6 +55,7 @@
 #include <bit>
 #include <compare>
 #include <span>
+#include <string_view>
 #include <tuple>
 #include <wtf/SIMDHelpers.h>
 #include <wtf/SIMDUTF.h>
@@ -2234,25 +2235,136 @@ JSC_DEFINE_JIT_OPERATION(operationAOTStringPad, JSCell*, (Instance* instance, JS
     OPERATION_RETURN(scope, createPaddedString<char16_t>(globalObject, view, pattern, length, !!isAtStart));
 }
 
-static bool isUnchangedByURICoding(StringView text, URICoding coding)
+static consteval std::array<uint8_t, 256> lengthsEncodedAsURI(std::string_view unescapedCharacters)
 {
-    static constexpr auto leftAloneInURI = makeLatin1CharacterBitSet("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$&'()*+,-./:;=?@_~"_s);
-    static constexpr auto leftAloneInURIComponent = makeLatin1CharacterBitSet("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!'()*-._~"_s);
-    if (!text.is8Bit())
-        return false;
-    switch (coding) {
-    case URICoding::DecodeURI:
-    case URICoding::DecodeURIComponent:
-        return !text.contains('%');
-    case URICoding::EncodeURI:
-    case URICoding::EncodeURIComponent: {
-        const auto& leftAlone = coding == URICoding::EncodeURI ? leftAloneInURI : leftAloneInURIComponent;
-        return std::ranges::all_of(text.span8(), [&](Latin1Character character) {
-            return leftAlone.get(character);
-        });
+    constexpr uint8_t lengthOfEscapedOctet = 3;
+    std::array<uint8_t, 256> lengths { };
+    for (unsigned character = 0; character < lengths.size(); ++character)
+        lengths[character] = character < 0x80 ? lengthOfEscapedOctet : 2 * lengthOfEscapedOctet;
+    for (char character : unescapedCharacters)
+        lengths[static_cast<uint8_t>(character)] = 1;
+    return lengths;
+}
+
+template<typename CharacterType>
+static JSString* tryEncodeAsURI(VM& vm, JSString* string, std::span<const CharacterType> characters, const std::array<uint8_t, 256>& lengths)
+{
+    size_t length = 0;
+    for (size_t index = 0; index < characters.size(); ++index) {
+        char32_t character = characters[index];
+        if (character < lengths.size())
+            length += lengths[character];
+        else if (character < 0x800)
+            length += 6;
+        else if (!U16_IS_SURROGATE(character))
+            length += 9;
+        else if (U16_IS_LEAD(character) && index + 1 < characters.size() && U16_IS_TRAIL(characters[index + 1])) {
+            length += 12;
+            ++index;
+        } else
+            return nullptr;
     }
+    if (length == characters.size())
+        return string;
+    if (length > String::MaxLength)
+        return nullptr;
+
+    std::span<Latin1Character> encoded;
+    RefPtr<StringImpl> impl = StringImpl::tryCreateUninitialized(length, encoded);
+    if (!impl) [[unlikely]]
+        return nullptr;
+    Latin1Character* to = encoded.data();
+    for (size_t index = 0; index < characters.size(); ++index) {
+        char32_t character = characters[index];
+        if (character < lengths.size() && lengths[character] == 1) {
+            *to++ = static_cast<Latin1Character>(character);
+            continue;
+        }
+        if (U16_IS_LEAD(character)) {
+            ++index;
+            character = U16_GET_SUPPLEMENTARY(character, characters[index]);
+        }
+        std::array<uint8_t, U8_MAX_LENGTH> octets;
+        unsigned numberOfOctets = 0;
+        U8_APPEND_UNSAFE(octets, numberOfOctets, character);
+        for (uint8_t octet : std::span { octets }.first(numberOfOctets)) {
+            *to++ = '%';
+            *to++ = upperNibbleToASCIIHexDigit(octet);
+            *to++ = lowerNibbleToASCIIHexDigit(octet);
+        }
     }
-    RELEASE_ASSERT_NOT_REACHED();
+    RELEASE_ASSERT(to == std::to_address(encoded.end()));
+    return jsString(vm, String { impl.releaseNonNull() });
+}
+
+static std::optional<uint8_t> escapedOctetAt(std::span<const Latin1Character> characters, size_t index)
+{
+    if (characters.size() - index < 3 || characters[index] != '%' || !isASCIIHexDigit(characters[index + 1]) || !isASCIIHexDigit(characters[index + 2]))
+        return std::nullopt;
+    return toASCIIHexValue(characters[index + 1], characters[index + 2]);
+}
+
+static JSString* tryDecodeURI(VM& vm, JSString* string, std::span<const Latin1Character> characters, bool keepsReservedCharacters)
+{
+    static constexpr auto reservedCharacters = makeLatin1CharacterBitSet("#$&+,/:;=?@"_s);
+    constexpr size_t maxLength = 1 << 16;
+    if (!StringView { characters }.contains('%'))
+        return string;
+    if (characters.size() > maxLength)
+        return nullptr;
+
+    Vector<char16_t, 512> decoded;
+    decoded.reserveInitialCapacity(characters.size());
+    for (size_t index = 0; index < characters.size();) {
+        if (characters[index] != '%') {
+            decoded.append(characters[index++]);
+            continue;
+        }
+        std::optional<uint8_t> first = escapedOctetAt(characters, index);
+        if (!first)
+            return nullptr;
+        if (*first < 0x80) {
+            if (keepsReservedCharacters && reservedCharacters.get(*first)) {
+                decoded.append(characters[index++]);
+                continue;
+            }
+            decoded.append(*first);
+            index += 3;
+            continue;
+        }
+        std::array<uint8_t, U8_MAX_LENGTH> octets { *first };
+        const int32_t numberOfOctets = 1 + U8_COUNT_TRAIL_BYTES(*first);
+        for (int32_t place = 1; place < numberOfOctets; ++place) {
+            const size_t indexOfOctet = index + 3 * place;
+            std::optional<uint8_t> octet = indexOfOctet < characters.size() ? escapedOctetAt(characters, indexOfOctet) : std::nullopt;
+            if (!octet)
+                return nullptr;
+            octets[place] = *octet;
+        }
+        UChar32 character;
+        int32_t offset = 0;
+        U8_NEXT(octets, offset, numberOfOctets, character);
+        if (character < 0)
+            return nullptr;
+        if (U_IS_BMP(character))
+            decoded.append(static_cast<char16_t>(character));
+        else {
+            decoded.append(U16_LEAD(character));
+            decoded.append(U16_TRAIL(character));
+        }
+        index += 3 * numberOfOctets;
+    }
+    return jsString(vm, String { StringImpl::create8BitIfPossible(decoded.span()) });
+}
+
+static JSString* tryCodeAsURI(VM& vm, JSString* string, StringView text, URICoding coding)
+{
+    static constexpr auto lengthsInURI = lengthsEncodedAsURI("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$&'()*+,-./:;=?@_~");
+    static constexpr auto lengthsInURIComponent = lengthsEncodedAsURI("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!'()*-._~");
+    if (coding == URICoding::DecodeURI || coding == URICoding::DecodeURIComponent)
+        return text.is8Bit() ? tryDecodeURI(vm, string, text.span8(), coding == URICoding::DecodeURI) : nullptr;
+    const auto& lengths = coding == URICoding::EncodeURI ? lengthsInURI : lengthsInURIComponent;
+    return text.is8Bit() ? tryEncodeAsURI(vm, string, text.span8(), lengths) : tryEncodeAsURI(vm, string, text.span16(), lengths);
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTCodeURIOfAnyValue, EncodedJSValue, (Instance* instance, EncodedJSValue encodedValue, uint32_t coding))
@@ -2262,8 +2374,8 @@ JSC_DEFINE_JIT_OPERATION(operationAOTCodeURIOfAnyValue, EncodedJSValue, (Instanc
     if (value.isString()) {
         auto view = asString(value)->view(globalObject);
         OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
-        if (isUnchangedByURICoding(view, static_cast<URICoding>(coding)))
-            OPERATION_RETURN(scope, encodedValue);
+        if (JSString* coded = tryCodeAsURI(vm, asString(value), view, static_cast<URICoding>(coding)))
+            OPERATION_RETURN(scope, JSValue::encode(coded));
     }
     OPERATION_RETURN(scope, encodedJSValue());
 }
