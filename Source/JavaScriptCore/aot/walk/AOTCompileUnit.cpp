@@ -896,21 +896,14 @@ static bool isDominatedByFirstStore(const WalkInputs& inputs, FunctionID unit, V
         FunctionID function = toVisit.takeLast();
         if (inputs.program.at(function).module != module || inputs.program.at(function).isModuleBody() || seen.set(function.index()))
             continue;
-        const ThinSummary& summary = inputs.facts.summaries().at(function);
-        for (const SummaryNode& node : summary.nodes) {
-            if (node.kind == SummaryNode::Kind::Closure)
-                toVisit.append(FunctionID(node.first));
-            if (node.kind != SummaryNode::Kind::Variable)
-                continue;
-            if (node.first == variable.index())
+        ThinSummaries::NamesInBody names = inputs.facts.summaries().namesInBody(function);
+        for (VariableID named : names.variables) {
+            if (named == variable)
                 return true;
-            if (FunctionID declared = inputs.program.variables[node.first].function)
+            if (FunctionID declared = inputs.program.variables[named.index()].function)
                 toVisit.append(declared);
         }
-        for (const SummaryCall& call : summary.calls) {
-            if (call.callee == SummaryCall::Callee::Binding && call.function)
-                toVisit.append(call.function);
-        }
+        toVisit.append(names.functions);
     }
     return false;
 }

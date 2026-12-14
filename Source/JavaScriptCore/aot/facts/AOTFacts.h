@@ -246,7 +246,7 @@ public:
         LayoutsByNames layoutsByNames;
     };
     WhatMiddleAloneReads takeWhatMiddleAloneReads() { return { WTF::move(m_bodies), WTF::move(m_summaries), WTF::move(m_families), std::exchange(m_held, { }), std::exchange(m_layoutsByNames, { }) }; }
-    void trimSummariesForWalk(const ParallelLoops& loops) { m_summaries->trimForWalk(loops); }
+    void trimSummariesForWalk(const ParallelLoops& loops, bool keepsNamesForVerifier) { m_summaries->trimForWalk(loops, keepsNamesForVerifier); }
     const BodyIndexTable& bodies() const { return *m_bodies; }
     const BeforeEvaluation& beforeEvaluation() const LIFETIME_BOUND { return m_tables.beforeEvaluation; }
     FunctionID functionThatCallEntersByBinding(const BodyIndex&, const BodyValue& call, ValueID* checkThatPasses = nullptr) const;

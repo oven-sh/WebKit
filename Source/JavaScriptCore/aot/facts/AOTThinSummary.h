@@ -992,13 +992,24 @@ public:
     size_t size() const { return m_summaries.size(); }
     void append(ThinSummary&& summary) { m_summaries.append(WTF::move(summary)); }
 
-    void trimForWalk(const ParallelLoops& loops)
+    void trimForWalk(const ParallelLoops& loops, bool keepsNamesForVerifier)
     {
+        if (keepsNamesForVerifier)
+            m_namesInBodies.grow(numberOfRangesOfIndices(m_summaries.size()));
         forEachRangeOfIndicesInParallel(loops, m_summaries.size(), [&](size_t first, size_t end) {
-            for (ThinSummary& summary : m_summaries.mutableSpan().subspan(first, end - first))
+            for (ThinSummary& summary : m_summaries.mutableSpan().subspan(first, end - first)) {
+                if (keepsNamesForVerifier)
+                    m_namesInBodies[first / indicesInRangeOfLoop].append(summary);
                 summary.trimForWalk();
+            }
         });
     }
+
+    struct NamesInBody {
+        std::span<const VariableID> variables;
+        std::span<const FunctionID> functions;
+    };
+    NamesInBody namesInBody(FunctionID id) const LIFETIME_BOUND { return m_namesInBodies[id.index() / indicesInRangeOfLoop].at(id.index() % indicesInRangeOfLoop); }
 
     const BitVector& textsSpelledThatNameFieldsNeverWritten() const LIFETIME_BOUND { return m_textsSpelledThatNameFieldsNeverWritten; }
     void setTextsSpelledThatNameFieldsNeverWritten(BitVector&& texts) { m_textsSpelledThatNameFieldsNeverWritten = WTF::move(texts); }
@@ -1056,7 +1067,43 @@ public:
     }
 
 private:
+    class NamesInBodies {
+    public:
+        void append(const ThinSummary& summary)
+        {
+            for (const SummaryNode& node : summary.nodes) {
+                if (node.kind == SummaryNode::Kind::Variable)
+                    m_variables.append(VariableID(node.first));
+                else if (node.kind == SummaryNode::Kind::Closure)
+                    m_functions.append(FunctionID(node.first));
+            }
+            for (const SummaryCall& call : summary.calls) {
+                if (call.callee == SummaryCall::Callee::Binding && call.function)
+                    m_functions.append(call.function);
+            }
+            m_ends.append({ static_cast<uint32_t>(m_variables.size()), static_cast<uint32_t>(m_functions.size()) });
+        }
+
+        NamesInBody at(size_t index) const LIFETIME_BOUND
+        {
+            Ends begins = index ? m_ends[index - 1] : Ends { };
+            Ends ends = m_ends[index];
+            return { m_variables.subspan(begins.variables, ends.variables - begins.variables), m_functions.subspan(begins.functions, ends.functions - begins.functions) };
+        }
+
+    private:
+        struct Ends {
+            uint32_t variables { 0 };
+            uint32_t functions { 0 };
+        };
+
+        Vector<VariableID> m_variables;
+        Vector<FunctionID> m_functions;
+        Vector<Ends> m_ends;
+    };
+
     LargeList<ThinSummary> m_summaries;
+    Vector<NamesInBodies> m_namesInBodies;
     BitVector m_textsSpelledThatNameFieldsNeverWritten;
     BitVector m_namesUnderWhichEventsHang;
     SetsOfLayoutsWritten m_setsOfLayoutsWrittenInBodies;
