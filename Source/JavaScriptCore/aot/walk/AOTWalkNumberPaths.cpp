@@ -71,6 +71,31 @@ struct NumberPathInBody {
 
 } // anonymous namespace
 
+static bool isBoxOfFraction(Walker& walker, ValueID value, unsigned joinsLeft = 3)
+{
+    const Code& code = walker.code();
+    while (!code.isConstant(value) && code.at(value).opcode == Opcode::Narrowed)
+        value = code.at(value).operand(0);
+    if (code.isConstant(value))
+        return false;
+    const Operation& operation = code.at(value);
+    if (operation.opcode == Opcode::Box) {
+        ValueID number = operation.valueOperand();
+        return !code.isConstant(number) && code.at(number).representation == Representation::Double && walker.types().at(code.at(number).type).primitives & Primitive::FractionalNumber;
+    }
+    if (operation.opcode != Opcode::Parameter || !joinsLeft)
+        return false;
+    std::span<const ValueID> parameters = code.at(operation.block()).parameters();
+    size_t place = std::ranges::find(parameters, value) - parameters.begin();
+    bool someArmBoxesFraction = false;
+    code.forEachIncomingEdgeUnsealed(operation.block(), [&](const Edge& edge) {
+        std::span<const ValueID> arguments = edge.arguments();
+        if (place < arguments.size() && arguments[place])
+            someArmBoxesFraction |= isBoxOfFraction(walker, arguments[place], joinsLeft - 1);
+    });
+    return someArmBoxesFraction;
+}
+
 bool isTaggedNumber(Walker& walker, Reference reference)
 {
     if (!reference || !reference.isValue() || walker.representationOf(reference) != Representation::JSValue)
@@ -78,7 +103,7 @@ bool isTaggedNumber(Walker& walker, Reference reference)
     Type type = walker.types().at(walker.typeOf(reference));
     if (!type.isNumber() || type.isInteger() || !(type.primitives & Primitive::Integer) || type.integers.isEmpty())
         return false;
-    return type.integers.minimum <= Range::int32().maximum && type.integers.maximum >= Range::int32().minimum;
+    return type.integers.minimum <= Range::int32().maximum && type.integers.maximum >= Range::int32().minimum && !isBoxOfFraction(walker, reference.id());
 }
 
 static bool isTakenOnlyByOperatorsOfNumberPath(const BodyIndex& index, const BodyBlock& block, ValueID value)

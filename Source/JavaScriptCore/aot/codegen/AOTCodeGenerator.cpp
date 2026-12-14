@@ -7725,7 +7725,7 @@ void CodeGenerator::findBoxesLeftToHandlers()
 
 void CodeGenerator::findBoxesOnlyTakenAsNumbers()
 {
-    static constexpr OpcodeSet operatorsOnNumbers = allRelations | OpcodeSet { Opcode::Add, Opcode::Sub, Opcode::Mul, Opcode::Div };
+    static constexpr OpcodeSet operatorsOnNumbers = allRelations | OpcodeSet { Opcode::Add, Opcode::Sub, Opcode::Mul, Opcode::Div, Opcode::Negate };
     m_boxesOnlyTakenAsNumbers.clearAll();
     if (!code().hasLoops() || !code().opcodesOfValues().contains(Opcode::Box) || !code().opcodesOfValues().contains(Opcode::Narrowed))
         return;
@@ -7765,7 +7765,7 @@ void CodeGenerator::findBoxesOnlyTakenAsNumbers()
                 if (!isBoxed(operand))
                     return;
                 bool isTestedForNumber = operation.opcode == Opcode::TypeTest && operation.testedType() == TypeTable::number;
-                bool isUnboxedAsDouble = operation.opcode == Opcode::Unbox && operation.representation == Representation::Double;
+                bool isUnboxedAsDouble = (operation.opcode == Opcode::Unbox || operation.opcode == Opcode::ToNumber) && operation.representation == Representation::Double;
                 if (isTestedForNumber || isUnboxedAsDouble || operatorsOnNumbers.contains(operation.opcode))
                     return;
                 if (operation.opcode == Opcode::Narrowed && !operandIndex && operation.representation == Representation::JSValue)
