@@ -10250,8 +10250,15 @@ NEVER_INLINE void Walker::checkClaim(const BodyValue& value, FunctionID function
     bool isMadeHere = claimed.id().index() >= firstRecordOfOperation && made.block() == currentBlock();
     // A number that is held as itself may stand for null or for a hole by its bits.
     bool holdsWholeValue = made.representation == Representation::JSValue || made.representation == Representation::Cell;
-    if (isMadeHere && holdsWholeValue && m_types.overlap(typeOf(claimed), claim))
-        buildCheckOfProof(claimed, claim, TypeTable::anything, ProofSource::OtherOperation, m_origin, true);
+    if (!isMadeHere || !holdsWholeValue || !m_types.overlap(typeOf(claimed), claim))
+        return;
+    // The code behind the check is what it would be without it.
+    TypeID askedBefore = m_typesAsked.get(claimed.id().index());
+    buildCheckOfProof(claimed, claim, TypeTable::anything, ProofSource::OtherOperation, m_origin, true);
+    if (askedBefore)
+        setTypeAsked(claimed.id(), askedBefore);
+    else
+        removeTypeAsked(claimed.id());
 }
 
 ALWAYS_INLINE_INTO_OTHER_FILES void Walker::walkJump(const BodyTerminator& terminator)
