@@ -1804,6 +1804,7 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
 
     m_defaultCollator.initLater(
         [] (const Initializer<IntlCollator>& init) {
+            JSC_BEGIN_REMOVABLE_ENTRY_POINT(IntlCollation, Abort, void)
             JSGlobalObject* globalObject = init.owner;
             VM& vm = init.vm;
             auto scope = DECLARE_THROW_SCOPE(vm);
@@ -1812,6 +1813,7 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
             RETURN_IF_EXCEPTION(scope, void());
             init.set(collator);
             globalObject->m_canDoASCIIUCADUCETLocaleCompare = collator->canDoASCIIUCADUCETComparison();
+            JSC_END_REMOVABLE_ENTRY_POINT
         });
 
     m_defaultDateTimeFormat.initLater(
