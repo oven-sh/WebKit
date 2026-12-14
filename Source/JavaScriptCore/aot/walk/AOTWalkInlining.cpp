@@ -1223,6 +1223,42 @@ static bool isInBlockThatThrows(const Walker& walker)
     return end == TerminatorKind::Throw || end == TerminatorKind::Rethrow;
 }
 
+static uint32_t weightOfConstantArithmetic(const Walker& walker, FunctionID leaf)
+{
+    const BodyIndex* body = walker.facts().bodies().find(leaf);
+    if (!body || !body->holdsAnyOf(OpcodeSet { Opcode::GetModuleVariable }))
+        return 0;
+    const LinkTables& linked = walker.facts().linked();
+    Vector<ValueID, 8> constants;
+    uint32_t weight = 0;
+    for (uint32_t number = 0; number < body->numberOfBlocks(); ++number) {
+        for (BodyValue operation : body->block(BlockID(number)).values()) {
+            if (operation.opcode() == Opcode::GetModuleVariable) {
+                VariableID variable = operation.as<Opcode::GetModuleVariable>().variable();
+                if (!variable)
+                    continue;
+                const LinkedCell& cell = linked.variable(variable);
+                Type held = walker.types().at(cell.proven ? cell.proven : TypeID(TypeTable::anything));
+                if (cell.isFilledAtEveryRead && cell.everyWriterIsKnown && held.isInteger() && held.integers.isSingleValue())
+                    constants.append(operation.id());
+                continue;
+            }
+            if (constants.isEmpty() || (operation.opcode() != Opcode::CheckInitialized && !allNumericOperators.contains(operation.opcode())))
+                continue;
+            bool isConstant = true;
+            operation.forEachOperand([&](ValueID operand, uint32_t) {
+                ValueID written = operand ? body->stripCasts(operand) : ValueID();
+                isConstant &= written && !body->isParameter(written) && (body->opcodeOf(written) == Opcode::Integer || constants.contains(written));
+            });
+            if (isConstant) {
+                constants.append(operation.id());
+                ++weight;
+            }
+        }
+    }
+    return weight;
+}
+
 static bool copyPaysAtInlining(const Walker& walker, FunctionID callee, size_t numberOfOperands, const PlaceOfCall& place, const std::span<const Reference>* passedOperands)
 {
     if (copyIsDrawnAwayAtInlining(walker, callee, place))
@@ -1252,6 +1288,8 @@ static bool copyPaysAtInlining(const Walker& walker, FunctionID callee, size_t n
     uint32_t weight = walker.facts().linked().function(callee).weightAsLeaf;
     if (place.isInLoop && weight != LinkedFunction::notLeaf)
         weight -= std::min(weight, summary.weightThatSwitchesSave);
+    if (place.isInLoop && weight != LinkedFunction::notLeaf && weight > inlineLimitOfLeaves + numberOfOperands)
+        weight -= std::min(weight, weightOfConstantArithmetic(walker, callee));
     if (weight <= (place.isInLoop ? inlineLimitOfLeaves : inlineLimitOfLeavesOutsideLoops) + numberOfOperands
         && (place.caller == walker.unit().function || walker.operationsCopiedAtWrittenCall() + weight <= window))
         return true;
