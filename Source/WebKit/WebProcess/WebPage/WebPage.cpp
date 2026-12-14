@@ -1701,7 +1701,7 @@ void WebPage::updateChildFrameVisibleRectsFromParent(WebCore::Frame& parentCoreF
 
 void WebPage::updateUserActivationState(const Vector<FrameIdentifier>& frameIDs, MonotonicTime activationTime, std::optional<UserGestureTokenIdentifier> forcedActivationToken)
 {
-    for (auto frameID : frameIDs) {
+    for (auto frameID : borrow(frameIDs)) {
         RefPtr webFrame = WebProcess::singleton().webFrame(frameID);
         if (!webFrame || webFrame->page() != this)
             continue;
@@ -1715,7 +1715,7 @@ void WebPage::updateUserActivationState(const Vector<FrameIdentifier>& frameIDs,
 
 void WebPage::updateLastHandledUserGestureTimestamp(const Vector<FrameIdentifier>& frameIDs, MonotonicTime gestureTime)
 {
-    for (auto frameID : frameIDs) {
+    for (auto frameID : borrow(frameIDs)) {
         RefPtr webFrame = WebProcess::singleton().webFrame(frameID);
         if (!webFrame || webFrame->page() != this)
             continue;
@@ -1730,7 +1730,7 @@ void WebPage::updateLastHandledUserGestureTimestamp(const Vector<FrameIdentifier
 
 void WebPage::consumeUserActivations(const Vector<FrameIdentifier>& frameIDs)
 {
-    for (auto frameID : frameIDs) {
+    for (auto frameID : borrow(frameIDs)) {
         RefPtr webFrame = WebProcess::singleton().webFrame(frameID);
         if (!webFrame || webFrame->page() != this)
             continue;
@@ -2233,7 +2233,7 @@ void WebPage::bindRemoteAccessibilityFrames(int, WebCore::FrameIdentifier, WebCo
     completionHandler({ }, { });
 }
 
-void WebPage::resolveAccessibilityHitTestForTesting(WebCore::FrameIdentifier, const WebCore::IntPoint&, CompletionHandler<void(String)>&& completionHandler)
+void WebPage::resolveAccessibilityHitTestForTesting(WebCore::FrameIdentifier, const WebCore::IntPoint&, CompletionHandler<void(String&&)>&& completionHandler)
 {
     completionHandler({ });
 }
@@ -2844,6 +2844,7 @@ void WebPage::loadRequest(LoadParameters&& loadParameters)
     SendStopResponsivenessTimer stopper;
 
     m_pendingNavigationID = loadParameters.navigationID;
+    m_pendingRedirectResponseForInspector = WTF::move(loadParameters.redirectResponseForInspector);
     m_internals->pendingWebsitePolicies = WTF::move(loadParameters.websitePolicies);
     m_pendingUnpartitionedStorageSite = WTF::move(loadParameters.unpartitionedStorageSite);
     m_pendingAgentClusterAssignment = loadParameters.agentClusterAssignment;
@@ -2902,6 +2903,7 @@ void WebPage::loadRequest(LoadParameters&& loadParameters)
         userGestureIndicator.emplace(IsProcessingUserGesture::Yes);
 
     localFrame->loader().load(WTF::move(frameLoadRequest), WTF::move(loadParameters.requester));
+    m_pendingRedirectResponseForInspector = { };
     m_pendingUnpartitionedStorageSite = std::nullopt;
 
     ASSERT(!m_pendingNavigationID);
@@ -3133,10 +3135,12 @@ void WebPage::goToBackForwardItem(GoToBackForwardItemParameters&& parameters, Co
 #endif
 
     m_pendingNavigationID = parameters.navigationID;
+    m_pendingRedirectResponseForInspector = WTF::move(parameters.redirectResponseForInspector);
     m_internals->pendingWebsitePolicies = WTF::move(parameters.websitePolicies);
     m_pendingAgentClusterAssignment = parameters.agentClusterAssignment;
     auto pendingAgentClusterAssignmentScope = makeScopeExit([this] {
         m_pendingAgentClusterAssignment = std::nullopt;
+        m_pendingRedirectResponseForInspector = { };
     });
 
     Ref targetFrame = m_mainFrame;
@@ -3869,13 +3873,14 @@ RefPtr<ShareableBitmap> WebPage::shareableBitmapForNodeIncludingOffscreen(Node& 
     return bitmap;
 }
 
-void WebPage::takeRemoteSnapshot(IntRect snapshotRect, IntSize bitmapSize, SnapshotOptions snapshotOptions, RemoteSnapshotIdentifier snapshotIdentifier, CompletionHandler<void(bool)>&& completionHandler)
+void WebPage::takeRemoteSnapshot(std::optional<FrameIdentifier> rootFrameID, IntRect snapshotRect, IntSize bitmapSize, SnapshotOptions snapshotOptions, RemoteSnapshotIdentifier snapshotIdentifier, CompletionHandler<void(bool)>&& completionHandler)
 {
 #if ENABLE(GPU_PROCESS)
     ASSERT(m_page->settings().remoteSnapshottingEnabled());
     completionHandler = failRemoteSnapshotIfRootFails(snapshotIdentifier, WTF::move(completionHandler));
 
-    RefPtr coreFrame = m_mainFrame->coreLocalFrame();
+    RefPtr rootFrame = rootFrameID ? WebProcess::singleton().webFrame(*rootFrameID) : m_mainFrame.ptr();
+    RefPtr coreFrame = rootFrame && rootFrame->page() == this ? rootFrame->coreLocalFrame() : nullptr;
     if (!coreFrame) {
         completionHandler(false);
         return;
@@ -3907,6 +3912,7 @@ void WebPage::takeRemoteSnapshot(IntRect snapshotRect, IntSize bitmapSize, Snaps
     postSnapshotTakedown(originalPaintBehavior, paintBehavior, originalLayoutViewportOverrideRect, *frameView);
 
 #else
+    UNUSED_PARAM(rootFrameID);
     UNUSED_PARAM(snapshotRect);
     UNUSED_PARAM(bitmapSize);
     UNUSED_PARAM(snapshotOptions);
@@ -3952,10 +3958,11 @@ void WebPage::postSnapshotTakedown(OptionSet<PaintBehavior> originalPaintBehavio
     }
 }
 
-void WebPage::takeSnapshot(IntRect snapshotRect, IntSize bitmapSize, SnapshotOptions snapshotOptions, CompletionHandler<void(std::optional<ImageBufferBackendHandle>&&, Headroom)>&& completionHandler)
+void WebPage::takeSnapshot(std::optional<FrameIdentifier> rootFrameID, IntRect snapshotRect, IntSize bitmapSize, SnapshotOptions snapshotOptions, CompletionHandler<void(std::optional<ImageBufferBackendHandle>&&, Headroom)>&& completionHandler)
 {
     std::optional<ImageBufferBackendHandle> handle;
-    RefPtr coreFrame = m_mainFrame->coreLocalFrame();
+    RefPtr rootFrame = rootFrameID ? WebProcess::singleton().webFrame(*rootFrameID) : m_mainFrame.ptr();
+    RefPtr coreFrame = rootFrame && rootFrame->page() == this ? rootFrame->coreLocalFrame() : nullptr;
     if (!coreFrame) {
         completionHandler(WTF::move(handle), Headroom::None);
         return;
@@ -9398,6 +9405,7 @@ Ref<DocumentLoader> WebPage::createDocumentLoader(LocalFrame& frame, ResourceReq
         if (m_pendingNavigationID) {
             documentLoader->setNavigationID(*m_pendingNavigationID);
             m_pendingNavigationID = std::nullopt;
+            documentLoader->setRedirectResponseFromPreviousProcessForInspector(std::exchange(m_pendingRedirectResponseForInspector, { }));
         }
 
         if (m_internals->pendingWebsitePolicies) {
@@ -9750,6 +9758,7 @@ void WebPage::suspendWithFrameItem(BackForwardFrameItemIdentifier identifier, Co
 
     unfreezeLayerTree(LayerTreeFreezeReason::BackgroundApplication);
     flushDeferredDidReceiveMouseEvent();
+    findController().hideFindUI();
 
     if (!BackForwardCache::singleton().addIfCacheable(identifier, *page, LoadWillContinueInAnotherProcess::Yes)) {
         WEBPAGE_RELEASE_LOG_ERROR(ProcessSwapping, "suspendWithFrameItem: addIfCacheable failed");
@@ -11518,7 +11527,7 @@ void WebPage::requestTargetedFrameContent(Vector<WebCore::FrameIdentifier>&& fra
         return completion({ });
 
     HashMap<WebCore::FrameIdentifier, WebCore::TargetedFrameContent> contentByFrame;
-    for (auto frameID : frameIDs) {
+    for (auto frameID : borrow(frameIDs)) {
         RefPtr webFrame = WebFrame::webFrame(frameID);
         RefPtr localFrame = webFrame ? webFrame->coreLocalFrame() : nullptr;
         if (!localFrame || localFrame->page() != page.get())

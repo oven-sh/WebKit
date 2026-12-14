@@ -66,7 +66,7 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace B3 { namespace Air {
+namespace JSC::B3::Air {
 
 namespace Greedy {
 
@@ -7919,7 +7919,7 @@ void allocateRegistersByGreedy(Code& code)
     allocator.run();
 }
 
-} } } // namespace JSC::B3::Air
+} // namespace JSC::B3::Air
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

@@ -27,12 +27,16 @@ namespace WebCore {
 
 static_assert(cssPropertyIDEnumValueCount <= (std::numeric_limits<uint16_t>::max() + 1), "CSSPropertyID should fit into uint16_t.");
 
-const std::array<CSSPropertyID, 23> computedPropertyIDs {
+const std::array<CSSPropertyID, 27> computedPropertyIDs {
     CSSPropertyID::BackgroundCoordinatedValueListPropertyTestDiscrete,
     CSSPropertyID::BackgroundCoordinatedValueListPropertyTestTwo,
     CSSPropertyID::TestAnimationWrapper,
     CSSPropertyID::TestAnimationWrapperAccelerationAlways,
     CSSPropertyID::TestAnimationWrapperAccelerationThreadedOnly,
+    CSSPropertyID::TestCodegenGroupVariantFirst,
+    CSSPropertyID::TestCodegenGroupVariantSecond,
+    CSSPropertyID::TestCodegenSubgroupVariantFirst,
+    CSSPropertyID::TestCodegenSubgroupVariantSecond,
     CSSPropertyID::TestColor,
     CSSPropertyID::TestColorAllowsTypesAbsolute,
     CSSPropertyID::TestColorPropertyWithVisitedLinkSupport,
@@ -53,7 +57,7 @@ const std::array<CSSPropertyID, 23> computedPropertyIDs {
     CSSPropertyID::TestSettingsOne,
 };
 
-static constexpr std::array<StringImpl::StaticStringImpl, 121> propertyNameData = {{
+static constexpr std::array<StringImpl::StaticStringImpl, 125> propertyNameData = {{
     StringImpl::StaticStringImpl("test-top-priority", StringImpl::StringAtom),
     StringImpl::StaticStringImpl("test-high-priority", StringImpl::StringAtom),
     StringImpl::StaticStringImpl("test-medium-priority", StringImpl::StringAtom),
@@ -76,6 +80,10 @@ static constexpr std::array<StringImpl::StaticStringImpl, 121> propertyNameData 
     StringImpl::StaticStringImpl("test-bounded-repetition-with-spaces-with-type-no-single-item-opt", StringImpl::StringAtom),
     StringImpl::StaticStringImpl("test-bounded-repetition-with-spaces-with-type-with-default-previous", StringImpl::StringAtom),
     StringImpl::StaticStringImpl("test-bounded-repetition-with-spaces-with-type-with-default-previous-two", StringImpl::StringAtom),
+    StringImpl::StaticStringImpl("test-codegen-group-variant-first", StringImpl::StringAtom),
+    StringImpl::StaticStringImpl("test-codegen-group-variant-second", StringImpl::StringAtom),
+    StringImpl::StaticStringImpl("test-codegen-subgroup-variant-first", StringImpl::StringAtom),
+    StringImpl::StaticStringImpl("test-codegen-subgroup-variant-second", StringImpl::StringAtom),
     StringImpl::StaticStringImpl("test-color", StringImpl::StringAtom),
     StringImpl::StaticStringImpl("test-color-allows-types-absolute", StringImpl::StringAtom),
     StringImpl::StaticStringImpl("test-color-property-with-visited-link-support", StringImpl::StringAtom),
@@ -214,6 +222,10 @@ test-bounded-repetition-with-spaces-with-type, CSSPropertyID::TestBoundedRepetit
 test-bounded-repetition-with-spaces-with-type-no-single-item-opt, CSSPropertyID::TestBoundedRepetitionWithSpacesWithTypeNoSingleItemOpt
 test-bounded-repetition-with-spaces-with-type-with-default-previous, CSSPropertyID::TestBoundedRepetitionWithSpacesWithTypeWithDefaultPrevious
 test-bounded-repetition-with-spaces-with-type-with-default-previous-two, CSSPropertyID::TestBoundedRepetitionWithSpacesWithTypeWithDefaultPreviousTwo
+test-codegen-group-variant-first, CSSPropertyID::TestCodegenGroupVariantFirst
+test-codegen-group-variant-second, CSSPropertyID::TestCodegenGroupVariantSecond
+test-codegen-subgroup-variant-first, CSSPropertyID::TestCodegenSubgroupVariantFirst
+test-codegen-subgroup-variant-second, CSSPropertyID::TestCodegenSubgroupVariantSecond
 test-color, CSSPropertyID::TestColor
 test-color-allows-types-absolute, CSSPropertyID::TestColorAllowsTypesAbsolute
 test-color-property-with-visited-link-support, CSSPropertyID::TestColorPropertyWithVisitedLinkSupport
@@ -462,6 +474,10 @@ constexpr bool isInheritedPropertyTable[cssPropertyIDEnumValueCount] = {
     false, // CSSPropertyID::TestBoundedRepetitionWithSpacesWithTypeNoSingleItemOpt
     false, // CSSPropertyID::TestBoundedRepetitionWithSpacesWithTypeWithDefaultPrevious
     false, // CSSPropertyID::TestBoundedRepetitionWithSpacesWithTypeWithDefaultPreviousTwo
+    false, // CSSPropertyID::TestCodegenGroupVariantFirst
+    false, // CSSPropertyID::TestCodegenGroupVariantSecond
+    false, // CSSPropertyID::TestCodegenSubgroupVariantFirst
+    false, // CSSPropertyID::TestCodegenSubgroupVariantSecond
     false, // CSSPropertyID::TestColor
     false, // CSSPropertyID::TestColorAllowsTypesAbsolute
     false, // CSSPropertyID::TestColorPropertyWithVisitedLinkSupport
@@ -946,6 +962,270 @@ bool CSSProperty::isKeywordValidForPropertyValues(CSSPropertyID id, CSSValueID k
         return std::ranges::find(validKeywordsForWebkitTestPrefixedValues, keyword) != validKeywordsForWebkitTestPrefixedValues.end();
     default:
         return false;
+    }
+}
+
+OptionSet<CSSPropertyValueType> CSSProperty::valueTypesForProperty(CSSPropertyID id)
+{
+    switch (id) {
+    case CSSPropertyID::TestTopPriority:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestHighPriority:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestMediumPriority:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::BackgroundCoordinatedValueListPropertyTestDiscrete:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::BackgroundCoordinatedValueListPropertyTestTwo:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestAnimationWrapper:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestAnimationWrapperAccelerationAlways:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestAnimationWrapperAccelerationThreadedOnly:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestBoundedRepetitionWithCommas:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestBoundedRepetitionWithCommasFixed:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestBoundedRepetitionWithCommasNoSingleItemOpt:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestBoundedRepetitionWithCommasSingleItemOpt:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestBoundedRepetitionWithSpaces:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestBoundedRepetitionWithSpacesFixed:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestBoundedRepetitionWithSpacesNoSingleItemOpt:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestBoundedRepetitionWithSpacesSingleItemOpt:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestBoundedRepetitionWithSpacesWithType:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestBoundedRepetitionWithSpacesWithTypeNoSingleItemOpt:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestBoundedRepetitionWithSpacesWithTypeWithDefaultPrevious:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestBoundedRepetitionWithSpacesWithTypeWithDefaultPreviousTwo:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestColor:
+        return { CSSPropertyValueType::Color };
+    case CSSPropertyID::TestColorAllowsTypesAbsolute:
+        return { CSSPropertyValueType::Color };
+    case CSSPropertyID::TestColorPropertyWithVisitedLinkSupport:
+        return { CSSPropertyValueType::Color };
+    case CSSPropertyID::TestCustomExtractor:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestImage:
+        return { CSSPropertyValueType::Image };
+    case CSSPropertyID::TestImageNoImageSet:
+        return { CSSPropertyValueType::Image };
+    case CSSPropertyID::TestMatchAllAnyOrder:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestMatchAllAnyOrderWithCustomType:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestMatchAllAnyOrderWithOptional:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestMatchAllAnyOrderWithOptionalAndCustomType:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestMatchAllAnyOrderWithOptionalAndMultipleRequiredAndCustomType:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestMatchAllAnyOrderWithOptionalAndMultipleRequiredAndCustomTypeNoSingleItemOpt:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestMatchAllAnyOrderWithOptionalAndMultipleRequiredAndPreserveOrderAndCustomType:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestMatchAllAnyOrderWithOptionalAndMultipleRequiredAndPreserveOrderAndCustomTypeNoSingleItemOpt:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestMatchAllAnyOrderWithOptionalAndPreserveOrderAndCustomType:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestMatchAllAnyOrderWithOptionalNoSingleItemOpt:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestMatchAllAnyOrderWithOptionalSingleItemOpt:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestMatchAllAnyOrderWithOptionalWithPreserveOrder:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestMatchAllAnyOrderWithOptionalWithPreserveOrderNoSingleItemOpt:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestMatchAllAnyOrderWithPreserveOrder:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestMatchAllAnyOrderWithPreserveOrderAndCustomType:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestMatchAllAnyOrderWithPreserveOrderNoSingleItemOpt:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestMatchAllOrdered:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestMatchAllOrderedWithCustomType:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestMatchAllOrderedWithOptional:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestMatchAllOrderedWithOptionalAndCustomType:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestMatchAllOrderedWithOptionalAndCustomTypeAndNoSingleItemOpt:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestMatchAllOrderedWithOptionalAndMultipleRequired:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestMatchAllOrderedWithOptionalAndMultipleRequiredAndCustomType:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestMatchAllOrderedWithOptionalNoSingleItemOpt:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestMatchAllOrderedWithOptionalSingleItemOpt:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestMatchOne:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestMatchOneOrMoreAnyOrder:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestMatchOneOrMoreAnyOrderNoSingleItemOpt:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestMatchOneOrMoreAnyOrderWithCustomType:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestMatchOneOrMoreAnyOrderWithCustomTypeNoSingleItemOpt:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestMatchOneOrMoreAnyOrderWithPreserveOrder:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestMatchOneOrMoreAnyOrderWithPreserveOrderAndCustomType:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestMatchOneOrMoreAnyOrderWithPreserveOrderAndCustomTypeNoSingleItemOpt:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestMatchOneOrMoreAnyOrderWithPreserveOrderNoSingleItemOpt:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestMatchOneWithGroupWithSettingsFlag:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestMatchOneWithKeywordWithSettingsFlag:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestMatchOneWithMultipleKeywords:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestMatchOneWithReferenceWithSettingsFlag:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestNumericValueRange:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestProperty:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestRenderStyleHasExplicitlySetPolicyAllAuthorOrigin:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestRenderStyleHasExplicitlySetPolicyAllBorderRadius:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestRenderStyleHasExplicitlySetPolicyValueOnly:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestRenderStyleStorageOneLevelReference:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestRenderStyleStorageOneLevelValue:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestRenderStyleStorageTwoLevelReference:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestRenderStyleStorageTwoLevelValue:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestSettingsOne:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestUnboundedRepetitionWithCommasWithMin:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestUnboundedRepetitionWithCommasWithMinNoSingleItemOpt:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestUnboundedRepetitionWithCommasWithMinSingleItemOpt:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestUnboundedRepetitionWithSpacesNoMin:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestUnboundedRepetitionWithSpacesNoMinNoSingleItemOpt:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestUnboundedRepetitionWithSpacesWithMin:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestUnboundedRepetitionWithSpacesWithMinNoSingleItemOpt:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestUnboundedRepetitionWithSpacesWithMinSingleItemOpt:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestUrlWithModifiers:
+        return { CSSPropertyValueType::URL };
+    case CSSPropertyID::TestUrlWithNoModifiers:
+        return { CSSPropertyValueType::URL };
+    case CSSPropertyID::TestUsingSharedRule:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestUsingSharedRuleExported:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestSinkPriority:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestLogicalPropertyGroupPhysicalHorizontal:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestLogicalPropertyGroupPhysicalVertical:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestLogicalPropertyGroupLogicalBlock:
+        return { CSSPropertyValueType::Calc };
+    case CSSPropertyID::TestLogicalPropertyGroupLogicalInline:
+        return { CSSPropertyValueType::Calc };
+    default:
+        return { };
+    }
+}
+
+Vector<String> CSSProperty::functionsForProperty(CSSPropertyID id, const CSSParserContext& context)
+{
+    UNUSED_PARAM(context);
+    switch (id) {
+    case CSSPropertyID::TestFunctionBoundedParameters: {
+        Vector<String> functions;
+        functions.append("foo()"_s);
+        return functions;
+    }
+    case CSSPropertyID::TestFunctionFixedParameters: {
+        Vector<String> functions;
+        functions.append("foo()"_s);
+        return functions;
+    }
+    case CSSPropertyID::TestFunctionNoParameters: {
+        Vector<String> functions;
+        functions.append("foo()"_s);
+        return functions;
+    }
+    case CSSPropertyID::TestFunctionParametersMatchAllAnyOrder: {
+        Vector<String> functions;
+        functions.append("foo()"_s);
+        return functions;
+    }
+    case CSSPropertyID::TestFunctionParametersMatchAllAnyOrderWithOptional: {
+        Vector<String> functions;
+        functions.append("foo()"_s);
+        return functions;
+    }
+    case CSSPropertyID::TestFunctionParametersMatchAllOrdered: {
+        Vector<String> functions;
+        functions.append("foo()"_s);
+        return functions;
+    }
+    case CSSPropertyID::TestFunctionParametersMatchAllOrderedWithOptional: {
+        Vector<String> functions;
+        functions.append("foo()"_s);
+        return functions;
+    }
+    case CSSPropertyID::TestFunctionParametersMatchOneOrMoreAnyOrder: {
+        Vector<String> functions;
+        functions.append("foo()"_s);
+        return functions;
+    }
+    case CSSPropertyID::TestFunctionSingleParameter: {
+        Vector<String> functions;
+        functions.append("foo()"_s);
+        return functions;
+    }
+    case CSSPropertyID::TestFunctionSingleParameterMatchOne: {
+        Vector<String> functions;
+        functions.append("foo()"_s);
+        return functions;
+    }
+    case CSSPropertyID::TestFunctionSingleParameterOptional: {
+        Vector<String> functions;
+        functions.append("foo()"_s);
+        return functions;
+    }
+    case CSSPropertyID::TestFunctionUnboundedParametersNoMin: {
+        Vector<String> functions;
+        functions.append("foo()"_s);
+        return functions;
+    }
+    case CSSPropertyID::TestFunctionUnboundedParametersWithMinimum: {
+        Vector<String> functions;
+        functions.append("foo()"_s);
+        return functions;
+    }
+    default:
+        return { };
     }
 }
 

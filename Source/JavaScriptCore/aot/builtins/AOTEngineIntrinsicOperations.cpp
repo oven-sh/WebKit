@@ -100,7 +100,6 @@ static JSValue resumeBytecodeGenerator(JSGlobalObject* globalObject, VM& vm, JSG
     arguments.append(jsNumber(state));
     arguments.append(value);
     arguments.append(jsNumber(static_cast<int32_t>(mode)));
-    arguments.append(field(JSGenerator::Field::Frame).get());
     ASSERT(!arguments.hasOverflowed());
     JSValue result = call(globalObject, body, JSC::getCallData(body), field(JSGenerator::Field::This).get(), arguments);
     if (Exception* exception = scope.exception()) [[unlikely]] {

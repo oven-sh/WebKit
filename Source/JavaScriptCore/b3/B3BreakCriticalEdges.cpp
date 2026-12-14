@@ -33,7 +33,7 @@
 #include "B3BlockInsertionSet.h"
 #include "B3ValueInlines.h"
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 void breakCriticalEdges(Procedure& proc)
 {
@@ -65,7 +65,7 @@ void breakCriticalEdges(Procedure& proc)
         proc.invalidateCFG();
 }
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)
 

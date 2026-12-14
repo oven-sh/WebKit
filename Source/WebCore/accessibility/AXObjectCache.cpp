@@ -103,6 +103,7 @@
 #include "HTMLProgressElement.h"
 #include "HTMLSelectElement.h"
 #include "HTMLSummaryElement.h"
+#include "HTMLTableCaptionElement.h"
 #include "HTMLTableElement.h"
 #include "HTMLTablePartElement.h"
 #include "HTMLTableRowElement.h"
@@ -4331,8 +4332,7 @@ void AXObjectCache::postLiveRegionChangeNotification(AccessibilityObject& object
         m_liveRegionChangedPostTimer.stop();
 
     Ref objectRef = object;
-    if (!m_changedLiveRegions.contains(objectRef))
-        m_changedLiveRegions.add(WTF::move(objectRef));
+    m_changedLiveRegions.add(WTF::move(objectRef));
 
     m_liveRegionChangedPostTimer.startOneShot(0_s);
 }
@@ -4350,16 +4350,24 @@ void AXObjectCache::processChangedLiveRegions()
 
     auto changedLiveRegions = std::exchange(m_changedLiveRegions, { });
 
+    // An object can be removed from the cache (and thus detached and unregistered) after it was queued here,
+    // but before we process it. Skip those so a dead AXID isn't re-registered with the live region manager.
 #if PLATFORM(COCOA)
     if (m_liveRegionManager) {
-        for (auto& object : changedLiveRegions)
+        for (auto& object : changedLiveRegions) {
+            if (object->isDetached())
+                continue;
             m_liveRegionManager->handleLiveRegionChange(object.get());
+        }
         return;
     }
 #endif
 
-    for (auto& object : changedLiveRegions)
+    for (auto& object : changedLiveRegions) {
+        if (object->isDetached())
+            continue;
         postNotification(object.ptr(), protect(object->document()).get(), AXNotification::LiveRegionChanged);
+    }
 }
 
 void AXObjectCache::onScrollbarUpdate(ScrollView& view)
@@ -4898,6 +4906,10 @@ void AXObjectCache::handleAttributeChange(Element* element, const QualifiedName&
             if (oldValue.isEmpty() || newValue.isEmpty())
                 axObject->updateRole();
         }
+
+        // ARIA labeling takes precedence over a table's caption, so the caption's LabelFor relation may need to be added or removed.
+        if (is<HTMLTableElement>(*element))
+            relationsNeedUpdate(true);
         handleTextChanged(axObject.get());
     } else if (attrName == aria_checkedAttr)
         checkedStateChanged(*element);
@@ -5116,6 +5128,10 @@ void AXObjectCache::updateLabeledBy(Element* element)
 
     bool changedRelation = removeRelation(*element, AXRelation::LabeledBy);
     changedRelation |= addRelation(*element, aria_labelledbyAttr);
+    // Removing the LabeledBy relations also dropped any that come from the element's own content, like a fieldset's
+    // legend or a table's caption, so add those back too.
+    if (isAnyOf<HTMLFieldSetElement, HTMLTableElement>(*element))
+        addLabelForRelation(*element);
     if (changedRelation)
         dirtyIsolatedTreeRelations();
 }
@@ -6639,6 +6655,18 @@ void AXObjectCache::performDeferredCacheUpdate(ForceLayout forceLayout)
                 markRelationsDirty();
             }
 
+            if (RefPtr table = dynamicDowncast<HTMLTableElement>(*element)) {
+                // A table was added or removed. Only one with a caption has a relation to update.
+                m_elementsWithRelationAttributes.add(*table);
+                if (table->caption())
+                    markRelationsDirty();
+            } else if (is<HTMLTableCaptionElement>(*element)) {
+                // A caption (which can label a table) was added or removed.
+                if (RefPtr parentTable = dynamicDowncast<HTMLTableElement>(element->parentNode()))
+                    m_elementsWithRelationAttributes.add(*parentTable);
+                markRelationsDirty();
+            }
+
 #if PLATFORM(COCOA)
             if (m_formActivityMonitor && element->isConnected())
                 m_formActivityMonitor->onChangedContent(*element);
@@ -7777,7 +7805,7 @@ bool AXObjectCache::addRelation(AccessibilityObject* origin, AccessibilityObject
         m_relations.add(originID, AXRelations { { std::to_underlying(relation), { targetID } } });
     } else if (auto targetsIterator = relationsIterator->value.find(std::to_underlying(relation)); targetsIterator == relationsIterator->value.end()) {
         // No relation of this type for this object, add the first one.
-        relationsIterator->value.add(std::to_underlying(relation), ListHashSet { targetID });
+        relationsIterator->value.add(std::to_underlying(relation), OrderedHashSet { targetID });
     } else {
         // There are already relations of this type for the object. Add the new relation.
         if (relation == AXRelation::ActiveDescendant
@@ -7831,8 +7859,6 @@ void AXObjectCache::removeAllRelations(AXID axID)
     auto it = m_relations.find(axID);
     if (it == m_relations.end())
         return;
-
-    m_recentlyRemovedRelations.add(axID, it->value);
 
     for (auto relation : it->value.keys()) {
         auto symmetric = symmetricRelation(static_cast<AXRelation>(relation));
@@ -7922,7 +7948,6 @@ void AXObjectCache::updateRelationsIfNeeded()
 
     relationsNeedUpdate(false);
     m_relations.clear();
-    m_recentlyRemovedRelations.clear();
     m_relationTargets.clear();
     m_unresolvedRelationTargetIds.clear();
     m_referencedRelationTargetIds.clear();
@@ -7973,7 +7998,7 @@ void AXObjectCache::updateRelationsForTree(ContainerNode& rootNode)
         // For instance, LabelFor in HTMLLabelElements.
         addLabelForRelation(element);
 
-        if (hasRelationAttribute || is<HTMLLabelElement>(element.get()) || is<HTMLFieldSetElement>(element.get()))
+        if (hasRelationAttribute || isAnyOf<HTMLLabelElement, HTMLFieldSetElement, HTMLTableElement>(element))
             m_elementsWithRelationAttributes.add(element);
     }
 }
@@ -8111,6 +8136,12 @@ void AXObjectCache::addLabelForRelation(Element& origin)
         CheckedPtr legendRenderer = fieldsetRenderer ? fieldsetRenderer->findFieldsetLegend(RenderBlock::FieldsetIncludeFloatingOrOutOfFlow) : nullptr;
         if (RefPtr legend = legendRenderer ? legendRenderer->element() : nullptr)
             addedRelation |= addRelation(*legend, origin, AXRelation::LabelFor);
+    }
+
+    if (RefPtr table = dynamicDowncast<HTMLTableElement>(origin)) {
+        // A table is labeled by its first caption child, unless that caption is hidden.
+        if (RefPtr caption = table->caption(); caption && (caption->renderer() || caption->hasDisplayContents()))
+            addedRelation |= addRelation(*caption, origin, AXRelation::LabelFor);
     }
 
     if (addedRelation)
@@ -8371,7 +8402,7 @@ bool AXObjectCache::isDescendantOfRelatedNode(Node& node)
     return false;
 }
 
-std::optional<ListHashSet<AXID>> AXObjectCache::relatedObjectIDsFor(const AXCoreObject& object, AXRelation relation, UpdateRelations updateRelations)
+std::optional<OrderedHashSet<AXID>> AXObjectCache::relatedObjectIDsFor(const AXCoreObject& object, AXRelation relation, UpdateRelations updateRelations)
 {
     if (updateRelations == UpdateRelations::Yes)
         updateRelationsIfNeeded();

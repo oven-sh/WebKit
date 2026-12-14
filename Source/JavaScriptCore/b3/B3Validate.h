@@ -33,7 +33,7 @@
 #include <wtf/Vector.h>
 #include <wtf/text/UTF8CStringView.h>
 
-namespace JSC { namespace B3 {
+namespace JSC::B3 {
 
 class BasicBlock;
 class Dominators;
@@ -73,6 +73,6 @@ void validateAfterPhase(Procedure&, UTF8CStringView dumpBefore = { });
 
 JS_EXPORT_PRIVATE std::optional<ValidationRule> findViolatedRule(Procedure&);
 
-} } // namespace JSC::B3
+} // namespace JSC::B3
 
 #endif // ENABLE(B3_JIT)

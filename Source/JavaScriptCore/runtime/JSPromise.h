@@ -121,6 +121,8 @@ public:
 
     JSValue asyncStackTraceContext() const;
 
+    bool hasUnhandledRejectionChain() const;
+
 #if USE(BUN_JSC_ADDITIONS)
     void forEachPendingReaction(const ScopedLambda<bool(InternalMicrotask, JSValue, JSValue)>&) const;
     // The promise that a reaction with this cell settles, directly or at the end of a chain of reactions.
