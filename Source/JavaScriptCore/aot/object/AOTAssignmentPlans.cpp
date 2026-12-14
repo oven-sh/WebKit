@@ -416,7 +416,7 @@ NEVER_INLINE MappedCopy& AssignmentPlanCache::placeForNewMappedCopy(uint64_t has
     for (unsigned probe = 0; probe < maxProbesForMappedCopy; ++probe) {
         std::unique_ptr<MappedCopy>& place = placeForMappedCopy(hash, probe);
         if (!place) {
-            place = makeUniqueWithoutFastMallocCheck<MappedCopy>();
+            place = makeUnique<MappedCopy>();
             ++m_numberOfMappedCopiesTaken;
             return *place;
         }

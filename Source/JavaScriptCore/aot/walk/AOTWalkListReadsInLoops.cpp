@@ -350,8 +350,6 @@ static Reference nameThatEntersLoopInListReadsInLoops(Walker& walker, const Body
     if (Reference field = !index.isParameter(enters) && index.opcodeOf(enters) == Opcode::PropGet ? walker.findHoistedField(enters) : Reference())
         return field;
     ValueID read = readOfVariableInLoopInListReadsInLoops(walker.program(), index, enters, firstValueOfLoop);
-    if (!read && !index.isParameter(enters) && index.opcodeOf(enters) == Opcode::ElemGet && walker.standsInCopyOfLoopBuiltForEachMember())
-        return rowFoundUnderKeyInFrontOfLoop(walker, index.value(enters));
     if (!read)
         return valueThatStateHoldsInSlotReadInTurnInListReadsInLoops(walker, index, enters, firstValueOfLoop);
     if (Reference made = index.opcodeOf(read) == Opcode::GetModuleVariable ? objectOfVariablePutOff(walker, index.value(read).variable()) : Reference())
@@ -3577,8 +3575,6 @@ static bool rowFindsListsLeftAsTheyAreInListReadsInLoops(Walker& walker, BlockID
         }
         if (stepsViewByIndexAlone(walker, index, operation) || stepsTextByIndexAlone(walker, index, operation) || callPreservesArrays(walker, operation, typeInRow) || convertsCheckedCounter(walker, operation, inputHead, entering))
             continue;
-        if (operation.opcode() == Opcode::ElemGet && walker.standsInCopyOfLoopBuiltForEachMember() && rowFoundUnderKeyInFrontOfLoop(walker, operation))
-            continue;
         if (operation.opcode() == Opcode::ElemSet && storesListedNumberIntoView(walker, index, operation, typeInRow(operation.objectOperand()), firstValueOfLoop, lists, guesses, proofs))
             continue;
         if (isServedUnderListedElement(walker, index, operation, TypesOfInputs(typeInRow), firstValueOfLoop, lists, guesses, proofs))
@@ -5371,7 +5367,7 @@ static ListsReadInLoop findListsReadInLoopInListReadsInLoops(Walker& walker, Blo
             list.hasAlternateStorage = isEqualityInLoopThatStandsInNoOther || meetsUnknownValue;
             if (list.hasAlternateStorage)
                 list.alternateStorage = ArrayStorage::Other;
-            list.keepsStorageWithoutAlternate |= walker.walksNumericListCopy() || meetsNumericElement;
+            list.keepsStorageWithoutAlternate |= meetsNumericElement;
             if (meetsNumericElement)
                 walker.count(StatisticID::ElementsHeldAgainstNumbers);
         }
@@ -5676,7 +5672,7 @@ static ListsReadInLoop findListsReadInLoopInListReadsInLoops(Walker& walker, Blo
                 list.admitsInt32Storage = true;
                 list.hasAlternateStorage = !textOfLoopStoresIntoList(taken);
                 list.alternateStorage = ArrayStorage::Other;
-                list.keepsStorageWithoutAlternate = isOrdered || walker.walksNumericListCopy();
+                list.keepsStorageWithoutAlternate = isOrdered;
                 list.isComparedByCallee = isOrdered;
                 walker.count(StatisticID::ElementsComparedByCallees);
             }
@@ -6135,8 +6131,6 @@ static ListsReadInLoop findListsReadInLoopInListReadsInLoops(Walker& walker, Blo
             bool asksPlainVector = operation.opcode() == Opcode::HasContiguousIndex;
             bool storesByKey = operation.opcode() == Opcode::ElemSet;
             if (operation.opcode() != Opcode::ElemGet && !storesByKey && !readsLength && !asksPlainVector)
-                continue;
-            if (operation.opcode() == Opcode::ElemGet && walker.standsInCopyOfLoopBuiltForEachMember() && rowFoundUnderKeyInFrontOfLoop(walker, operation))
                 continue;
             ValueID input = valueThatEntersLoopInListReadsInLoops(index, asksPlainVector ? operation.arrayOperand() : operation.objectOperand(), firstValueOfLoop);
             Reference nameReadInTurn = input.index() >= firstValueOfLoop ? nameThatEntersLoopInListReadsInLoops(walker, index, input, firstValueOfLoop) : Reference();

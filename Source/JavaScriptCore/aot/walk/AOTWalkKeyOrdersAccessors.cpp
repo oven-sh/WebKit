@@ -268,11 +268,6 @@ static std::optional<ProxyWrittenIntoVariable> findProxyInVariable(const Walker&
     return std::nullopt;
 }
 
-bool isKnownProxy(const Walker& walker, Reference value)
-{
-    return findKnownProxy(walker, value) || findProxyInVariable(walker, value, BuiltinNames::get);
-}
-
 TypeID typeOfReadThroughKnownProxy(Walker& walker, Reference proxy)
 {
     if (std::optional<ProxyWrittenIntoVariable> written = findProxyInVariable(walker, proxy, BuiltinNames::get))

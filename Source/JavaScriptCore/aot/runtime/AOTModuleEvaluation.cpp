@@ -810,6 +810,7 @@ void Modules::forgetTemplateObjects(ModuleID file)
 
 auto Modules::recordedRequireIndex() -> RecordedRequireIndex&
 {
+    settleOrdinaryRequires();
     if (!m_recordedRequireIndex) {
         m_recordedRequireIndex = makeUniqueWithoutFastMallocCheck<RecordedRequireIndex>();
         for (uint64_t key : m_recordedRequires.keys())
@@ -899,6 +900,7 @@ void Modules::forgetWhatFileRequired(ModuleID file)
     }
     for (uint64_t key : recordedRequireIndex().byReferrer.take(file.index() + 1))
         m_recordedRequires.remove(key);
+    forgetLastRequirers();
 }
 
 bool Modules::hasSynchronousLoadFetched(ModuleID file)
@@ -991,10 +993,10 @@ void Modules::discardFailedEvaluation(ModuleID file)
     }
     m_testFilesOutOfRequireCache.clear(file.index());
     forgetWhatFileRequired(file);
-    if (WaysToModule* ways = waysToIfRecorded(file))
-        ways->firstRequirer = std::nullopt;
+    forgetFirstRequirerOf(file);
     for (uint64_t key : recordedRequireIndex().byTarget.take(file.index()))
         m_recordedRequires.remove(key);
+    forgetLastRequirers();
     m_pendingFirstRequireTargets.removeAll(file);
     setStatus(file, ModuleStatus::Linked);
 }
@@ -1357,13 +1359,15 @@ bool Modules::isBegunForStatement(ModuleID moduleOrFacade) const
     return facade && status(*facade) == ModuleStatus::Evaluating;
 }
 
+bool Modules::isEvaluatingModuleOrFileBehind(ModuleID moduleOrFacade) const
+{
+    return status(moduleOrFacade) == ModuleStatus::Evaluating || status(fileOf(moduleOrFacade)) == ModuleStatus::Evaluating;
+}
+
 std::optional<ModuleID> Modules::evaluatingModuleOrFacade(const EagerLoad& load) const
 {
-    auto isBeingEvaluated = [&](ModuleID moduleOrFacade) {
-        return status(moduleOrFacade) == ModuleStatus::Evaluating || status(fileOf(moduleOrFacade)) == ModuleStatus::Evaluating;
-    };
     if (load.moduleOrFacade)
-        return isBeingEvaluated(*load.moduleOrFacade) ? load.moduleOrFacade : std::nullopt;
+        return isEvaluatingModuleOrFileBehind(*load.moduleOrFacade) ? load.moduleOrFacade : std::nullopt;
     for (const ModuleRequestData& request : m_table.requests(load.root)) {
         if (request.isRequire)
             continue;
@@ -1373,10 +1377,17 @@ std::optional<ModuleID> Modules::evaluatingModuleOrFacade(const EagerLoad& load)
                 break;
             continue;
         }
-        if (isBeingEvaluated(imported))
+        if (isEvaluatingModuleOrFileBehind(imported))
             return imported;
     }
     return std::nullopt;
+}
+
+std::optional<ModuleID> Modules::evaluatingRequestOfRoot(EagerLoad& load) const
+{
+    if (!load.runningRequestOfRoot || !isEvaluatingModuleOrFileBehind(*load.runningRequestOfRoot))
+        load.runningRequestOfRoot = evaluatingModuleOrFacade(load);
+    return load.runningRequestOfRoot;
 }
 
 bool Modules::shouldDeferAsyncLoad(ModuleID moduleOrFacade) const
@@ -5512,8 +5523,10 @@ JSValue Modules::requireThroughCache(ModuleID target, ModuleID referrer)
     JSValue answered = isMockedLibraryModule(target) ? answerRequireWithMock(target, referrer) : answerRequire(target);
     RETURN_IF_EXCEPTION(scope, { });
     addToRequireCache(target, answered);
-    if (referrer)
-        ensureWaysTo(target).firstRequirer = referrer;
+    if (referrer) {
+        ensureWaysTo(target);
+        setFirstRequirerOf(target, referrer);
+    }
     return answered;
 }
 
@@ -6471,6 +6484,67 @@ NEVER_INLINE void Modules::lookAtExportsOfModuleObject(ModuleID module, RequireR
         readExportsOffModuleObjectIntoVariable(module);
 }
 
+bool Modules::tryRecordOrdinaryRequire(ModuleID target, ModuleID referrer)
+{
+    bool isOrdinaryRun = m_showsWaysBetweenModuleObjects && m_isMainCommonJSModuleDecided && !m_mocks && !m_loadsModulesIndividually && !m_hasRequestedPreload
+        && !m_hasBegunTestFile && !m_hasReloadableModules && !m_activeMockCount && m_evictedFiles.isEmpty();
+    if (!isOrdinaryRun || data(target).kind != ModuleKind::CommonJs || !isFileOfProgram(target) || wasLetGoByLoader(target))
+        return false;
+    const LoadedModule* required = loadedIfExists(target);
+    const LoadedModule* requirer = loadedIfExists(referrer);
+    auto hasModuleObject = [](const LoadedModule* loaded) {
+        return loaded && (loaded->requirer || loaded->moduleObjectFromRequire || loaded->failedModuleObject || loaded->hasStaleFirstRequire);
+    };
+    if (hasModuleObject(required) || hasModuleObject(requirer))
+        return false;
+
+    ModuleStatus current = status(target);
+    uint32_t referrerFromOne = referrer.index() + 1;
+    uint64_t pair = static_cast<uint64_t>(referrerFromOne) << 32 | target.index();
+    if (current == ModuleStatus::Evaluated || current == ModuleStatus::Evaluating) {
+        if (m_lastRequirers.isEmpty()) [[unlikely]]
+            m_lastRequirers.fill(0, m_storedStatuses.size());
+        if (std::exchange(m_lastRequirers[target.index()], referrerFromOne) == referrerFromOne)
+            return true;
+        constexpr size_t fewestSettledTogether = 1024;
+        if (m_ordinaryRequires.size() >= std::max<size_t>(fewestSettledTogether, 2 * m_recordedRequires.size())) [[unlikely]]
+            settleOrdinaryRequiresSlowCase();
+        m_ordinaryRequires.append(pair);
+        return true;
+    }
+    if (current > ModuleStatus::Linked)
+        return false;
+
+    if (!m_recordedRequires.add(pair, RecordedRequire::Begun).isNewEntry)
+        return false;
+    if (m_recordedRequireIndex) [[unlikely]]
+        m_recordedRequireIndex->addRequire(pair);
+    bool isRequestedByLoader = wasRequestedByLoader(target);
+    if (!isRequestedByLoader)
+        m_filesLoadedByRequire.set(target.index());
+    if (isRequestedByLoader || firstRequirerOf(target) || (required && required->firstUncompiledRequirer))
+        return true;
+    setFirstRequirerOf(target, referrer);
+    m_firstRequires.append({ referrer, target });
+    if (m_recordedRequireIndex) [[unlikely]]
+        m_recordedRequireIndex->addFirstRequire(referrer, target);
+    return true;
+}
+
+NEVER_INLINE void Modules::settleOrdinaryRequiresSlowCase()
+{
+    for (uint64_t pair : std::exchange(m_ordinaryRequires, { })) {
+        auto recorded = m_recordedRequires.add(pair, RecordedRequire::Returned);
+        if (!recorded.isNewEntry) {
+            if (recorded.iterator->value != RecordedRequire::Begun)
+                continue;
+            recorded.iterator->value = RecordedRequire::Returned;
+        } else if (m_recordedRequireIndex)
+            m_recordedRequireIndex->addRequire(pair);
+        ensureWaysTo(ModuleID(static_cast<uint32_t>(pair >> 32) - 1)).requiredModules.append(ModuleID(static_cast<uint32_t>(pair)));
+    }
+}
+
 template<Modules::RequireResolver resolver>
 void Modules::recordRequire(ModuleID target, ModuleID referrer, bool isFromCreatedRequire, JSObject* staleRequirerObject, bool isAfterLoad)
 {
@@ -6523,6 +6597,7 @@ void Modules::recordRequire(ModuleID target, ModuleID referrer, bool isFromCreat
         markNamespaceAsRequired(target);
     if (!m_showsWaysBetweenModuleObjects || !(isFileOfProgram(target) || targetData.kind == ModuleKind::Data))
         return;
+    settleOrdinaryRequires();
     if (isCommonJSFile)
         noteRequireOfFile(target);
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
@@ -6574,7 +6649,8 @@ void Modules::recordRequire(ModuleID target, ModuleID referrer, bool isFromCreat
         LoadedModule* required = loadedIfExists(target);
         if (firstRequirerOf(target) || (required && (required->firstUncompiledRequirer || (required->isCreatedByRequireCache && required->moduleObjectFromRequire))) || (isCommonJSFile && wasRequestedByLoader(target)))
             return;
-        ensureWaysTo(target).firstRequirer = referrer;
+        ensureWaysTo(target);
+        setFirstRequirerOf(target, referrer);
         bool isListed = required && std::exchange(required->hasStaleFirstRequire, false) && filesFirstRequiredBy(referrer).contains(target);
         if (!isListed) {
             m_firstRequires.append({ referrer, target });
@@ -6706,10 +6782,17 @@ bool Modules::wasRequestedByLoader(ModuleID file)
 
 bool Modules::wasRequestedByLoad(EagerLoad& load, ModuleID file)
 {
-    std::optional<ModuleID> running = evaluatingModuleOrFacade(load);
+    if (load.moduleOrFacade == load.root) {
+        if (file != fileOf(load.root) || !isEvaluatingModuleOrFileBehind(*load.moduleOrFacade))
+            return false;
+        load.requested.ensureSize(m_table.size());
+        load.requested.quickSet(file.index());
+        return true;
+    }
+    std::optional<ModuleID> running = evaluatingRequestOfRoot(load);
     if (!running)
         return false;
-    if (load.requested.isEmpty()) {
+    if (!std::exchange(load.hasBegunToCollectRequests, true)) {
         load.requested.ensureSize(m_table.size());
         load.requested.quickSet(fileOf(load.root).index());
         load.nextLevelImporters.append(load.root);
@@ -7000,6 +7083,7 @@ void Modules::discardModuleObjectOfMock(ModuleID file)
         case RecordedRequire::ReturnedAndNotListed:
             m_recordedRequires.remove(recorded);
             recordedRequireIndex().removeRequire(key);
+            forgetLastRequirers();
             break;
         }
     }
@@ -7011,8 +7095,8 @@ void Modules::discardModuleObjectOfMock(ModuleID file)
     loaded->exportsGivenToObjectMadeByRequire.set(*this, JSValue());
     loaded->firstUncompiledRequirer.set(*this, nullptr);
     loaded->hasStaleFirstRequire = true;
-    if (WaysToModule* ways = waysToIfRecorded(file))
-        ways->firstRequirer = requirerInFlight;
+    if (waysToIfRecorded(file))
+        setFirstRequirerOf(file, requirerInFlight);
 }
 
 void Modules::clearNewChildren(ModuleID module)
@@ -7102,11 +7186,13 @@ void Modules::clearRejectedFirstRequire(ModuleID required)
     bool hasUncompiledFirstRequirer = !requirer && loaded && loaded->firstUncompiledRequirer;
     if (!requirer && !hasUncompiledFirstRequirer)
         return;
+    settleOrdinaryRequires();
     bool hadNotReturned = m_recordedRequires.removeIf([&](const auto& recorded) {
         return static_cast<uint32_t>(recorded.key) == required.index() && recorded.value == RecordedRequire::BegunFirstESModuleRequire;
     });
     if (!hadNotReturned)
         return;
+    forgetLastRequirers();
     if (hasUncompiledFirstRequirer) {
         loaded->firstUncompiledRequirer.set(*this, nullptr);
         return;
