@@ -8323,17 +8323,27 @@ bool Walker::isWhatHeadNamesForHandler(size_t frameIndex, ValueID argument, Refe
         return read;
     };
     auto joinsNamesOf = [&](ValueID joined, ValueID named) {
-        if (m_code.isConstant(joined) || m_code.at(joined).opcode != Opcode::Parameter)
-            return false;
-        const Block& block = m_code.at(m_code.blockOf(joined));
-        EdgeID edge = block.firstEdgeIn();
-        if (!edge || block.isEntry || block.isLoopHead || block.isHandlerBlock())
-            return false;
-        uint32_t place = block.placeOfParameter(joined);
-        for (; edge; edge = m_code.at(edge).nextInto()) {
-            std::span<const ValueID> arguments = m_code.at(edge).arguments();
-            if (place >= arguments.size() || !arguments[place] || behindNamesAndChecks(arguments[place]) != named)
+        Vector<ValueID, 8> pending { joined };
+        HashSet<ValueID> joins;
+        while (!pending.isEmpty()) {
+            ValueID value = pending.takeLast();
+            if (value == named)
+                continue;
+            if (!value || m_code.isConstant(value) || m_code.at(value).opcode != Opcode::Parameter)
                 return false;
+            if (!joins.add(value).isNewEntry)
+                continue;
+            const Block& block = m_code.at(m_code.blockOf(value));
+            EdgeID edge = block.firstEdgeIn();
+            if (!edge || block.isEntry || block.isLoopHead || block.isHandlerBlock())
+                return false;
+            uint32_t place = block.placeOfParameter(value);
+            for (; edge; edge = m_code.at(edge).nextInto()) {
+                std::span<const ValueID> arguments = m_code.at(edge).arguments();
+                if (place >= arguments.size() || !arguments[place])
+                    return false;
+                pending.append(behindNamesAndChecks(arguments[place]));
+            }
         }
         return true;
     };
