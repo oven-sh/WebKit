@@ -217,6 +217,7 @@ private:
     void publish(Object, Events, Step);
     void publish(Step, Node);
     void publishWhatWakesJoinedThreads();
+    void publishRejectionsOfJoins();
     void publishContents();
     void findEventsOfCalls();
     Vector<Events> eventsOnWaysFromDominators(Activation, const Vector<Events>& ofBlocks);
@@ -854,6 +855,29 @@ void Classifier::publishWhatWakesJoinedThreads()
     }
 }
 
+// If join() returns a rejected promise, another thread may be reporting it by the time that the joiner handles it.
+// That thread neither settles the promise nor reads a value, so the promise itself is not published.
+void Classifier::publishRejectionsOfJoins()
+{
+    BitVector isJoined;
+    for (Node node : m_flow.joinedOutcomes) {
+        for (Object outcome : m_flow.objectsOf(node))
+            isJoined.set(outcome.index());
+    }
+    for (uint32_t index = 0; index < m_objects.size(); ++index) {
+        const ObjectData& data = m_flow.objects[index];
+        if (data.kind != ObjectKind::Outcome || !(isJoined.get(index) || data.reach != Reach::Followed || data.localReach != Reach::Followed))
+            continue;
+        for (Object promise : m_flow.contentsOf(Object(index), Slot::Value)) {
+            if (!m_flow.at(promise).is(BuiltinClasses::Promise))
+                continue;
+            at(promise).isAlwaysShared = true;
+            for (Object reason : m_flow.contentsOf(promise, Slot::Reason))
+                publish(reason, allEvents, { });
+        }
+    }
+}
+
 void Classifier::findEventsOfCalls()
 {
     Vector<Activation> worklist;
@@ -1020,6 +1044,7 @@ bool Classifier::findWhatIsPublished()
     if (m_flow.tellsLibraryApart())
         publishResultsLeftWithLibrary();
     publishWhatWakesJoinedThreads();
+    publishRejectionsOfJoins();
     do {
         m_hasChanged = false;
         findWhatRunsOffMainThread();

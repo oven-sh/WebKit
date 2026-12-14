@@ -361,6 +361,7 @@ public:
     Vector<NodeAtStep> timers;
     Vector<NodeAtStep> changesOfHostState;
     Vector<NodeAtStep> changesOfStorage;
+    Vector<Node> joinedOutcomes; // Not by asyncJoin().
     Vector<Node> restricted;
     Vector<Node> operandsOfDelete;
     Vector<NodeAtStep> operandsOfAtomics;
