@@ -1107,10 +1107,9 @@ BitVector StateOfLinkReach::findFilesThatHaveRunToTheirEndWhereOthersNameThem() 
         ModuleID id = toVisit.takeLast();
         const Module& module = m_program.at(id);
         bool isFoundUnfinished = isRequired.quickGet(id.index()) || module.flags.containsAny(flagsOfModulesEvaluatedOutOfOrder);
-        bool exportsNothing = module.kind == ModuleKind::SourceText && module.exports.isEmpty() && module.syntheticExports.isEmpty() && std::ranges::none_of(module.requests, &ModuleRequest::isDynamicStarExport);
-        if (isFoundUnfinished && !exportsNothing)
+        if (isFoundUnfinished)
             continue;
-        if (!isFoundUnfinished && module.kind == ModuleKind::SourceText && module.body && !isModuleOfBundle(m_program, id) && module.flags.contains(ModuleFlags::CachesEvaluationError) && !waitsForOthers.quickGet(id.index()))
+        if (module.kind == ModuleKind::SourceText && module.body && !isModuleOfBundle(m_program, id) && module.flags.contains(ModuleFlags::CachesEvaluationError) && !waitsForOthers.quickGet(id.index()))
             found.quickSet(id.index());
         for (const ModuleRequest& request : module.requests) {
             if (request.completes && request.phase == ImportPhase::Evaluation && !--requestsLeft[request.target.index()])
