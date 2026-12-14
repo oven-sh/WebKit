@@ -98,9 +98,10 @@ static JumpList stepInsideOrderOfImage(StubAssembler& jit, const KeyOrderRegiste
     jit.and32(TrustedImm32(orderWordOrderMask), r.words, r.entry);
     jit.load16(Address(layout, OBJECT_OFFSETOF(LayoutData, numberOfOrders)), limit);
     doesNotApply.append(jit.branch32(CCallHelpers::AboveOrEqual, r.entry, limit));
-    jit.load32(Address(layout, OBJECT_OFFSETOF(LayoutData, ordersOffset)), limit);
-    jit.addPtr(tables, limit);
-    jit.load32(BaseIndex(limit, r.entry, CCallHelpers::TimesFour), r.entry);
+    jit.lshift32(TrustedImm32(2), r.entry);
+    jit.add32(Address(layout, OBJECT_OFFSETOF(LayoutData, ordersOffset)), r.entry);
+    jit.addPtr(tables, r.entry);
+    jit.load32(Address(r.entry), r.entry);
     jit.addPtr(tables, r.entry);
     jit.urshift32(TrustedImm32(orderWordCountShift), r.words);
     jit.load16(Address(r.entry), limit);
