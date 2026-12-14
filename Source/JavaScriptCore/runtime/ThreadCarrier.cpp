@@ -2221,9 +2221,13 @@ ALWAYS_INLINE bool ThreadCarrier::runFunction(JSThread* thread)
     thread->m_indexOfQueue.store(JSThread::notQueued, std::memory_order_relaxed);
     setCurrentThread(thread);
     if (m_pool.isTerminating()) [[unlikely]] {
-        // Its event loop may still run.
-        thread->takeValues();
-        return false;
+        // terminateThreads() spares this carrier if it is idle by the time it gets here. The client then counts on every Thread that it has requested.
+        bool wasRequested = thread->m_staysOnVM;
+        if (!wasRequested || m_member->isTerminated.load()) {
+            // Its event loop may still run.
+            thread->takeValues();
+            return false;
+        }
     }
     JSGlobalObject* realm = thread->realm();
     if (realm != m_member->realmState->realmOfLastRegExpGlobalData) [[unlikely]] {
