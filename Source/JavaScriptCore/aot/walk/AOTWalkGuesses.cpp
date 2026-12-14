@@ -21064,7 +21064,7 @@ Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker& walker, 
             return std::nullopt;
         BodyValue field = index.value(read);
         Reference holder = field.isFreeName() ? Reference() : valueInFront(field.objectOperand());
-        if (!holder || !text.comparesElementsWithCharacters(walker, read))
+        if (!holder || isSharedOperation(walker, read) || !text.comparesElementsWithCharacters(walker, read))
             return std::nullopt;
         readStoresOfLoop();
         if (keysStoredInLoop.contains(field.key()) || !types.isUninformative(typeInLook(read)))
@@ -21102,7 +21102,7 @@ Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker& walker, 
             return { };
         if (!index.isParameter(read) && index.opcodeOf(read) == Opcode::CheckInitialized)
             read = index.stripCasts(index.value(read).operand(0));
-        if (index.isParameter(read) || index.opcodeOf(read) != Opcode::GetModuleVariable)
+        if (index.isParameter(read) || index.opcodeOf(read) != Opcode::GetModuleVariable || mayBeChangedByAnotherThread(walker, index.value(read)))
             return { };
         readStoresOfLoop();
         return variablesStoredInLoop.contains(index.value(read).variable()) || !types.isUninformative(typeInLook(read)) ? ValueID() : read;
