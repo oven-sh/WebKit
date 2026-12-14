@@ -31,7 +31,7 @@
 # print(threads[0].join(), threads[1].join(), threads[2].join(), threads[3].join());
 # -- end of source
 # takesClosure() reads `total` off the instance, with no address dependency on the closure that it has waited for.
-# OPTIONS: admit=Threads
+# OPTIONS: admit=Threads testing=AnalyzeSharing
 # RUN: run-in-shell
 # CHECK: 45 undefined 7 4
 # RUN(FENCES): emit f2:Body f3:Body f4:Body f5:Body

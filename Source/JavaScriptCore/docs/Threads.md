@@ -1020,7 +1020,9 @@ To compile any program with the bit, pass `admit=Threads` to `testaot` or `--aot
 
 ## What compiled code takes to be shared
 
-`aot/facts/AOTSharing*` runs behind Link in a program with threads, and says of each operation, variable and layout whether it is `Confined`, `ReadOnly` or `Shared`. Only what is `Shared` gets other code than in a program without threads. `bun compile --explain=sharing` lists those places, and `--aot-testing=ShareEverything` turns the analysis off: try it first when a compiled program with threads goes wrong.
+By default, everything: a mistake of the analysis corrupts the heap, and it saves little time. The analysis runs only with `--aot-testing=AnalyzeSharing`, which `CheckSharingAtRunTime`, `TellLibraryApart` and `AssumeNoAddon` imply. The refused keys and the rules of Link below hold without it too.
+
+`aot/facts/AOTSharing*` runs behind Link in a program with threads, and says of each operation, variable and layout whether it is `Confined`, `ReadOnly` or `Shared`. Only what is `Shared` gets other code than in a program without threads. `bun compile --explain=sharing` lists those places, and `--aot-testing=ShareEverything` turns the analysis off again.
 
 `Flow` finds the objects that each operation may touch, by inclusion constraints over the bodies as they were read. An object stands for one allocation in one activation. A function has separate activations for the main thread and for other threads, and one for each path of calls while a budget lasts. The built-ins that move objects have models, and the others go by their rows in the table. The library, evaluated text and native code that keeps what it is given are *unknown code*: what they get has escaped, and what they hand back is the one Unknown object.
 

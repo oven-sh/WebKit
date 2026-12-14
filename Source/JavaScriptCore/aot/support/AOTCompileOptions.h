@@ -144,6 +144,8 @@ struct CompileOptions {
     bool hidesFunctionNames() const { return obfuscates() && !hasFlag(output, OutputOptions::KeepsFunctionNames); }
     bool runsInSeveralRealms() const { return hasFlag(output, OutputOptions::RunsInSeveralRealms); }
     bool recordsOrder() const { return hasFlag(output, OutputOptions::RecordsOrder); }
+    // The other switches of the analysis imply AnalyzeSharing.
+    bool analyzesSharing() const { return sharingSwitches != Wire::SharingSwitch { } && !hasFlag(sharingSwitches, Wire::SharingSwitch::ShareEverything); }
 
     JS_EXPORT_PRIVATE static CompileOptions fromWire(const Wire::CompileOptions&, Diagnostics&);
 };

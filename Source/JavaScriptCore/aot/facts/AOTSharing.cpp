@@ -2337,7 +2337,7 @@ SharingFacts analyzeSharing(const Facts& facts, BuildContext& build)
     Wire::SharingSwitch switches = build.options().sharingSwitches;
     // Without the analysis there would be nothing to check.
     bool assumesNoAddon = hasFlag(switches, Wire::SharingSwitch::AssumeNoAddon) || hasFlag(switches, Wire::SharingSwitch::CheckSharingAtRunTime);
-    bool isAnalyzed = namesThreads && !hasFlag(switches, Wire::SharingSwitch::ShareEverything) && (assumesNoAddon || !mayLoadAddonForSharing(facts)) && SharingAnalysis::analyze(facts, switches, explains, *tables);
+    bool isAnalyzed = namesThreads && build.options().analyzesSharing() && (assumesNoAddon || !mayLoadAddonForSharing(facts)) && SharingAnalysis::analyze(facts, switches, explains, *tables);
     expectReshapingsForSharing(facts, *tables);
     if (explains && !isAnalyzed) {
         Wire::SharingRemarkRecord record;
