@@ -516,6 +516,9 @@ function(AOT_COMPUTE_SOURCES)
     if (COMPILER_IS_CLANG)
         # No pointer, reference or view into a temporary is kept beyond the statement that made the temporary. Both drivers of clang take the flag.
         set_property(SOURCE ${JavaScriptCoreAOT_SOURCES} ${JavaScriptCoreAOTCompiledForSize_SOURCES} ${JavaScriptCoreAOTCompiledForMinimumSize_SOURCES} ${JavaScriptCore_OTHER_CPU_AOT_SOURCES} APPEND PROPERTY COMPILE_OPTIONS -Werror=dangling)
+        # A linker's order file lists functions by name. One that is local to its source would take its copy for the other processor along, among the code that runs.
+        # ld64.lld matches a name without the ending that this adds: there a line has to name the object.
+        set_property(SOURCE ${JavaScriptCore_OTHER_CPU_SOURCES} ${JavaScriptCore_OTHER_CPU_AOT_SOURCES} APPEND PROPERTY COMPILE_OPTIONS -Xclang=-funique-internal-linkage-names)
     endif ()
     set(JavaScriptCore_SOURCES ${JavaScriptCore_SOURCES} ${JavaScriptCore_OTHER_CPU_SOURCES} ${JavaScriptCore_OTHER_CPU_AOT_SOURCES} ${JavaScriptCoreAOT_SOURCES} ${JavaScriptCoreAOTCompiledForSize_SOURCES} ${JavaScriptCoreAOTCompiledForMinimumSize_SOURCES} PARENT_SCOPE)
 endfunction()
