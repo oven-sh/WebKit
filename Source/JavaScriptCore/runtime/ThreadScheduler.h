@@ -185,7 +185,7 @@ public:
         JS_EXPORT_PRIVATE virtual void didRequestTermination(VM&);
         // For a client that calls resumeThread().
         virtual JSGlobalObject* realmToResumeIn(VM&) { return nullptr; }
-        // For a client that calls requestThread().
+        // For a client that calls requestThread() or resumeThread(). The function has to call willUseEventLoop().
         virtual JSObject* functionOfRequestedThread(VM&) { return nullptr; }
         // The ID of an earlier Thread of the VM whose objects the current one has taken over. Otherwise its own, or 0.
         virtual uint64_t inheritedOwner(VM&) { return 0; }
