@@ -1702,6 +1702,8 @@ bool Flow::callThreadBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& cal
         Node result = stale(this->call(keepFor(job, first), entry));
         flow(result, willStoreIn(outcome, Slot::Value));
         flow(at(job).thrown, willStoreIn(outcome, Slot::Reason));
+        // JSThread::keepPromiseForJoiner() adds a reaction to a promise that is returned, and join() changes its flags.
+        touch(job, select(job, result, [](auto& data) { return data.is(BuiltinClasses::Promise) || data.kind == ObjectKind::Unknown; }), AccessKind::Write);
         // The listeners get it on the main thread. If this thread has jobs left by then, those count as running unknown code.
         handToListeners(Side::Thread, at(job).thrown);
         flow(m_hasListeners, m_runsLocalCode);
