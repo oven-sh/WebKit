@@ -77,7 +77,8 @@ private:
     bool m_recursiveDump { false };
 };
 
-template<typename CharType>
+// Counting can take a third of the time again, so there is a copy that does not, for matches whose steps nobody asks for.
+template<typename CharType, bool countsSteps = true>
 class Interpreter {
 public:
     static constexpr bool verbose = false;
@@ -657,7 +658,7 @@ public:
 
         unsigned savedPos = input.getPos();
 
-        for (unsigned i = 0; i < matchSize; ++i, --m_remainingSteps) {
+        for (unsigned i = 0; i < matchSize; ++i, spendSteps(1)) {
             unsigned negativeInputOffset = term.inputPosition + matchSize - i;
             if (term.matchDirection() == Backward && negativeInputOffset > input.getPos()) {
                 input.setPos(savedPos);
@@ -1847,7 +1848,7 @@ public:
         for (; (matchEnd != input.end()) && !isNewline(matchEnd); matchEnd++) { }
 
         if (term.anchors.m_eol && matchEnd != input.end() && !term.multiline()) {
-            m_remainingSteps -= matchEnd - matchBegin;
+            spendSteps(matchEnd - matchBegin);
             return false;
         }
 
@@ -2486,10 +2487,23 @@ private:
 
     inline bool isSafeToRecurse() { return m_stackCheck.isSafeToRecurse(); }
 
+    ALWAYS_INLINE void spendSteps(int64_t steps)
+    {
+        if constexpr (countsSteps)
+            m_remainingSteps -= steps;
+    }
+
     ALWAYS_INLINE bool chargeStep()
     {
+        if constexpr (!countsSteps)
+            return true;
         if (--m_remainingSteps >= 0) [[likely]]
             return true;
+        return earnSteps();
+    }
+
+    NEVER_INLINE bool earnSteps()
+    {
         unsigned position = positionForBudget(input.getPos(), startOffset);
         if (position > m_furthestPosition) {
             m_remainingSteps += static_cast<int64_t>(position - m_furthestPosition) << Options::regExpBacktrackingStepsPerCharacterLog2();
@@ -2501,14 +2515,14 @@ private:
     ALWAYS_INLINE void advanceInFixedCount(unsigned& count)
     {
         if (++count > maxFixedCountWithoutCharge) [[unlikely]]
-            --m_remainingSteps;
+            spendSteps(1);
     }
 
     // What an assertion that has matched has read is never given back step by step.
     ALWAYS_INLINE bool chargeForAssertion(ByteTerm& term, DisjunctionContext* context)
     {
         auto* backTrack = reinterpret_cast<BackTrackInfoParentheticalAssertion*>(context->frame + term.frameLocation);
-        m_remainingSteps -= std::abs(static_cast<int64_t>(input.getPos()) - static_cast<int64_t>(backTrack->begin));
+        spendSteps(std::abs(static_cast<int64_t>(input.getPos()) - static_cast<int64_t>(backTrack->begin)));
         return chargeStep();
     }
 
@@ -3826,6 +3840,11 @@ NEVER_INLINE unsigned interpret(BytecodePattern* bytecode, StringView input, uns
     if (bytecode->m_flatProgram) [[unlikely]]
         return interpretFlatProgram(bytecode, input, start, output, backtrackingAllowance);
     backtrackingAllowance = allowanceIfNeeded(bytecode, backtrackingAllowance);
+    if (backtrackingAllowance >= ampleSteps) {
+        if (input.is8Bit())
+            return Interpreter<Latin1Character, false>(bytecode, output, input.span8(), start).interpret(backtrackingAllowance);
+        return Interpreter<char16_t, false>(bytecode, output, input.span16(), start).interpret(backtrackingAllowance);
+    }
     if (input.is8Bit())
         return Interpreter<Latin1Character>(bytecode, output, input.span8(), start).interpret(backtrackingAllowance);
     return Interpreter<char16_t>(bytecode, output, input.span16(), start).interpret(backtrackingAllowance);

@@ -2961,12 +2961,30 @@ class YarrGenerator final : public YarrJITInfo {
     // An inlined test gets all its steps at the start, and has this use for the second slot.
     MacroAssembler::Address savedRegT1Address() { return furthestIndexAddress(); }
 
+    // Through memory, each step of a loop would wait for the last. Only code that reads surrogate pairs or calls out has another use for the register.
+    bool keepsRemainingStepsInRegister() const
+    {
+#if defined(YARR_FOR_IMAGE) && CPU(X86_64)
+        // It would have to be saved, which costs short matches more than it gains.
+        return false;
+#else
+        return m_hasBudget && m_executionMode != ExecutionMode::InlineTest && !mayCall();
+#endif
+    }
+    MacroAssembler::RegisterID remainingStepsRegister() const { return m_regs.regUnicodeInputAndTrail; }
+
     // Clobbers regT0.
     void chargeSteps(auto steps)
     {
         if (!m_hasBudget)
             return;
         MacroAssembler::Label begin = m_jit.label();
+        if (keepsRemainingStepsInRegister()) {
+            MacroAssembler::Jump overdrawn = m_jit.branchSub64(MacroAssembler::Signed, steps, remainingStepsRegister());
+            m_overdrafts.append({ overdrawn, m_jit.label() });
+            m_budgetCodeSize += MacroAssembler::differenceBetween(begin, m_jit.label());
+            return;
+        }
         m_jit.load64(remainingStepsAddress(), m_regs.regT0);
         MacroAssembler::Jump overdrawn = m_jit.branchSub64(MacroAssembler::Signed, steps, m_regs.regT0);
         m_overdrafts.append({ overdrawn, m_jit.label() });
@@ -3057,14 +3075,18 @@ class YarrGenerator final : public YarrJITInfo {
             m_jit.lshift64(MacroAssembler::TrustedImm32(stepsPerCharacterLog2()), m_regs.regT0);
             m_jit.add64(MacroAssembler::TrustedImm32(Options::regExpBacktrackingAllowance()), m_regs.regT0);
             m_jit.store64(m_regs.regT1, savedRegT1Address());
+            m_jit.store64(m_regs.regT0, remainingStepsAddress());
         } else {
             m_jit.load64(MacroAssembler::Address(GPRInfo::argumentGPR4, MatchingContextHolder::offsetOfBacktrackingAllowance()), m_regs.regT0);
             m_jit.store32(m_regs.index, furthestIndexAddress());
             m_jit.store32(m_regs.index, firstIndexAddress());
             if (m_pattern.m_containsLookbehinds)
                 m_jit.store32(m_regs.index, indexOfLookbehindAddress());
+            if (keepsRemainingStepsInRegister())
+                m_jit.move(m_regs.regT0, remainingStepsRegister());
+            else
+                m_jit.store64(m_regs.regT0, remainingStepsAddress());
         }
-        m_jit.store64(m_regs.regT0, remainingStepsAddress());
         m_budgetCodeSize += MacroAssembler::differenceBetween(begin, m_jit.label());
     }
 
@@ -3107,7 +3129,7 @@ class YarrGenerator final : public YarrJITInfo {
                     earn.append(m_jit.jump());
             }
             earn.link(&m_jit);
-            m_jit.store64(m_regs.regT0, remainingStepsAddress());
+            m_jit.store64(keepsRemainingStepsInRegister() ? remainingStepsRegister() : m_regs.regT0, remainingStepsAddress());
             if (m_pattern.m_containsLookbehinds) {
                 // positionForBudget(), in the index for want of another register.
                 m_jit.store64(m_regs.index, savedIndexAddress());
@@ -3127,6 +3149,8 @@ class YarrGenerator final : public YarrJITInfo {
             m_jit.lshift64(MacroAssembler::TrustedImm32(stepsPerCharacterLog2()), m_regs.regT0);
             m_jit.add64(remainingStepsAddress(), m_regs.regT0);
             exhausted.append(m_jit.branchTest64(MacroAssembler::Signed, m_regs.regT0));
+            if (keepsRemainingStepsInRegister())
+                m_jit.move(m_regs.regT0, remainingStepsRegister());
             if (m_pattern.m_containsLookbehinds)
                 m_jit.load64(savedIndexAddress(), m_regs.index);
             for (size_t i = 1; i < overdrafts.size(); ++i)
@@ -3146,7 +3170,10 @@ class YarrGenerator final : public YarrJITInfo {
             m_matchEndsBeforeFurthestIndex.link(&m_jit);
             keepsMatch.append(m_jit.branchTest32(MacroAssembler::Zero, firstIndexAddress()));
             // The steps that remain are part of those earned last, so this is within the subject.
-            m_jit.load64(remainingStepsAddress(), m_regs.regT1);
+            if (keepsRemainingStepsInRegister())
+                m_jit.move(remainingStepsRegister(), m_regs.regT1);
+            else
+                m_jit.load64(remainingStepsAddress(), m_regs.regT1);
             m_jit.urshift64(MacroAssembler::TrustedImm32(stepsPerCharacterLog2()), m_regs.regT1);
             m_jit.neg32(m_regs.regT1);
             m_jit.add32(furthestIndexAddress(), m_regs.regT1);
