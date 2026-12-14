@@ -2006,7 +2006,8 @@ bool Modules::tryCaptureFields(ModuleID module, JSValue value)
         PropertySlot slot(exports, PropertySlot::InternalMethodType::VMInquiry, &vm);
         bool hasMark = exports->getPropertySlot(realm, vm.propertyNames->__esModule, slot);
         RETURN_IF_EXCEPTION(scope, false);
-        if (hasMark) {
+        // Plain Bun does not ask a getter.
+        if (hasMark && !slot.isAccessor()) {
             JSValue mark = slot.getValue(realm, vm.propertyNames->__esModule);
             TRY_CLEAR_EXCEPTION(scope, false);
             isMarkedAsESModule = mark && !mark.isUndefinedOrNull() && mark.pureToBoolean() == TriState::True;
