@@ -113,7 +113,11 @@ const asyncResumeMethod = (parameter: string, ...sent: readonly b.UseSpec[]) =>
       returns: promiseOfIteratorResult,
       capability: "js",
       uses: {
-        this: [...updatesState, b.createdIn(b.union(b.slot("this", "element"), b.undefined), stepOfAsyncGenerator)],
+        this: [
+          ...updatesState,
+          b.createdIn(b.union(b.slot("this", "element"), b.undefined), stepOfAsyncGenerator),
+          b.createdIn(b.any, b.resultSlot("reason")),
+        ],
         [parameter]: [b.retained, ...sent],
       },
       implementation: b.hostCall,
