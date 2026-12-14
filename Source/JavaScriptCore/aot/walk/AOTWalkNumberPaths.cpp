@@ -593,6 +593,74 @@ static bool buildBitsOfUnknownValues(Walker& walker, const BodyValue& firstOpera
     return walkStretchBehindTestsOfNumbers(walker, tests.span(), block.id(), begin, end, BlockFrequency::Rare);
 }
 
+static bool buildArithmeticOnUnknownValues(Walker& walker, const BodyValue& firstOperator)
+{
+    static constexpr OpcodeSet arithmetic { Opcode::Add, Opcode::Sub, Opcode::Mul, Opcode::Div };
+    static constexpr size_t mostValuesChecked = 12;
+    if (!arithmetic.contains(firstOperator.opcode()) || !walker.isInLoop() || walker.canRestartIteration() || !walker.has(Mechanism::TypedOperations) || !walker.has(Mechanism::UnboxedNumbers) || walker.isUnreachable())
+        return false;
+    const BodyIndex& index = walker.currentBodyIndex();
+    TypeArena& types = walker.types();
+    BodyBlock block = index.block(index.blockOf(firstOperator.id()));
+    uint32_t firstValue = block.firstValue().index();
+    uint32_t begin = firstOperator.id().index() - firstValue;
+    uint32_t limit = limitOfStretchOfNumbers(walker, block);
+    uint32_t end = begin;
+    uint32_t numberOfOperators = 0;
+    Vector<Reference, mostValuesChecked> checked;
+    Vector<TestOfNumber, mostValuesChecked> tests;
+    auto isNumberOfStretch = [&](ValueID operand) {
+        return operand.index() >= firstOperator.id().index();
+    };
+    auto isNumberOrBigInt = [&](ValueID operand) {
+        if (isNumberOfStretch(operand))
+            return true;
+        Reference value = walker.referenceOf(operand);
+        TypeID type = value && value.isRecord() ? walker.typeOf(value) : TypeID();
+        return type && !isNeverType(type) && (types.at(type).hasOnlyPrimitives(Primitive::Number | Primitive::BigInt) || checked.contains(value));
+    };
+    auto takesNumber = [&](ValueID operand, bool mayTakeAnything) {
+        if (isNumberOfStretch(operand))
+            return true;
+        Reference value = walker.referenceOf(operand);
+        if (!value || !value.isRecord())
+            return false;
+        TypeID type = walker.typeOf(value);
+        if (types.at(type).isNumber() || checked.contains(value))
+            return true;
+        bool isLikelyNumber = isNumberOrBigInt(operand) || (mayTakeAnything && types.isUninformative(type));
+        if (!isLikelyNumber || !value.isValue() || !types.overlap(type, TypeTable::number) || walker.representationOf(value) != Representation::JSValue || checked.size() == mostValuesChecked)
+            return false;
+        checked.append(value);
+        tests.append(TestOfNumber { operand, TypeTable::number });
+        return true;
+    };
+    for (uint32_t place = begin; place < limit; ++place) {
+        BodyValue operation = index.value(ValueID(firstValue + place));
+        Opcode opcode = operation.opcode();
+        if (opcode == Opcode::Integer || opcode == Opcode::Double)
+            continue;
+        if (opcodesThatStateTypes.contains(opcode) && isNumberOfStretch(operation.operand(0)))
+            continue;
+        if (!arithmetic.contains(opcode))
+            break;
+        size_t checkedBefore = checked.size();
+        bool mayTakeAnything = opcode != Opcode::Add || isNumberOrBigInt(operation.operand(0)) || isNumberOrBigInt(operation.operand(1));
+        if (!takesNumber(operation.operand(0), mayTakeAnything) || !takesNumber(operation.operand(1), mayTakeAnything)) {
+            checked.shrink(checkedBefore);
+            tests.shrink(checkedBefore);
+            break;
+        }
+        if (place == begin && checked.isEmpty())
+            return false;
+        ++numberOfOperators;
+        end = place + 1;
+    }
+    if (numberOfOperators < 2 || !shouldOpenGuess(walker, checked[0], TypeTable::number, true, numberOfOperators))
+        return false;
+    return walkStretchBehindTestsOfNumbers(walker, tests.span(), block.id(), begin, end, BlockFrequency::Rare);
+}
+
 static_assert(opcodesThatBuildArmsInFrontOfTypedFormsTakes == (operatorsOfNumberPaths));
 
 bool buildArmsInFrontOfTypedFormsOfItsOpcodes(Walker& walker, const BodyValue& value)
@@ -601,7 +669,7 @@ bool buildArmsInFrontOfTypedFormsOfItsOpcodes(Walker& walker, const BodyValue& v
         return true;
     if (!walker.opensGuesses())
         return false;
-    return buildNumberPath(walker, value) || (allRelations.contains(value.opcode()) && buildComparisonAfterUndefinedTests(walker, value));
+    return buildNumberPath(walker, value) || buildArithmeticOnUnknownValues(walker, value) || (allRelations.contains(value.opcode()) && buildComparisonAfterUndefinedTests(walker, value));
 }
 
 static bool isPushedOntoArray(Walker& walker, const BodyValue& call, ValueID pushed)
