@@ -676,7 +676,7 @@ ALWAYS_INLINE bool ThreadCarrier::hasNativeFrames() const
 ALWAYS_INLINE bool ThreadCarrier::hasRegExpStatics() const
 {
     RegExpGlobalData& data = *m_member->realmState->lastRegExpGlobalData;
-    return data.cachedResult().m_lastRegExp || data.cachedResult().m_state != RegExpCachedResult::State::Lazy || data.multiline() || !m_earlierRealms.isEmpty();
+    return data.cachedResult().m_lastRegExp || data.cachedResult().m_state != RegExpCachedResult::State::Lazy || data.multiline() || !data.substringGlobalAtomCache().isEmpty() || !m_earlierRealms.isEmpty();
 }
 
 // With the RegExp statics, all that can be there when JavaScript has called a function, and no native code is below it.
