@@ -63,7 +63,7 @@ public:
     static bool canLoadDirectly(JSGlobalObject*, const Identifier& key);
     WTF::Vector<ModuleID> stepsOfDirectLoad();
     std::optional<ModuleRequest> takeStepOfDirectLoad(ModuleID);
-    void keepErrorOfDirectLoad(JSValue);
+    void keepErrorOfDirectLoad(ModuleID external, AbstractModuleRecord*, JSValue);
     bool isEvaluatingOnOtherThread();
     AbstractModuleRecord* boundUncompiledRecord(ModuleID external) const;
     void bindUncompiledRecord(ModuleID external, AbstractModuleRecord*);
