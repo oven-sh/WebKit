@@ -3643,7 +3643,7 @@ void PropertyCaches::fillSiteAnswers(uint32_t place, JSCell* base, uint32_t iden
         }
         if (std::optional<SiteAnswers::Answer> answer = field && isRead(use) ? answerForTypedSlotInCell(*object, *field) : std::nullopt; answer && (object->isInSlot(*field) || isLeftOut)) {
             const SiteAnswers* answers = m_answersAtSites.answersOf(place);
-            bool hasRoomOnlyByStructure = answers && answers->holdsShape() && answers->first.key != answer->key && (!answers->second.key || isRoad(use, answers->second));
+            bool hasRoomOnlyByStructure = answers && answers->holdsShape() && answers->first.key != answer->key && (!answers->second.key || isRoad(use, answers->second) || stubFollowsFurtherAnswers);
             std::optional<SiteAnswers::Form> form = hasRoomOnlyByStructure || object->bearsMark() ? SiteAnswers::formByStructureOfSlotInCell(field->slot.representation()) : std::nullopt;
             if (std::optional<SiteAnswers::Answer> byStructure = form ? SiteAnswers::tryByStructure(use, id, *form, field->slot.offset) : std::nullopt) {
                 m_answersAtSites.fill(place, use, { *byStructure }, name.uid, { });
@@ -3658,6 +3658,12 @@ void PropertyCaches::fillSiteAnswers(uint32_t place, JSCell* base, uint32_t iden
             return;
         }
         if (std::optional<SiteAnswers::Answer> answer = field && isRead(use) && !object->bearsMark() ? answerForPlainValueInExtension(*object, *field) : std::nullopt; answer && (object->isInSlot(*field) || isLeftOut)) {
+            const SiteAnswers* answers = m_answersAtSites.answersOf(place);
+            bool hasRoomOnlyByStructure = answers && answers->holdsShape() && answers->first.key != answer->key && stubFollowsFurtherAnswers;
+            if (std::optional<SiteAnswers::Answer> byStructure = hasRoomOnlyByStructure ? SiteAnswers::tryByStructure(use, id, SiteAnswers::Form::OwnFieldInExtension, answer->operand) : std::nullopt) {
+                m_answersAtSites.fill(place, use, { *byStructure }, name.uid, { }, stubFollowsFurtherAnswers);
+                return;
+            }
             m_answersAtSites.fillByShape(place, use, *answer, stubJumpsToArmOfAnswer ? SiteAnswers::tryByStructure(use, id, SiteAnswers::Form::OwnFieldInExtension, answer->operand) : std::nullopt);
             return;
         }

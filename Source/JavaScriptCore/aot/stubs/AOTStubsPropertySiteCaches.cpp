@@ -918,7 +918,13 @@ struct WaysOutOfFieldThatDifferenceNames {
     JumpList& isNotAsked;
 };
 
-static void readFieldThatDifferenceNames(StubAssembler& jit, const RegistersOfFieldThatDifferenceNames& registersAtSite, WaysOutOfFieldThatDifferenceNames ways, Jump isOwnNarrowReferenceByStructure, Jump isOwnInt32ByStructure, Jump isOwnFieldInExtensionByStructure)
+struct ReadsOfFieldByStructure {
+    Label narrowReference;
+    Label int32;
+    Label inExtension;
+};
+
+static ReadsOfFieldByStructure readFieldThatDifferenceNames(StubAssembler& jit, const RegistersOfFieldThatDifferenceNames& registersAtSite, WaysOutOfFieldThatDifferenceNames ways, Jump isOwnNarrowReferenceByStructure, Jump isOwnInt32ByStructure, Jump isOwnFieldInExtensionByStructure)
 {
     const GPRReg receiver = registersAtSite.receiver;
     const GPRReg difference = registersAtSite.difference;
@@ -937,8 +943,13 @@ static void readFieldThatDifferenceNames(StubAssembler& jit, const RegistersOfFi
         .numberScratch = jit.allocateScratch(FPRInfo::fpRegT1),
     };
     FieldReadExits exits;
+    ReadsOfFieldByStructure reads;
     auto readWhereDifferenceNames = [&](SlotRepresentation representation) {
         Jump isOfAnotherForm = jit.branch32(CCallHelpers::NotEqual, difference, TrustedImm32(static_cast<int32_t>(SiteAnswers::bitTurnedForSlotInCell(representation))));
+        if (representation == SlotRepresentation::OptionalCell32)
+            reads.narrowReference = jit.label();
+        if (representation == SlotRepresentation::OptionalInt32)
+            reads.int32 = jit.label();
         if (representation == SlotRepresentation::OptionalCell32 && isOwnNarrowReferenceByStructure.isSet())
             isOwnNarrowReferenceByStructure.link(&jit);
         if (representation == SlotRepresentation::OptionalInt32 && isOwnInt32ByStructure.isSet())
@@ -957,6 +968,7 @@ static void readFieldThatDifferenceNames(StubAssembler& jit, const RegistersOfFi
     readWhereDifferenceNames(SlotRepresentation::OptionalInt32);
     readWhereDifferenceNames(SlotRepresentation::OptionalCell32);
     Jump isNotInExtension = jit.branch32(CCallHelpers::NotEqual, difference, TrustedImm32(static_cast<int32_t>(SiteAnswers::bitTurnedForFieldInExtension)));
+    reads.inExtension = jit.label();
     if (isOwnFieldInExtensionByStructure.isSet())
         isOwnFieldInExtensionByStructure.link(&jit);
     jit.load32(Address(receiver, offsetOfFirstField), extension);
@@ -976,6 +988,7 @@ static void readFieldThatDifferenceNames(StubAssembler& jit, const RegistersOfFi
     ways.isNotAnswered.append(jit.jump());
     ways.slotIsEmpty.append(exits.isAbsent);
     ways.isNotAsked.append(exits.cannot);
+    return reads;
 }
 
 static void returnFieldUnlessSlotIsEmpty(StubAssembler& jit, GPRReg receiver, GPRReg offset, GPRReg value, GPRReg result, JumpList& slotIsEmpty)
@@ -1832,7 +1845,7 @@ void generateReadAtSiteRunningNoCode(StubAssembler& jit)
         askAnswerByShape();
     isMiss.append(jit.branchTest32(CCallHelpers::NonZero, difference, TrustedImm32(static_cast<int32_t>(~SiteAnswers::bitsTurnedForAnswersByShape))));
     jit.load32(answers.word(offsetOfFirstAnswer + OBJECT_OFFSETOF(SiteAnswers::Answer, operand)), operand);
-    readFieldThatDifferenceNames(jit, { receiver, difference, operand, key, place, extension, result, result }, { isNoHit, isMiss, isNoHit }, isOwnNarrowReference, isOwnInt32, isOwnFieldInExtension);
+    const ReadsOfFieldByStructure readsTypedField = readFieldThatDifferenceNames(jit, { receiver, difference, operand, key, place, extension, result, result }, { isNoHit, isMiss, isNoHit }, isOwnNarrowReference, isOwnInt32, isOwnFieldInExtension);
 
     isMiss.link(&jit);
     static_assert(WideSiteAnswers::numberOfFurtherAnswers == 2 && !(WideSiteAnswers::numberOfStructuresThatLackName % 2));
@@ -1874,8 +1887,11 @@ void generateReadAtSiteRunningNoCode(StubAssembler& jit)
             hasFormAndOperand.append(jit.jump());
     }
     hasFormAndOperand.link(&jit);
-    static_assert(WideSiteAnswers::formsOfFurtherAnswers == std::array { Form::ExtraValueInCell, Form::OwnFieldInCell, Form::OwnValueInCell, Form::ExtraValueInStorage, Form::ValueInWordOfCage, Form::Nothing });
+    static_assert(WideSiteAnswers::formsOfFurtherAnswers == std::array { Form::ExtraValueInCell, Form::OwnFieldInCell, Form::OwnValueInCell, Form::ExtraValueInStorage, Form::ValueInWordOfCage, Form::Nothing, Form::OwnNarrowReferenceInCell, Form::OwnInt32InCell, Form::OwnFieldInExtension });
     branchIfOfForm(Form::OwnFieldInCell).linkTo(readsOwnField, &jit);
+    branchIfOfForm(Form::OwnNarrowReferenceInCell).linkTo(readsTypedField.narrowReference, &jit);
+    branchIfOfForm(Form::OwnInt32InCell).linkTo(readsTypedField.int32, &jit);
+    branchIfOfForm(Form::OwnFieldInExtension).linkTo(readsTypedField.inExtension, &jit);
     branchIfOfForm(Form::OwnValueInCell).linkTo(readsOwnValueInCell, &jit);
     branchIfOfForm(Form::ValueInWordOfCage).linkTo(readsWordOfCage, &jit);
     Jump isExtraValueInStorage = branchIfOfForm(Form::ExtraValueInStorage);
