@@ -377,7 +377,13 @@ bool Modules::canLoadWithoutLoader(ModuleID module)
 // A direct load knows nothing of mocks, which can come in the middle of it, nor of plugins that redirect a compiled import.
 bool Modules::threadsShareLoader() const
 {
-    return m_testRunMayMock || (isTestRun() && host().hasResolvePlugins && host().hasResolvePlugins(m_instance.globalObject));
+    // The plugins can be cleared in the middle of a shared load, which has to go on as one.
+    if (m_testRunMayMock || m_hasHadResolvePlugins.load())
+        return true;
+    if (!isTestRun() || !host().hasResolvePlugins || !host().hasResolvePlugins(m_instance.globalObject))
+        return false;
+    m_hasHadResolvePlugins.store(true);
+    return true;
 }
 
 bool Modules::hasOwnLoads() const

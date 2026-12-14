@@ -3474,6 +3474,7 @@ private:
     mutable HashMap<uint64_t, uint32_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_importersLinkedToMock;
     HashMap<ModuleID, uint32_t> m_timesMocked;
     bool m_testRunMayMock { false };
+    mutable std::atomic<bool> m_hasHadResolvePlugins { false };
     struct ReexportersOfMocks {
         uint32_t activeMocksVersion { 0 };
         uint32_t numberOfModulesMocked { 0 };
