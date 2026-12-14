@@ -2688,6 +2688,44 @@ private:
         return true;
     }
 
+    // The characters that stand right in front of a run that is read backward: what stands before terms[end] is read next. False where they are not known.
+    bool collectCharactersInFront(std::span<const PatternTerm> terms, size_t end, const PatternTerm& run, FirstSetBits& characters, bool& areDisjointFromRun, unsigned depth = 0)
+    {
+        constexpr unsigned maxDepth = 4;
+        while (end) {
+            const PatternTerm& term = terms[--end];
+            if (!term.quantityMaxCount)
+                continue;
+            switch (term.type) {
+            case PatternTerm::Type::PatternCharacter:
+            case PatternTerm::Type::CharacterClass: {
+                CharacterSetBits members = m_program->characterSets[setForTerm(run)];
+                CharacterSetBits inFront = m_program->characterSets[setForTerm(term)];
+                bool areComplements = run.type == PatternTerm::Type::CharacterClass && term.type == PatternTerm::Type::CharacterClass && run.characterClass == term.characterClass && run.invert() != term.invert();
+                areDisjointFromRun &= areComplements || areDisjoint(members, inFront);
+                addAll(characters, { inFront.bits, false });
+                break;
+            }
+            case PatternTerm::Type::ParenthesesSubpattern:
+                if (depth == maxDepth)
+                    return false;
+                for (auto& alternative : term.parentheses.disjunction->m_alternatives) {
+                    if (alternative->matchDirection() != Backward || !collectCharactersInFront(alternative->m_terms.span(), alternative->m_terms.size(), run, characters, areDisjointFromRun, depth + 1))
+                        return false;
+                }
+                break;
+            case PatternTerm::Type::AssertionWordBoundary:
+            case PatternTerm::Type::ParentheticalAssertion:
+                continue;
+            default:
+                return false;
+            }
+            if (term.quantityMinCount)
+                return true;
+        }
+        return false;
+    }
+
     // Whether what stands in front of a run that is read backward can only match where the run has taken all that it can.
     bool takesAllItCanBackward(std::span<const PatternTerm> terms, unsigned i)
     {
@@ -2716,13 +2754,6 @@ private:
                 areAllInWord &= !(members.bits[place] & ~word.bits[place]);
             return areAllInWord;
         }
-        case PatternTerm::Type::PatternCharacter:
-        case PatternTerm::Type::CharacterClass: {
-            if (next.quantityType != QuantifierType::FixedCount || !next.quantityMaxCount)
-                return false;
-            bool areComplements = run.type == PatternTerm::Type::CharacterClass && next.type == PatternTerm::Type::CharacterClass && run.characterClass == next.characterClass && run.invert() != next.invert();
-            return areComplements || areDisjoint(members, CharacterSetBits { m_program->characterSets[setForTerm(next)] });
-        }
         default:
             return false;
         }
@@ -2737,17 +2768,14 @@ private:
             return false;
         m_program->readsRunsBackward = true;
         auto set = static_cast<uint16_t>(setForTerm(run));
-        if (takesAllItCanBackward(terms, i)) {
+        FirstSetBits charactersInFront;
+        bool areDisjointFromRun = true;
+        bool knowsCharactersInFront = collectCharactersInFront(terms, i, run, charactersInFront, areDisjointFromRun);
+        if ((knowsCharactersInFront && areDisjointFromRun) || takesAllItCanBackward(terms, i)) {
             emitStepBackward(FlatStepBackward::PossessiveRun).set = set;
             return true;
         }
-        const PatternTerm& next = terms[i - 1];
-        bool knowsNext = (next.type == PatternTerm::Type::PatternCharacter || next.type == PatternTerm::Type::CharacterClass) && next.quantityType == QuantifierType::FixedCount && next.quantityMaxCount;
-        constexpr uint64_t all = std::numeric_limits<uint64_t>::max();
-        FirstSetBits precedingUnits { { all, all, all, all }, true };
-        if (knowsNext)
-            precedingUnits = { m_program->characterSets[setForTerm(next)].bits, false };
-        auto firstSet = static_cast<uint16_t>(internFirstSet(precedingUnits));
+        auto firstSet = static_cast<uint16_t>(internFirstSet(knowsCharactersInFront ? charactersInFront : FirstSetBits { { }, true }));
         bool isGreedy = run.quantityType == QuantifierType::Greedy;
         unsigned beginRegister = isGreedy ? m_nextRegister++ : 0;
         auto emitStep = [&](FlatStepBackward kind) {

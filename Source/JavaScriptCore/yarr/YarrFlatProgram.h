@@ -348,7 +348,7 @@ public:
     // taken many steps is made again with a program of the form StepsBackwardByCharacter, whose table keeps the time in proportion to the subject.
     bool readsRunsBackward { false };
     std::unique_ptr<FlatProgram> programThatStepsBackwardByCharacter;
-    static constexpr unsigned charactersReadBackwardPerStep = 16;
+    static constexpr unsigned charactersReadBackwardPerStep = 4;
     bool needsFullMachine { false };
     bool isEnteredOutOfLine { false };
     // The pattern is one set, or a run of at least one of its members: [aeiou], \d+. A match needs no machine.

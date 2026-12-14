@@ -966,8 +966,11 @@ struct Enclosure {
     unsigned endOfRunReadBackward(const FlatProgram& program, const FlatOp& op, const CharType* input, unsigned position, uint32_t* registers)
     {
         const CharacterSetBits& members = program.characterSets[op.set];
+        const std::array<uint64_t, 4> latin1Members = members.bits;
         auto isMember = [&](CharType unit) ALWAYS_INLINE_LAMBDA {
-            return unit > 0xff ? wideRangesContain(program.wideRanges.span(), members, unit) : contains(members, program.wideRanges.span(), static_cast<Latin1Character>(unit));
+            if (sizeof(CharType) > 1 && unit > 0xff) [[unlikely]]
+                return wideRangesContain(program.wideRanges.span(), members, unit);
+            return !!(latin1Members[static_cast<uint8_t>(unit) >> 6] >> (unit & 63) & 1);
         };
         auto canEndAt = [&](unsigned at) ALWAYS_INLINE_LAMBDA {
             const FirstSetBits& preceding = program.firstSets[op.firstSet];
