@@ -163,7 +163,7 @@ static bool cellsHoldChosenWords(Subspace& subspace)
     });
 }
 
-RetiredBlocks& BlockDirectory::retiredBlocks()
+RetiredMemory& BlockDirectory::retiredBlocks()
 {
     markedSpace().heap().assertIsAccessHolder();
     if (!m_retiredBlocksOfKind)
@@ -173,14 +173,13 @@ RetiredBlocks& BlockDirectory::retiredBlocks()
 
 void BlockDirectory::retire(void* blockSpace)
 {
-    retiredBlocks().add(blockSpace);
+    retiredBlocks().add(markedSpace(), blockSpace);
 }
 
 void BlockDirectory::releaseRetiredMemory()
 {
-    m_retiredBlocks.removeAll([&](void* blockSpace) {
+    while (void* blockSpace = m_retiredBlocks.tryTake(markedSpace()))
         subspace()->alignedMemoryAllocator()->freeAlignedMemory(blockSpace);
-    });
 }
 #endif
 
@@ -195,14 +194,14 @@ MarkedBlock::Handle* BlockDirectory::tryAllocateBlock(JSC::Heap& heap)
         void* blockSpace = nullptr;
 #if BUSE(HARDENED_MALLOC)
         if (subspace()->alignedMemoryAllocator() == heap.cagedAllocator.get())
-            blockSpace = retiredBlocks().tryTake();
+            blockSpace = retiredBlocks().tryTake(markedSpace());
         if (blockSpace)
             heap.cage().didTakeRetiredMemory(MarkedBlock::blockSize);
 #endif
         handle = MarkedBlock::tryCreate(heap, subspace()->alignedMemoryAllocator(), hasBlocks ? MarkedBlock::IsFirstInDirectory::No : MarkedBlock::IsFirstInDirectory::Yes, blockSpace);
 #if BUSE(HARDENED_MALLOC)
         if (!handle && blockSpace) [[unlikely]]
-            retiredBlocks().add(blockSpace);
+            retiredBlocks().add(markedSpace(), blockSpace);
 #endif
     }
     if (!handle) {

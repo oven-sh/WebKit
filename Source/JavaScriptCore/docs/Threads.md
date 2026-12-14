@@ -851,6 +851,8 @@ before that frees the empty blocks of every heap, since their threads may be blo
 
 With `BUSE(HARDENED_MALLOC)` freed memory stays with its kind of cell, in lists that all heaps of the group share (`RetiredMemoryOfGroup`).
 So a cage that one kind has filled has room for that kind on any thread afterwards, and none for a new heap.
+The group has one `RetiredPages`, so one order, one budget and one lock for all of those lists. A sleeping carrier runs no timer, so it releases
+the pages in `sweepWhileIdle()` once no thread takes any. Pages are released without the lock. A thread that takes a piece waits only if that piece is being released.
 
 Compiled code stops for other threads in loops, where it enters a function, and (for a collection only) in allocations. It does
 not at the poll behind an operation or at a late frame setup, of which the optimizer knows nothing. A function that may be part of a

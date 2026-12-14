@@ -33,6 +33,7 @@
 #include <wtf/InlineASM.h>
 #include <wtf/ParkingLot.h>
 #include <wtf/RAMSize.h>
+#include <wtf/Scope.h>
 #include <wtf/SetForScope.h>
 #include <wtf/StackPointer.h>
 
@@ -1501,6 +1502,18 @@ void ThreadCarrier::tidy()
     m_pool.m_group.sweepWhileIdle(*m_vm, hasOtherWork);
     if (hasOtherWork())
         return;
+#if BUSE(HARDENED_MALLOC)
+    // The thread that still takes retired pages may never get here, so one idle carrier comes back for them.
+    auto watchRetiredPages = makeScopeExit([&] {
+        auto& watcher = m_pool.m_watcherOfRetiredPages;
+        ThreadCarrier* other = this;
+        watcher.compare_exchange_strong(other, nullptr);
+        if ((other && other != this && (other->m_inbox.load() & isIdleBit)) || m_vm->heap.objectSpace().retiredPages().isEmpty())
+            return;
+        watcher.store(this);
+        m_timeToTidy = std::min<MonotonicTime>(m_timeToTidy, MonotonicTime::now() + 250_ms);
+    });
+#endif
     leaveBorrowedStack(nullptr);
     takeBackStacks();
     // See tryCommit().

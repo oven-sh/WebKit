@@ -447,7 +447,7 @@ public:
         for (void* piece : m_largePieces)
             m_range.free(piece);
 #if BUSE(HARDENED_MALLOC)
-        retiredMemory.removeAll([&](void* memory) {
+        retiredMemory.forEachPiece([&](void* memory) {
             if (m_range.contains(memory))
                 m_range.free(memory);
             else

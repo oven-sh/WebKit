@@ -300,7 +300,18 @@ void* LocalAllocator::tryAllocateWithoutCollecting(size_t cellSize)
     
     bool mayStealBlock = Options::stealEmptyBlocksFromOtherAllocators();
 #if BUSE(HARDENED_MALLOC)
-    mayStealBlock &= m_directory->subspace()->alignedMemoryAllocator() != m_directory->markedSpace().heap().cagedAllocator.get(); // RetiredCellMemory.h
+    MarkedSpace& space = m_directory->markedSpace();
+    if (AlignedMemoryAllocator* allocator = m_directory->subspace()->alignedMemoryAllocator(); allocator == space.heap().cagedAllocator.get()) {
+        // An empty block stays with its kind (RetiredCellMemory.h). It retires instead of being stolen, so that its pages can make up for those that the
+        // caller is about to touch. The IncrementalSweeper would retire it too, but does not run on a busy thread.
+        if (mayStealBlock && !m_directory->retiredBlocks().hasResidentPiece(space)) {
+            if (MarkedBlock::Handle* block = allocator->findEmptyBlockToSteal()) {
+                block->sweep(nullptr);
+                space.freeBlock(block);
+            }
+        }
+        return nullptr;
+    }
 #endif
     // A block that the list of this directory has no room for is not taken from another directory.
     if (mayStealBlock && (!MarkedBlockCage::isRequired() || MarkedBlockCage::willStealBlock(*m_directory))) {
