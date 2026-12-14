@@ -32,17 +32,21 @@ function isInlined(body) {
 }
 
 let texts = 0;
+// The profile of an argument has the last of them, so it matters whose turn it is when the function is compiled.
 function compilations(body, ...operands) {
-    const f = Function("a", "b", `${body}; // ${++texts}`);
-    noInline(f);
-    for (let i = 0; i < testLoopCount * 5; ++i)
-        f(...operands[i < testLoopCount / 2 ? 0 : i % operands.length]);
-    return numberOfDFGCompiles(f);
+    return Math.max(...[1, 3].map(callsInTurn => {
+        const f = Function("a", "b", `${body}; // ${++texts}`);
+        noInline(f);
+        for (let i = 0; i < testLoopCount * 5; ++i)
+            f(...operands[i < testLoopCount / 2 ? 0 : (i / callsInTurn | 0) % operands.length]);
+        return numberOfDFGCompiles(f);
+    }));
 }
 
 if ($vm.useDFGJIT()) {
     const d = new Decimal(1);
     const other = new Intl.Locale("en");
+    const mixed = [...Array(25).fill(1), ...Array(24).fill("1"), other].map(value => [[value, null]]);
     for (const [most, body, ...operands] of [
         // The sum is known to be cut off, so it may overflow.
         [1, "return a + b | 0", [1, 2], [0x7fffffff, 0x7fffffff]],
@@ -57,8 +61,18 @@ if ($vm.useDFGJIT()) {
         // No check fails for ever.
         [2, "return a + b", [1, 2], [d, d]],
         [2, "return a + b", [1, 2], ["a", "b"]],
-        [3, "return a + b", [d, d], [1, 2]],
-        [3, "return a % b", [d, d], [1, 2]],
+        [2, "return a * b", [1, 2], ["3", "4"]],
+        [2, "return b * a", [1, 2], ["3", "4"]],
+        [2, "return a < b", [1, 2], [{ }, { }]],
+        [2, "return a + b", [1, 2], ["a", other]],
+        [2, "let result; for (let i = 0; i < 1; ++i) result = a[i] < i; return result", ...mixed],
+        [2, "return a[0] < a.length", ...mixed],
+        [2, "return a[1] < a[0]", ...mixed],
+        [2, "const last = a.length - 1; return a[0] < last", ...mixed],
+        [3, "return a.x + a.y", [{ x: d, y: d }], [{ x: 1, y: 2 }]],
+        [3, "return a.x % a.y", [{ x: d, y: d }], [{ x: 1, y: 2 }]],
+        [4, "return a + b", [d, d], [1, 2]], // Each argument can take one, as in other code.
+        [4, "return a % b", [d, d], [1, 2]],
         [2, "return -a", [d, d], [new Date, 2]],
         [2, "return a == b", [{ }, { }], [d, d]],
         [3, "return a == b", [new Error, new Error], [d, new Error]],
@@ -66,7 +80,8 @@ if ($vm.useDFGJIT()) {
         [3, "return typeof a === 'number' ? -a : b", [d, 0], [1, 0]],
         // Nor does each operator ask for a compilation of its own.
         [3, `if (typeof a !== "number") return; ${"a++, a--, a = -a; ".repeat(4)}`, [new Error, 0], [1, 0]],
-        [3, `${"a++, --b, a = a / b, a = a % b; ".repeat(4)}`, [d, new Decimal(9)], [2, 9]],
+        [4, `${"a++, --b, a = a / b, a = a % b; ".repeat(4)}`, [d, new Decimal(9)], [2, 9]],
+        [3, `let { x, y } = a; ${"x++, --y, x = x / y, x = x % y; ".repeat(4)}`, [{ x: d, y: new Decimal(9) }], [{ x: 2, y: 9 }]],
         [3, `return ${"(a == b) + ".repeat(8)}1`, [null, other], [other, other]],
         [4, `return ${"(a == b) + (b == a) + ".repeat(4)}1`, [null, other], [other, null], [other, other]],
         [3, `return ${"(a == b) + ".repeat(8)}1`, [d, other]],

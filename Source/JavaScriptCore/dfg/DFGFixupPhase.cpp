@@ -5517,8 +5517,9 @@ private:
 
         Node* left = node->child1().node();
         Node* right = node->child2().node();
-        // The ordinary operator is about to check the same.
-        if (!m_graph.hasExitSite(node->origin.semantic, BadType)) {
+        // Mostly the ordinary operator is about to check the same. With numbers as well as cells on one side it checks nothing.
+        auto isMixed = [](Node* operand) { return (operand->prediction() & SpecFullNumber) && (operand->prediction() & SpecCell); };
+        if (!m_graph.hasExitSite(node->origin.semantic, BadType) && !isMixed(left) && !isMixed(right)) {
             if (Node::shouldSpeculateInt32(left, right)) {
                 insertCheck<Int32Use>(left);
                 return;
@@ -5550,7 +5551,9 @@ private:
             m_insertionSet.insertNode(m_indexInBlock, SpecNone, CheckIsConstant, node->origin, OpInfo(m_graph.freeze(constant)), Edge(value));
         };
         if (left == right || !node->mayBothBeDecimals()) {
-            checkIs(jsBoolean(false), hasTypeOfDecimal(left->prediction() & SpecObjectOther ? right : left));
+            // Then the check folds.
+            bool isRightUnboxed = right->op() == GetLocal ? isFullNumberSpeculation(typeFilterFor(right->variableAccessData()->flushFormat())) : (defaultFlags(right->op()) & NodeResultMask) != NodeResultJS;
+            checkIs(jsBoolean(false), hasTypeOfDecimal(isRightUnboxed || (left->prediction() & SpecObjectOther) ? right : left));
             return;
         }
         auto asBit = [&](Node* operand) {
