@@ -73,6 +73,12 @@ static void forgetOwnLastIndexOfMatcher(VM& vm, JSObject* matcher)
         vm.groupMember()->ownLastIndices->remove(matcher);
 }
 
+static NEVER_INLINE JSValue execForIteratorWithThreads(JSGlobalObject* globalObject, RegExpObject* regExp, JSString* string, MatchResult& result)
+{
+    assumeThreadsEnabledIs<true>();
+    return regExp->execInline(globalObject, string, result);
+}
+
 // No thread collects while this one has the iterator's lock. So a search that may take long is made on a copy, without
 // the lock, and counts if no other thread has taken the step meanwhile.
 static NEVER_INLINE JSValue execWithoutLockOfIterator(JSGlobalObject* globalObject, JSRegExpStringIterator* iterator, RegExpObject* regExp, MatchResult& result)
@@ -86,7 +92,7 @@ static NEVER_INLINE JSValue execWithoutLockOfIterator(JSGlobalObject* globalObje
         JSValue match;
         {
             SuspendLocksScope suspendLocks;
-            match = copy->execInline(globalObject, iterator->iteratedString(), result);
+            match = execForIteratorWithThreads(globalObject, copy, iterator->iteratedString(), result);
         }
         RETURN_IF_EXCEPTION(scope, { });
         if (iterator->isDone())
@@ -100,7 +106,7 @@ static NEVER_INLINE JSValue execWithoutLockOfIterator(JSGlobalObject* globalObje
 }
 
 // https://tc39.es/ecma262/#sec-%regexpstringiteratorprototype%.next
-JSValue JSRegExpStringIterator::nextImpl(JSGlobalObject* globalObject)
+ALWAYS_INLINE JSValue JSRegExpStringIterator::nextInline(JSGlobalObject* globalObject)
 {
     CellLocker threadLocker { this };
     VM& vm = globalObject->vm();
@@ -135,10 +141,12 @@ JSValue JSRegExpStringIterator::nextImpl(JSGlobalObject* globalObject)
     bool isEmptyMatch = false;
     if (hasBuiltinExec) [[likely]] {
         MatchResult result;
-        if (threadsEnabled() && string->length() >= RegExp::minLengthOfLongSearch && regExpObject->getLastIndex().isNumber() && regExpObject->lastIndexIsWritable()) [[unlikely]]
+        if (!threadsEnabled()) [[likely]]
+            match = regExpObject->execInline(globalObject, string, result);
+        else if (string->length() >= RegExp::minLengthOfLongSearch && regExpObject->getLastIndex().isNumber() && regExpObject->lastIndexIsWritable()) [[unlikely]]
             match = execWithoutLockOfIterator(globalObject, this, regExpObject, result);
         else
-            match = regExpObject->execInline(globalObject, string, result);
+            match = execForIteratorWithThreads(globalObject, regExpObject, string, result);
         RETURN_IF_EXCEPTION(scope, { });
         isEmptyMatch = !match.isNull() && result.empty();
     } else {
@@ -197,6 +205,11 @@ JSValue JSRegExpStringIterator::nextImpl(JSGlobalObject* globalObject)
     }
 
     return match;
+}
+
+JSValue JSRegExpStringIterator::nextImpl(JSGlobalObject* globalObject)
+{
+    return JSC_CALL_MEMBER_WITH_COPY_FOR_THREADS(nextInline, globalObject);
 }
 
 // https://tc39.es/ecma262/#sec-%regexpstringiteratorprototype%.next
