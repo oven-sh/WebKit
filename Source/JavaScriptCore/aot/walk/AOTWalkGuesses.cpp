@@ -4703,7 +4703,7 @@ static TypeID withoutRecordsMissingUsedNamesForGuesses(Walker& walker, ValueID i
     std::span<const LayoutID> layouts = types.listOf(type.layouts);
     Vector<LayoutID, 8> struck;
     for (LayoutID layout : layouts) {
-        if (walker.program().at(layout).kind == LayoutKind::Record && !byNames.hasAll(layout, names.span()))
+        if (walker.program().at(layout).kind == LayoutKind::Record && byNames.isInUse(layout) && !byNames.hasAll(layout, names.span()))
             struck.append(layout);
     }
     if (struck.isEmpty() || ownLiteralArrivesAtJoin(walker, input))
