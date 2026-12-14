@@ -158,6 +158,7 @@ private:
         Uses ofStorage; // The writes that may move or add properties.
         Uses ofAnyName;
         bool isUsedByThreads { false };
+        bool isLockedByThreads { false }; // By the engine, to read it. Only a store can disturb that, and not a property that is made on demand.
         bool mayLoseFields { false };
         bool isAlwaysShared { false };
         std::optional<Vector<Object>> prototypes;
@@ -201,6 +202,7 @@ private:
     void findModulesThatStartAlone(const BitVector& maySpawn);
     void findWhatRunsBesideThreads();
     void threadRunsUnknownCode(Step);
+    void findWhatThreadsThrow();
     void findWhatRunsOffMainThread();
     void letThreadsRunStartUp(Activation except = { });
     void findMigrations();
@@ -214,7 +216,7 @@ private:
     bool mayEscapeOnlyAsResult(Object);
     void publish(Object, Events, Step);
     void publish(Step, Node);
-    void publishTimersInResults();
+    void publishWhatWakesJoinedThreads();
     void publishContents();
     void findEventsOfCalls();
     Vector<Events> eventsOnWaysFromDominators(Activation, const Vector<Events>& ofBlocks);
@@ -467,6 +469,24 @@ void Classifier::letThreadsRunStartUp(Activation except)
         Activation body = m_flow.bodiesOfModules[module];
         if (body && body != except && !m_startsAlone.get(body.index()))
             include(m_offMainThread, body);
+    }
+}
+
+// An Exception locks its value to look for a stack. That is over for a failure by the time that join() hands it on.
+void Classifier::findWhatThreadsThrow()
+{
+    BitVector seen;
+    for (size_t index : m_offMainThread.steps) {
+        Node thrown = m_flow.steps[index].thrown;
+        if (seen.set(thrown.index()))
+            continue;
+        for (Object object : m_flow.objectsOf(thrown)) {
+            at(object).isLockedByThreads |= isPublished(object, ~endOfThread);
+            if (object == unknownObject && !threadsRunUnknownCode()) {
+                threadRunsUnknownCode(Step(index));
+                m_hasChanged = true;
+            }
+        }
     }
 }
 
@@ -797,10 +817,9 @@ void Classifier::publishContents()
 }
 
 // refresh() wakes the thread of a timer, so joining that thread does not take over what the timer has.
-void Classifier::publishTimersInResults()
+// So does the rejection of a promise that it has made, which is reported there.
+void Classifier::publishWhatWakesJoinedThreads()
 {
-    if (std::ranges::none_of(m_flow.timers, [&](auto timer) { return m_flow.sideOf(timer.step) == Side::Thread; }))
-        return;
     BitVector reached;
     Vector<Object> pending;
     auto reach = [&](Node node) {
@@ -825,6 +844,13 @@ void Classifier::publishTimersInResults()
             if (m_flow.sideOf(step) == Side::Thread && reached.get(timer.index()))
                 publish(timer, allEvents, step);
         }
+    }
+    for (size_t index : reached) {
+        const ObjectData& data = m_flow.objects[index];
+        if (data.side != Side::Thread || (data.kind != ObjectKind::ResolveFunction && data.kind != ObjectKind::RejectFunction))
+            continue;
+        for (Object promise : m_flow.contentsOf(Object(index), Slot::Target))
+            publish(promise, allEvents, { });
     }
 }
 
@@ -993,7 +1019,7 @@ bool Classifier::findWhatIsPublished()
     }
     if (m_flow.tellsLibraryApart())
         publishResultsLeftWithLibrary();
-    publishTimersInResults();
+    publishWhatWakesJoinedThreads();
     do {
         m_hasChanged = false;
         findWhatRunsOffMainThread();
@@ -1037,6 +1063,8 @@ bool Classifier::findWhatIsPublished()
         findEventsOfCalls();
         ageUses();
         spreadAges();
+        if (!m_hasChanged)
+            findWhatThreadsThrow();
         if (!m_flow.spend(m_flow.accesses.size()))
             return false;
     } while (m_hasChanged);
@@ -1240,6 +1268,8 @@ void Classifier::findRaces()
         }
         Effect effect = effectOf(access, object);
         note(object, access.key, m_offMainThread.contains(access.step), effect);
+        if (access.kind != AccessKind::Read && at(object).isLockedByThreads)
+            at(object).all.add(Use::ThreadReads);
         // Unknown code on the main thread may be adding to that built-in.
         if (access.makesPrototype && m_offMainThread.contains(access.step) && m_flow.at(object).kind == ObjectKind::Builtin && !m_flow.assumesNothingAdded()) {
             note(object, { }, false, { true, false });
@@ -1284,6 +1314,8 @@ void Classifier::findRaces()
         if (isPublished(object)) {
             bool writes = data.reach == Reach::Escaped || (isBuiltin ? threadsRunUnknownCode() : data.kind != ObjectKind::Variable && m_flow.mayBeWrittenAsUnknown(object));
             note(object, { }, threadsRunUnknownCode(), { writes, false });
+            if (writes && at(object).isLockedByThreads)
+                at(object).all.add(Use::ThreadReads);
         }
         // Then every store to the Unknown object is shared, and the main thread's reads race with nothing.
         if (isBuiltin && threadsRunLocalCode() && !at(object).all.contains(Use::ThreadWrites))
