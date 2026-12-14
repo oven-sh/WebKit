@@ -3817,6 +3817,16 @@ bool CodeBlock::shouldOptimizeNowFromBaseline()
 }
 
 #if ENABLE(DFG_JIT)
+// Old exits count if the code goes as any other, or if nothing newer explains the counter.
+static auto exitStubsThatCount(CodeBlock* codeBlock, DFG::JITData* jitData)
+{
+    auto* jitCode = codeBlock->jitCode()->dfg();
+    auto newStubs = jitData->exitStubs().subspan(jitCode->forgottenExitStubs);
+    bool countsAll = (codeBlock->isJettisoned() && codeBlock == codeBlock->replacement())
+        || (codeBlock->osrExitCounter() && std::ranges::none_of(newStubs, [&](auto& stub) { return exitKindMayJettison(jitCode->m_osrExits.at(stub.exitIndex).m_kind); }));
+    return countsAll ? jitData->exitStubs().span() : newStubs;
+}
+
 void CodeBlock::tallyFrequentExitSites(Profiler::JettisonReason reason)
 {
     ASSERT(JSC::JITCode::isOptimizingJIT(jitType()));
@@ -3834,11 +3844,7 @@ void CodeBlock::tallyFrequentExitSites(Profiler::JettisonReason reason)
     auto tallyExitsOfDFG = [&](CodeBlock* codeBlock) {
         auto* jitCode = codeBlock->m_jitCode->dfg();
         if (auto* jitData = codeBlock->dfgJITData()) {
-            // Old exits count if the code goes as any other, or if nothing newer explains the counter.
-            auto newStubs = jitData->exitStubs().subspan(jitCode->forgottenExitStubs);
-            bool countsAll = (codeBlock->isJettisoned() && codeBlock == replacement())
-                || (codeBlock->osrExitCounter() && std::ranges::none_of(newStubs, [&](auto& stub) { return exitKindMayJettison(jitCode->m_osrExits.at(stub.exitIndex).m_kind); }));
-            for (auto& stub : countsAll ? jitData->exitStubs().span() : newStubs)
+            for (auto& stub : exitStubsThatCount(codeBlock, jitData))
                 tally(jitCode->m_osrExits.at(stub.exitIndex));
         }
     };
@@ -3866,11 +3872,10 @@ void CodeBlock::tallyFrequentExitSites(Profiler::JettisonReason reason)
     }
 }
 
-bool CodeBlock::hasOnlyExitedInOwnCode(OnlyCoverageExits onlyCoverageExits)
+bool CodeBlock::hasOnlyExitedInOwnCode(OnlyCoverageExits onlyCoverageExits, bool sawExit)
 {
     // Exiting into an inlined callee does not necessarily refresh the predictions the next
     // compile reads from that callee, so such an exit keeps the reoptimization counted.
-    bool sawExit = false;
     auto considerExit = [&](const DFG::OSRExitBase& exit) {
         if (!exitKindMayJettison(exit.m_kind))
             return true;
@@ -3879,11 +3884,11 @@ bool CodeBlock::hasOnlyExitedInOwnCode(OnlyCoverageExits onlyCoverageExits)
             return false;
         return !exit.m_codeOriginForExitProfile.inlineCallFrame();
     };
-    switch (jitType()) {
+    switch (osrExitCounter() ? jitType() : JITType::None) {
     case JITType::DFGJIT: {
         auto* jitCode = m_jitCode->dfg();
         if (auto* jitData = dfgJITData()) {
-            for (auto& stub : jitData->exitStubs()) {
+            for (auto& stub : exitStubsThatCount(this, jitData)) {
                 if (!considerExit(jitCode->m_osrExits.at(stub.exitIndex)))
                     return false;
             }
@@ -3903,7 +3908,9 @@ bool CodeBlock::hasOnlyExitedInOwnCode(OnlyCoverageExits onlyCoverageExits)
     default:
         break;
     }
-    return sawExit;
+    // shouldReoptimizeFromLoopNow() counts its exits too.
+    CodeBlock* next = nextCodeBlockInLoops();
+    return next ? next->hasOnlyExitedInOwnCode(onlyCoverageExits, sawExit) : sawExit;
 }
 #endif // ENABLE(DFG_JIT)
 

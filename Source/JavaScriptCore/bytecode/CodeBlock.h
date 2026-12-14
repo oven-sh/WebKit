@@ -992,7 +992,7 @@ protected:
 #endif
 #if ENABLE(DFG_JIT)
     enum class OnlyCoverageExits : bool { No, Yes };
-    bool hasOnlyExitedInOwnCode(OnlyCoverageExits);
+    bool hasOnlyExitedInOwnCode(OnlyCoverageExits, bool sawExit = false);
 #endif
 
 private:
