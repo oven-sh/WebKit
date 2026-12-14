@@ -1,0 +1,95 @@
+# A registry is handed every class of a program: `register(Jar); register(Tin); ...`. Six classes that meet at its parameter are named there one by one, as two to four always were, so none of them is lost.
+# What a set of functions costs is the code that a call of it enters. A class that is only kept enters none.
+# RUN: link held functions mechanisms=all
+# CHECK: function f1 
+# CHECK-NOT: in-queue-from-start
+# CHECK: function f2 
+# CHECK-NOT: in-queue-from-start
+# CHECK: function f3 
+# CHECK-NOT: in-queue-from-start
+# CHECK: function f4 
+# CHECK-NOT: in-queue-from-start
+# CHECK: function f5 
+# CHECK-NOT: in-queue-from-start
+# CHECK: function f6 
+# CHECK-NOT: in-queue-from-start
+
+layout L0 kind=Instance name="Jar" module=m0 constructor=f1 fields=[]
+layout L1 kind=Instance name="Tin" module=m0 constructor=f2 fields=[]
+layout L2 kind=Instance name="Pot" module=m0 constructor=f3 fields=[]
+layout L3 kind=Instance name="Cup" module=m0 constructor=f4 fields=[]
+layout L4 kind=Instance name="Mug" module=m0 constructor=f5 fields=[]
+layout L5 kind=Instance name="Pan" module=m0 constructor=f6 fields=[]
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = NewClosure function=f1
+    v1 = NewClass v0 layout=L0
+    v2 = FinishClass v1 layout=L0
+    v3 = NewClosure function=f2
+    v4 = NewClass v3 layout=L1
+    v5 = FinishClass v4 layout=L1
+    v6 = NewClosure function=f3
+    v7 = NewClass v6 layout=L2
+    v8 = FinishClass v7 layout=L2
+    v9 = NewClosure function=f4
+    v10 = NewClass v9 layout=L3
+    v11 = FinishClass v10 layout=L3
+    v12 = NewClosure function=f5
+    v13 = NewClass v12 layout=L4
+    v14 = FinishClass v13 layout=L4
+    v15 = NewClosure function=f6
+    v16 = NewClass v15 layout=L5
+    v17 = FinishClass v16 layout=L5
+    v18 = NewClosure function=f7
+    v19 = Call v18, -, v2 calleeName="look"
+    v20 = Call v18, -, v5 calleeName="look"
+    v21 = Call v18, -, v8 calleeName="look"
+    v22 = Call v18, -, v11 calleeName="look"
+    v23 = Call v18, -, v14 calleeName="look"
+    v24 = Call v18, -, v17 calleeName="look"
+    v25 = Undefined
+    Return v25
+}
+function f1 name="Jar" module=m0 kind=BaseConstructor flags=[HasNewTarget, HasExplicitName] thisType={type=anything} results=[{type=object flags=[IsFromCompiler]}] constructedClass=L0 {
+  b0(v0: anything):
+    v1 = GetConstructPrototype v0 layout=L0
+    v2 = NewObject v1 layout=L0
+    Return v2
+}
+function f2 name="Tin" module=m0 kind=BaseConstructor flags=[HasNewTarget, HasExplicitName] thisType={type=anything} results=[{type=object flags=[IsFromCompiler]}] constructedClass=L1 {
+  b0(v0: anything):
+    v1 = GetConstructPrototype v0 layout=L1
+    v2 = NewObject v1 layout=L1
+    Return v2
+}
+function f3 name="Pot" module=m0 kind=BaseConstructor flags=[HasNewTarget, HasExplicitName] thisType={type=anything} results=[{type=object flags=[IsFromCompiler]}] constructedClass=L2 {
+  b0(v0: anything):
+    v1 = GetConstructPrototype v0 layout=L2
+    v2 = NewObject v1 layout=L2
+    Return v2
+}
+function f4 name="Cup" module=m0 kind=BaseConstructor flags=[HasNewTarget, HasExplicitName] thisType={type=anything} results=[{type=object flags=[IsFromCompiler]}] constructedClass=L3 {
+  b0(v0: anything):
+    v1 = GetConstructPrototype v0 layout=L3
+    v2 = NewObject v1 layout=L3
+    Return v2
+}
+function f5 name="Mug" module=m0 kind=BaseConstructor flags=[HasNewTarget, HasExplicitName] thisType={type=anything} results=[{type=object flags=[IsFromCompiler]}] constructedClass=L4 {
+  b0(v0: anything):
+    v1 = GetConstructPrototype v0 layout=L4
+    v2 = NewObject v1 layout=L4
+    Return v2
+}
+function f6 name="Pan" module=m0 kind=BaseConstructor flags=[HasNewTarget, HasExplicitName] thisType={type=anything} results=[{type=object flags=[IsFromCompiler]}] constructedClass=L5 {
+  b0(v0: anything):
+    v1 = GetConstructPrototype v0 layout=L5
+    v2 = NewObject v1 layout=L5
+    Return v2
+}
+function f7 name="look" module=m0 length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] {
+  b0(v0: anything):
+    v1 = TypeOf v0
+    Return v1
+}

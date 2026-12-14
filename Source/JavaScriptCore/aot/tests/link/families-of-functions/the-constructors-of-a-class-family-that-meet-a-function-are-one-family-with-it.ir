@@ -1,5 +1,6 @@
 # Jar, Tin and Pot have a supertype in common and no constructor in common: none calls another. Jar and Tin meet at a parameter of their own: "the constructors of the family", a type that does not say who came. That value comes, by a longer way, to a parameter that holds a plain function already, and is constructed there with a text.
 # All constructors of the class family are one family of functions with `plain`. If they were lost one by one and not united, the text would come to Jar alone, whose name the lost value bears, and not to Tin. Pot came nowhere, and is handed the text all the same: nothing may hang on who came first.
+# Eight other plain functions come to `make` too: up to eight stand in one set with the constructors, and nobody is lost.
 # let kept; function either(a) { kept = a; return kept; }  function make(held, x) { return new held(x); }  make(plain, "text");  make(pass(pass(either(Jar))), "text");  either(Tin);
 # RUN(HELD): link held functions mechanisms=all
 # HELD: function f2 
@@ -40,8 +41,24 @@ function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anythi
     v17 = Call v12, -, v15 calleeName="pass"
     v18 = Call v12, -, v17 calleeName="pass"
     v19 = Call v10, -, v18, v13 calleeName="make"
-    v20 = Undefined
-    Return v20
+    v20 = NewClosure function=f9
+    v21 = Call v10, -, v20, v13 calleeName="make"
+    v22 = NewClosure function=f10
+    v23 = Call v10, -, v22, v13 calleeName="make"
+    v24 = NewClosure function=f11
+    v25 = Call v10, -, v24, v13 calleeName="make"
+    v26 = NewClosure function=f12
+    v27 = Call v10, -, v26, v13 calleeName="make"
+    v28 = NewClosure function=f13
+    v29 = Call v10, -, v28, v13 calleeName="make"
+    v30 = NewClosure function=f14
+    v31 = Call v10, -, v30, v13 calleeName="make"
+    v32 = NewClosure function=f15
+    v33 = Call v10, -, v32, v13 calleeName="make"
+    v34 = NewClosure function=f16
+    v35 = Call v10, -, v34, v13 calleeName="make"
+    v36 = Undefined
+    Return v36
 }
 function f1 name="unused" module=m0 thisType={type=anything} results=[{type=anything}] {
   b0():
@@ -87,4 +104,44 @@ function f8 name="pass" module=m0 length=1 thisType={type=anything} parameters=[
     PutModuleVariable v0 variable=g1
     v2 = GetModuleVariable variable=g1
     Return v2
+}
+function f9 name="beside1" module=m0 length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] {
+  b0(v0: anything):
+    v1 = Undefined
+    Return v1
+}
+function f10 name="beside2" module=m0 length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] {
+  b0(v0: anything):
+    v1 = Undefined
+    Return v1
+}
+function f11 name="beside3" module=m0 length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] {
+  b0(v0: anything):
+    v1 = Undefined
+    Return v1
+}
+function f12 name="beside4" module=m0 length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] {
+  b0(v0: anything):
+    v1 = Undefined
+    Return v1
+}
+function f13 name="beside5" module=m0 length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] {
+  b0(v0: anything):
+    v1 = Undefined
+    Return v1
+}
+function f14 name="beside6" module=m0 length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] {
+  b0(v0: anything):
+    v1 = Undefined
+    Return v1
+}
+function f15 name="beside7" module=m0 length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] {
+  b0(v0: anything):
+    v1 = Undefined
+    Return v1
+}
+function f16 name="beside8" module=m0 length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] {
+  b0(v0: anything):
+    v1 = Undefined
+    Return v1
 }

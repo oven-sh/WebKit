@@ -403,14 +403,7 @@ public:
         RELEASE_ASSERT(sortedMembers.size() >= 2 && sortedMembers.size() <= mostMembers);
         Members members { };
         std::ranges::copy(sortedMembers, members.begin());
-        auto words = [&](size_t first) -> Words {
-            return { static_cast<uint64_t>(members[first].bits()) << 32 | members[first + 1].bits(), static_cast<uint64_t>(members[first + 2].bits()) << 32 | members[first + 3].bits() };
-        };
-        Key key;
-        if constexpr (mostMembers == 4)
-            key = words(0);
-        else
-            key = { words(0), words(4) };
+        auto key = keyOf<mostMembers>(members, 0);
         while (m_isLocked.load(std::memory_order_relaxed) || m_isLocked.exchange(true, std::memory_order_acquire))
             simde_mm_pause();
         uint32_t next = m_size.load(std::memory_order_relaxed);
@@ -433,9 +426,16 @@ public:
 
 private:
     using Members = std::array<MemberID, mostMembers>;
-    using Words = std::pair<uint64_t, uint64_t>;
-    static_assert(mostMembers == 4 || mostMembers == 8);
-    using Key = std::conditional_t<mostMembers == 4, Words, std::pair<Words, Words>>;
+    static_assert(std::has_single_bit(mostMembers) && mostMembers >= 4);
+    template<size_t numberOfMembers>
+    static auto keyOf(const Members& members, size_t first)
+    {
+        if constexpr (numberOfMembers == 2)
+            return static_cast<uint64_t>(members[first].bits()) << 32 | members[first + 1].bits();
+        else
+            return std::pair { keyOf<numberOfMembers / 2>(members, first), keyOf<numberOfMembers / 2>(members, first + numberOfMembers / 2) };
+    }
+    using Key = decltype(keyOf<mostMembers>(Members { }, 0));
     static constexpr unsigned log2OfSetsInFirstPart = 10;
     static constexpr size_t numberOfParts = 32 - log2OfSetsInFirstPart;
 
@@ -516,7 +516,7 @@ private:
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 
 using SetsOfLayoutsInLinkFlow = SmallSetsInLinkFlow<LayoutID, 8>;
-using SetsOfFunctionsInLinkFlow = SmallSetsInLinkFlow<FunctionID, 8>;
+using SetsOfFunctionsInLinkFlow = SmallSetsInLinkFlow<FunctionID, 64>;
 
 class SetsOfClassesInLinkFlow {
     WTF_MAKE_NONCOPYABLE(SetsOfClassesInLinkFlow);
@@ -2728,6 +2728,8 @@ private:
     mutable SetsOfFunctionsInLinkFlow m_setsOfFunctions;
     mutable SetsOfClassesInLinkFlow m_setsOfClasses;
     bool mayStandInOneSet(std::span<const FunctionID> sortedMembers) const;
+    bool someMeetInOneFamily(std::span<const FunctionID>) const;
+    bool nameFamiliesAsWhole(Vector<FunctionID, 16>& members, std::span<const FamilyID> familiesHeld) const;
     bool addListedReturnResults();
     bool mayRunCodeForStoreBelow(LinkType above, PropertyKeyID) const;
     bool fillReadsThatStandForNoObject();
