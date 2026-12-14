@@ -518,7 +518,7 @@ static bool buildBitsOfUnknownValues(Walker& walker, const BodyValue& firstOpera
 {
     static constexpr size_t mostValuesChecked = 4;
     static constexpr uint32_t fewestMentionsInGenericVersion = 4;
-    if (!allBitwiseOperators.contains(firstOperator.opcode()) || !walker.isInLoop() || walker.canRestartIteration() || !walker.has(Mechanism::TypedOperations) || !walker.has(Mechanism::UnboxedNumbers) || walker.isUnreachable())
+    if (!allBitwiseOperators.contains(firstOperator.opcode()) || !walker.isInLoop() || (walker.canRestartIteration() && !walker.copyIsWalkedWhereItsGuardFailed()) || !walker.has(Mechanism::TypedOperations) || !walker.has(Mechanism::UnboxedNumbers) || walker.isUnreachable())
         return false;
     const BodyIndex& index = walker.currentBodyIndex();
     TypeArena& types = walker.types();
@@ -551,9 +551,21 @@ static bool buildBitsOfUnknownValues(Walker& walker, const BodyValue& firstOpera
         tests.append(TestOfNumber { operand, TypeTable::number });
         return true;
     };
+    auto isSumOfKnownNumbers = [&](const BodyValue& sum) {
+        bool takesKnownNumbers = true;
+        sum.forEachOperand([&](ValueID operand, uint32_t) {
+            ValueID written = index.stripCasts(operand);
+            bool isWrittenInteger = !index.isParameter(written) && index.opcodeOf(written) == Opcode::Integer;
+            Reference value = isWrittenInteger || operand.index() >= firstOperator.id().index() ? Reference() : walker.referenceOf(operand);
+            takesKnownNumbers &= isWrittenInteger || (value && value.isRecord() && types.at(walker.typeOf(value)).isNumber());
+        });
+        return takesKnownNumbers;
+    };
     for (uint32_t place = begin; place < limit; ++place) {
         BodyValue operation = index.value(ValueID(firstValue + place));
         if (operation.opcode() == Opcode::Integer)
+            continue;
+        if (binarySumsInNumberPaths.contains(operation.opcode()) && isSumOfKnownNumbers(operation))
             continue;
         if (!allBitwiseOperators.contains(operation.opcode()))
             break;
