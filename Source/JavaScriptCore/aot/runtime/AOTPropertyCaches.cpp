@@ -20,6 +20,7 @@
 #include "AOTImage.h"
 #include "AOTInliningAcrossFiles.h"
 #include "AOTInstance.h"
+#include "AOTModuleNamespace.h"
 #include "AOTObject.h"
 #include "AOTObjectModel.h"
 #include "AOTOperationArguments.h"
@@ -3735,6 +3736,13 @@ void PropertyCaches::fillSiteAnswers(uint32_t place, JSCell* base, uint32_t iden
     }
     if (!answer)
         answer = slot && !placeMayNotCallGetter ? answerOfSlot(use, *slot, m_vm.heap.cage().base(), m_state.instance.options().useWideReferences(), m_state.objectThatHoldsUndefined) : std::nullopt;
+    if (!answer && slot && slot->kind == Slot::Kind::Constant && !testsForPresence && !readsForOtherReceiver && !m_state.instance.options().useWideReferences()) {
+        auto* moduleNamespace = dynamicDowncast<ModuleNamespace>(base);
+        const EncodedJSValue* word = moduleNamespace ? moduleNamespace->keepConstantInWord(m_vm, name.uid, JSValue::decode(slot->constant)) : nullptr;
+        uintptr_t wordsToConstant = word ? (std::bit_cast<uintptr_t>(word) - m_vm.heap.cage().base()) / sizeof(EncodedJSValue) : std::numeric_limits<uintptr_t>::max();
+        if (std::optional<SiteAnswers::Answer> byStructure = wordsToConstant <= UINT32_MAX ? SiteAnswers::tryByStructure(use, id, SiteAnswers::Form::ValueInWordOfCage, static_cast<uint32_t>(wordsToConstant)) : std::nullopt)
+            answer = AnswersAtSites::AnswerByStructure { *byStructure, 0 };
+    }
     if (!answer && slot && slot->isForProxies() && isRead(use) && stubJumpsToArmOfAnswer && !m_state.instance.options().useWideReferences() && slot->location == identifierNumber && RowDisplacementTable::hasColumn(identifierNumber) && m_keysForTraps.get(name.uid) == slot->holder) {
         uintptr_t wordsToKey = (std::bit_cast<uintptr_t>(slot->holder) - m_vm.heap.cage().base()) / sizeof(EncodedJSValue);
         if (std::optional<SiteAnswers::Answer> throughProxy = wordsToKey <= UINT32_MAX ? SiteAnswers::tryByStructure(use, id, SiteAnswers::Form::Nothing, static_cast<uint32_t>(wordsToKey)) : std::nullopt) {

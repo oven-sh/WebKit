@@ -12430,6 +12430,25 @@ void ModuleNamespace::ensureOwnStructure(VM& vm)
         return;
     setStructure(vm, createStructure(vm, realm(), structure()->storedPrototype(), !structure()->isStructureExtensible()));
     m_hasOwnStructure = true;
+
+    static constexpr size_t mostExportsWithWords = 256;
+    size_t numberOfExports = exports().size();
+    if (!numberOfExports || numberOfExports > mostExportsWithWords || modules().isTestRun())
+        return;
+    JSCellButterfly* words = JSCellButterfly::create(vm, CopyOnWriteArrayWithContiguous, numberOfExports);
+    for (unsigned index = 0; index < numberOfExports; ++index)
+        words->setIndex(vm, index, jsUndefined());
+    m_wordsOfConstants.set(vm, this, words);
+}
+
+const EncodedJSValue* ModuleNamespace::keepConstantInWord(VM& vm, UniquedStringImpl* name, JSValue value)
+{
+    JSCellButterfly* words = m_wordsOfConstants.get();
+    std::optional<unsigned> index = words ? find(name) : std::nullopt;
+    if (!index || *index >= words->length())
+        return nullptr;
+    words->setIndex(vm, *index, value);
+    return std::bit_cast<const EncodedJSValue*>(&words->toButterfly()->contiguous().atUnsafe(*index));
 }
 
 template<typename Visitor>
@@ -12444,6 +12463,7 @@ void ModuleNamespace::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     visitor.append(thisObject->m_moduleInstance);
     visitor.append(thisObject->m_hiddenExports);
     visitor.append(thisObject->m_mockNames);
+    visitor.append(thisObject->m_wordsOfConstants);
 }
 
 DEFINE_VISIT_CHILDREN(ModuleNamespace);
