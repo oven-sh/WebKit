@@ -1312,14 +1312,10 @@ void generateReadAnswerAtSite(StubAssembler& jit)
         readTypedSlot(SlotRepresentation::OptionalInt32);
         break;
     case Form::OwnValueInStorage:
-        if (use == SiteUse::ReadUnderNameOfField) {
-            jit.loadPtr(Address(receiver, JSObject::butterflyOffset()), key);
-            jit.signExtend32ToPtr(operand, operand);
-            jit.load64(BaseIndex(key, operand, CCallHelpers::TimesEight), result);
-            jit.returnToCaller();
-            break;
-        }
-        read.goOnBehindSite(WayBehindSite::AfterMiss);
+        jit.loadPtr(Address(receiver, JSObject::butterflyOffset()), key);
+        jit.signExtend32ToPtr(operand, operand);
+        jit.load64(BaseIndex(key, operand, CCallHelpers::TimesEight), result);
+        jit.returnToCaller();
         break;
     case Form::Nothing: {
         const GPRReg object = gprOf(firstStubOperandRegister);
@@ -1894,7 +1890,7 @@ void generateReadAtSiteRunningNoCode(StubAssembler& jit)
             hasFormAndOperand.append(jit.jump());
     }
     hasFormAndOperand.link(&jit);
-    static_assert(WideSiteAnswers::formsOfFurtherAnswers == std::array { Form::ExtraValueInCell, Form::OwnFieldInCell, Form::OwnValueInCell, Form::ExtraValueInStorage, Form::ValueInWordOfCage, Form::Nothing, Form::OwnNarrowReferenceInCell, Form::OwnInt32InCell, Form::OwnFieldInExtension });
+    static_assert(WideSiteAnswers::formsOfFurtherAnswers == std::array { Form::ExtraValueInCell, Form::OwnFieldInCell, Form::OwnValueInCell, Form::ExtraValueInStorage, Form::ValueInWordOfCage, Form::Nothing, Form::OwnNarrowReferenceInCell, Form::OwnInt32InCell, Form::OwnFieldInExtension, Form::OwnValueInStorage });
     branchIfOfForm(Form::OwnFieldInCell).linkTo(readsOwnField, &jit);
     branchIfOfForm(Form::OwnNarrowReferenceInCell).linkTo(readsTypedField.narrowReference, &jit);
     branchIfOfForm(Form::OwnInt32InCell).linkTo(readsTypedField.int32, &jit);
@@ -1903,6 +1899,7 @@ void generateReadAtSiteRunningNoCode(StubAssembler& jit)
     branchIfOfForm(Form::ValueInWordOfCage).linkTo(readsWordOfCage, &jit);
     Jump isExtraValueInStorage = branchIfOfForm(Form::ExtraValueInStorage);
     Jump isExtraValueInCell = branchIfOfForm(Form::ExtraValueInCell);
+    Jump isOwnValueInStorage = branchIfOfForm(Form::OwnValueInStorage);
     {
         Jump hasNoIndex = jit.branch32(CCallHelpers::BelowOrEqual, key, TrustedImm32(std::numeric_limits<uint8_t>::max()));
         jit.move(key, difference);
@@ -1917,6 +1914,12 @@ void generateReadAtSiteRunningNoCode(StubAssembler& jit)
         hasNoIndex.link(&jit);
     }
     isNoHit.append(jit.jump());
+    isOwnValueInStorage.link(&jit);
+    jit.loadPtr(Address(receiver, JSObject::butterflyOffset()), key);
+    jit.signExtend32ToPtr(operand, operand);
+    jit.load64(BaseIndex(key, operand, CCallHelpers::TimesEight), result);
+    jit.returnToCaller();
+
     isExtraValueInCell.link(&jit);
     isExtraValueInCellOfNarrowRecord.link(&jit);
     auto loadExtraProperties = [&] {
@@ -2112,6 +2115,9 @@ void generateFindsNameAtSite(StubAssembler& jit)
         hasFurtherAnswer[index].link(&jit);
         static_assert(!OBJECT_OFFSETOF(WideSiteAnswers::FormOfFurtherAnswer, bits) && sizeof(WideSiteAnswers::FormOfFurtherAnswer::bits) == 1);
         jit.load8(answers.word(OBJECT_OFFSETOF(WideSiteAnswers, formsOfFurtherAnswersHeld) + index * sizeof(WideSiteAnswers::FormOfFurtherAnswer)), key);
+        Jump isNotInStorage = jit.branch32(CCallHelpers::NotEqual, key, TrustedImm32(static_cast<int32_t>(SiteAnswers::bitsOf(use, Form::OwnValueInStorage))));
+        answer(true);
+        isNotInStorage.link(&jit);
         jit.load32(answers.word(OBJECT_OFFSETOF(WideSiteAnswers, operandsOfFurtherAnswers) + index * sizeof(uint32_t)), operand);
         jit.jump().linkTo(asksFormAndOperand, &jit);
     }
