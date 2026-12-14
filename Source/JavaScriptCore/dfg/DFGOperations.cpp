@@ -6613,6 +6613,23 @@ JSC_DEFINE_JIT_OPERATION(operationLinkDirectCall, void, (DirectCallLinkInfo* cal
     OPERATION_RETURN(scope);
 }
 
+// Such an exit leaves the callers in Baseline code, which can take the time that some hundred turns have saved.
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationDidExitForCatchInlinedForDecimals, void, (CodeBlock* codeBlock))
+{
+    constexpr int64_t turnsPerExit = 256;
+    int64_t limit = turnsPerExit * Options::osrExitCountForReoptimization();
+    uint64_t& counter = *codeBlock->jitCode()->dfgCommon()->inlineCallFrames->turnsInFramesWithCatch().address();
+    int64_t turns = std::min(static_cast<int64_t>(counter), limit) - turnsPerExit;
+    counter = turns;
+    if (turns > -limit)
+        return;
+
+    DeferGCForAWhile deferGC(codeBlock->vm());
+    sanitizeStackForVM(codeBlock->vm());
+    ExitProfile::add(codeBlock->baselineAlternative(), FrequentExitSite(ExceptionCheck, ExitFromDFG, ExitFromInlined));
+    codeBlock->jettison(Profiler::JettisonDueToOSRExit, CountReoptimization);
+}
+
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationTriggerReoptimizationNow, void, (CodeBlock* codeBlock, CodeBlock* optimizedCodeBlock, InlineCallFrame* exitInlineCallFrame))
 {
     // It's sort of preferable that we don't GC while in here. Anyways, doing so wouldn't
@@ -7117,7 +7134,39 @@ static char* tierUpCommon(VM& vm, CallFrame* callFrame, BytecodeIndex originByte
     return tagCodePtrWithStackPointerForJITCall(untagCodePtr<char*, JSEntryPtrTag>(address), callFrame);
 }
 
-JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationTriggerTierUpNowInLoop, void, (VM* vmPointer, unsigned bytecodeIndexBits))
+static bool shouldLeaveLoop(VM& vm, CodeBlock* codeBlock, JITCode* jitCode, const CodeOrigin& origin)
+{
+    InlineCallFrame* frame = origin.inlineCallFrame();
+    if (!frame || !frame->isInlinedForDecimals || !frame->baselineCodeBlock->mayGetFTLCode() || !Options::useOSREntryToDFG() || !Options::useOSREntryToFTL())
+        return false;
+
+    JITWorklist::State stateOfReplacement = JITWorklist::ensureGlobalWorklist().completeAllReadyPlansForVM(vm, JITCompilationKey(codeBlock->baselineVersion(), JITCompilationMode::FTL));
+
+    // All who call it lose what Baseline code cannot enter. That pays only with Decimals in it, and until the waits have grown.
+    if (CodeBlock* code = frame->baselineCodeBlock->replacement(); code && code->jitType() == JITType::FTLJIT && code->codeBlockToEnterInLoop(origin.bytecodeIndex()) == code) {
+        if (!code->learnsFromExitSitesAlone() || frame->baselineCodeBlock->reoptimizationRetryCounter() >= 2)
+            return false;
+    }
+    for (; frame; frame = frame->directCaller.inlineCallFrame()) {
+        if (frame->kind == InlineCallFrame::ArraySortComparatorCall)
+            return false;
+    }
+
+    if (!jitCode->tierUpEntryTriggers.isEmpty()) {
+        CodeBlock* replacement = codeBlock->replacement();
+        if (stateOfReplacement == JITWorklist::Compiling || !replacement || replacement->codeBlockToEnterInLoop(jitCode->tierUpEntryTriggers.begin()->key) != codeBlock || replacement->shouldReoptimizeFromLoopNow())
+            return false;
+    }
+
+    // The way to the FTL is behind this frame.
+    auto outerLoops = jitCode->tierUpInLoopHierarchy.find(origin.bytecodeIndex());
+    if (outerLoops == jitCode->tierUpInLoopHierarchy.end())
+        return codeBlock->hasOptimizedReplacement();
+    JITCode::TriggerReason trigger = jitCode->tierUpEntryTriggers.get(outerLoops->value.first());
+    return trigger == JITCode::TriggerReason::StartCompilation || (trigger == JITCode::TriggerReason::CompilationDone && jitCode->osrEntryBlock());
+}
+
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationTriggerTierUpNowInLoop, size_t, (VM* vmPointer, unsigned bytecodeIndexBits))
 {
     VM& vm = *vmPointer;
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
@@ -7142,7 +7191,14 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationTriggerTierUpNowInLoop, void, (VM* vm
     else if (jitCode->loopEnteredForReplacement) {
         didStayInInlinedLoop(vm, codeBlock, jitCode, bytecodeIndex);
         if (codeBlock->isJettisoned())
-            return;
+            return false;
+    }
+
+    if (shouldLeaveLoop(vm, codeBlock, jitCode, callFrame->codeOrigin())) {
+        jitCode->optimizeAfterWarmUp(codeBlock);
+        if (!jitCode->tierUpEntryTriggers.isEmpty())
+            codeBlock->baselineVersion()->optimizeAfterTurns(1);
+        return true;
     }
 
     bool hasOuterLoop = jitCode->tierUpInLoopHierarchy.contains(bytecodeIndex);
@@ -7156,6 +7212,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationTriggerTierUpNowInLoop, void, (VM* vm
         CODEBLOCK_LOG_EVENT(codeBlock, "delayFTLCompile", ("OSR in loop failed, deferring"));
         jitCode->setOptimizationThresholdBasedOnCompilationResult(codeBlock, CompilationResult::CompilationDeferred);
     }
+    return false;
 }
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationTriggerOSREntryNow, char*, (VM* vmPointer, unsigned bytecodeIndexBits))

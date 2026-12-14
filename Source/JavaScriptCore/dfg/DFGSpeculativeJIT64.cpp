@@ -6817,6 +6817,16 @@ void SpeculativeJIT::compile(Node* node)
 
 #if ENABLE(FTL_JIT)        
     case CheckTierUpInLoop: {
+        if (InlineCallFrame* frame = node->origin.semantic.inlineCallFrame(); frame && frame->isInlinedForDecimals) {
+            GPRTemporary shouldLeave(this);
+            GPRReg shouldLeaveGPR = shouldLeave.gpr();
+            move(TrustedImm32(0), shouldLeaveGPR);
+            Jump callTierUp = branchAdd32(PositiveOrZero, TrustedImm32(Options::ftlTierUpCounterIncrementForLoop()), Address(GPRInfo::jitDataRegister, JITData::offsetOfTierUpCounter()));
+            addSlowPathGenerator(slowPathCall(callTierUp, this, operationTriggerTierUpNowInLoop, SpillRegistersMode::NeedToSpill, ExceptionCheckRequirement::CheckNotNeeded, shouldLeaveGPR, TrustedImmPtr(&vm()), TrustedImm32(node->origin.semantic.bytecodeIndex().asBits())));
+            speculationCheck(LongInlinedLoop, JSValueSource(), nullptr, branchTest32(NonZero, shouldLeaveGPR));
+            break;
+        }
+
         Jump callTierUp = branchAdd32(PositiveOrZero, TrustedImm32(Options::ftlTierUpCounterIncrementForLoop()), Address(GPRInfo::jitDataRegister, JITData::offsetOfTierUpCounter()));
         BytecodeIndex bytecodeIndex = node->origin.semantic.bytecodeIndex();
         addSlowPathGenerator(slowPathCall(callTierUp, this, operationTriggerTierUpNowInLoop, SpillRegistersMode::NeedToSpill, ExceptionCheckRequirement::CheckNotNeeded, NoResult, TrustedImmPtr(&vm()), TrustedImm32(bytecodeIndex.asBits())));

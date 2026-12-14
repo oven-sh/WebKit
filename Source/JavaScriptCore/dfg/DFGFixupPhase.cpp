@@ -2478,7 +2478,8 @@ private:
         }
 
         case GetExecutable: {
-            fixEdge<FunctionUse>(node->child1());
+            if (!node->getsExecutableOfAnyValue())
+                fixEdge<FunctionUse>(node->child1());
             break;
         }
 

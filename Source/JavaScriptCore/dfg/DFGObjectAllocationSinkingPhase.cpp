@@ -1777,6 +1777,8 @@ escapeChildren:
         };
 
         auto shouldDemote = [] (Node* candidate, Node* where) {
+            if (candidate->op() == NewDecimal)
+                return false; // It gets the origin of `where`.
             for (InlineCallFrame* inlineCallFrame = candidate->origin.semantic.inlineCallFrame(); inlineCallFrame; inlineCallFrame = inlineCallFrame->directCaller.inlineCallFrame()) {
                 // Only the innermost closure-call or varargs frame needs checking: if `where` is
                 // inlined into that one, it is inlined into all of its callers as well.
@@ -2145,8 +2147,7 @@ escapeChildren:
 
         case Allocation::Kind::Decimal: {
             return m_graph.addNode(
-                allocation.identifier()->prediction(), NewDecimal,
-                where->origin.withSemantic(allocation.identifier()->origin.semantic),
+                allocation.identifier()->prediction(), NewDecimal, where->origin,
                 OpInfo(allocation.identifier()->structure()));
         }
 

@@ -3372,6 +3372,21 @@ bool CodeBlock::shouldReoptimizeFromLoopNow()
     return count >= exitCountThresholdForReoptimizationFromLoop();
 }
 
+// The handlers that close an iterator throw again.
+bool CodeBlock::mayEndExceptions(std::optional<BytecodeIndex> throwSite) const
+{
+    return m_rareData && m_rareData->m_exceptionHandlers.containsIf([&](const HandlerInfo& handler) {
+        if (throwSite && (throwSite->offset() < handler.start || throwSite->offset() >= handler.end))
+            return false;
+        return handler.type() == HandlerType::Catch || handler.type() == HandlerType::Finally || (handler.type() == HandlerType::SynthesizedCatch && isAsyncFunctionParseMode(m_unlinkedCode->parseMode()));
+    });
+}
+
+bool CodeBlock::mayGetFTLCode() const
+{
+    return Options::useFTLJIT() && !m_didFailFTLCompilation && !ownerExecutable()->neverFTLOptimize();
+}
+
 bool CodeBlock::learnsFromExitSitesAlone()
 {
 #if ENABLE(DFG_JIT)

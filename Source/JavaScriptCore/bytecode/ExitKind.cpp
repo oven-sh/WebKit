@@ -34,6 +34,7 @@ bool exitKindMayJettison(ExitKind kind)
     case ExceptionCheck:
     case GenericUnwind:
     case BadDecimalArgument:
+    case LongInlinedLoop:
         return false;
     default:
         return true;
