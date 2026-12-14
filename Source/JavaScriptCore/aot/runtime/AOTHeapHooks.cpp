@@ -133,8 +133,10 @@ void finalize(VM& vm, CollectionScope scope)
         state.realmWhoseDatesAreWrittenInPlace = nullptr;
 
     state.caches->finalize(vm, scope);
-    for (Instance* instance : state.instances)
+    for (Instance* instance : state.instances) {
+        instance->iteration.reusedEntryPair = nullptr;
         instance->state->caches->finalize(vm, scope);
+    }
     if (!std::exchange(state.didFinishCollection, true))
         Bun__didFinishFirstCollectionOfCompiledProgram();
 }

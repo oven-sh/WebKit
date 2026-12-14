@@ -284,6 +284,8 @@ struct IterationWords {
     JSCell* structureOfPrototypeAbove;
     JSCell* nextOfMatchIterator;
     JSCell* iteratorOfPrototypeAbove;
+    // Not a root: a collection forgets it.
+    JSCell* reusedEntryPair;
     int32_t placeOfNext;
     int32_t placeOfIterator;
 };

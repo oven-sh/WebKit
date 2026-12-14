@@ -357,7 +357,7 @@ constexpr ArgumentBufferAccess argumentBufferAccessOf(Entry entry)
     v(ArrayCreationOperations, ReadsIteratorOfListUnseen) \
     v(ArrayCreationOperations, ReserveArrayCapacity) \
     v(ArrayCreationOperations, ReviewArraySite) \
-    v(ArrayCreationOperations, StepMatchIterator) \
+    v(ArrayCreationOperations, StepNativeIterator) \
     v(ArrayCreationOperations, ThrowIfTooLongForList) \
     v(ArrayCreationOperations, ThrowNotIterable) \
     v(ArrayCreationOperations, TruncateNewArray) \

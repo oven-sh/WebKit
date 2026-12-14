@@ -68,7 +68,7 @@ export function iteratorStepValue(nextMethod, iterator) {
         return status === $generatorStepStatusCompleted ? $collectionIteratorClosedMark() : value;
     }
     if (nextMethod === $regExpStringIteratorProtoNext && $isRegExpStringIterator(iterator)) {
-        const match = $stepMatchIterator(iterator);
+        const match = $stepNativeIterator(iterator);
         return match === null ? $collectionIteratorClosedMark() : match;
     }
     const result = $iteratorGenericNext(nextMethod, iterator);

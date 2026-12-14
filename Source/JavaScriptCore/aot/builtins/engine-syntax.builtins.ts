@@ -266,7 +266,7 @@ export default b.declarations(
   operation("ResumeGenerator", "resumeGenerator"),
   operation("SetNext", "setNext"),
   operation("StepArrayIterator", "stepArrayIterator"),
-  operation("StepMatchIterator", "stepMatchIterator"),
+  operation("StepNativeIterator", "stepNativeIterator"),
   operation("StepMapIterator", "stepMapIterator"),
   operation("StepSetIterator", "stepSetIterator"),
   operation("StepGenerator", "stepGenerator"),

@@ -3418,6 +3418,8 @@ private:
         if (iteration.isArrayOrMap)
             stepMapInsteadOfList(iteration, after);
         FunctionID stepsForTheOddOne = !iteration.state && iteration.canSkipDoneChecks && m_protocolIsForTheOddOne ? findHelper(IterationHelper::StepIterator) : FunctionID();
+        if (FunctionID stepsForPattern = stepsForTheOddOne && iteration.isOnlyTakenApart ? findHelper(IterationHelper::StepIteratorForPattern) : FunctionID())
+            stepsForTheOddOne = stepsForPattern;
         if (stepsForTheOddOne) {
             Reference stepValue = callHelper(stepsForTheOddOne, { iteration.iterator, iteration.next });
             Draft isClosed = draft(Opcode::IsCollectionIteratorClosedMark);
@@ -4439,6 +4441,45 @@ static bool isEntryPairOnlyDestructured(const BodyIndex& index, ValueID open)
     return index.value(pattern).as<Opcode::IteratorOpen>().elementCount() == 2 && stepsOfPatternStandInRow(index, index.value(pattern));
 }
 
+// Nothing that the program could see runs between the step and the pattern.
+static bool isStepTakenApartAtOnce(Walker& walker, const BodyIndex& index, ValueID open)
+{
+    if (!isArrayIteratorProtocolIntact(walker) || !isEntryPairOnlyDestructured(index, open))
+        return false;
+    ValueID step;
+    for (const BodyMentionOfIteration& mention : index.mentionsOfIteration(open)) {
+        if (index.opcodeOf(mention.user) == Opcode::IteratorResume)
+            step = mention.user;
+    }
+    auto isUnseen = [&](const BodyValue& value) {
+        return value.opcode() == Opcode::ResultAt || opcodesThatStateTypes.contains(value.opcode()) || isUnseenBetweenStepsOfPattern(value.opcode());
+    };
+    BodyBlock block = index.block(index.blockOf(step));
+    for (uint32_t number = step.index() + 1; number < block.endOfValues().index(); ++number) {
+        if (!isUnseen(index.value(ValueID(number))))
+            return false;
+    }
+    BodyTerminator terminator = block.terminator();
+    if (terminator.kind() != TerminatorKind::Branch)
+        return false;
+    auto opensPatternAtOnce = [&](BlockID side) {
+        while (index.numberOfIncomingEdges(side) == 1 && !index.isLoopHead(side) && !index.isEnteredByHandlerEdge(side)) {
+            BodyBlock behind = index.block(side);
+            for (BodyValue value : behind.values()) {
+                if (value.opcode() == Opcode::IteratorOpen)
+                    return value.as<Opcode::IteratorOpen>().isDestructuring() && index.stripCasts(value.as<Opcode::IteratorOpen>().iterableOperand()) && index.opcodeOf(index.stripCasts(value.as<Opcode::IteratorOpen>().iterableOperand())) == Opcode::ResultAt && index.value(index.stripCasts(value.as<Opcode::IteratorOpen>().iterableOperand())).operand(0) == step;
+                if (!isUnseen(value))
+                    return false;
+            }
+            if (behind.terminator().kind() != TerminatorKind::Jump || behind.terminator().next().block().index() <= side.index())
+                return false;
+            side = behind.terminator().next().block();
+        }
+        return false;
+    };
+    return opensPatternAtOnce(terminator.taken().block()) || opensPatternAtOnce(terminator.notTaken().block());
+}
+
 bool isListOfEntriesTakenApartAtOnce(Walker& walker, const BodyValue& call)
 {
     Reference called = walker.referenceOf(call.operand(OperandIndex::Call::callee));
@@ -5008,6 +5049,7 @@ static bool openTypedIteration(Walker& walker, const BodyValue& open)
             builder.expectNoStepByProtocol();
         iteration = builder.openByIndexOrProtocol(iterable, *tested, way.stepsStandUnderOwnCleanup || !way.closesStandBelowOnlyStep, way.canSkipDoneChecks);
         iteration.isEntryPairElided = canElideEntryPair(walker, index, iteration, open.id());
+        iteration.isOnlyTakenApart = isStepTakenApartAtOnce(walker, index, open.id());
         walker.recordSpeculation();
     }
     if (!iteration.isProtocolOnly)
@@ -5617,6 +5659,7 @@ bool openLoopOverIteratorThatEngineMakesOfItsOpcodes(Walker& walker, const BodyV
         builder.setIteratorCall(block.id(), place, placeOfOpen, open.as<Opcode::IteratorOpen>().iterableOperand());
         iteration = builder.openByIndexOrProtocol(receiver, *tested, way.stepsStandUnderOwnCleanup || !way.closesStandBelowOnlyStep, way.canSkipDoneChecks);
         iteration.isEntryPairElided = !delegates && canElideEntryPair(walker, index, iteration, openID);
+        iteration.isOnlyTakenApart = !delegates && isStepTakenApartAtOnce(walker, index, openID);
         walker.recordSpeculation();
     }
     iteration.isDelegating = delegates;

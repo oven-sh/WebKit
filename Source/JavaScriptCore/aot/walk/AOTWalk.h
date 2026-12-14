@@ -1338,6 +1338,7 @@ public:
         bool isOverFlatEntries { false };
         Reference valueBesideKey;
         bool isEntryPairElided { false };
+        bool isOnlyTakenApart { false };
         Reference keyOfPair;
         Reference valueOfPair;
         Reference pairIsInParts;

@@ -1335,9 +1335,12 @@ static void emitNextFrontEnd(StubAssembler& jit, CompactTableOwner kind, Entry r
 }
 
 StubSignature signatureOfNextSetElement(StubKey) { return StubSignature::withGPRResult({ gprOf(StubRegister::A1) }); }
+StubSignature signatureOfStepNativeIteratorFrontEnd(StubKey) { return operationFrontEndSignature(1); }
 
-void generateNextSetElement(StubAssembler& jit)
+static void emitStepOfIterator(StubAssembler& jit, CompactTableOwner kind)
 {
+    static_assert(static_cast<uint32_t>(JSMapIterator::Field::Entry) == static_cast<uint32_t>(JSSetIterator::Field::Entry) && static_cast<uint32_t>(JSMapIterator::Field::IteratedObject) == static_cast<uint32_t>(JSSetIterator::Field::IteratedObject) && static_cast<uint32_t>(JSMapIterator::Field::Storage) == static_cast<uint32_t>(JSSetIterator::Field::Storage));
+    const bool storesPair = kind == CompactTableOwner::Map;
     static_assert(CompactTable::keysShiftMask == 31, "a shift by 32 bits drops the other flags");
     constexpr int32_t kindMask = static_cast<uint8_t>(~CompactTable::keysShiftMask);
     constexpr int32_t walkedNarrowKeys = CompactTable::wasWalked;
@@ -1365,11 +1368,37 @@ void generateNextSetElement(StubAssembler& jit)
             else
                 jit.load32(BaseIndex(column, entry, CCallHelpers::TimesFour, CompactTable::offsetOfIndex()), element);
         };
+        auto decodeNarrow = [&](GPRReg word) {
+            Jump isImmediate = jit.branch32(CCallHelpers::Below, word, TrustedImm32(minCell32));
+            decodeCell32(jit, word, word);
+            isImmediate.link(&jit);
+        };
         auto returnKey = [&] {
-            if (!isWide) {
-                Jump isImmediate = jit.branch32(CCallHelpers::Below, element, TrustedImm32(minCell32));
-                decodeCell32(jit, element, element);
-                isImmediate.link(&jit);
+            if (!isWide)
+                decodeNarrow(element);
+            if (storesPair) {
+                const GPRReg value = jit.secondResult();
+                auto returnEntry = [&] {
+                    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(iteration.reusedEntryPair)), owner);
+                    jit.loadPtr(Address(owner, JSObject::butterflyOffset()), column);
+                    jit.store64(element, Address(column));
+                    jit.store64(value, Address(column, sizeof(EncodedJSValue)));
+                    jit.move(owner, element);
+                    jit.move(TrustedImm32(0), jit.secondResult());
+                    jit.returnToCaller();
+                };
+                RELEASE_ASSERT(noOverlap(value, table, column, entry, owner, element, instanceGPR));
+                jit.load32(Address(table, CompactTable::offsetOfCapacity()), owner);
+                jit.getEffectiveAddress(BaseIndex(column, owner, isWide ? CCallHelpers::TimesEight : CCallHelpers::TimesFour, CompactTable::offsetOfIndex()), column);
+                Jump valuesAreWide = jit.branchTest8(CCallHelpers::NonZero, Address(table, CompactTable::offsetOfValueWidth()), TrustedImm32(static_cast<int32_t>(CompactTable::Width::Wide)));
+                jit.load32(BaseIndex(column, entry, CCallHelpers::TimesFour), value);
+                decodeNarrow(value);
+                returnEntry();
+
+                valuesAreWide.link(&jit);
+                jit.load64(BaseIndex(column, entry, CCallHelpers::TimesEight), value);
+                returnEntry();
+                return;
             }
             jit.returnToCaller();
         };
@@ -1400,11 +1429,19 @@ void generateNextSetElement(StubAssembler& jit)
         hasNoElement.append(jit.branch32(CCallHelpers::AboveOrEqual, entry, used));
         loadKey();
         jit.branchTest64(CCallHelpers::Zero, element).linkTo(scan, &jit);
-        jit.add32(TrustedImm32(1), entry);
-        jit.store32(entry, entryPayload);
+        jit.add32(TrustedImm32(1), entry, owner);
+        jit.store32(owner, entryPayload);
         returnKey();
     };
 
+    if (storesPair) {
+        callsOperation.append(jit.branch8(CCallHelpers::NotEqual, Address(iterator, JSCell::typeInfoTypeOffset()), TrustedImm32(JSMapIteratorType)));
+        callsOperation.append(jit.branch32(CCallHelpers::NotEqual, fieldOf(JSSetIterator::Field::Kind), TrustedImm32(static_cast<int32_t>(IterationKind::Entries))));
+        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(iteration.reusedEntryPair)), owner);
+        callsOperation.append(jit.branchTestPtr(CCallHelpers::Zero, owner));
+        callsOperation.append(jit.branch8(CCallHelpers::NotEqual, Address(owner, JSCell::indexingTypeAndMiscOffset()), TrustedImm32(ArrayWithContiguous)));
+        callsOperation.append(branchIfBarrierIsNeeded(jit, owner, column));
+    }
     jit.loadPtr(fieldOf(JSSetIterator::Field::Storage), table);
     jit.loadPtr(fieldOf(JSSetIterator::Field::IteratedObject), owner);
     callsOperation.append(jit.branchPtr(CCallHelpers::NotEqual, table, Address(owner, offsetOfHashTableStorage())));
@@ -1430,11 +1467,19 @@ void generateNextSetElement(StubAssembler& jit)
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), element);
     jit.loadPtr(Address(element, VM::offsetOfOrderedHashTableSentinel()), element);
     jit.storePtr(element, fieldOf(JSSetIterator::Field::Storage));
+    if (storesPair)
+        jit.move(TrustedImm32(0), jit.secondResult());
     jit.returnToCaller();
 
     callsOperation.link(&jit);
-    jit.callOperationAndReturn(Entry::operationAOTNextSetElement, { .saves = OperationCall::Saves::CallerSavedRegisters, .checksException = false });
+    if (storesPair)
+        jit.tailCallOperation(Entry::RawStepNativeIterator, OperationCall::FirstArgument::Instance);
+    else
+        jit.callOperationAndReturn(Entry::operationAOTNextSetElement, { .saves = OperationCall::Saves::CallerSavedRegisters, .checksException = false });
 }
+
+void generateNextSetElement(StubAssembler& jit) { emitStepOfIterator(jit, CompactTableOwner::Set); }
+void generateStepNativeIteratorFrontEnd(StubAssembler& jit) { emitStepOfIterator(jit, CompactTableOwner::Map); }
 
 void generateMapNextFrontEnd(StubAssembler& jit) { emitNextFrontEnd(jit, CompactTableOwner::Map, Entry::RawMapNext); }
 void generateSetNextFrontEnd(StubAssembler& jit) { emitNextFrontEnd(jit, CompactTableOwner::Set, Entry::RawSetNext); }

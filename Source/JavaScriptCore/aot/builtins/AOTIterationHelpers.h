@@ -18,6 +18,7 @@ enum class IterationHelper : uint8_t {
     OpenIterator,
     OpenWrappedIterator,
     StepIterator,
+    StepIteratorForPattern,
     WayToStepIterator,
     StepIteratorInWay,
     WayToStepMatches,
@@ -40,6 +41,8 @@ inline BuiltinID builtinOfIterationHelper(IterationHelper helper)
         return Builtins::CompilerHelpersOpenWrappedIterator;
     case IterationHelper::StepIterator:
         return Builtins::CompilerHelpersStepIterator;
+    case IterationHelper::StepIteratorForPattern:
+        return Builtins::CompilerHelpersStepIteratorForPattern;
     case IterationHelper::WayToStepIterator:
         return Builtins::CompilerHelpersWayToStepIterator;
     case IterationHelper::StepIteratorInWay:

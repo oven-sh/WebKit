@@ -5604,12 +5604,12 @@ void ScanOfBody::readIteration(const BodyValue& value, const OperandInfo& info, 
     if (opcode == Opcode::IteratorOpen) {
         if (value.as<Opcode::IteratorOpen>().iteratorKind() == IteratorKind::Sync) {
             const bool stepsMatches = isWrittenMatchAll(m_program, definitionBehindCasts(value.as<Opcode::IteratorOpen>().iterableOperand()));
-            for (IterationHelper helper : { IterationHelper::OpenIterator, IterationHelper::StepIterator, IterationHelper::WayToStepIterator, IterationHelper::StepIteratorInWay, IterationHelper::WayToStepMatches, IterationHelper::StepMatchesInWay, IterationHelper::CloseIterator, IterationHelper::CloseIteratorAfterThrow, IterationHelper::NextOfStepsOverText }) {
+            for (IterationHelper helper : { IterationHelper::OpenIterator, IterationHelper::StepIterator, IterationHelper::StepIteratorForPattern, IterationHelper::WayToStepIterator, IterationHelper::StepIteratorInWay, IterationHelper::WayToStepMatches, IterationHelper::StepMatchesInWay, IterationHelper::CloseIterator, IterationHelper::CloseIteratorAfterThrow, IterationHelper::NextOfStepsOverText }) {
                 if (!functionOfIterationHelper(m_program, helper))
                     continue;
                 if ((helper == IterationHelper::WayToStepMatches || helper == IterationHelper::StepMatchesInWay) && (!stepsMatches || value.as<Opcode::IteratorOpen>().isDestructuring()))
                     continue;
-                if ((helper == IterationHelper::WayToStepIterator || helper == IterationHelper::StepIteratorInWay) && value.as<Opcode::IteratorOpen>().isDestructuring())
+                if ((helper == IterationHelper::StepIteratorForPattern || helper == IterationHelper::WayToStepIterator || helper == IterationHelper::StepIteratorInWay) && value.as<Opcode::IteratorOpen>().isDestructuring())
                     continue;
                 SummaryCall call;
                 call.site = site;

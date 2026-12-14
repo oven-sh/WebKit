@@ -29,6 +29,7 @@ export default b.declarations(
     "%CompilerHelpers%.sortByReversedDifference",
     "%CompilerHelpers%.splitIterable",
     "%CompilerHelpers%.stepIterator",
+    "%CompilerHelpers%.stepIteratorForPattern",
     "%CompilerHelpers%.stepIteratorInWay",
     "%CompilerHelpers%.stepMatchesInWay",
     "%CompilerHelpers%.takeFromIterable",
