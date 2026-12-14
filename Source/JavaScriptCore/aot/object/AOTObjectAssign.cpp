@@ -136,6 +136,18 @@ static NEVER_INLINE Structure* tryCopyStructureOfDictionary(VM& vm, Structure* s
     return isCopiedAsDictionary(structure) ? Structure::toCacheableDictionaryTransition(vm, structure) : nullptr;
 }
 
+// Into storage that has a first copy. The source can change while this waits for its lock, so it may no longer fit.
+static NEVER_INLINE bool tryCopyVectorAgainWithThreads(JSObject* source, Butterfly* copy)
+{
+    Structure* structure = source->structure();
+    CellLocker locker { source };
+    if (source->structure() != structure || source->butterfly()->vectorLength() != copy->vectorLength())
+        return false;
+    size_t capacity = structure->outOfLineCapacity();
+    copyWholeElements(copy->propertyStorage() - capacity, source->butterfly()->propertyStorage() - capacity, capacity + sizeof(IndexingHeader) / sizeof(EncodedJSValue) + copy->vectorLength());
+    return true;
+}
+
 JSFinalObject* tryCopyWithElements(VM& vm, JSObject* source)
 {
     Structure* structure = source->structure();
@@ -181,7 +193,7 @@ JSFinalObject* tryCopyWithElements(VM& vm, JSObject* source)
     if (threadsEnabled()) [[unlikely]] {
         unsigned count = recountElementsWithThreads(source, elements->publicLength());
         copyStorage();
-        if (mayHaveMissedElements(source, count))
+        if (mayHaveMissedElements(source, count) && !tryCopyVectorAgainWithThreads(source, butterfly))
             return nullptr;
     } else
         copyStorage();
