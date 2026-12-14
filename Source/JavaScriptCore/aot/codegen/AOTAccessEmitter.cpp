@@ -2586,14 +2586,45 @@ Boxed AccessEmitter::readAtKeyedPlaceOrElse(const ValueContext& value, StubKey s
         LValue kind = m_out.sub(m_out.castToInt32(word), structureID.value());
         m_out.branch(m_out.isZero32(kind), normalEdge(isOwnValue), normalEdge(isOther));
 
+        LBasicBlock isValue = newBlock();
+        LBasicBlock isInHolder = newBlock();
+        LBasicBlock isInButterfly = newBlock();
+
         m_out.appendTo(isOwnValue);
-        LValue wordIndex = m_out.aShr(word, 32);
-        branchUnless(Condition(m_out.greaterThanOrEqual(wordIndex, m_out.int64Zero)), outOfLine);
-        join.add(Boxed(m_out.load64(m_out.baseIndex(m_heaps.root, cell.value(), wordIndex, ScaleEight))));
+        ValueFromBlock ownHolder = m_out.anchor(cell.value());
+        ValueFromBlock ownIndex = m_out.anchor(m_out.aShr(word, 32));
+        m_out.jump(isValue);
 
         m_out.appendTo(isOther);
+        Vector<ValueFromBlock, 2> holders { ownHolder };
+        Vector<ValueFromBlock, 2> indices { ownIndex };
+        if (m_cellCageBase) {
+            LBasicBlock isInherited = newBlock();
+            LBasicBlock isNotInherited = newBlock();
+            LValue numberOfWord = m_out.sub(kind, m_out.constInt32(KeyedValuePlace::leastKindOfInheritedValue));
+            m_out.branch(m_out.below(numberOfWord, m_out.constInt32(KeyedValuePlace::numberOfInheritedWordIndices)), normalEdge(isInherited), normalEdge(isNotInherited));
+
+            m_out.appendTo(isInherited);
+            holders.append(m_out.anchor(m_out.add(m_cellCageBase, m_out.shl(m_out.lShr(word, 32), 3))));
+            indices.append(m_out.anchor(m_out.signExt32To64(m_out.add(numberOfWord, m_out.constInt32(KeyedValuePlace::leastInheritedWordIndex)))));
+            m_out.jump(isValue);
+
+            m_out.appendTo(isNotInherited);
+        }
         branchUnless(Condition(m_out.equal(kind, m_out.constInt32(KeyedValuePlace::absenceBit))), outOfLine);
         join.add(undefined());
+
+        m_out.appendTo(isValue);
+        LValue holder = m_out.phi(Machine::Int64, holders);
+        LValue index = m_out.phi(Machine::Int64, indices);
+        m_out.branch(m_out.greaterThanOrEqual(index, m_out.int64Zero), normalEdge(isInHolder), normalEdge(isInButterfly));
+
+        m_out.appendTo(isInHolder);
+        join.add(Boxed(m_out.load64(m_out.baseIndex(m_heaps.root, holder, index, ScaleEight))));
+
+        m_out.appendTo(isInButterfly);
+        LValue butterfly = m_out.loadPtr(m_out.address(m_heaps.root, holder, JSObject::butterflyOffset()));
+        join.add(Boxed(m_out.load64(m_out.baseIndex(m_heaps.root, butterfly, index, ScaleEight))));
     }
 
     m_out.appendTo(outOfLine);
@@ -2683,7 +2714,9 @@ void AccessEmitter::generateElemGet(const ValueContext& value)
     if (!extraPropertiesWord) {
         if (stub == getByValCached(RegistersOfCaller::AreKept) || stub == getByValCachedCells(RegistersOfCaller::AreKept))
             build().statistics().count(StatisticID::KeyedReadsKeepingRegisters);
-        bool asksPlaceInLine = m_code.opcodesOfValues().contains(Opcode::ElemSet) && !keyIsIndex && !expected && mayAskKeyedPlaceInLine(value, value->objectOperand(), value->propertyOperand());
+        ValueID onlyUser = m_code.onlyUserOf(value.id());
+        bool isCalleeOfCall = onlyUser && operationAt(onlyUser).opcode == Opcode::Call && operationAt(onlyUser).calleeOperand() == value.id();
+        bool asksPlaceInLine = (isCalleeOfCall || m_code.opcodesOfValues().contains(Opcode::ElemSet)) && !keyIsIndex && !expected && mayAskKeyedPlaceInLine(value, value->objectOperand(), value->propertyOperand());
         define(value, asksPlaceInLine ? readAtKeyedPlaceOrElse(value, stub, object, Boxed(key->value)) : Boxed(callStub(value, stub, { object.value(), key->value }).first));
         return;
     }
