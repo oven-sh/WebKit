@@ -948,6 +948,9 @@ operations are optimized as in a program without threads, and so are shared ones
     is shared, and in a closed unit unless the build has `--aot-check=Validate`.
 - **Accesses that the program never makes.** The analysis does not see them, and a shared form does not make one safe: the only thread that uses an object writes it with no lock.
   - A program with threads has no `PrefetchElements`, whose steps go by names. The prefetch for a merge of strings reads only the lists that the loop reads.
+  - An answer holds on either side of a branch, but only for the calls that were followed. So no access leaves a loop behind an inlined call that some activation of the caller
+    does not make, or not on every receiver, unless a value in front of the loop settles the callee (`SharedAccesses::willInline()`). Nor does one behind an operation that hands an object
+    to what is no object in some activation, or to a built-in that a test may have picked: the walk may get the object back. An access that is built in front of such a loop all the same is a fault of the loop.
 - **Back end.** Loads are forgotten at a shared operation. In its unit no load is made a second time or folded into an update of memory, as the second
   might find a value of another type. A loop with a shared operation is at most unrolled. A test that a slot holds its declared type loads the
   slot for the read behind it (`loadsSlotOnce()`), and the unit is compiled closed if anything comes between the two.

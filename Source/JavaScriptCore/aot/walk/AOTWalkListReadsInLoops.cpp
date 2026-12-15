@@ -3917,7 +3917,7 @@ static TypeID writtenTypeOfListReadByCallee(Walker& walker, FunctionID reader, V
 static bool lookReadsCopyOfCalleeInListReadsInLoops(Walker& walker, const BodyValue& call, FunctionID callee)
 {
     const BodyIndex* body = walker.facts().bodies().find(callee);
-    if (!body)
+    if (!body || (walker.hasThreads() && !SharedAccesses::mayLookAheadInto(walker, call, callee)))
         return false;
     Draft site(call.opcode());
     site.flags = static_cast<uint8_t>(call.flags());
@@ -4588,6 +4588,8 @@ static void forEachReadOfArgumentInCopyOfCalleeInListReadsInLoops(Walker& walker
             FunctionID inner = walker.facts().linked().calleeAt(callee, operation.id());
             const BodyIndex* innerBody = inner ? walker.facts().bodies().find(inner) : nullptr;
             if (!innerBody || innerBody->hasLoops() || !copyOfCalleeCalledInLoopPays(walker, inner, operation.as<Opcode::Call>().argumentsOperands().size()))
+                continue;
+            if (walker.hasThreads() && walker.facts().sharing().hasFollowed(callee, body, operation.id(), inner) == FollowedCall::NotAlways)
                 continue;
             Vector<ValueID, 4> handedOn;
             for (ValueID argument : operation.as<Opcode::Call>().argumentsOperands())

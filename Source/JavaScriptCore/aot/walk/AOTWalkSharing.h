@@ -44,6 +44,15 @@ public:
     static Reference tryHoistReadOfLateBinding(Walker&, Draft&, const Effects&, TypeID proven);
     // The outermost loop, no further out than the one given, in front of which the draft reads what it would read where it stands.
     static std::optional<uint32_t> limitHoisting(Walker&, const Draft&, TypeID proven, uint32_t loop);
+    // In front of a loop whose turns may call another function or none, an access of the callee, or to what it hands back, would be made to
+    // an object or on a thread for which the analysis has not followed the call. So from here on, no access leaves such a loop.
+    static void willInline(Walker&, const BodyValue& call, FunctionID callee);
+    // Likewise for an object that the walk may get back from a holder or a built-in which the analysis has not seen it go to.
+    static void noteObjectsHandedOn(Walker&, const BodyValue&);
+    // Whether accesses may be built for a call in the loop that is about to be entered.
+    static bool mayLookAheadInto(Walker&, const BodyValue& call, FunctionID callee);
+    // Of the open loops, from the outermost.
+    static uint32_t numberOfLoopsThatChooseCallee(Walker&, const BodyValue& call, FunctionID callee);
 
     // An object keeps its layout, so outside a burst a shared operation may ask for that in front of its loop, but for no more.
     static bool mayAskOnlyForLayoutHere(Walker&);
