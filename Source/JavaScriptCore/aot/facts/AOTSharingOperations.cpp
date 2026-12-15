@@ -281,6 +281,26 @@ bool Flow::followModulesThatNothingLoads()
 
 // Bodies.
 
+ValueID operandPassedOn(const BodyValue& value)
+{
+    switch (value.opcode()) {
+    case Opcode::Upcast:
+    case Opcode::NarrowByField:
+    case Opcode::NarrowByTest:
+    case Opcode::Check:
+    case Opcode::Convert:
+    case Opcode::CheckInitialized:
+    case Opcode::RequireObjectCoercible:
+    case Opcode::RequireObject:
+    case Opcode::FinishObject:
+    case Opcode::FinishClass:
+    case Opcode::ResultAt:
+        return value.operand(0);
+    default:
+        return { };
+    }
+}
+
 class BodyFollower {
 public:
     BodyFollower(Flow& flow, Activation activation)
@@ -327,26 +347,6 @@ public:
 private:
     bool isAsync() const { return m_function.has(FunctionFlags::IsAsync); }
     bool isGenerator() const { return m_function.has(FunctionFlags::IsGenerator); }
-
-    static ValueID operandPassedOn(const BodyValue& value)
-    {
-        switch (value.opcode()) {
-        case Opcode::Upcast:
-        case Opcode::NarrowByField:
-        case Opcode::NarrowByTest:
-        case Opcode::Check:
-        case Opcode::Convert:
-        case Opcode::CheckInitialized:
-        case Opcode::RequireObjectCoercible:
-        case Opcode::RequireObject:
-        case Opcode::FinishObject:
-        case Opcode::FinishClass:
-        case Opcode::ResultAt:
-            return value.operand(0);
-        default:
-            return { };
-        }
-    }
 
     ValueID originOf(ValueID id) const
     {
@@ -700,6 +700,9 @@ Node BodyFollower::followStepOfIterator(const BodyValue& value, BuiltinName meth
 {
     Flow& flow = m_flow;
     flow.at(m_step).partner = m_stepsOfValues[originOf(value.iteratorOperand()).index()];
+    // For Graph::UseOfValue: the walk steps through the list itself.
+    if (ValueID open = originOf(value.iteratorOperand()); !m_body.isParameter(open) && m_body.opcodeOf(open) == Opcode::IteratorOpen)
+        use(m_body.value(open).iterableOperand());
     Node iterator = use(value.iteratorOperand());
     Node result = flow.invoke(m_step, iterator, method, { sent });
     bool waits = value.iteratorKind() == IteratorKind::Async;

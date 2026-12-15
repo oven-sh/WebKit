@@ -28,7 +28,6 @@
 #include "AOTWalkLoopsOverGenerators.h"
 #include "AOTWalkLoopsOverGeneratorsBuilder.h"
 #include "AOTWalkResultsInParts.h"
-#include "AOTWalkSharing.h"
 #include "AOTWalkStringFolds.h"
 #include <algorithm>
 #include <array>
@@ -2653,8 +2652,6 @@ bool Walker::takeGeneratorForConsumer(const BodyValue& call)
     m_generatorsTakenByConsumers.removeAllMatching([&](const GeneratorTakenByConsumer& earlier) {
         return earlier.inlineFrame == taken.inlineFrame && earlier.taker == taken.taker;
     });
-    if (hasThreads()) [[unlikely]]
-        SharedAccesses::willInline(*this, call, taken.function);
     m_generatorsTakenByConsumers.append(WTF::move(taken));
     if (stepsPassed) {
         m_hasTakenGeneratorsSteppedByHand = true;

@@ -11,6 +11,7 @@
 #include "AOTBuildContext.h"
 #include "AOTEnforcedFields.h"
 #include "AOTSharingFlow.h"
+#include "AOTSharingGraph.h"
 
 // The second half of the sharing analysis: where and when the steps of a Flow run, and which of their accesses can race.
 
@@ -23,14 +24,12 @@ struct SharingTables {
     struct OfValue {
         Sharing operation { Sharing::Confined };
         Sharing value { Sharing::Confined };
-        bool lacksObjectsSomewhere { false };
     };
 
     struct OfFunction {
         const BodyIndex* body { nullptr };
         Vector<OfValue> values; // Empty if the body was not followed.
         Vector<uint32_t> positionsOfSharedRegExps; // Sorted.
-        HashSet<uint64_t> followedCalls;
         Sharing operations { Sharing::Confined };
         Sharing call { Sharing::Confined };
         Sharing closures { Sharing::Confined };
@@ -48,13 +47,13 @@ struct SharingTables {
         Vector<Sharing> fields; // Only of an environment.
     };
 
-    static uint64_t wordOfCall(ValueID call, FunctionID callee, FollowedCall kind) { return static_cast<uint64_t>(call.index()) << 34 | static_cast<uint64_t>(callee.index()) << 2 | std::to_underlying(kind); }
     const OfFunction* find(FunctionID id) const { return id && id.index() < functions.size() ? &functions[id.index()] : nullptr; }
 
     Vector<OfFunction> functions;
     Vector<OfLayout> layouts;
     Vector<Sharing> variables;
     Vector<Sharing> kinds;
+    SharingAnalysis::Graph graph;
     std::optional<Vector<FunctionID>> onlyEntriesOfThreads;
     bool mustHideCurrentThread { false };
     BitVector membersToLock;
@@ -147,12 +146,15 @@ public:
     bool revealEscapesToThreads(unsigned round);
     void findRaces();
     void fill(SharingTables&);
+    Graph makeGraph();
     void explain(SharingTables&);
     bool threadsRunUnknownCode() const { return m_offMainThread.contains(m_flow.unknownStep); }
     bool sharesUnknown() const { return m_unknown == Sharing::Shared; }
 
 private:
     struct OfObject {
+        bool isSharedAsWhole() const { return isAlwaysShared || sharingOf(ofStorage | (all & readingUses)) == Sharing::Shared; }
+
         Events publishedBy { 0 };
         Step firstPublisher;
         Step writer;
@@ -241,8 +243,10 @@ private:
     BitVector shareModulesForThreads(SharingTables&);
     void fillLibrary(SharingTables&, Sharing most);
     void fillChecksOfThread(SharingTables&);
-    HashSet<uint64_t> callsFollowedIn(const ActivationData&, const HashSet<uint64_t>* among);
     void fillLayouts(SharingTables&, Sharing SharingTables::OfLayout::*, Sharing ofLibrary, Sharing ofUnknown, Sharing ofLocal, const ScopedLambda<Sharing(Object)>&);
+    void appendForGraph(Graph::Few<Object>&, std::span<const Object>);
+    void describeObject(Graph&, Object);
+    void describeFunctions(Graph&);
     Wire::SourceLocation locationOf(Step);
 
     Flow& m_flow;
@@ -1729,33 +1733,6 @@ void Classifier::fillChecksOfThread(SharingTables& tables)
         tables.functions[index].checksThreadWhenResumed = false;
 }
 
-HashSet<uint64_t> Classifier::callsFollowedIn(const ActivationData& caller, const HashSet<uint64_t>* among)
-{
-    constexpr size_t mostReceiversCompared = 64;
-    const BodyIndex& body = m_flow.facts.bodies().at(caller.function);
-    HashSet<uint64_t> calls;
-    for (Step step : caller.steps) {
-        for (uint32_t index : m_edgesFrom[step.index()]) {
-            const ActivationData& callee = m_flow.at(m_flow.edges[index].to);
-            if (!m_flow.at(step).isOperation || !callee.function)
-                continue;
-            ValueID call(m_flow.at(step).position);
-            auto add = [&](FollowedCall kind) {
-                if (uint64_t word = SharingTables::wordOfCall(call, callee.function, kind); !among || among->contains(word))
-                    calls.add(word);
-            };
-            add(FollowedCall::ForSomeReceivers);
-            auto thisIndex = m_program.at(callee.function).thisParameterIndex();
-            ValueID receiver = thisIndex ? receiverOfFollowedCall(body.value(call)) : ValueID();
-            std::span<const Object> receivers = m_flow.objectsOf(receiver ? caller.values[receiver.index()] : Node());
-            auto arrives = [&](Object object) { return m_flow.at(object).isPrimitive() || std::ranges::contains(m_flow.objectsOf(callee.values[*thisIndex]), object); };
-            if (receivers.size() <= mostReceiversCompared && std::ranges::all_of(receivers, arrives))
-                add(FollowedCall::Always);
-        }
-    }
-    return calls;
-}
-
 void Classifier::fill(SharingTables& tables)
 {
     tables.mayChangeStorageOfSharedViews = m_mayChangeStorage && !hasFlag(tables.injectedFaults, Wire::FaultInjection::AssumeSharedViewsKeepLength);
@@ -1834,17 +1811,12 @@ void Classifier::fill(SharingTables& tables)
         if (!activation.function || activation.steps.isEmpty())
             continue;
         SharingTables::OfFunction& row = tables.functions[activation.function.index()];
-        row.followedCalls = callsFollowedIn(activation, row.body ? &row.followedCalls : nullptr);
         row.body = &m_flow.facts.bodies().at(activation.function);
         row.values.grow(activation.values.size());
         raise(row.call, ofCalls[index]);
         for (size_t value = 0; value < row.values.size(); ++value) {
-            bool hasObjects = false;
-            for (Object object : m_flow.objectsOf(activation.values[value])) {
+            for (Object object : m_flow.objectsOf(activation.values[value]))
                 raise(row.values[value].value, sharingOfObject(object));
-                hasObjects |= !m_flow.at(object).isPrimitive();
-            }
-            row.values[value].lacksObjectsSomewhere |= !hasObjects;
         }
         for (Step step : activation.steps) {
             Sharing sharing = at(step).sharing;
@@ -1886,9 +1858,201 @@ void Classifier::fill(SharingTables& tables)
     fillLibrary(tables, std::ranges::max(ofCalls));
     fillLayouts(tables, &SharingTables::OfLayout::objects, m_library, m_unknown, m_local, [&](Object object) { return sharingOfObject(object); });
     fillLayouts(tables, &SharingTables::OfLayout::singleNames, Sharing::Confined, Sharing::Confined, Sharing::Confined, [&](Object object) {
-        bool isSharedAsWhole = m_flow.isUnknown(object) || at(object).isAlwaysShared || sharingOf(at(object).ofStorage | (at(object).all & readingUses)) == Sharing::Shared;
-        return isSharedAsWhole ? Sharing::Confined : sharingOfObject(object);
+        return m_flow.isUnknown(object) || at(object).isSharedAsWhole() ? Sharing::Confined : sharingOfObject(object);
     });
+}
+
+void Classifier::appendForGraph(Graph::Few<Object>& list, std::span<const Object> objects)
+{
+    bool hasPrimitive = false;
+    for (Object object : objects) {
+        if (!m_flow.at(object).isPrimitive())
+            list.append(object);
+        else if (!std::exchange(hasPrimitive, true))
+            list.append(Graph::anyPrimitive);
+    }
+}
+
+// The risk of one more access is what findRaces() would have made of it, and of those that it races with.
+void Classifier::describeObject(Graph& graph, Object object)
+{
+    const ObjectData& data = m_flow.at(object);
+    const OfObject& state = at(object);
+    Graph::OfObject& row = graph.objects[object.index()];
+    if (data.isPrimitive()) {
+        row.mayInheritUnknown = true;
+        return;
+    }
+    row.publishedBy = state.publishedBy;
+    row.isAlwaysPublished = !data.isMadeByProgram() || state.isAlwaysShared;
+    row.passesOnContents = passesOnContents(object);
+    row.isAccessor = data.isAccessor();
+    row.mayInheritUnknown = data.reach == Reach::Exposed;
+    if (data.kind == ObjectKind::Environment)
+        graph.environmentsByLayout.add(data.layout.index(), Vector<Object>()).iterator->value.append(object);
+    if (data.kind == ObjectKind::Closure && data.function)
+        graph.closuresByFunction.add(data.function.index(), Vector<Object>()).iterator->value.append(object);
+    for (Object prototype : prototypesOf(object)) {
+        bool isBuiltin = m_flow.at(prototype).kind == ObjectKind::Builtin;
+        row.mayInheritUnknown |= isBuiltin || m_flow.at(prototype).reach == Reach::Exposed;
+        if (!isBuiltin || at(prototype).writer)
+            row.prototypes.append(prototype);
+    }
+    for (uint32_t index : data.places) {
+        const Place& place = m_flow.places[index];
+        row.parts.append({ .key = place.key, .ofRead = { }, .age = m_ages[place.stored.index()], .contents = { } });
+        appendForGraph(row.parts.last().contents, m_flow.objectsOf(place.stored));
+    }
+
+    for (Side side : Graph::sides) {
+        if (m_flow.isUnknown(object) || data.kind == ObjectKind::Builtin) {
+            Object world = m_flow.isUnknown(object) ? object : unknownObject;
+            Risk risk = world == unknownObject && side == Side::Thread && !threadsRunUnknownCode() ? Risk::Unsafe : sharingOfObject(world) == Sharing::Shared || threadsRunLocalCode() ? Risk::NeedsSharedForm : Risk::None;
+            row.ofRead[side] = row.ofReadOfAnyKey[side] = row.ofWrite[side] = row.ofLookupByHeir[side] = risk;
+            row.addedByUnknownCode[side] = world;
+            continue;
+        }
+        for (Object change : m_flow.objectsOf(data.changesByUnknownCode[static_cast<size_t>(data.side == Side::Main ? Side::Main : side)])) {
+            if (row.addedByUnknownCode[side] != unknownObject)
+                row.addedByUnknownCode[side] = change == localProperty ? localObject : unknownObject;
+        }
+        Uses reading = side == Side::Thread ? Use::ThreadReads : Use::MainReads;
+        bool isSharedAsWhole = state.isSharedAsWhole();
+        auto riskBeside = [&](Uses uses) {
+            if (sharingOf(uses | reading) != Sharing::Shared)
+                return Risk::None;
+            return isSharedAsWhole || sharingOf(uses) == Sharing::Shared ? Risk::NeedsSharedForm : Risk::Unsafe;
+        };
+        // Then a thread must not be the first: even a read may store in what is Confined, and its prototypes and its buffer need not be published.
+        bool isOfMainAlone = !state.all.contains(Use::ThreadReads);
+        row.ofLookupByHeir[side] = isOfMainAlone && side == Side::Thread ? Risk::Unsafe : state.isAlwaysShared ? Risk::NeedsSharedForm : riskBeside(state.ofAnyName);
+        row.ofRead[side] = std::max(row.ofLookupByHeir[side], isSharedAsWhole || data.localReach == Reach::Exposed ? Risk::NeedsSharedForm : Risk::None);
+        row.ofReadOfAnyKey[side] = row.ofRead[side];
+        for (Graph::Part& part : row.parts) {
+            part.ofRead[side] = riskBeside(state.ofAnyName | m_usesOfNames.getOptional(wordOf(object.index(), part.key.bits())).value_or(Uses()));
+            row.ofReadOfAnyKey[side] = std::max(row.ofReadOfAnyKey[side], part.ofRead[side]);
+        }
+        row.ofWrite[side] = isSharedAsWhole || holdsBytes(data) || (isOfMainAlone && side == Side::Main) ? row.ofRead[side] : Risk::Unsafe;
+    }
+    row.mayBeKeptByAnother[Side::Thread] = !isPublished(object);
+}
+
+// The analysis has one value for all the results of an operation, where the walk has one for each.
+static void describeResults(Graph::OfFunction& row)
+{
+    const BodyIndex& body = *row.body;
+    MapOfWords<Vector<ValueID, 2>> results;
+    for (uint32_t index = 0; index < body.numberOfValues(); ++index) {
+        ValueID origin(index);
+        bool isResult = false;
+        while (ValueID operand = body.isParameter(origin) ? ValueID() : operandPassedOn(body.value(origin)))
+            isResult = body.opcodeOf(std::exchange(origin, operand)) == Opcode::ResultAt;
+        if (isResult)
+            results.add(origin.index(), Vector<ValueID, 2>()).iterator->value.append(ValueID(index));
+    }
+    // The walk need not make a pair that is taken apart. It binds one of the parts instead.
+    auto takesApart = [&](const Graph::UseOfValue& use) {
+        return use.operation && body.opcodeOf(use.operation) == Opcode::IteratorOpen && body.value(use.operation).as<Opcode::IteratorOpen>().isDestructuring();
+    };
+    for (size_t place = results.isEmpty() ? 0 : row.values.size(); place--;) {
+        auto found = results.find(row.values[place].id.index());
+        if (found == results.end() || row.values[place].uses.containsIf(takesApart))
+            continue;
+        for (ValueID id : found->value) {
+            row.values.append(Graph::OfValue(row.values[place]));
+            row.values.last().id = id;
+        }
+    }
+}
+
+void Classifier::describeFunctions(Graph& graph)
+{
+    Vector<Graph::BySide<bool>> sidesOfActivations(m_flow.activations.size());
+    for (uint32_t index = 0; index < m_flow.activations.size(); ++index) {
+        const ActivationData& activation = m_flow.activations[index];
+        if (!activation.function || activation.steps.isEmpty())
+            continue;
+        Graph::OfFunction& row = graph.functions[activation.function.index()];
+        row.body = &m_flow.facts.bodies().at(activation.function);
+        for (Step step : activation.steps) {
+            const StepData& data = m_flow.at(step);
+            bool isOffMainThread = m_offMainThread.contains(step);
+            for (Side side : Graph::sides) {
+                if (!data.block || !m_besideThreads.contains(step) || (side == Side::Thread ? !isOffMainThread : isOffMainThread && activation.side == Side::Thread))
+                    continue;
+                sidesOfActivations[index][side] = true;
+                row.blocks[side].set(data.block.index());
+                if (data.isOperation)
+                    row.operations[side].set(data.position);
+            }
+        }
+    }
+
+    MapOfWords<size_t> placesOfValues;
+    SetOfWords valuesOfActivations;
+    for (uint32_t index = 0; index < m_flow.nodes.size(); ++index) {
+        const NodeData& node = m_flow.nodes[index];
+        if (!node.usedValue || node.literal)
+            continue;
+        const StepData& step = m_flow.at(node.step);
+        FunctionID function = m_flow.at(step.activation).function;
+        auto& values = graph.functions[function.index()].values;
+        size_t place = placesOfValues.add(wordOf(function.index(), node.usedValue.index()), values.size()).iterator->value;
+        if (place == values.size())
+            values.append({ node.usedValue, 0, { }, { } });
+        values[place].positionOfLastUse = std::max(values[place].positionOfLastUse, step.position);
+        std::span<const Object> objects = m_flow.objectsOf(Node(index));
+        if (step.block && !std::ranges::all_of(objects, [&](Object object) { return m_flow.at(object).isPrimitive(); }))
+            values[place].uses.append({ step.block, step.isOperation ? ValueID(step.position) : ValueID(), sidesOfActivations[step.activation.index()], m_ages[index] | (step.suspends ? allEvents : at(node.step).events) });
+        if (!valuesOfActivations.add(wordOf(step.activation.index(), node.usedValue.index())).isNewEntry)
+            continue;
+        for (Side side : Graph::sides) {
+            if (sidesOfActivations[step.activation.index()][side])
+                appendForGraph(values[place].objects[side], objects);
+        }
+    }
+    for (Graph::OfFunction& row : graph.functions) {
+        for (Graph::OfValue& value : row.values) {
+            for (auto& objects : value.objects.values) {
+                std::ranges::sort(objects);
+                removeRepeatedElements(objects);
+                objects.shrinkToFit();
+            }
+        }
+    }
+    for (Graph::OfFunction& row : graph.functions) {
+        if (row.body)
+            describeResults(row);
+    }
+}
+
+Graph Classifier::makeGraph()
+{
+    Graph graph;
+    graph.objects.grow(m_objects.size());
+    for (uint32_t index = 0; index < m_objects.size(); ++index)
+        describeObject(graph, Object(index));
+    for (const AccessData& access : m_flow.accesses) {
+        if (access.kind == AccessKind::Read || (access.kind == AccessKind::Hold && access.loaded) || !m_besideThreads.contains(access.step))
+            continue;
+        for (Object object : m_flow.objectsOf(access.base)) {
+            if (m_flow.at(object).isPrimitive() || isPublished(object, m_ages[access.base.index()]))
+                continue;
+            graph.objects[object.index()].mayBeKeptByAnother[Side::Thread] = true;
+            graph.objects[object.index()].mayBeKeptByAnother[Side::Main] |= m_offMainThread.contains(access.step);
+        }
+    }
+    graph.functions.grow(m_program.functions.size());
+    for (uint32_t index = 0; index < graph.functions.size(); ++index)
+        graph.functions[index].isOfLibrary = m_flow.isOfLibrary(FunctionID(index));
+    describeFunctions(graph);
+    graph.variables = m_flow.variables.map([&](Object variable) { return variable && !m_flow.at(variable).isOfHost ? variable : Object(); });
+    graph.keys = Vector<Key>(m_program.types.numberOfPropertyKeys(), [&](size_t index) { return m_flow.keyOf(PropertyKeyID(index)); });
+    for (Key key : graph.keys) {
+        if (m_flow.isNameOnObjectPrototype(key))
+            graph.keysOnObjectPrototype.append(key);
+    }
+    return graph;
 }
 
 Wire::SourceLocation Classifier::locationOf(Step step)
@@ -1962,6 +2126,7 @@ static Attempt analyze(const Facts& facts, const Limits& limits, bool explains, 
         if (limits.tellsLibraryApart && classifier.sharesUnknown())
             return Attempt::Failed;
         classifier.fill(tables);
+        tables.graph = classifier.makeGraph();
         if (explains)
             classifier.explain(tables);
         return classifier.sharesUnknown() ? Attempt::SharesUnknown : Attempt::Succeeded;
@@ -2014,6 +2179,11 @@ SharingFacts::SharingFacts(std::unique_ptr<SharingTables>&& tables)
 {
 }
 
+const SharingAnalysis::Graph& SharingFacts::graph() const
+{
+    return m_tables->graph;
+}
+
 Sharing SharingFacts::lookUpValue(FunctionID function, const BodyIndex& body, ValueID value) const
 {
     auto* row = m_tables->find(function);
@@ -2040,33 +2210,6 @@ Sharing SharingFacts::lookUpCall(FunctionID function) const
 {
     auto* row = m_tables->find(function);
     return row ? row->call : Sharing::Shared;
-}
-
-ValueID receiverOfFollowedCall(const BodyValue& call)
-{
-    if (call.opcode() == Opcode::Call || call.opcode() == Opcode::CallList)
-        return call.thisValueOperand();
-    return OpcodeSet { Opcode::PropGet, Opcode::PropSet, Opcode::ElemGet, Opcode::ElemSet }.contains(call.opcode()) ? call.objectOperand() : ValueID();
-}
-
-FollowedCall SharingFacts::hasFollowed(FunctionID caller, const BodyIndex& body, ValueID call, FunctionID callee) const
-{
-    auto* row = m_tables ? m_tables->find(caller) : nullptr;
-    auto* ofCallee = row ? m_tables->find(callee) : nullptr;
-    // The answers for the library do not go by its calls.
-    if (!ofCallee || (!row->body && !ofCallee->body && !ofCallee->isNeverCalled))
-        return FollowedCall::Always;
-    for (FollowedCall kind : { FollowedCall::Always, FollowedCall::ForSomeReceivers }) {
-        if (row->body == &body && row->followedCalls.contains(SharingTables::wordOfCall(call, callee, kind)))
-            return kind;
-    }
-    return FollowedCall::NotAlways;
-}
-
-bool SharingFacts::lacksObjectsSomewhere(FunctionID function, const BodyIndex& body, ValueID value) const
-{
-    auto* row = m_tables ? m_tables->find(function) : nullptr;
-    return row && row->body == &body && row->values[value.index()].lacksObjectsSomewhere;
 }
 
 Sharing SharingFacts::lookUpClosures(FunctionID function) const

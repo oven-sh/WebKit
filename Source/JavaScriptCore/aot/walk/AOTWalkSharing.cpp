@@ -22,6 +22,7 @@
 #include "AOTPlan.h"
 #include "AOTSharedFields.h"
 #include "AOTSweep.h"
+#include "AOTWalkEarlyAccesses.h"
 #include "AOTWalkListReadsInLoops.h"
 #include <algorithm>
 #include <bit>
@@ -35,7 +36,6 @@ namespace JSC { namespace AOT { namespace Typed {
 
 static constexpr bool logsFaultsOfSharedAccesses = false;
 
-static constexpr AbstractHeapSet heapsOfSharedVariables { AbstractHeap::ModuleVariables, AbstractHeap::EnvironmentFields };
 static constexpr AbstractHeapSet heapsOfSharedNames = heapsOfSharedVariables | AbstractHeapSet { AbstractHeap::ObjectFields };
 static constexpr AbstractHeapSet heapsOfSharedShapes { AbstractHeap::ShapeWords, AbstractHeap::OrderWords, AbstractHeap::PrototypeLinks };
 static constexpr AbstractHeapSet heapsOfSharedProperties = heapsOfSharedShapes | AbstractHeapSet { AbstractHeap::ObjectFields, AbstractHeap::NamedProperties };
@@ -107,6 +107,8 @@ struct SharingLedger {
             SharedOperand, // What a shared operation of the input was given, whatever was built for it.
             ConfinedName, // An access by name that meets no other thread.
             StrayAccess, // It looks into what the operation being walked was not given.
+            EarlyAccess, // In front of a loop, and with a risk. See EarlyAccesses.
+            ListReadableEarly, // See Code::isListReadableEarly().
         };
         Kind kind;
         Opcode opcode;
@@ -122,11 +124,13 @@ struct SharingLedger {
         ValueID beginOfBurst { };
         ValueID record { };
         BlockID block { };
+        BlockID head { };
         LocationMasks writes { };
         uint32_t visit { 0 };
         bool reliesOnBurst { false };
         bool undoesStore { false };
         bool followsOwnStore { false };
+        bool isSafeIfShared { false };
     };
 
     // What the visits of a loop have shown.
@@ -151,6 +155,7 @@ struct SharingLedger {
     };
 
     HashMap<SharingSite, Loop> loops;
+    std::shared_ptr<const EarlyAccesses> earlyAccesses; // Of the loop whose head is being entered.
     bool isRecordingInterference { false };
     OpenBurst* burst { nullptr };
     std::shared_ptr<Bursts> bursts;
@@ -586,6 +591,10 @@ public:
     static void noteReadInBurst(Walker&, const BodyValue&, uint32_t visit, uint32_t firstRecord);
     static void noteStrayAccess(Walker&, const Draft&, const Effects&);
     static void noteStrayAccess(Walker&, Entry&&, std::span<const Reference> lookedInto);
+    static const EarlyAccesses* earlyAccessesHere(const Walker&);
+    static void noteEarlyAccess(Walker&, const Draft&, const Effects&);
+    static void noteListReadableEarly(Walker&, Reference list);
+    static ValueID operationOfFrame(const Walker&, size_t frame);
 
     bool walk(const BodyValue&);
     bool testAhead(const BodyValue& read, const ScopedLambda<bool()>& build);
@@ -1884,6 +1893,54 @@ private:
     HashMap<uint64_t, Holder> m_holders;
 };
 
+ValueID SharedAccessScope::operationOfFrame(const Walker& walker, size_t frame)
+{
+    const SharedAccessScope* scope = walker.m_sharing.scope;
+    while (scope && scope->m_numberOfFrames > frame + 1)
+        scope = scope->m_outer;
+    return scope && scope->m_numberOfFrames == frame + 1 && scope->frameOfInput() ? scope->m_value->id() : ValueID();
+}
+
+// The loop in front of which the walk is building, if any.
+const EarlyAccesses* SharedAccessScope::earlyAccessesHere(const Walker& walker)
+{
+    if (walker.m_hoistedDiamond)
+        return walker.m_openLoops[walker.m_hoistedDiamond->placeOfLoop].earlyAccesses.get();
+    // The arms of a test in a preheader have no depth of their own.
+    static constexpr unsigned longestArm = 8;
+    const Code& code = walker.code();
+    BlockID block = walker.m_openLoops.isEmpty() ? BlockID() : walker.m_block;
+    for (unsigned steps = 0; block && steps < longestArm; ++steps) {
+        if (uint32_t depth = block.index() < walker.m_preheaderDepths.size() ? walker.m_preheaderDepths[block.index()] : 0)
+            return walker.m_openLoops[depth - 1].earlyAccesses.get();
+        EdgeID edge = code.at(block).isLoopHead ? EdgeID() : code.at(block).firstEdgeIn();
+        block = edge ? code.at(edge).from : BlockID();
+    }
+    return walker.m_frames.last().isInPreheader ? walker.m_sharing.ledger->earlyAccesses.get() : nullptr;
+}
+
+void SharedAccessScope::noteEarlyAccess(Walker& walker, const Draft& draft, const Effects& effects)
+{
+    const SharingLedger& ledger = *walker.m_sharing.ledger;
+    const EarlyAccesses* front = earlyAccessesHere(walker);
+    EarlyAccesses::Risk risk = front ? front->riskOf(walker, draft, effects) : EarlyAccesses::Risk::None;
+    if (risk <= (ledger.numberOfTestsOfFirstStores && accessesOfSharedVariables.contains(draft.opcode) ? EarlyAccesses::Risk::NeedsSharedForm : EarlyAccesses::Risk::None))
+        return;
+    SharingSite loop = sharingSiteOf(front->function(), front->head());
+    note(walker, { .kind = Entry::Kind::EarlyAccess, .opcode = draft.opcode, .site = loop, .restraint = ledger.restraints.get(loop), .record = ValueID(walker.code().numberOfValues() - 1), .isSafeIfShared = risk == EarlyAccesses::Risk::NeedsSharedForm });
+}
+
+void SharedAccessScope::noteListReadableEarly(Walker& walker, Reference list)
+{
+    Draft read(Opcode::GetArrayLength, walker.m_origin);
+    read.setArrayOperand(list);
+    for (uint32_t place = 0; place < walker.m_openLoops.size(); ++place) {
+        const Walker::OpenLoop& loop = walker.m_openLoops[place];
+        if (walker.isInvariantInLoop(place, cellOfSharedAccess(walker, list)) && (!loop.earlyAccesses || loop.earlyAccesses->riskOf(walker, read, declaredBoundInTable(read.opcode)) == EarlyAccesses::Risk::None))
+            note(walker, { .kind = Entry::Kind::ListReadableEarly, .opcode = read.opcode, .block = walker.m_block, .head = loop.head });
+    }
+}
+
 void SharedAccesses::beginUnit(Walker& walker)
 {
     if (!walker.m_sharing.ledger)
@@ -1896,7 +1953,6 @@ bool SharedAccesses::walkThroughChain(Walker& walker, const BodyValue& value)
         SharedAccessScope::note(walker, { .kind = SharingLedger::Entry::Kind::TurnOfBurst, .opcode = value.opcode(), .block = walker.m_block });
         return false;
     }
-    noteObjectsHandedOn(walker, value);
     return SharedAccessScope(walker, sharingSiteOf(walker.currentFunction(), value.id())).walk(value);
 }
 
@@ -1906,7 +1962,19 @@ void SharedAccesses::enterLoopHead(Walker& walker, BlockID inputHead)
     std::optional<SetForScope<PartOfBurst>> otherCopy;
     if (auto* burst = walker.m_sharing.ledger->burst; burst && burst->part == PartOfBurst::Front)
         otherCopy.emplace(burst->part, PartOfBurst::OtherCopy);
+    SetForScope earlyAccesses(walker.m_sharing.ledger->earlyAccesses, nullptr);
     walker.enterLoopHeadForOneThread(inputHead);
+}
+
+void SharedAccesses::beginFrontOfLoop(Walker& walker, BlockID inputHead)
+{
+    if (!walker.facts().sharing().sharesEverything())
+        walker.m_sharing.ledger->earlyAccesses = std::make_shared<EarlyAccesses>(walker, inputHead, [&](size_t frame) { return SharedAccessScope::operationOfFrame(walker, frame); });
+}
+
+std::shared_ptr<const EarlyAccesses> SharedAccesses::earlyAccessesOfLoopBeingEntered(Walker& walker)
+{
+    return walker.m_sharing.ledger->earlyAccesses;
 }
 
 // Nothing if a burst would not pay. A field or a variable is soon read again, unless a view or a key comes out of it, or the string of a charCodeAt().
@@ -2126,7 +2194,6 @@ uint32_t SharedAccesses::beginStretch(Walker& walker)
 
 void SharedAccesses::didPass(Walker& walker, ValueID input, uint32_t stretch)
 {
-    noteObjectsHandedOn(walker, walker.currentBodyIndex().value(input));
     const SharingLedger& ledger = *walker.m_sharing.ledger;
     bool isShared = isSharedOperation(walker, input);
     if (walker.isUnreachable() || walker.hasFailed() || (!isShared && !ledger.hasSharedOperands) || ledger.lastVisits.get(sharingSiteOf(walker.currentFunction(), input)) > stretch)
@@ -2268,19 +2335,15 @@ void SharedAccesses::willBuild(Walker& walker, TerminatorDraft& draft, const Eff
 {
     SharedAccessScope* scope = SharedAccessScope::current(walker);
     draft.isShared = scope && scope->touch(effects, scope->heaps());
+    if (draft.kind == TerminatorKind::TryCallInline && !draft.isShared && (draft.inlineBuiltin() == InlineBuiltin::ArrayPush || draft.inlineBuiltin() == InlineBuiltin::ArrayPop))
+        SharedAccessScope::noteListReadableEarly(walker, draft.receiverOperand());
     if (draft.kind == TerminatorKind::TryCallInline)
         SharedAccessScope::noteStrayAccess(walker, { .kind = SharingLedger::Entry::Kind::StrayAccess, .opcode = Opcode::CallInline, .isSharedForm = draft.isShared, .locations = locationsOfStrayAccess(effects, heapsOfSharedObjects | heapsOfSharedViews(walker)) }, draft.operands());
 }
 
 void SharedAccesses::didBuild(Walker& walker, const Draft& draft, const Effects& effects)
 {
-    uint32_t place = walker.m_block.index() < walker.m_preheaderDepths.size() ? walker.m_preheaderDepths[walker.m_block.index()] : 0;
-    if (place && place <= walker.m_openLoops.size() && walker.m_openLoops[place - 1].keepsAccessesInTurns && !locationsOfStrayAccess(effects, Bursts::heapsThatThreadsChange).isEmpty()) {
-        const Walker::OpenLoop& left = walker.m_openLoops[place - 1];
-        const Walker::Frame& frame = walker.m_frames[left.frame];
-        SharingSite loop = sharingSiteOf(frame.function, frame.index->loop(left.loop).head);
-        SharedAccessScope::note(walker, { .kind = SharingLedger::Entry::Kind::Fault, .opcode = draft.opcode, .site = loop, .restraint = walker.m_sharing.ledger->restraints.get(loop) });
-    }
+    SharedAccessScope::noteEarlyAccess(walker, draft, effects);
     if (walker.m_sharing.ledger->readsForGuess)
         return;
     SharedAccessScope::didBuild(walker, draft, effects);
@@ -2308,10 +2371,22 @@ Reference SharedAccesses::tryHoistReadOfLateBinding(Walker& walker, Draft& draft
     return { };
 }
 
-std::optional<uint32_t> SharedAccesses::limitHoisting(Walker& walker, const Draft& draft, TypeID proven, uint32_t loop)
+std::optional<uint32_t> SharedAccesses::limitHoisting(Walker& walker, const Draft& draft, const Effects& effects, TypeID proven, uint32_t loop)
 {
     if (SharedAccessScope::unfilledPrimitiveReadBy(walker, draft, proven))
         return std::nullopt;
+    auto isRiskyInFrontOf = [&](uint32_t candidate) {
+        const EarlyAccesses* front = walker.m_openLoops[candidate].earlyAccesses.get();
+        const SharingLedger::OpenBurst* burst = burstWhoseTurnsAreWalked(walker);
+        bool isLeftToBurst = front && burst && burst->frameIndex == walker.m_openLoops[candidate].frame && burst->inputHead == front->head() && effects.reads.overlaps(burst->hoistable);
+        return front && front->riskOf(walker, draft, effects) > (isLeftToBurst ? EarlyAccesses::Risk::NeedsSharedForm : EarlyAccesses::Risk::None);
+    };
+    if (isRiskyInFrontOf(loop)) {
+        std::optional<uint32_t> innermost = walker.innermostOpenLoop();
+        if (!innermost || isRiskyInFrontOf(*innermost))
+            return std::nullopt;
+        loop = *innermost;
+    }
     // A promoted scope is read without the closure that leads to it, which a caller's loop may have yet to get from another thread.
     if (draft.opcode != Opcode::GetEnvironmentField || !walker.plan().promotedEnvironments().isPromoted(draft.layout()) || walker.facts().sharing().ofField({ draft.layout(), draft.field() }) == Sharing::Confined)
         return loop;
@@ -2326,110 +2401,6 @@ std::optional<uint32_t> SharedAccesses::limitHoisting(Walker& walker, const Draf
         return loop;
     std::optional<uint32_t> innermost = walker.innermostOpenLoop();
     return innermost && hasScope(*innermost) ? innermost : std::nullopt;
-}
-
-// The operand of the call whose type leaves no other callee. Wherever its value is at hand, the analysis has seen that value and has followed the call.
-static ValueID operandThatSettlesCallee(Walker& walker, const BodyValue& call, FunctionID callee, NOESCAPE const ScopedLambda<bool(ValueID)>& isAtHand)
-{
-    const BodyIndex& index = walker.currentBodyIndex();
-    ValueID called = call.opcode() == Opcode::Call ? index.stripCasts(call.calleeOperand()) : ValueID();
-    if (!called)
-        return { };
-    auto typeOf = [&](ValueID input) {
-        Reference name = isAtHand(input) ? walker.referenceOf(input) : Reference();
-        // A constant may stand for what a turn has loaded or tested.
-        bool isOwnName = name && (!name.isConstant() || (index.isParameter(input) && index.blockOf(input) == entryBlock && name == walker.referenceBoundTo(input)));
-        TypeID type = !isOwnName ? TypeID() : name.isRecord() ? walker.ownTypeOf(name) : walker.typeOf(name);
-        return type && !walker.types().at(type).primitives ? type : TypeID();
-    };
-    if (!index.isParameter(called) && index.opcodeOf(called) == Opcode::PropGet && call.thisValueOperand()) {
-        ValueID receiver = index.stripCasts(call.thisValueOperand());
-        TypeID type = typeOf(receiver);
-        auto layouts = type && walker.types().at(type).hasOnlyLayouts() ? membersOf(walker.types(), walker.types().at(type).layouts) : std::span<const LayoutID>();
-        if (layouts.size() != 1)
-            return { };
-        if (!walker.plan().slots().findField(walker.program(), layouts[0], index.value(called).key()))
-            return receiver;
-    }
-    TypeID type = typeOf(called);
-    return type && singleFunctionOf(walker.types(), walker.types().at(type)) == callee ? called : ValueID();
-}
-
-uint32_t SharedAccesses::numberOfLoopsThatChooseCallee(Walker& walker, const BodyValue& call, FunctionID callee)
-{
-    const SharingFacts& sharing = walker.facts().sharing();
-    uint32_t count = walker.m_openLoops.size();
-    if (!count || sharing.standsForBuiltin(callee))
-        return 0;
-
-    // To the analysis, a callback is called by the operation that calls the built-in.
-    const size_t top = walker.m_frames.size() - 1;
-    size_t caller = top;
-    ValueID site = call.id();
-    while (walker.m_frames[caller].callCopied && sharing.standsForBuiltin(walker.m_frames[caller].function))
-        site = walker.m_frames[caller--].callCopied;
-    FollowedCall followed = sharing.hasFollowed(walker.m_frames[caller].function, *walker.m_frames[caller].index, site, callee);
-    if (followed == FollowedCall::Always)
-        return 0;
-    if (followed == FollowedCall::ForSomeReceivers) {
-        ValueID input = caller == top ? receiverOfFollowedCall(call) : ValueID();
-        Reference receiver = input ? walker.referenceOf(input) : Reference();
-        if (!input || (receiver && (!receiver.isRecord() || !walker.isInvariantInLoop(count - 1, cellOfSharedAccess(walker, receiver)))))
-            return 0;
-    }
-
-    ValueID operand = operandThatSettlesCallee(walker, call, callee, [](ValueID) { return true; });
-    Reference settling = operand ? walker.referenceOf(operand) : Reference();
-    size_t firstFrame = settling.isConstant() ? top : caller == top ? 0 : caller + 1;
-    while (settling && count && walker.m_openLoops[count - 1].frame >= firstFrame && (!settling.isValue() || walker.isInvariantInLoop(count - 1, settling)))
-        --count;
-    return count;
-}
-
-void SharedAccesses::willInline(Walker& walker, const BodyValue& call, FunctionID callee)
-{
-    for (uint32_t loop = numberOfLoopsThatChooseCallee(walker, call, callee); loop--;) {
-        if (!walker.m_openLoops[loop].keepsAccessesInTurns)
-            walker.m_openLoops.changeable(loop).keepsAccessesInTurns = true;
-    }
-}
-
-void SharedAccesses::noteObjectsHandedOn(Walker& walker, const BodyValue& value)
-{
-    static constexpr OpcodeSet calls { Opcode::Call, Opcode::CallList, Opcode::Construct, Opcode::ConstructList };
-    if (walker.m_openLoops.isEmpty() || !(calls | accessesOfOneSharedObject).contains(value.opcode()) || walker.isUnreachable() || walker.hasFailed())
-        return;
-    ValueID callee = calls.contains(value.opcode()) ? value.calleeOperand() : ValueID();
-    ValueID receiver = callee ? receiverOfFollowedCall(value) : value.objectOperand();
-    ValueID taker = receiver && mayBeObjectForSharedAccess(walker, walker.referenceOf(receiver)) ? receiver : callee;
-    if (!taker)
-        return;
-    const BodyIndex& index = walker.currentBodyIndex();
-    Reference name = walker.referenceOf(taker);
-    TypeID type = walker.ownTypeOf(name);
-    // No table tells which built-ins a call was followed into.
-    bool mayPickBuiltin = callee && type && walker.types().at(type).traitsOfNamed.contains(ObjectTrait::IsBuiltin) && (walker.referenceBoundTo(taker).isValue() || index.isParameter(index.stripCasts(taker)));
-    if (!mayPickBuiltin && !walker.facts().sharing().lacksObjectsSomewhere(walker.currentFunction(), index, taker))
-        return;
-    bool isObject = !mayPickBuiltin && name.isValue() && type && !walker.types().at(type).primitives;
-    value.forEachOperand([&](ValueID operand, uint32_t) {
-        Reference handed = operand && operand != callee && operand != receiver ? walker.referenceOf(operand) : Reference();
-        for (uint32_t loop = handed && mayBeObjectForSharedAccess(walker, handed) ? walker.m_openLoops.size() : 0; loop--;) {
-            if (!walker.m_openLoops[loop].keepsAccessesInTurns && !(isObject && walker.isInvariantInLoop(loop, name)))
-                walker.m_openLoops.changeable(loop).keepsAccessesInTurns = true;
-        }
-    });
-}
-
-bool SharedAccesses::mayLookAheadInto(Walker& walker, const BodyValue& call, FunctionID callee)
-{
-    const SharingFacts& sharing = walker.facts().sharing();
-    const BodyIndex& index = walker.currentBodyIndex();
-    if (sharing.standsForBuiltin(callee) || sharing.hasFollowed(walker.currentFunction(), index, call.id(), callee) == FollowedCall::Always)
-        return true;
-    BlockID here = walker.m_frames.last().block;
-    auto isAtHand = [&](ValueID input) { return index.blockOf(input) != here && index.dominates(index.blockOf(input), here); };
-    return operandThatSettlesCallee(walker, call, callee, isAtHand) && !numberOfLoopsThatChooseCallee(walker, call, callee);
 }
 
 bool SharedAccesses::mayAskOnlyForLayoutHere(Walker& walker)
@@ -2662,11 +2633,18 @@ std::shared_ptr<SharingLedger> SharedAccesses::ledgerForNextWalk(Walker& walker,
     Vector<const SharingLedger::Entry*> faults = findFaultsOfSharedAccesses(entries);
     if (Vector<CopyOfLoop> burstsAtFault = closeBursts(walker, entries, faults); !burstsAtFault.isEmpty())
         return ledgerBehind(ledger, burstsAtFault.span());
-    if (faults.isEmpty() && ledger.hasSharedOperands) {
+    if (faults.isEmpty() && ledger.hasSharedOperands)
         faults = FinderOfStrayFaults(walker, entries).find();
-        if (auto inBurst = std::ranges::find_if(faults, [](auto* fault) { return !!fault->burst.first; }); inBurst != faults.end())
-            return ledgerBehind(ledger, singleElementSpan((*inBurst)->burst));
+    if (faults.isEmpty()) {
+        for (const SharingLedger::Entry& entry : entries) {
+            if (entry.kind == SharingLedger::Entry::Kind::EarlyAccess && !(entry.isSafeIfShared && walker.code().at(entry.record).hasSharedMark()))
+                faults.append(&entry);
+            else if (entry.kind == SharingLedger::Entry::Kind::ListReadableEarly)
+                walker.code().noteListReadableEarly(entry.block, entry.head);
+        }
     }
+    if (auto inBurst = std::ranges::find_if(faults, [](auto* fault) { return !!fault->burst.first; }); inBurst != faults.end())
+        return ledgerBehind(ledger, singleElementSpan((*inBurst)->burst));
     if (faults.isEmpty())
         return nullptr;
 

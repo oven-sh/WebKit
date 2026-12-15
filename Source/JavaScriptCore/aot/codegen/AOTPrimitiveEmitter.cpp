@@ -125,7 +125,11 @@ Pointer PrimitiveEmitter::loadStructure(CellPointer cell)
 
 Pointer PrimitiveEmitter::decodeStructureID(Word32 structureID)
 {
-    LValue offset = m_out.zeroExtPtr(structureID.value());
+    LValue bits = structureID.value();
+    // A test of a type is no access to the sharing analysis, so the only thread that uses the object may be adding to it.
+    if (m_out.procedure().traits().sharesTablesWithOtherThreads)
+        bits = m_out.bitAnd(bits, m_out.constInt32(~StructureID::nukedStructureIDBit));
+    LValue offset = m_out.zeroExtPtr(bits);
     return Pointer(m_out.bitOr(offset, loadImmutablePointer(AOT_INSTANCE_PREFIX_OFFSET(structureIDBase)).value()));
 }
 

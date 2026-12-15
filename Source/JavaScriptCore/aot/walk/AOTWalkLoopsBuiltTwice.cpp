@@ -2174,7 +2174,7 @@ std::optional<uint32_t> Walker::specializedOpenLoop(IterationPurity purity) cons
     const VersionedLoop& versionedLoop = m_versionedLoops.last();
     if (!versionedLoop.genericStart || loop.frame != versionedLoop.frameIndex || m_frames[loop.frame].index->loop(loop.loop).head != versionedLoop.inputHead)
         return std::nullopt;
-    if (!loop.preheaderBlock || m_code.at(loop.preheaderBlock).hasEnded() || loop.keepsAccessesInTurns)
+    if (!loop.preheaderBlock || m_code.at(loop.preheaderBlock).hasEnded())
         return std::nullopt;
     return innermost;
 }

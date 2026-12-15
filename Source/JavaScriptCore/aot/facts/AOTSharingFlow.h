@@ -77,6 +77,9 @@ private:
     uint32_t m_bits { 0 };
 };
 
+// The operand that the analysis takes the result for, if any.
+ValueID operandPassedOn(const BodyValue&);
+
 // Functions are followed once for each side, to keep apart what they make there. Where code really runs is worked out later.
 enum class Side : uint8_t { Main, Thread };
 
@@ -336,6 +339,7 @@ public:
     bool hooksStackTraces() { return !objectsOf(m_hooksStackTraces).empty(); }
     bool isOfLibrary(FunctionID) const;
     bool isConstantMember(Object, Key);
+    bool isNameOnObjectPrototype(Key) const;
     BitVector membersToLock(); // Once it is solved.
     bool isOwnLength(Object, Key);
     // For one that is Exposed.
@@ -461,7 +465,6 @@ private:
     Key keyOf(StringID) const;
     Key keyNamed(ASCIILiteral) const;
     BuiltinName builtinNameOf(Key) const;
-    bool isNameOnObjectPrototype(Key) const;
     bool matches(Key wildcard, Key key) const { return key.kind() == wildcard.kind() && !(wildcard == Key::anyOrdinaryText() && isNameOnObjectPrototype(key)); }
     Node stringOf(Key key) { return key == Key::anyText() || isNameOnObjectPrototype(key) ? m_string : m_ordinaryString; }
     uint32_t placeOf(Object, Key);
