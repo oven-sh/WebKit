@@ -307,7 +307,7 @@ Not upstream's: a sync neither brings nor changes them. Most are named `stress/b
 | `stress/regexp-linear-fallback-counts-waste.js` | a match that is over budget reports all that it has read, also where one backtracking engine has left it to another |
 | `stress/regexp-linear-fallback-many-captures.js`, `-counted-captures.js` | captures that give an automaton too many states are found with the table, in a lookaround too |
 | `stress/regexp-linear-fallback-many-matches.js`, `-long-lookarounds.js`, `-shares-table.js` | the matches of a search take linear time together, also where each captures far ahead, and its table answers for no other subject, gives each match its captures, and can be thrown away in the middle of the search |
-| `stress/regexp-linear-fallback-takes-turns.js` | the matches of a global search go to the engine that is better at them |
+| `stress/regexp-linear-fallback-takes-turns.js`, `-spends-savings.js` | the matches of a global search go to the engine that is better at them |
 | `stress/regexp-linear-fallback-counts-matches.js` | `$vm.regExpLinearEngineCounts()` counts what goes over budget, and the table of an abandoned search goes with its subject |
 | `stress/regexp-linear-fallback-backreferences.js`, `-last-turn.js` | a pattern with backreferences gets its answer, and so does one that needs no budget but runs out of memory. One that the non-backtracking engine declines is then counted as given up |
 | `stress/regexp-linear-fallback-memory.js` | the matchers of a VM stay within `regExpLinearMemoryLimit`, cheap lookarounds and restarts make none, wide alternations and long fixed counts do, and few abandoned searches keep their tables |

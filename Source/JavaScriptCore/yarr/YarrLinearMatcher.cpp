@@ -306,14 +306,16 @@ MatchResult LinearMatcher::continueSearch(const Request& request, const Invocabl
 // With backreferences the work need not be linear either. Where it turns out not to be, more turns would only multiply it.
 bool LinearMatcher::isOfUse(const Search& search) const
 {
-    if (m_pattern && m_pattern->hasBackReferences) {
-        // Each text takes a pass over the subject, and until all have had theirs it looks as if they were many.
-        if (m_pattern->backtrackerIsLinear)
-            return !search.isOutOfMemory && search.waste < (1 << 24) + 4096LL * search.length;
-        bool isPromising = !search.backtracker || search.backtracker->isOfUse();
-        return !search.isOutOfMemory && search.waste < (isPromising ? (1 << 24) + 512LL * search.length : (1 << 16) + 16LL * search.length);
-    }
-    return !m_isUnsupported;
+    if (!m_pattern || !m_pattern->hasBackReferences)
+        return !m_isUnsupported;
+    if (search.isOutOfMemory)
+        return false;
+    // Each of a few texts takes a pass over the subject, and until all have had theirs it looks as if they were many.
+    if (!m_pattern->backtrackerIsLinear && search.backtracker && !search.backtracker->isOfUse())
+        return search.waste < (1 << 16) + 16LL * search.length;
+    // What the table is saving up has not had its chance yet.
+    int64_t spent = search.stepsGivenUp ? search.table->steps() : search.waste;
+    return spent < (1 << 24) + (m_pattern->backtrackerIsLinear ? 4096LL : 512LL) * search.length;
 }
 
 // While the table has a chance, it is the better choice: it can be the only one that makes all the matches linear together.
