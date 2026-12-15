@@ -11,8 +11,12 @@
 #include "AOTStubRegisters.h"
 #include "AOTStubTestSupport.h"
 #include "AOTStubsCalls.h"
+#include "AOTTestHarness.h"
 #include "AOTVector.h"
+#include "AllowMacroScratchRegisterUsage.h"
+#include "AllowMacroScratchRegisterUsageIf.h"
 #include "CPU.h"
+#include "DisallowMacroScratchRegisterUsage.h"
 #include "StackAlignment.h"
 #include <algorithm>
 #include <array>
@@ -725,6 +729,33 @@ static void testAddressReach()
     AOT_TEST_CHECK(canLinkAddressAcross(2 * MB, PCRelativeReach::Far));
 }
 
+static void testScratchRegistersAreForgottenWhereTheyAreDisallowed()
+{
+    for (const TargetRuntime& target : { thisRuntimeAsTarget, ENABLE_AOT_CROSS_COMPILATION ? Typed::thisRuntimeOnOtherCPU() : thisRuntimeAsTarget }) {
+        TargetScope targetScope(target);
+        ImageAssembler jit;
+        auto sizeOfStore = [&] {
+            size_t sizeBefore = jit.codeSize();
+            jit.store32(CCallHelpers::TrustedImm32(0x12345678), CCallHelpers::Address(GPRInfo::argumentGPR0));
+            return jit.codeSize() - sizeBefore;
+        };
+        const size_t sizeOfFirstStore = sizeOfStore();
+        AOT_TEST_CHECK((sizeOfStore() < sizeOfFirstStore) == isARM64());
+        {
+            DisallowMacroScratchRegisterUsage<CCallHelpers> disallowScratch(jit);
+        }
+        AOT_TEST_CHECK(sizeOfStore() == sizeOfFirstStore);
+
+        DisallowMacroScratchRegisterUsage<CCallHelpers> disallowScratch(jit);
+        {
+            AllowMacroScratchRegisterUsage allowScratch(jit);
+            AOT_TEST_CHECK(sizeOfStore() == sizeOfFirstStore);
+        }
+        AllowMacroScratchRegisterUsageIf allowScratch(jit, true);
+        AOT_TEST_CHECK(sizeOfStore() == sizeOfFirstStore);
+    }
+}
+
 std::span<const NativeTest> stubAssemblerTests()
 {
     static constexpr NativeTest tests[] = {
@@ -734,6 +765,7 @@ std::span<const NativeTest> stubAssemblerTests()
         { "stubs/recorded-references"_s, testRecordedStubReferences },
         { "stubs/calls-in-saving-scopes"_s, testCallsInSavingScopes },
         { "stubs/leaf-calls"_s, testLeafCalls },
+        { "stubs/scratch-registers-are-forgotten-where-they-are-disallowed"_s, testScratchRegistersAreForgottenWhereTheyAreDisallowed },
         { "stubs/callers-that-keep-fewer-registers"_s, testCallersThatKeepFewerRegisters },
         { "stubs/address-reach"_s, testAddressReach },
 #if OS(UNIX)

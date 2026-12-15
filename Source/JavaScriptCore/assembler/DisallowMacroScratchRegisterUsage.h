@@ -43,7 +43,7 @@ public:
 
     ~DisallowMacroScratchRegisterUsage()
     {
-#if CPU(ARM64)
+#if JSC_KNOWS_ARM64
         if (m_oldValueOfAllowScratchRegister)
             m_masm.invalidateAllTempRegisters();
 #endif
