@@ -45,7 +45,7 @@
 #include <wtf/ListDump.h>
 #include <wtf/RecursableLambda.h>
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 namespace {
 
@@ -1531,7 +1531,7 @@ bool performArgumentsElimination(Graph& graph)
     return runPhase<ArgumentsEliminationPhase>(graph);
 }
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)
 

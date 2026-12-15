@@ -123,7 +123,7 @@ IGNORE_WARNINGS_BEGIN("frame-address")
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace DFG {
+namespace JSC::DFG {
 
 template<bool strict, bool direct>
 ALWAYS_INLINE static void putByValCellInternal(JSGlobalObject* globalObject, VM& vm, JSCell* base, PropertyName propertyName, JSValue value)
@@ -480,7 +480,7 @@ JSC_DEFINE_JIT_OPERATION(operationNewRejectedPromise, JSCell*, (JSGlobalObject* 
     OPERATION_RETURN(scope, JSPromise::rejectedPromise(globalObject, JSValue::decode(encodedValue)));
 }
 
-JSC_DEFINE_JIT_OPERATION(operationCreateGenerator, JSCell*, (JSGlobalObject* globalObject, JSObject* constructor))
+JSC_DEFINE_JIT_OPERATION(operationCreateGenerator, JSCell*, (JSGlobalObject* globalObject, JSObject* constructor, uint32_t numberOfFrameSlots))
 {
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
@@ -488,10 +488,10 @@ JSC_DEFINE_JIT_OPERATION(operationCreateGenerator, JSCell*, (JSGlobalObject* glo
     auto scope = DECLARE_THROW_SCOPE(vm);
     Structure* structure = InternalFunction::createSubclassStructure(globalObject, constructor, globalObject->generatorStructure());
     OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
-    OPERATION_RETURN(scope, JSGenerator::create(vm, structure));
+    OPERATION_RETURN(scope, JSGenerator::create(vm, structure, numberOfFrameSlots));
 }
 
-JSC_DEFINE_JIT_OPERATION(operationCreateAsyncGenerator, JSCell*, (JSGlobalObject* globalObject, JSObject* constructor))
+JSC_DEFINE_JIT_OPERATION(operationCreateAsyncGenerator, JSCell*, (JSGlobalObject* globalObject, JSObject* constructor, uint32_t numberOfFrameSlots))
 {
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
@@ -499,7 +499,7 @@ JSC_DEFINE_JIT_OPERATION(operationCreateAsyncGenerator, JSCell*, (JSGlobalObject
     auto scope = DECLARE_THROW_SCOPE(vm);
     Structure* structure = InternalFunction::createSubclassStructure(globalObject, constructor, globalObject->asyncGeneratorStructure());
     OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
-    OPERATION_RETURN(scope, JSAsyncGenerator::create(vm, structure));
+    OPERATION_RETURN(scope, JSAsyncGenerator::create(vm, structure, numberOfFrameSlots));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationCallObjectConstructor, JSCell*, (JSGlobalObject* globalObject, EncodedJSValue encodedTarget))
@@ -6167,8 +6167,7 @@ JSC_DEFINE_JIT_OPERATION(operationGetDynamicVar, EncodedJSValue, (JSGlobalObject
     Identifier ident = Identifier::fromUid(vm, impl);
     OPERATION_RETURN(scope, JSValue::encode(CommonSlowPaths::getPropertySlotForGetFromScope(globalObject, jsScope, ident, [&] (bool found, PropertySlot& slot) -> JSValue {
         if (!found) {
-            GetPutInfo getPutInfo(getPutInfoBits);
-            if (getPutInfo.resolveMode() == ThrowIfNotFound)
+            if (CommonSlowPaths::shouldThrowForMissingVariable(jsScope, GetPutInfo(getPutInfoBits)))
                 throwException(globalObject, scope, createUndefinedVariableError(globalObject, ident));
             return jsUndefined();
         }
@@ -7048,7 +7047,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationTriggerOSREntryNow, char*, (VM* vmPoi
 
 #endif // ENABLE(FTL_JIT)
 
-} } // namespace JSC::DFG
+} // namespace JSC::DFG
 
 IGNORE_WARNINGS_END
 

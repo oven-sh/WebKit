@@ -8,7 +8,6 @@ http/tests/security/referrer-policy-header-no-referrer-when-downgrade.html [ Cra
 http/tests/security/referrer-policy-header-no-referrer.html [ Crash ]
 http/tests/security/referrer-policy-header-origin.html [ Crash ]
 http/tests/security/referrer-policy-header-strict-origin.html [ Crash ]
-webkit.org/b/330942 [ Debug ] imported/w3c/web-platform-tests/shadow-dom/declarative/declarative-parser-interaction.html [ Pass Crash ]
 webkit.org/b/331032 [ Debug ] imported/w3c/web-platform-tests/html/canvas/offscreen/text/2d.text.measure.width.space.worker.html [ Pass Crash ]
 
 #######################
@@ -74,6 +73,9 @@ webkit.org/b/330882 http/tests/inspector/network/fetch-network-data.html [ Failu
 webkit.org/b/330882 http/tests/inspector/network/har/har-page.html [ Failure ]
 webkit.org/b/330882 http/tests/inspector/network/har/har-page-aggressive-gc.html [ Failure ]
 webkit.org/b/330883 http/tests/inspector/worker/blob-script-with-cross-domain-imported-scripts.html [ Failure ]
+webkit.org/b/333135 http/tests/inspector/network/console-message-request-for-failed-load.html [ Failure ]
+webkit.org/b/333135 http/tests/inspector/target/redirect-chain-for-cross-site-redirect.html [ Failure ]
+webkit.org/b/333135 http/tests/inspector/target/redirect-chain-for-cross-site-redirect-with-two-process-swaps.html [ Failure ]
 webkit.org/b/330956 [ Debug ] imported/w3c/web-platform-tests/content-security-policy/inheritance/history.sub.html [ Pass Failure ]
 webkit.org/b/312828 http/tests/inspector/network/resource-mime-type.html [ Failure Timeout ]
 # Under site isolation, both cases print "!! TIMEOUT: took longer than 10000ms" right after "Triggering load...":
@@ -83,7 +85,6 @@ webkit.org/b/327495 http/tests/websocket/tests/hybi/inspector/before-load.html [
 webkit.org/b/327495 http/tests/websocket/tests/hybi/inspector/set-extra-http-headers.html [ Failure ]
 webkit.org/b/327495 webkit.org/b/327496 http/tests/websocket/tests/hybi/inspector/resolveWebSocket.html [ Failure ]
 webkit.org/b/330351 inspector/dom/focus.html [ Failure ]
-webkit.org/b/330228 inspector/timeline/timeline-layout-events.html [ Pass Failure ]
 
 #########################
 # Tests that Image fail #
@@ -98,10 +99,6 @@ webkit.org/b/329655 imported/w3c/web-platform-tests/html/browsers/windows/iframe
 webkit.org/b/329655 imported/w3c/web-platform-tests/html/browsers/windows/iframe-cross-origin-scaled-print.sub.html [ ImageOnlyFailure ]
 imported/w3c/web-platform-tests/html/semantics/embedded-content/the-img-element/adopt-from-image-document.html [ Pass ImageOnlyFailure ]
 imported/w3c/web-platform-tests/svg/path/closepath/segment-completing.svg [ ImageOnlyFailure ]
-
-# This test has different output with site isolation enabled. It is symlinked and run with site isolation
-# enabled at http/tests/site-isolation/inspector/unit-tests/target-manager.html.
-inspector/unit-tests/target-manager.html [ Failure ]
 
 # Checks the Print Styles toggle without frame targets; --site-isolation and --site-isolation-enabled-by-default
 # always create them. http/tests/site-isolation/inspector/page/set-emulated-media-print-styles-toggle.html covers them.

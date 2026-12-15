@@ -78,11 +78,6 @@ namespace WebCore {
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderLayerModelObject);
 WTF_MAKE_TZONE_ALLOCATED_IMPL(SVGPaintServerCache);
 
-bool RenderLayerModelObject::s_wasFloating = false;
-bool RenderLayerModelObject::s_hadLayer = false;
-bool RenderLayerModelObject::s_wasTransformed = false;
-bool RenderLayerModelObject::s_layerWasSelfPainting = false;
-
 RenderLayerModelObject::RenderLayerModelObject(Type type, Element& element, UniqueRef<Style::ComputedStyle>&& style, OptionSet<TypeFlag> baseTypeFlags, TypeSpecificFlags typeSpecificFlags)
     : RenderElement(type, element, WTF::move(style), baseTypeFlags | TypeFlag::IsLayerModelObject, typeSpecificFlags)
 {
@@ -186,20 +181,17 @@ bool RenderLayerModelObject::hasSVGGroupingWillChangeProperty() const
 
 void RenderLayerModelObject::styleWillChange(Style::Difference diff, const Style::ComputedStyle& newStyle)
 {
-    s_wasFloating = isFloating();
-    s_hadLayer = hasLayer();
-    s_wasTransformed = isTransformed();
-    if (s_hadLayer)
-        s_layerWasSelfPainting = layer()->isSelfPaintingLayer();
-
-    auto* oldStyle = hasInitializedStyle() ? &style() : nullptr;
+    CheckedPtr oldStyle = hasInitializedStyle() ? &style() : nullptr;
     if (diff == Style::DifferenceResult::RepaintLayer && parent() && oldStyle && oldStyle->clip() != newStyle.clip())
-        layer()->clearClipRectsIncludingDescendants();
+        protect(layer())->clearClipRectsIncludingDescendants();
     RenderElement::styleWillChange(diff, newStyle);
 }
 
 void RenderLayerModelObject::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
 {
+    auto hadLayer = hasLayer();
+    auto layerWasSelfPainting = hadLayer && layer()->isSelfPaintingLayer();
+
     // Read before updateFromStyle() and RenderLayer::styleChanged() refresh the transform.
     auto previousSVGTransform = oldStyle ? nominalTransformBeforeStyleChange(*oldStyle) : std::nullopt;
 
@@ -214,11 +206,8 @@ void RenderLayerModelObject::styleDidChange(Style::Difference diff, const Style:
 
     bool gainedOrLostLayer = false;
     if (requiresLayer()) {
-        if (createLayerIfAllowed()) {
+        if (createLayerIfAllowed())
             gainedOrLostLayer = true;
-            if (s_wasFloating && isFloating())
-                setChildNeedsLayout();
-        }
     } else if (layer() && layer()->parent()) {
         gainedOrLostLayer = true;
         if (oldStyle && oldStyle->usedBlendMode() != BlendMode::Normal)
@@ -236,9 +225,8 @@ void RenderLayerModelObject::styleDidChange(Style::Difference diff, const Style:
 
         removeOnlyThisLayerWithRepaint();
         updateCachedNominalTransform();
-        if (s_wasFloating && isFloating())
-            setChildNeedsLayout();
-        if (s_wasTransformed)
+        auto wasTransformed = oldStyle && (isRenderBox() || isSVGLayerAwareRenderer()) && (oldStyle->affectsTransform() || hasSVGTransform());
+        if (wasTransformed)
             setNeedsLayoutAndInvalidateContentLogicalWidths();
     }
 
@@ -246,8 +234,8 @@ void RenderLayerModelObject::styleDidChange(Style::Difference diff, const Style:
         InspectorInstrumentation::didAddOrRemoveScrollbars(*this);
 
     if (layer()) {
-        layer()->styleChanged(diff, oldStyle);
-        if (s_hadLayer && layer()->isSelfPaintingLayer() != s_layerWasSelfPainting)
+        protect(layer())->styleChanged(diff, oldStyle);
+        if (hadLayer && layer()->isSelfPaintingLayer() != layerWasSelfPainting)
             setChildNeedsLayout();
     }
 
@@ -258,12 +246,12 @@ void RenderLayerModelObject::styleDidChange(Style::Difference diff, const Style:
     bool oldStyleIsViewportConstrained = oldStyle && oldStyle->hasViewportConstrainedPosition();
     if (newStyleIsViewportConstrained != oldStyleIsViewportConstrained) {
         if (newStyleIsViewportConstrained && layer())
-            view().frameView().addViewportConstrainedObject(*this);
+            protect(view().frameView())->addViewportConstrainedObject(*this);
         else
-            view().frameView().removeViewportConstrainedObject(*this);
+            protect(view().frameView())->removeViewportConstrainedObject(*this);
     }
 
-    if (oldStyle && !oldStyle->scrollPaddingEqual(style())) {
+    if (oldStyle && !oldStyle->scrollPaddingEqual(protect(style()))) {
         if (isDocumentElementRenderer()) {
             CheckedRef frameView = view().frameView();
             frameView->updateScrollbarSteps();
@@ -272,7 +260,7 @@ void RenderLayerModelObject::styleDidChange(Style::Difference diff, const Style:
     }
 
     if (oldStyle && !oldStyle->scrollSnapDataEquivalent(style())) {
-        if (auto* scrollSnapBox = enclosingScrollableContainer())
+        if (CheckedPtr scrollSnapBox = enclosingScrollableContainer())
             scrollSnapBox->setNeedsLayout();
     }
 
@@ -355,14 +343,14 @@ void RenderLayerModelObject::updateTransform()
 void RenderLayerModelObject::updateLayerTransform()
 {
     if (auto* box = dynamicDowncast<RenderBox>(this); box && !box->isOutOfFlowPositioned() && MotionPath::needsUpdateAfterContainingBlockLayout(style().offsetPath())) {
-        if (auto* containingBlock = this->containingBlock()) {
-            view().frameView().layoutContext().setBoxNeedsTransformUpdateAfterContainerLayout(*box, *containingBlock);
+        if (CheckedPtr containingBlock = this->containingBlock()) {
+            protect(view().frameView().layoutContext())->setBoxNeedsTransformUpdateAfterContainerLayout(*box, *containingBlock);
             return;
         }
     }
     // Transform-origin depends on box size, so we need to update the layer transform after layout.
     if (hasLayer())
-        layer()->updateTransform();
+        protect(layer())->updateTransform();
 }
 
 bool RenderLayerModelObject::shouldPaintSVGLeafRenderer(const PaintInfo& paintInfo, const OptionSet<PaintPhase> relevantPaintPhases) const

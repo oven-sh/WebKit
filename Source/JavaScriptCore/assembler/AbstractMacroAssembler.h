@@ -616,7 +616,7 @@ public:
         {
         }
 
-        DataLabelCompact(AssemblerLabel label)
+        DataLabelCompact(const AssemblerLabel& label)
             : m_label(label)
         {
         }
@@ -651,7 +651,7 @@ public:
         {
         }
         
-        Call(AssemblerLabel jmp, Flags flags)
+        Call(const AssemblerLabel& jmp, Flags flags)
             : m_label(jmp)
             , m_flags(flags)
         {
@@ -705,14 +705,14 @@ public:
         Jump() = default;
 
 #if CPU(ARM64)
-        Jump(AssemblerLabel jmp, ARM64Assembler::JumpType type = ARM64Assembler::JumpNoCondition, ARM64Assembler::Condition condition = ARM64Assembler::ConditionInvalid)
+        Jump(const AssemblerLabel& jmp, ARM64Assembler::JumpType type = ARM64Assembler::JumpNoCondition, ARM64Assembler::Condition condition = ARM64Assembler::ConditionInvalid)
             : m_label(jmp)
             , m_type(type)
             , m_condition(condition)
         {
         }
 
-        Jump(AssemblerLabel jmp, ARM64Assembler::JumpType type, ARM64Assembler::Condition condition, bool is64Bit, ARM64Assembler::RegisterID compareRegister)
+        Jump(const AssemblerLabel& jmp, ARM64Assembler::JumpType type, ARM64Assembler::Condition condition, bool is64Bit, ARM64Assembler::RegisterID compareRegister)
             : m_label(jmp)
             , m_type(type)
             , m_condition(condition)
@@ -722,7 +722,7 @@ public:
             ASSERT((type == ARM64Assembler::JumpCompareAndBranch) || (type == ARM64Assembler::JumpCompareAndBranchFixedSize));
         }
 
-        Jump(AssemblerLabel jmp, ARM64Assembler::JumpType type, ARM64Assembler::Condition condition, unsigned bitNumber, ARM64Assembler::RegisterID compareRegister)
+        Jump(const AssemblerLabel& jmp, ARM64Assembler::JumpType type, ARM64Assembler::Condition condition, unsigned bitNumber, ARM64Assembler::RegisterID compareRegister)
             : m_label(jmp)
             , m_bitNumber(bitNumber)
             , m_type(type)
@@ -732,7 +732,7 @@ public:
             ASSERT((type == ARM64Assembler::JumpTestBit) || (type == ARM64Assembler::JumpTestBitFixedSize));
         }
 #else
-        Jump(AssemblerLabel jmp)    
+        Jump(const AssemblerLabel& jmp)
             : m_label(jmp)
         {
         }
@@ -767,8 +767,8 @@ public:
 #endif
         }
 
-        void linkTo(Label label, AbstractMacroAssemblerType& masm) const { linkTo(label, &masm); }
-        void linkTo(Label label, AbstractMacroAssemblerType* masm) const
+        void linkTo(const Label& label, AbstractMacroAssemblerType& masm) const { linkTo(label, &masm); }
+        void linkTo(const Label& label, AbstractMacroAssemblerType* masm) const
         {
 #if ENABLE(DFG_REGISTER_ALLOCATION_VALIDATION)
             masm->checkRegisterAllocationAgainstBranchRange(label.m_label.offset(), m_label.offset());
@@ -822,7 +822,7 @@ public:
         {
         }
 
-        explicit PatchableJump(Jump jump)
+        explicit PatchableJump(const Jump& jump)
             : m_jump(jump)
         {
         }
@@ -848,10 +848,9 @@ public:
 
         JumpList() = default;
 
-        JumpList(Jump jump)
+        JumpList(const Jump& jump)
         {
-            if (jump.isSet())
-                append(jump);
+            append(jump);
         }
 
         void link(AbstractMacroAssemblerType& masm) const { link(&masm); }
@@ -862,7 +861,7 @@ public:
                 m_jumps[i].link(masm);
         }
         
-        void linkTo(Label label, AbstractMacroAssemblerType* masm) const
+        void linkTo(const Label& label, AbstractMacroAssemblerType* masm) const
         {
             for (auto& jump : m_jumps)
                 jump.linkTo(label, masm);
@@ -875,7 +874,7 @@ public:
                 jump.linkThunk(label, masm);
         }
         
-        void append(Jump jump)
+        void append(const Jump& jump)
         {
             if (jump.isSet())
                 m_jumps.append(jump);
@@ -1048,7 +1047,7 @@ public:
 #endif
 
     template<typename T, typename U>
-    static ptrdiff_t differenceBetween(T from, U to)
+    static ptrdiff_t differenceBetween(const T& from, const U& to)
     {
         return AssemblerType::getDifferenceBetweenLabels(from.m_label, to.m_label);
     }
@@ -1067,29 +1066,29 @@ public:
     }
 
     template<PtrTag tag>
-    static decltype(auto) linkJump(void* code, Jump jump, CodeLocationLabel<tag> target)
+    static decltype(auto) linkJump(void* code, const Jump& jump, CodeLocationLabel<tag> target)
     {
         return AssemblerType::linkJump(code, jump.m_label, target.dataLocation());
     }
 
-    static void linkPointer(void* code, AssemblerLabel label, void* value)
+    static void linkPointer(void* code, const AssemblerLabel& label, void* value)
     {
         AssemblerType::linkPointer(code, label, value);
     }
 
     template<PtrTag tag>
-    static void linkPointer(void* code, AssemblerLabel label, CodePtr<tag> value)
+    static void linkPointer(void* code, const AssemblerLabel& label, CodePtr<tag> value)
     {
         AssemblerType::linkPointer(code, label, value.taggedPtr());
     }
 
     template<PtrTag tag>
-    static void* getLinkerAddress(void* code, AssemblerLabel label)
+    static void* getLinkerAddress(void* code, const AssemblerLabel& label)
     {
         return tagCodePtr<tag>(AssemblerType::getRelocatedAddress(code, label));
     }
 
-    static unsigned getLinkerCallReturnOffset(Call call)
+    static unsigned getLinkerCallReturnOffset(const Call& call)
     {
         return AssemblerType::getCallReturnOffset(call.m_label);
     }
@@ -1193,6 +1192,10 @@ public:
         buffer.setCodeSize(targetCodeSize);
 #endif
     }
+
+    ALWAYS_INLINE void emitIndirectCallTarget() { }
+    ALWAYS_INLINE void emitIndirectJumpTarget() { }
+    ALWAYS_INLINE void emitIndirectCallOrJumpTarget() { }
 
     ALWAYS_INLINE void tagReturnAddress() { }
     ALWAYS_INLINE void untagReturnAddress(RegisterID = RegisterID::InvalidGPRReg) { }

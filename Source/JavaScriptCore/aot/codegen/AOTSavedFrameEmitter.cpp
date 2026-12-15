@@ -509,6 +509,7 @@ static void emitLeafStep(CCallHelpers& jit, StubCalls& stubCalls, const LeafStep
         return scratchOfLeafStep;
     };
     *step.start = jit.label();
+    jit.emitIndirectCallTarget();
     for (const InstructionOfLeafStep& instruction : step.instructions) {
         switch (instruction.kind) {
         case Kind::LoadDouble: jit.loadDouble(frameWord(instruction), leafFPR(instruction.result)); break;
@@ -2603,7 +2604,6 @@ void SavedFrameEmitter::makeHeapFrame(const ValueContext& firstYield, CellPointe
         m_out.store32As8(m_out.constInt32(static_cast<int32_t>(CoroutineKind::AsyncGenerator)), m_out.address(fields, frame, SavedFrame::offsetOfKind()));
         m_out.store32(m_out.int32One, m_out.address(fields, frame, SavedFrame::offsetOfLiveSlotMapOffsetPlusOne()));
         emitter<BarrierEmitter>().fenceAfterInitialization();
-        m_out.store64(frame, m_out.address(fields, generatorCell.value(), JSAsyncGenerator::offsetOfInternalField(static_cast<unsigned>(JSAsyncGenerator::Field::Frame))));
         m_out.store64(frame, m_out.address(fields, generatorCell.value(), JSAsyncGenerator::offsetOfInternalField(static_cast<unsigned>(JSAsyncGenerator::Field::Next))));
         m_out.storePtr(frame, m_out.address(m_heaps.frameSlots, m_out.slotBase(m_slotOfHeapFrame)));
         m_heapFrame = frame;
@@ -2887,7 +2887,10 @@ static void emitStepOfGeneratorInLine(CCallHelpers& jit, StubCalls& stubCalls, S
     callsStub.append(jit.branchTest32(MacroAssembler::Signed, state));
     jit.loadPtr(CCallHelpers::Address(generator, Generator::offsetOfSavedFrame()), frameOfLeafStep);
     jit.load64(CCallHelpers::Address(frameOfLeafStep, SavedFrame::offsetOfAsyncContext()), leafStep);
-    callsStub.append(jit.branch64(MacroAssembler::Below, leafStep, CCallHelpers::Address(instanceGPR, AOT_INSTANCE_OFFSET(numberTag))));
+    MacroAssembler::Jump hasLeafStep = jit.branch64(MacroAssembler::AboveOrEqual, leafStep, CCallHelpers::Address(instanceGPR, AOT_INSTANCE_OFFSET(numberTag)));
+    stubCalls.moveAddressOfStub(jit, resumeSteppedGenerator(), std::nullopt, address);
+    callsStub.append(jit.jump());
+    hasLeafStep.link(&jit);
     jit.zeroExtend32ToWord(leafStep, address);
     jit.add64(CCallHelpers::Address(instanceGPR, AOT_INSTANCE_OFFSET(image.code)), address);
     if (isARM64())

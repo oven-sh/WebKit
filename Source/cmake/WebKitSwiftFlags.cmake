@@ -145,13 +145,11 @@ set(WEBKIT_SWIFT_MEMORY_SAFETY_ERROR_FLAGS
 )
 
 set(WEBKIT_SWIFT_FATAL_DIAGNOSTIC_FLAGS
-    "-Werror DeprecatedDeclaration"
     "-Werror ExistentialAny"
+    "-Werror InconsistentImportAccess"
     "-Werror NoUsage"
     "-Werror NoUseUnstructuredThrowingTask"
     "-Werror UnnecessaryEffectMarker"
-    "-Werror UnusedImportAccess"
-    "-Werror VariableNeverMutated"
     ${WEBKIT_SWIFT_MEMORY_SAFETY_ERROR_FLAGS}
 )
 
@@ -216,11 +214,17 @@ function(webkit_add_swift_compiler_version_options)
         endif ()
     endif ()
 
-    # Treat ClangDeclarationImport warnings as errors only from Swift 6.4, as CommonBase.xcconfig does for SDKs that
-    # ship it. Swift 6.3 warns about declarations it can't import in headers WebKit can't change, such as the MSVC C++
-    # library's <span>.
+    # Treat these warnings as errors only from Swift 6.4, as CommonBase.xcconfig does for SDKs that ship it. Swift 6.3
+    # lacks the `@diagnose` attribute that silences intended DeprecatedDeclaration and UnusedImportAccess warnings,
+    # needs `var` bindings in some places (rdar://170907318), and warns about declarations it can't import in headers
+    # WebKit can't change, such as the MSVC C++ library's <span>.
     if (CMAKE_Swift_COMPILER_VERSION VERSION_GREATER_EQUAL 6.4)
-        webkit_add_swift_options("-Werror ClangDeclarationImport")
+        webkit_add_swift_options(
+            "-Werror ClangDeclarationImport"
+            "-Werror DeprecatedDeclaration"
+            "-Werror UnusedImportAccess"
+            "-Werror VariableNeverMutated"
+        )
     endif ()
 endfunction()
 
@@ -231,6 +235,11 @@ webkit_add_swift_options(
 )
 set_property(DIRECTORY "${CMAKE_BINARY_DIR}" APPEND PROPERTY
     ADDITIONAL_CLEAN_FILES "${CMAKE_BINARY_DIR}/SwiftModuleCache")
+
+# An object-library WTF has no libWTF to link, so keep importers of its Swift module from autolinking one.
+if (WTF_LIBRARY_TYPE STREQUAL "OBJECT")
+    webkit_add_swift_options("-Xfrontend -disable-autolink-library -Xfrontend WTF")
+endif ()
 
 # Ninja tricks compilers into turning off color support. See the matching clang
 # flags in WebKitCompilerFlags.cmake.

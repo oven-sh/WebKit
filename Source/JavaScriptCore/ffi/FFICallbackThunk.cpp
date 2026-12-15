@@ -307,7 +307,7 @@ MacroAssemblerCodeRef<JITThunkPtrTag> generateCallbackThunk(VM&, JSFFICallback& 
         return { };
 
     patchBuffer.setIsThunk();
-    return FINALIZE_CODE_IF(Options::dumpDisassembly() || Options::dumpFFIDisassembly(), patchBuffer, JITThunkPtrTag, "FFICallbackThunk"_s, "FFI callback %s", signature.toString().ascii().data());
+    return FINALIZE_CODE_IF(Options::dumpDisassembly() || Options::dumpFFIDisassembly(), patchBuffer, JITThunkPtrTag, "FFICallbackThunk"_s, "FFI callback %s", makeLossyASCIICString(signature.toString()).data());
 }
 
 #if FFI_STUBS_SUPPORTED
@@ -329,6 +329,7 @@ Vector<CCallHelpers::Label> emitCallbackEntries(CCallHelpers& jit, unsigned numb
     CCallHelpers::JumpList toBody;
     for (unsigned i = 0; i < numberOfEntries; ++i) {
         entries.append(jit.label());
+        jit.emitIndirectCallTarget();
         jit.move(CCallHelpers::TrustedImm32(i), thunkScratchGPR);
         toBody.append(jit.jump());
     }

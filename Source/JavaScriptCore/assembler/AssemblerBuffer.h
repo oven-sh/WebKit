@@ -33,6 +33,7 @@
 #include "JITCompilationEffort.h"
 #include "Options.h"
 #include "SecureARM64EHashPinsInlines.h"
+#include <limits>
 #include <optional>
 #include <stdint.h>
 #include <string.h>
@@ -67,7 +68,9 @@ namespace JSC {
     DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER(AssemblerData);
 
     struct AssemblerLabel {
-        inline AssemblerLabel() { setOffset(std::numeric_limits<uint32_t>::max()); }
+        static constexpr uint32_t invalidOffset = std::numeric_limits<uint32_t>::max();
+
+        inline AssemblerLabel() { setOffset(invalidOffset); }
         inline AssemblerLabel(const AssemblerLabel& other) { setOffset(other.offset()); }
         inline AssemblerLabel(AssemblerLabel&& other) { setOffset(other.offset()); }
         inline explicit AssemblerLabel(uint32_t offset) { setOffset(offset); }
@@ -75,7 +78,8 @@ namespace JSC {
         AssemblerLabel& operator=(const AssemblerLabel& other) { setOffset(other.offset()); return *this; }
         AssemblerLabel& operator=(AssemblerLabel&& other) { setOffset(other.offset()); return *this; }
 
-        bool isSet() const { return (offset() != std::numeric_limits<uint32_t>::max()); }
+        static constexpr bool isSetOffset(uint32_t offset) { return offset != invalidOffset; }
+        bool isSet() const { return isSetOffset(offset()); }
 
         inline AssemblerLabel labelAtOffset(int offset) const
         {
@@ -222,8 +226,14 @@ namespace JSC {
 
         void grow(unsigned extraCapacity = 0)
         {
-            auto capacity = Checked<unsigned>(m_capacity) + m_capacity / 2 + extraCapacity;
-            m_capacity = capacity.value();
+            reserveCapacity((Checked<unsigned>(m_capacity) + m_capacity / 2 + extraCapacity).value());
+        }
+
+        void reserveCapacity(unsigned capacity)
+        {
+            if (capacity <= m_capacity)
+                return;
+            m_capacity = capacity;
             if (isInlineBuffer()) {
                 m_buffer = static_cast<char*>(AssemblerDataMalloc::malloc(m_capacity));
                 memcpy(m_buffer, m_inlineBuffer, InlineCapacity);
@@ -365,6 +375,14 @@ namespace JSC {
                 outOfLineGrow();
         }
 
+        void reserveCapacity(unsigned capacity)
+        {
+            m_storage.reserveCapacity(capacity);
+#if ENABLE(JIT_SIGN_ASSEMBLER_BUFFER)
+            m_hashes.reserveCapacity(capacity);
+#endif
+        }
+
         bool isAligned(int alignment) const
         {
             pinWhatIsWritten();
@@ -418,9 +436,9 @@ namespace JSC {
             m_endOfRemovableInt = m_index;
         }
 
-        void removeLastIntIfRemovable()
+        void removeLastIntIfRemovable(int32_t expected)
         {
-            if (m_index == m_endOfRemovableInt)
+            if (m_index == m_endOfRemovableInt && intInFrontOf(m_index) == expected)
                 m_index -= sizeof(int32_t);
             pinWhatIsWritten();
         }

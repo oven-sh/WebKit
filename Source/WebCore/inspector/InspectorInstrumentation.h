@@ -97,6 +97,7 @@ class LocalFrame;
 class LocalFrameView;
 class NetworkLoadMetrics;
 class Node;
+class PerformanceMeasure;
 class PseudoElement;
 class RegisteredEventListener;
 class RenderLayer;
@@ -221,7 +222,7 @@ public:
     static void didReceiveThreadableLoaderResponse(Document&, DocumentThreadableLoader&, ResourceLoaderIdentifier);
     static void didReceiveData(LocalFrame*, ResourceLoaderIdentifier, const SharedBuffer*, int encodedDataLength);
     static void didFinishLoading(LocalFrame*, DocumentLoader*, ResourceLoaderIdentifier, const NetworkLoadMetrics&, ResourceLoader*);
-    static void didFailLoading(LocalFrame*, DocumentLoader*, ResourceLoaderIdentifier, const ResourceError&);
+    static void didFailLoading(LocalFrame*, DocumentLoader*, ResourceLoaderIdentifier, const ResourceError&, LoadWillContinueInAnotherProcess = LoadWillContinueInAnotherProcess::No);
 
     static void willSendRequest(ServiceWorkerGlobalScope&, ResourceLoaderIdentifier, ResourceRequest&);
     static void didReceiveResourceResponse(ServiceWorkerGlobalScope&, ResourceLoaderIdentifier, const ResourceResponse&);
@@ -292,6 +293,7 @@ public:
     static void consoleStopRecordingCanvas(GPUDevice&);
 
     static void performanceMark(ScriptExecutionContext&, const String&, std::optional<MonotonicTime>);
+    static void performanceMeasure(ScriptExecutionContext&, PerformanceMeasure&, MonotonicTime startTime, MonotonicTime endTime, JSC::JSGlobalObject&);
 
     static void didEnqueueFirstContentfulPaint(ScriptExecutionContext&);
     static void didEnqueueLargestContentfulPaint(ScriptExecutionContext&, const LargestContentfulPaint&);
@@ -306,6 +308,7 @@ public:
 
     static void didDispatchDOMStorageEvent(Page&, const String& key, const String& oldValue, const String& newValue, StorageType, const SecurityOrigin&);
 
+    static String workerBootstrapScript(ScriptExecutionContext&);
     static bool shouldWaitForDebuggerOnStart(ScriptExecutionContext&);
     static void workerStarted(WorkerInspectorProxy&);
     static void workerTerminated(WorkerInspectorProxy&);
@@ -471,7 +474,7 @@ private:
     static void didReceiveThreadableLoaderResponseImpl(InstrumentingAgents&, DocumentThreadableLoader&, ResourceLoaderIdentifier);
     static void didReceiveDataImpl(InstrumentingAgents&, ResourceLoaderIdentifier, const SharedBuffer*, int encodedDataLength);
     static void didFinishLoadingImpl(InstrumentingAgents&, ResourceLoaderIdentifier, DocumentLoader*, const NetworkLoadMetrics&, ResourceLoader*);
-    static void didFailLoadingImpl(InstrumentingAgents&, ResourceLoaderIdentifier, DocumentLoader*, const ResourceError&);
+    static void didFailLoadingImpl(InstrumentingAgents&, ResourceLoaderIdentifier, DocumentLoader*, const ResourceError&, LoadWillContinueInAnotherProcess);
     static void willLoadXHRSynchronouslyImpl(InstrumentingAgents&);
     static void didLoadXHRSynchronouslyImpl(InstrumentingAgents&);
     static void scriptImportedImpl(InstrumentingAgents&, ResourceLoaderIdentifier, const String& sourceString);
@@ -516,6 +519,7 @@ private:
     static void consoleStopRecordingCanvasImpl(InstrumentingAgents&, GPUDevice&);
 
     static void performanceMarkImpl(InstrumentingAgents&, const String& label, std::optional<MonotonicTime>);
+    static void performanceMeasureImpl(InstrumentingAgents&, PerformanceMeasure&, MonotonicTime startTime, MonotonicTime endTime, JSC::JSGlobalObject&);
     static void didEnqueueFirstContentfulPaintImpl(InstrumentingAgents&);
     static void didEnqueueLargestContentfulPaintImpl(InstrumentingAgents&, const LargestContentfulPaint&);
 
@@ -529,6 +533,7 @@ private:
 
     static void didDispatchDOMStorageEventImpl(InstrumentingAgents&, Page&, const String& key, const String& oldValue, const String& newValue, StorageType, const SecurityOrigin&);
 
+    static String workerBootstrapScriptImpl(InstrumentingAgents&);
     static bool shouldWaitForDebuggerOnStartImpl(InstrumentingAgents&);
     static void workerStartedImpl(InstrumentingAgents&, WorkerInspectorProxy&);
     static void workerTerminatedImpl(InstrumentingAgents&, WorkerInspectorProxy&);
@@ -543,7 +548,7 @@ private:
     static void didReceiveWebSocketFrameErrorImpl(InstrumentingAgents&, WebSocketChannelIdentifier, const String&);
 
 #if ENABLE(RESOURCE_USAGE)
-    static void didHandleMemoryPressureImpl(InstrumentingAgents&, Critical);
+    static void didHandleMemoryPressureImpl(InstrumentingAgents&, Page&, Critical);
 #endif
 
     static void didChangeCSSCanvasClientNodesImpl(InstrumentingAgents&, CanvasBase&);
@@ -1200,15 +1205,15 @@ inline void InspectorInstrumentation::didFinishLoading(ServiceWorkerGlobalScope&
     didFinishLoadingImpl(protect(instrumentingAgents(globalScope)), identifier, nullptr, networkLoadMetrics, nullptr);
 }
 
-inline void InspectorInstrumentation::didFailLoading(LocalFrame* frame, DocumentLoader* loader, ResourceLoaderIdentifier identifier, const ResourceError& error)
+inline void InspectorInstrumentation::didFailLoading(LocalFrame* frame, DocumentLoader* loader, ResourceLoaderIdentifier identifier, const ResourceError& error, LoadWillContinueInAnotherProcess loadWillContinueInAnotherProcess)
 {
     if (RefPtr agents = instrumentingAgents(frame))
-        didFailLoadingImpl(*agents, identifier, loader, error);
+        didFailLoadingImpl(*agents, identifier, loader, error, loadWillContinueInAnotherProcess);
 }
 
 inline void InspectorInstrumentation::didFailLoading(ServiceWorkerGlobalScope& globalScope, ResourceLoaderIdentifier identifier, const ResourceError& error)
 {
-    didFailLoadingImpl(protect(instrumentingAgents(globalScope)), identifier, nullptr, error);
+    didFailLoadingImpl(protect(instrumentingAgents(globalScope)), identifier, nullptr, error, LoadWillContinueInAnotherProcess::No);
 }
 
 inline void InspectorInstrumentation::continueAfterXFrameOptionsDenied(LocalFrame& frame, ResourceLoaderIdentifier identifier, DocumentLoader& loader, const ResourceResponse& response)
@@ -1386,6 +1391,14 @@ inline void InspectorInstrumentation::didDispatchDOMStorageEvent(Page& page, con
     didDispatchDOMStorageEventImpl(protect(instrumentingAgents(page)), page, key, oldValue, newValue, storageType, securityOrigin);
 }
 
+inline String InspectorInstrumentation::workerBootstrapScript(ScriptExecutionContext& context)
+{
+    FAST_RETURN_IF_NO_FRONTENDS(String());
+    if (RefPtr agents = instrumentingAgents(context))
+        return workerBootstrapScriptImpl(*agents);
+    return { };
+}
+
 inline bool InspectorInstrumentation::shouldWaitForDebuggerOnStart(ScriptExecutionContext& context)
 {
     FAST_RETURN_IF_NO_FRONTENDS(false);
@@ -1468,7 +1481,7 @@ inline void InspectorInstrumentation::didSendWebSocketFrame(Document* document, 
 inline void InspectorInstrumentation::didHandleMemoryPressure(Page& page, Critical critical)
 {
     FAST_RETURN_IF_NO_FRONTENDS(void());
-    didHandleMemoryPressureImpl(protect(instrumentingAgents(page)), critical);
+    didHandleMemoryPressureImpl(protect(instrumentingAgents(page)), page, critical);
 }
 #endif
 
@@ -1845,6 +1858,13 @@ inline void InspectorInstrumentation::performanceMark(ScriptExecutionContext& co
     FAST_RETURN_IF_NO_FRONTENDS(void());
     if (RefPtr agents = instrumentingAgents(context))
         performanceMarkImpl(*agents, label, WTF::move(startTime));
+}
+
+inline void InspectorInstrumentation::performanceMeasure(ScriptExecutionContext& context, PerformanceMeasure& entry, MonotonicTime startTime, MonotonicTime endTime, JSC::JSGlobalObject& globalObject)
+{
+    FAST_RETURN_IF_NO_FRONTENDS(void());
+    if (RefPtr agents = instrumentingAgents(context))
+        performanceMeasureImpl(*agents, entry, startTime, endTime, globalObject);
 }
 
 inline void InspectorInstrumentation::didEnqueueFirstContentfulPaint(ScriptExecutionContext& context)

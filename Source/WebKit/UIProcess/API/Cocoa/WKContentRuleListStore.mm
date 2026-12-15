@@ -31,7 +31,6 @@
 #import "NetworkCacheFileSystem.h"
 #import "WKErrorInternal.h"
 #import "WebPrivacyHelpers.h"
-#import <WebCore/WebCoreObjCExtras.h>
 #import <wtf/BlockPtr.h>
 #import <wtf/CompletionHandler.h>
 #import <wtf/cocoa/VectorCocoa.h>
@@ -59,11 +58,10 @@ NODELETE static WKErrorCode toWKErrorCode(const std::error_code& error)
 
 WK_OBJECT_DISABLE_DISABLE_KVC_IVAR_ACCESS;
 
+WK_OBJECT_DEALLOC_ON_MAIN_THREAD(WKContentRuleListStore);
+
 - (void)dealloc
 {
-    if (WebCoreObjCScheduleDeallocateOnMainRunLoop(WKContentRuleListStore.class, self))
-        return;
-
     protect(*_contentRuleListStore)->~ContentRuleListStore();
 
     [super dealloc];
@@ -122,7 +120,7 @@ WK_OBJECT_DISABLE_DISABLE_KVC_IVAR_ACCESS;
 - (void)getAvailableContentRuleListIdentifiers:(void (^)(NSArray<NSString *>*))completionHandler
 {
 #if ENABLE(CONTENT_EXTENSIONS)
-    protect(*_contentRuleListStore)->getAvailableContentRuleListIdentifiers([completionHandler = makeBlockPtr(completionHandler)](Vector<String> identifiers) {
+    protect(*_contentRuleListStore)->getAvailableContentRuleListIdentifiers([completionHandler = makeBlockPtr(completionHandler)](const Vector<String>& identifiers) {
         completionHandler(createNSArray(identifiers).get());
     });
 #endif
@@ -195,7 +193,7 @@ WK_OBJECT_DISABLE_DISABLE_KVC_IVAR_ACCESS;
 {
 #if ENABLE(CONTENT_EXTENSIONS)
     auto handler = adoptNS([completionHandler copy]);
-    protect(*_contentRuleListStore)->getContentRuleListSource(identifier, [handler](String source) {
+    protect(*_contentRuleListStore)->getContentRuleListSource(identifier, [handler](const String& source) {
         auto rawHandler = (void (^)(NSString *))handler.get();
         if (source.isNull()) {
             // This should not be necessary since there are no nullability annotations

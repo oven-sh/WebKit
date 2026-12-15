@@ -143,35 +143,21 @@ MarkedBlock::Handle* BlockDirectory::findBlockForAllocation(LocalAllocator& allo
 }
 
 #if BUSE(HARDENED_MALLOC)
-// The classes whose blocks have a list of their own. (An IsoSubspace has the name of its class.)
-static bool cellsHoldChosenWords(Subspace& subspace)
-{
-    if (!subspace.isIsoSubspace())
-        return true;
-    static constexpr ASCIILiteral names[] = { "DateInstance"_s, "NumberObject"_s, "TemporalDuration"_s, "TemporalInstant"_s, "TemporalPlainDate"_s, "TemporalPlainDateTime"_s, "TemporalPlainTime"_s, "TemporalZonedDateTime"_s, "RegExpObject"_s, "JSBoundFunction"_s, "JSPromise"_s, "Exception"_s };
-    return std::ranges::any_of(names, [&](ASCIILiteral name) {
-        return equalSpans(subspace.name().span(), name.span());
-    });
-}
-
-RetiredBlocks& BlockDirectory::retiredBlocks()
+RetiredMemory& BlockDirectory::retiredBlocks()
 {
     markedSpace().heap().assertIsAccessHolder();
-    if (!m_retiredBlocksOfKind)
-        m_retiredBlocksOfKind = cellsHoldChosenWords(*subspace()) ? &m_retiredBlocks : &markedSpace().heap().cagedAllocator->retiredBlocksOfIsoSubspaces();
-    return *m_retiredBlocksOfKind;
+    return m_retiredBlocks;
 }
 
 void BlockDirectory::retire(void* blockSpace)
 {
-    retiredBlocks().add(blockSpace);
+    retiredBlocks().add(markedSpace(), blockSpace);
 }
 
 void BlockDirectory::releaseRetiredMemory()
 {
-    m_retiredBlocks.removeAll([&](void* blockSpace) {
+    while (void* blockSpace = m_retiredBlocks.tryTake(markedSpace()))
         subspace()->alignedMemoryAllocator()->freeAlignedMemory(blockSpace);
-    });
 }
 #endif
 
@@ -186,12 +172,12 @@ MarkedBlock::Handle* BlockDirectory::tryAllocateBlock(JSC::Heap& heap)
         void* blockSpace = nullptr;
 #if BUSE(HARDENED_MALLOC)
         if (subspace()->alignedMemoryAllocator() == heap.cagedAllocator.get())
-            blockSpace = retiredBlocks().tryTake();
+            blockSpace = retiredBlocks().tryTake(markedSpace());
 #endif
         handle = MarkedBlock::tryCreate(heap, subspace()->alignedMemoryAllocator(), hasBlocks ? MarkedBlock::IsFirstInDirectory::No : MarkedBlock::IsFirstInDirectory::Yes, blockSpace);
 #if BUSE(HARDENED_MALLOC)
         if (!handle && blockSpace) [[unlikely]]
-            retiredBlocks().add(blockSpace);
+            retiredBlocks().add(markedSpace(), blockSpace);
 #endif
     }
     if (!handle) {

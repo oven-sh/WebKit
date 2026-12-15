@@ -25,7 +25,7 @@
 
 //# sourceURL=__InjectedScript_WebAutomationSessionProxy.js
 
-(function (sessionIdentifier, currentFrameIdentifier, evaluate, createUUID, isValidNodeIdentifier, isKnownReference, addKnownReference, shadowRootForElement, bidiRemoteValueType, frameIdentifierForWindowProxy, shadowRootMode, accessibilityPropertiesForElement, callFunctionWithUserActivation, isPromise) {
+(function (sessionIdentifier, currentFrameIdentifier, evaluate, createUUID, isValidNodeIdentifier, isKnownReference, addKnownReference, shadowRootForElement, bidiRemoteValueType, frameIdentifierForWindowProxy, shadowRootMode, accessibilityPropertiesForElement, callFunctionWithUserActivation, isPromise, textForError) {
 
 const sessionNodePropertyName = "session-node-" + sessionIdentifier;
 
@@ -147,14 +147,14 @@ let AutomationSessionProxy = class AutomationSessionProxy
             });
     }
 
-    evaluateBidiScript(expression, awaitPromise, maxObjectDepth, maxDomDepth, includeShadowTree, resultOwnershipRoot, frameID, callbackID, resultCallback, callbackTimeout)
+    evaluateBidiScript(expression, awaitPromise, maxObjectDepth, maxDomDepth, includeShadowTree, resultOwnershipRoot, userActivation, frameID, callbackID, resultCallback, callbackTimeout)
     {
         // FIXME: <https://webkit.org/b/328581> The handle table needs a Map constructor that page script cannot replace.
         // A page-defined constructor can make handle storage throw before the result callback runs.
         if (resultOwnershipRoot)
             this._bidiHandleState ??= { __proto__: null, generation: {}, handles: new Map };
         let handleGeneration = this._bidiHandleState?.generation;
-        this._executeBidiScript(expression, awaitPromise, maxObjectDepth, maxDomDepth, includeShadowTree, callbackTimeout).then(({ result, value }) => {
+        this._executeBidiScript(expression, awaitPromise, maxObjectDepth, maxDomDepth, includeShadowTree, userActivation, callbackTimeout).then(({ result, value }) => {
             let handle;
             let serializedResult;
             let serializationError;
@@ -355,7 +355,7 @@ let AutomationSessionProxy = class AutomationSessionProxy
             });
     }
 
-    _executeBidiScript(expression, awaitPromise, maxObjectDepth, maxDomDepth, includeShadowTree, callbackTimeout)
+    _executeBidiScript(expression, awaitPromise, maxObjectDepth, maxDomDepth, includeShadowTree, userActivation, callbackTimeout)
     {
         let timeoutPromise;
         let timeoutIdentifier = 0;
@@ -385,8 +385,11 @@ let AutomationSessionProxy = class AutomationSessionProxy
 
             let result;
             try {
-                // Evaluate the expression in the target global scope.
-                result = globalThis.eval(expression);
+                // Evaluate the expression in the target global scope. Passing an arrow function rather than eval itself means
+                // that a page that replaced eval with a non-function gets an exception, as before, not an assertion failure.
+                // FIXME: <https://webkit.org/b/331287> Run the expression as a classic script. A page can block eval with its
+                // Content Security Policy, or replace it, and the replacement then runs with the user activation.
+                result = callFunctionWithUserActivation(userActivation, () => globalThis.eval(expression), null);
             } catch (error) {
                 resolveWithExceptionResult(error);
                 return;
@@ -938,6 +941,67 @@ let AutomationSessionProxy = class AutomationSessionProxy
     }
 
     // BiDi Script utilities for W3C WebDriver BiDi specification.
+
+    // Returns a JSON string { args, text } for the log.entryAdded event of a console method that was called with |args|.
+    // https://w3c.github.io/webdriver-bidi/#event-log-entryAdded
+    serializeConsoleArgumentsForBidi(args)
+    {
+        let serializedArgs = [];
+        let text = "";
+        for (let i = 0; i < args.length; ++i) {
+            let value = args[i];
+            let serializedValue;
+            try {
+                // Default serialization options, and a new serialization internal map for each argument.
+                serializedValue = this.serializeBidiRemoteValue(value);
+            } catch {
+                // Page script can make serialization fail, for example with a getter that throws.
+                serializedValue = { type: bidiRemoteValueType(value) ?? "object" };
+            }
+            serializedArgs.push(serializedValue);
+
+            if (i)
+                text += " ";
+            text += this._consoleTextForBidiRemoteValue(serializedValue, value);
+        }
+        return jsonStringify({ args: serializedArgs, text });
+    }
+
+    // The spec converts primitives with ToString, and leaves the text for objects to the implementation. This is
+    // the text that Chromium uses, except that an error gets the text of an uncaught exception, as in Firefox. None of
+    // it runs page script. FIXME: <https://webkit.org/b/282976> Apply format specifiers in the first argument.
+    _consoleTextForBidiRemoteValue(remoteValue, value)
+    {
+        switch (remoteValue.type) {
+        case "undefined":
+        case "null":
+        case "string":
+        case "number":
+        case "boolean":
+        case "bigint":
+        case "symbol":
+            // Unlike ToString, String() converts a symbol to its description.
+            return convertToString(value);
+        case "array":
+            return `Array(${remoteValue.value?.length ?? ""})`;
+        case "object":
+            return `Object(${remoteValue.value?.length ?? ""})`;
+        case "map":
+            return `Map(${remoteValue.value?.length ?? ""})`;
+        case "set":
+            return `Set(${remoteValue.value?.length ?? ""})`;
+        case "regexp":
+            // Serialization can have failed, leaving only the type.
+            return remoteValue.value ? `/${remoteValue.value.pattern}/${remoteValue.value.flags}` : remoteValue.type;
+        case "date":
+            return remoteValue.value ?? remoteValue.type;
+        case "error":
+            return textForError(value) ?? remoteValue.type;
+        default:
+            return remoteValue.type;
+        }
+    }
+
     serializeBidiRemoteValue(value, maxObjectDepth = null, maxDomDepth = 0, includeShadowTree = "none", serializationInternalMap = new Map)
     {
         // Handle primitives, without isNaN(), Object.is() or toString(), which page script can replace.

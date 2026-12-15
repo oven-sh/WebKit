@@ -223,17 +223,6 @@ bool isLoopInvariantScope(const Program& program, const BodyIndex& index, ValueI
     return scope.index() < firstValueOfLoop || (isLinkRead(program, index, scope) && isLoopInvariantScope(program, index, index.value(scope).environmentOperand(), firstValueOfLoop));
 }
 
-bool isSameScope(const Program& program, const BodyIndex& index, ValueID one, ValueID other)
-{
-    if (one == other)
-        return true;
-    if (!isLinkRead(program, index, one) || !isLinkRead(program, index, other))
-        return false;
-    BodyValue link = index.value(one);
-    BodyValue otherLink = index.value(other);
-    return link.layout() == otherLink.layout() && link.field() == otherLink.field() && isSameScope(program, index, link.environmentOperand(), otherLink.environmentOperand());
-}
-
 Reference loopInvariantScope(Walker& walker, const BodyIndex& index, ValueID scope, uint32_t firstValueOfLoop)
 {
     if (scope.index() < firstValueOfLoop)

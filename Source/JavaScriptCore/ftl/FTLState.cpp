@@ -40,7 +40,7 @@
 
 #include <wtf/RecursableLambda.h>
 
-namespace JSC { namespace FTL {
+namespace JSC::FTL {
 
 using namespace B3;
 using namespace DFG;
@@ -172,8 +172,6 @@ State::~State() = default;
 PropertyInlineCache* State::addPropertyInlineCache()
 {
     ASSERT(!graph.m_plan.isUnlinked());
-    if (Options::useHandlerICInFTL())
-        return jitCode->common.m_handlerPropertyInlineCaches.add();
     return jitCode->common.m_repatchingPropertyInlineCaches.add();
 }
 
@@ -182,7 +180,7 @@ OptimizingCallLinkInfo* State::addCallLinkInfo(CodeOrigin codeOrigin)
     return jitCode->common.m_callLinkInfos.add(codeOrigin, graph.m_codeBlock);
 }
 
-} } // namespace JSC::FTL
+} // namespace JSC::FTL
 
 #endif // ENABLE(FTL_JIT)
 

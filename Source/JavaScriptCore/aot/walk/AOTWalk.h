@@ -121,7 +121,7 @@ Reference evaluateCallee(Walker&, FunctionID, std::span<const Reference> passedO
 bool canEvaluateEntryBlock(const Walker&, FunctionID callee);
 bool callsItself(const Walker&, const BodyIndex&, FunctionID);
 bool isRecursiveThroughPrototype(const Walker&, const BodyIndex&, FunctionID);
-TypeID typeThatMapIsExpectedToGive(Walker&, const BodyValue& call);
+TypeID expectedResultOfCollectionCall(Walker&, const BodyValue& call);
 TypeID expectedCallees(Walker&, const BodyValue& call);
 bool hasFewExpectedCallees(Walker&, const BodyValue& call);
 Vector<FunctionID, 4> fewExpectedCallees(Walker&, const BodyValue& call);
@@ -211,7 +211,6 @@ Reference findCaptureAtHand(Walker&, FunctionID callee, uint32_t capture, Refere
 Reference valueOfStableBinding(Walker&, const BodyValue& read);
 Reference valueOfStableBinding(Walker&, const BodyValue& read, Reference environment);
 bool isLoopInvariantScope(const Program&, const BodyIndex&, ValueID scope, uint32_t firstValueOfLoop);
-bool isSameScope(const Program&, const BodyIndex&, ValueID, ValueID);
 Reference loopInvariantScope(Walker&, const BodyIndex&, ValueID scope, uint32_t firstValueOfLoop);
 Draft draftScopeRead(Walker&, const BodyValue& read, Reference environment);
 void hoistModuleLinks(Walker&, BlockID inputHead);
@@ -254,6 +253,7 @@ bool isLeafHandedToMethodOfLists(const Walker&, TypeID argumentType);
 bool isBuiltinCalledWithoutReceiver(const Walker&, TypeID argumentType);
 PropertyKeyID keyOfSymbolMadeOnce(Walker&, const BodyValue&);
 bool tableOfImageHoldsData(Walker&, DataID);
+bool writesOutLargeLiteral(Walker&, const BodyIndex&);
 ArrayStorage askBirthOfListForStorage(Walker&, Reference list, ArrayStorage wanted, bool widerListRefusesStore = false);
 ArrayStorage askBirthOfListForStorageThatTakes(Walker&, Reference list, Reference stored, bool widerListRefusesStore = false);
 
@@ -370,6 +370,8 @@ struct SlotOfLoop {
     TypeID typeOfScope { };
     VariableID holderVariable { };
     Reference scope { };
+    bool isSteppedByConstants { false };
+    bool isCompared { false };
 };
 struct UnfilledSlotOfLoop {
     friend bool operator==(const UnfilledSlotOfLoop&, const UnfilledSlotOfLoop&) = default;
@@ -1103,6 +1105,8 @@ public:
     bool isInRepeatedCode() const { return isInLoop() || isCurrentFrameRecursive() || (currentFunction() && facts().linked().function(currentFunction()).isIterationCallback); }
     void leaveCompletedDelegation(BlockID inputHead, ValueID step, Reference hasCompleted, Reference result);
     TypeID backEdgeCheckType(BlockID inputHead, uint32_t parameter) const;
+    void walkExitAtHeadOfLoop(BlockID inputHead, std::span<const Reference> entering, ValueID readOfLength, Reference length);
+    TypeID narrowToNumberTestedOnBackEdge(BlockID head, size_t parameter, TypeID comingRound);
     bool needsBackEdgeRecheck(BlockID head, uint32_t parameter, Reference loopCarriedValue);
     TypeID typeAskedOfWhatOtherCodeBringsRound(BlockID head, TypeID ofParameter, TypeID comingRound);
     size_t depthOfCopies() const { return m_frames.size() - 1; }
@@ -1124,6 +1128,7 @@ public:
     bool isInRecursiveCopy() const { return m_frames.size() >= 2 && (m_frames.last().isSpecializedBody || m_frames.last().canCallInstead); }
     BlockID elementGuardFallback();
     bool canGuardRecursion();
+    bool guardsLeaveOwnBody();
     enum class AdmitsCleanups : bool { No, Yes };
     bool mayCopyOwnBody(AdmitsCleanups);
     bool shouldSpecializeBody();
@@ -1333,6 +1338,7 @@ public:
         bool isOverFlatEntries { false };
         Reference valueBesideKey;
         bool isEntryPairElided { false };
+        bool isOnlyTakenApart { false };
         Reference keyOfPair;
         Reference valueOfPair;
         Reference pairIsInParts;
@@ -1353,6 +1359,7 @@ public:
         bool listHasNoHoles { false };
         bool isDeadAfterLoop { false };
         bool isStringOrArray { false };
+        bool isBytesOrArray { false };
         bool isArrayOrMap { false };
         bool isDelegating { false };
         LayoutID subclass;
@@ -1724,6 +1731,8 @@ public:
     bool canThreadBranchAfterMatch(const BodyValue& operation);
     bool blockEndKeepsStringBuilders(uint32_t begin);
     bool threadBranchAfter(const BodyValue& operation);
+    ValueID findReadThatThrowsIfNull(const BodyValue& operation);
+    void walkReadThatThrows(const BodyValue& operation, ValueID read);
     bool canThreadBranchFrom(ValueID first);
     bool threadBranchFrom(ValueID first);
     bool armsMayTakeBranchOf(BlockID inputBlock, uint32_t end, Reference value) const;
@@ -1886,7 +1895,8 @@ public:
     bool lookHasAskedAboutUnbuiltValue() const { return m_lookHasAskedAboutUnbuiltValue; }
     void setLookHasAskedAboutUnbuiltValue(bool has) const { m_lookHasAskedAboutUnbuiltValue = has; }
     std::span<const PropertyKeyID> namesUsedOff(ValueID);
-    std::span<const LayoutID> hierarchyWithNames(std::span<const PropertyKeyID>);
+    enum class LooksInProgram : bool { No, Yes };
+    std::span<const LayoutID> hierarchyWithNames(std::span<const PropertyKeyID>, LooksInProgram);
     using NamesGatheredForRoots = HashMap<std::pair<const KeptWithBodyIndex*, uint32_t>, Vector<PropertyKeyID>>;
     NamesGatheredForRoots& namesGatheredForRoots() { return m_namesGatheredForRoots; }
     using RootsWhoseNamesOthersHave = HashMap<std::pair<const KeptWithBodyIndex*, uint64_t>, bool>;
@@ -1908,7 +1918,7 @@ public:
     std::optional<uint32_t> numberOfLongListOfNames(uint32_t key, std::span<const PropertyKeyID>);
     std::optional<uint32_t> numberOfLongListOfNamesUsedOff(ValueID, std::span<const PropertyKeyID>);
     bool everyNameOfLongListIsPlainFieldOf(uint32_t numberOfList, LayoutID, NOESCAPE const ScopedLambda<bool()>& ask);
-    std::span<const LayoutID> fewInstancesInSightWithAllNames(std::span<const PropertyKeyID>);
+    std::span<const LayoutID> fewInstancesWithAllNames(std::span<const PropertyKeyID>, LooksInProgram);
     LayoutID onlyLayoutInSightWithAllNames(std::span<const PropertyKeyID>, bool recordsAnswer, LayoutID beside = { }, std::optional<uint32_t> numberOfLongList = std::nullopt, bool asksInstancesAlone = false);
     std::span<const BodyIncomingEdge> incomingEdgesOf(const BodyIndex&, BlockID);
     struct KeptForInt32Promises;
@@ -2143,6 +2153,7 @@ public:
     bool isShown(Reference value, TypeID within) { return m_types.isSubset(typeShown(value), within); }
     void noteProvenJoinType(Reference join, TypeID type) { setTypeAsked(join.id(), type); }
     TypeID typeThatStoreTakesOnWordOfWalk(const Draft& store);
+    bool hasReadHoleAsNaN() const { return m_readsHoleAsNaN; }
     bool holdsNaNForUndefined(Reference returned) { return returned && returned.isValue() && m_code.at(returned.id()).opcode == Opcode::GetArrayElement && m_code.at(returned.id()).readsHoleAsNaN(); }
     void checkProofOfResultOfCopy(Reference value, TypeID proven, Origin origin, bool someReturnHoldsNaNForUndefined)
     {
@@ -2176,6 +2187,17 @@ public:
     };
     void noteSlotRead(Reference object, PropertyKeyID, Reference read);
     void noteSlotStore(Reference object, PropertyKeyID, Reference before, Reference stored, bool isFirstFill = false);
+    struct AliasedSlot {
+        Reference object;
+        Reference held;
+    };
+    struct AliasedSlots {
+        FieldReference place;
+        Vector<AliasedSlot, 2> slots { };
+    };
+    AliasedSlots*& aliasedSlotsOfStore() { return m_aliasedSlotsOfStore; }
+    void noteObjectThatStoreMayChange(Reference);
+    bool isFieldCarried(Reference object, FieldReference) const;
     void noteVariableReadByCopy(VariableID, Reference held);
     void noteScopeAllocatedBefore(TypeID, uint32_t loop);
     void noteUnfilledSlot(Reference object, PropertyKeyID);
@@ -2258,6 +2280,7 @@ public:
     Reference buildOnFirstArrival(ValueID site, const Draft& call, const Effects&);
     Reference buildOnFirstArrival(ValueID site, TypeID resultType, Origin, NOESCAPE const ScopedLambda<Reference()>& buildResult, std::span<const Reference> operands = { });
     static constexpr uint32_t noCounter = std::numeric_limits<uint32_t>::max();
+    static constexpr uint32_t unchangingKey = noCounter - 2;
     struct RecurringAccess {
         uint32_t loop;
         uint32_t counterPosition;
@@ -2279,6 +2302,9 @@ public:
     void carryStoredElement(const BodyValue& store, Reference array, Reference stored);
     void carryReadElement(const BodyValue& read, Reference array, Reference element);
     void carryElement(const RecurringAccess&, const BodyValue& access, Reference array, Reference element, bool mayRequest);
+    void carryViewElement(const BodyValue& store, Reference view, Reference key, uint32_t index, Reference stored);
+    Reference keyBehindNames(Reference key) const;
+    bool isUnchangingInInnermostLoop(Reference key) const;
     struct CarriedUpdate {
         Reference key;
         Reference bits;
@@ -2507,11 +2533,11 @@ public:
     bool canTestStoredSlotBeforeLoop(Reference object, PropertyKeyID, IterationPurity);
     bool isHoistedDiamondParameter(Reference) const;
     Reference buildCarriedElement(const BodyValue& read, Reference array, IterationPurity, bool mayBeInt32, NOESCAPE const ScopedLambda<Reference(Reference position, bool isInt32, bool isGuardedAtHeader)>& readInPreheader);
+    Reference buildCarriedViewElement(const BodyValue& read, Reference view, Reference key, uint32_t index, NOESCAPE const ScopedLambda<Reference(uint32_t openLoop)>& readInPreheader);
     IterationPurity arrayGuardPurity() const { return isIterationEffectFree() ? IterationPurity::EffectFree : IterationPurity::KnownEffectsOnly; }
     Reference& receiverOfLargerMethod() { return m_receiverOfLargerMethod; }
     bool wasAskedForStorageOfNumbersInVain(Reference list) const { return list && list == m_listAskedForStorageOfNumbersInVain; }
     bool walksCopyOverBoxedList() const { return !!m_listAskedForStorageOfNumbersInVain; }
-    bool walksNumericListCopy() const { return m_walksNumericListCopy; }
     bool walksOtherKindOf(BlockID inputHead) const { return m_walksCopyForAnotherKindOfStorage && m_loopOfOtherKind == std::pair { static_cast<uint32_t>(m_frames.size()), inputHead }; }
     bool walksLoopOverBoxedNumbers(BlockID inputHead) const { return m_walksLoopOverBoxedNumbers && walksOtherKindOf(inputHead); }
     ArrayStorage requestedLiteralStorage() const { return m_requestedLiteralStorage; }
@@ -2539,18 +2565,6 @@ public:
     bool isBuildingInPlace() const { return m_isBuildingInPlace; }
     Reference buildAgain(Draft&&);
     bool standsInCopyOfLoopBuiltForEachMember() const { return !m_sharedGenericVersions.isEmpty(); }
-    struct RowFoundUnderKey {
-        Reference holder;
-        Reference key;
-        Reference row;
-        VariableID variableOfHolder;
-        VariableID variableOfKey;
-        ValueID holderField;
-        Reference fieldHolder;
-        const BodyIndex* body { nullptr };
-        size_t frameIndex { 0 };
-    };
-    const RowFoundUnderKey& rowOfCopyFoundUnderKey() const { return m_rowOfCopyFoundUnderKey; }
     bool isBuiltInRestartableIteration(Reference) const;
     bool isAllocatedInRestartableIteration(Reference object) const;
     enum class GuardedIterations : uint8_t { All, AllBesideCopy, Some, SomeWithUnguardedVersion };
@@ -2689,6 +2703,7 @@ private:
         bool isFirstFill { false };
         bool isInInnerLoop { false };
         bool isComputedFromItself { false };
+        Range step { Range::empty() };
     };
     static bool isFilledOnceInLoop(const SlotOfLoop&);
     VariableID variableOfSlotHolder(const SlotOfLoop&, uint32_t firstValueOfLoop) const;
@@ -3353,6 +3368,7 @@ private:
     };
     RecordCounts recordCounts() const { return { m_code.numberOfValues(), m_numberOfOperationsBuiltThatAreSeenIfRunAgain, m_numberOfRecordsBuiltToAskGuardsAgain }; }
     void walkReadTypedByLink(const BodyValue&, uint32_t steps, FunctionID, uint32_t numberThatMayEnterByValueInFront);
+    void checkClaim(const BodyValue&, FunctionID, uint32_t firstRecordOfOperation);
     void materializeOperandsAndWalk(const BodyValue&, uint32_t steps, FunctionID, uint32_t numberThatMayEnterByValueInFront);
     void walkMaterializedOperation(const BodyValue&, uint32_t steps, FunctionID, uint32_t numberThatMayEnterByValueInFront, bool isAnsweredByBuilder, bool hasBoundOperation);
     bool checkWalkedOperation(const BodyValue&, const RecordCounts& before, bool isAnsweredByBuilder);
@@ -3519,6 +3535,7 @@ private:
         FunctionID copiedCallee { };
         bool isUpdatedKey { false };
         bool isUpdatedBits { false };
+        bool isViewElement { false };
         bool isField() const { return !!fieldKey; }
     };
     struct LoopSummary {
@@ -4266,6 +4283,8 @@ private:
             Reference array;
             bool isRead { false };
             bool isMissingOnBackEdge { false };
+            Reference viewKey { };
+            uint32_t viewIndex { 0 };
         };
         Vector<CarriedElement, 1> carriedElements { };
         struct CarriedField {
@@ -4315,7 +4334,8 @@ private:
     uint32_t m_pendingCarriedResultCount { 0 };
     HashMap<uint32_t, Vector<CarriedResult>, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_carriedResultRequests;
     HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_loopsWhoseTextsStayOutOfBuilders;
-    BitVector blocksThatSomeQuietTurnPassesThrough(BlockID inputHead, std::span<const ValueID> ranOtherCode);
+    enum class QuietTurns : uint8_t { All, WhereEqualitiesFail };
+    BitVector blocksThatSomeQuietTurnPassesThrough(BlockID inputHead, std::span<const ValueID> ranOtherCode, QuietTurns = QuietTurns::All);
     bool wayBehindOperationComesRound(BlockID inputHead, ValueID operation) const;
     void noteCallOnUsualWayInTries(const Effects& heard);
     bool isCallQuietForArguments(FunctionID callee) const;
@@ -4435,6 +4455,7 @@ private:
     std::optional<uint32_t> openLoopOfElement(ValueID access) const;
     Reference firstCarriedParameter(const OpenLoop&) const;
     bool isCounterOfIteration(const OpenLoop&, uint32_t position) const;
+    bool isUnchangingIndex(uint32_t openLoop, Reference key) const;
     bool passesNextCounter(const OpenLoop&, uint32_t position, std::span<const Reference> arguments) const;
     ValueID findSameInFrontOfLoop(uint32_t indexOfLoop, const Draft&) const;
     Reference appendConversionAmongOpenLoops(Opcode, Representation to, Reference operand, TypeID proven, Origin);
@@ -4444,6 +4465,8 @@ private:
     bool tryVersionLoop(BlockID inputHead, const LoopPreview&, std::span<const Reference> entering);
     bool buildLoopForEachMember(BlockID inputHead, const LoopPreview&, std::span<const Reference> entering);
     bool isTooLargeToVersion(const BodyIndex&, LoopID);
+    bool isLargeLoopBuiltForOneKind(const BodyIndex&, LoopID);
+    const BitVector& loopsThatReckonWithElements(const BodyIndex&);
     bool mayBuildLoopSeveralTimes(BlockID inputHead);
     bool isInCopyCallingParameters(BlockID inputHead) const;
     std::optional<Vector<ValueID, 8>> findValuesOfLoopReadBehindIt(BlockID inputHead);
@@ -4461,10 +4484,10 @@ private:
         bool otherHoldersAreAskedForLists { false };
         bool boundIsAskedForText { false };
         bool isEnteredFromIteration { false };
+        bool buildsOtherKindOfStorage { false };
     };
     Vector<SharedGenericVersion, 2> m_sharedGenericVersions;
     Reference m_listAskedForStorageOfNumbersInVain;
-    bool m_walksNumericListCopy { false };
     std::pair<uint32_t, BlockID> m_loopOfOtherKind;
     Reference m_receiverOfLargerMethod;
     ArrayStorage m_requestedLiteralStorage { ArrayStorage::Other };
@@ -4782,7 +4805,7 @@ private:
     Reference resumptionOfGenerator(Reference sent, ResumeMode, Origin);
     void carryValuesRoundLoopOfGenerator(BlockID inputHead, BlockID head, Vector<Reference, 8>& entering, Vector<ValueID, 8>& parameters);
     void appendCarriedValuesThatComeRound(BlockID head, Vector<Reference, 8>& arguments);
-    bool takeCarriedValuesOntoHandlerEdge(size_t frameIndex, Vector<std::pair<ValueID, Reference>, 2>& names);
+    bool takeCarriedValuesOntoHandlerEdge(size_t frameIndex, const OpenLoop* loopLeft, Vector<std::pair<ValueID, Reference>, 2>& names);
     bool boxValuesThatHandlerOutsideLoopReads(size_t frameIndex, BlockID handler, const OpenLoop* loopLeft, Vector<std::pair<ValueID, Reference>, 2>& names);
     const OpenLoop* loopLeftByHoisting(size_t frameIndex) const;
     Reference valueEnteringLoop(const OpenLoop&, Reference) const;
@@ -5342,7 +5365,7 @@ private:
     Vector<uint32_t>& m_preheaderDepths;
     uint32_t m_numberOfLoopsThatMayBeLeft { UINT32_MAX };
     bool m_isBuildingInPlace { false };
-    RowFoundUnderKey m_rowOfCopyFoundUnderKey;
+    bool m_readsHoleAsNaN { false };
     bool m_hasHoistedFields { false };
     uint32_t m_numberOfLoopsAroundEdgeBeingLed { UINT32_MAX };
     uint32_t m_numberOfScopesWhereProofsHoldEverywhere { 0 };
@@ -5377,6 +5400,7 @@ private:
     LayoutID m_layoutOfBirthThatListsWhatIsBehind;
     Vector<Reference, 8> m_closuresThatAllocationAloneTakes;
     uint32_t m_coldCopyDepth { 0 };
+    AliasedSlots* m_aliasedSlotsOfStore { nullptr };
     bool m_checksBitsOfUnknownValues { false };
     bool m_walksCopyWhereHolderIsNoBuiltin { false };
     bool m_walksCopyForWhatIsNoBuiltin { false };
@@ -5384,7 +5408,6 @@ private:
         std::span<const ValueID> names;
         Reference value;
         size_t frameIndex { 0 };
-        ValueID readOfVariableInLoop;
     };
     HolderThatIsNoBuiltin m_holderThatIsNoBuiltin;
     Vector<std::pair<size_t, BlockID>, 2> m_genericVersionsInsideSpecialized;
@@ -5619,6 +5642,7 @@ bool readsOffEntryParameterThatStaysAsMade(Walker&, const BodyValue& access, Typ
 bool someThreadMayGrowSharedMemory(const Walker&);
 bool isViewOverUnsharedMemory(const Walker&, Reference view);
 bool viewMayFollowSharedMemoryThatGrows(const Walker&, Reference view);
+void hoistViewMemoryTest(Walker&, Reference view, Origin);
 enum class WordOfBodyOnAsMade : bool { IsNotTaken, IsTaken };
 bool receiverStaysAsMadeByLink(Walker&, const BodyValue& operation, WordOfBodyOnAsMade = WordOfBodyOnAsMade::IsNotTaken);
 bool linksWordCanBeHeldAgainst(const Walker&, Reference object);
@@ -5631,6 +5655,7 @@ Reference buildReadOfElementOffExpectedList(Walker&, const BodyValue& read);
 TypeID typeOfElementInsideViewOfNumbers(Walker&, const BodyValue& read, TypeID typeOfView, TypeID typeOfPosition, bool readIsUpdated = false);
 Reference buildReadOfElementOfViewBehindTestOfLength(Walker&, const BodyValue& read, Reference view, Origin, BlockID whereItLiesOutside, bool readIsUpdated = false);
 bool isViewOfNumbersReadInLine(Walker&, TypeID typeOfView);
+bool isKeyOfKnownRange(const BodyIndex&, ValueID key);
 bool isViewOfSeveralKinds(Walker&, TypeID typeOfView);
 bool loopIndexesViewsByViewElements(Walker&, BlockID inputHead, NOESCAPE const ScopedLambda<TypeID(ValueID)>& typeOfValue);
 ValueID findObjectCopiedInLoop(Walker&, BlockID inputHead, NOESCAPE const ScopedLambda<TypeID(ValueID)>& typeOfValue);
@@ -5693,6 +5718,11 @@ bool testOfBodyHoldsPositionOfCharacterReadBelowLength(Walker&, const BodyValue&
 ValueID findLoweredCounterUnder(Walker&, const BodyIndex&, ValueID value);
 const Walker::IndexedIteration* findIndexedArrayIteration(Walker&, const BodyIndex&, const BodyValue& step, bool allowsAnyIterationKind = false);
 const Walker::IndexedIteration* findDestructuredEntriesIteration(Walker&, const BodyIndex&, const BodyValue& open);
+const Walker::IndexedIteration* findIterationThatGivesElement(Walker&, const BodyIndex&, ValueID value);
+bool takesElidedEntryApart(Walker&, const BodyIndex&, const BodyValue& open);
+bool takesEntryOfViewApart(Walker&, const BodyIndex&, const BodyValue& open);
+ValueID findElementOfEntryTakenApart(Walker&, const BodyIndex&, const BodyValue& step);
+bool isElementOfEntryOfView(Walker&, const BodyIndex&, ValueID value);
 bool stepsViewByIndexAlone(Walker&, const BodyIndex&, const BodyValue& step);
 bool stepsTextByIndexAlone(Walker&, const BodyIndex&, const BodyValue& step);
 bool cellAnswersWhetherValueIsArray(const Walker&, TypeID asked);
@@ -5756,6 +5786,7 @@ Reference buildTestOfFilledSlot(Walker&, Reference object, PropertyKeyID, Origin
 void noteFilledSlot(Walker&, Reference object, PropertyKeyID);
 std::optional<FilledSlot> findPermanentlyFilledSlot(Walker&, TypeID typeOfObject, PropertyKeyID, bool everyStoreFits = false);
 void addEffectsOfStoringNothing(const Walker&, std::span<const LayoutID> receivers, PropertyKeyID, TypeID typeOfStored, Effects&);
+bool narrowEffectsOfStoreThatRunsNoCode(Walker&, const Draft& store, Effects&);
 void addEffectsOfStoringNothingAhead(Walker&, TypeID typeOfObject, PropertyKeyID, TypeID typeOfStored, Effects&);
 bool looksAskForValueOfWrittenType(Walker&, TypeID typeOfObject, PropertyKeyID);
 bool buildStoreThatTestsForItself(Walker&, const BodyValue& store, Reference object, TypeID guessed);
@@ -5819,6 +5850,8 @@ Walker::UseOfTextAsKey useOfAnswerOfCallBeingCopiedAsKey(Walker&, const BodyValu
 bool guessAtCalleeAsksForBuiltinWhereItFails(Walker&, const BodyValue&, ValueID operand);
 void forEachTypeThatGuessWouldProveAt(Walker&, const BodyValue&, const TypesOfInputs&, NOESCAPE const ScopedLambda<void(ValueID operand, TypeID expected, TypeID proven)>&);
 void guardExpectedType(Walker&, ValueID input, TypeID expected, Origin, Walker::GuardedIterations = Walker::GuardedIterations::All);
+bool isExpectedOfParsers(Walker&, TypeID expected);
+bool parameterIsNoneOfObjects(Walker&, FunctionID callee, uint32_t entryParameter, TypeID arriving);
 bool rowIsToldApartFromViewsInTurn(Walker&, const BodyValue& read, TypeID expected);
 TypeID typeThatTypeTestAsksForWhereExpected(Walker&, Reference value, TypeID expected);
 bool guessesMayTypeOperationInCleanTurn(Walker&, const BodyValue&, const TypesOfInputs&, bool sitesMayAnswer);
@@ -5896,28 +5929,6 @@ bool mayAllBeInStretchOfArms(Walker&, uint32_t begin, uint32_t end);
 bool isSmallLeaf(const Walker&, FunctionID callee, size_t numberOfArguments);
 uint32_t findArmStretchEnd(Walker&, const BodyValue& call, uint32_t begin, uint32_t limit, Reference told, const ScopedLambda<bool(const BodyValue&)>& mayTake);
 
-struct SlotThatFindsHolderOfSlotReadInLoop {
-    ValueID read;
-    TypeID testedOfHolder;
-    LayoutSetID layoutsOfHolder;
-    FieldReference field;
-    bool holderIsProven { false };
-    bool holderIsAskedWhetherItIsFilled { false };
-};
-
-struct SlotReadInLoopOffHolderInFront {
-    ValueID read;
-    ValueID holder;
-    Reference nameOfHolder;
-    bool holderIsReadOffVariableInLoop { false };
-    bool holderIsAskedWhetherItIsFilled { false };
-    TypeID testedOfHolder;
-    LayoutSetID layoutsOfHolder;
-    FieldReference field;
-    bool holderIsProven { false };
-    Vector<SlotThatFindsHolderOfSlotReadInLoop, 1> slotsThatFindHolder { };
-};
-
 OtherClassBelowMixin findOtherClassBelowMixin(Walker&, BlockID inputHead);
 bool callersComputeNumbers(Walker&, const BodyValue& read);
 struct HoistedSpeculation {
@@ -5927,20 +5938,23 @@ struct HoistedSpeculation {
     Vector<ValueID, 2> names;
     bool nothingWasExpected { false };
     ValueID readOfVariableInLoop;
-    std::optional<SlotReadInLoopOffHolderInFront> slotReadInLoop { };
-    ValueID readOfRowInLoop;
-    bool restIsWalkedAsWithoutGuess { false };
     struct FieldInPreheader {
         Reference holder;
         PropertyKeyID key;
+        ValueID name { };
+        FieldReference field { };
+        LayoutSetID layouts { };
+        TypeID tested { };
     };
     std::optional<FieldInPreheader> fieldInPreheader { };
     bool isTermOfKey { false };
+    bool isAskedByKey { false };
     bool isOnlyReckonedWith { false };
-    ValueID fieldReadInLoop { };
     bool isReceiverOfInnerLoop { false };
     bool isConvertedToInteger { false };
+    bool isIndexAddend { false };
     std::optional<FieldInPreheader> unknownFieldInPreheader { };
+    bool isStoredIntoInLoop { false };
 };
 Vector<HoistedSpeculation, 4> findHoistedSpeculations(Walker&, BlockID inputHead, const LoopPreview&);
 struct ArrayKindsOfParameters {
@@ -5953,12 +5967,10 @@ std::optional<HoistedSpeculation> speculateArrayKind(Walker&, Reference, TypeID 
 std::optional<HoistedSpeculation> guessAtShapeOfHolderReadByName(Walker&, const BodyValue& read);
 Reference buildTestOfSlotFilledBehindShape(Walker&, const HoistedSpeculation&, Reference shaped, const BodyValue& read);
 void readSlotFilledBehindShape(Walker&, const HoistedSpeculation&, Reference shaped, const BodyValue& read);
-bool wordOfFieldThatFindsValueIsDrawnFromUseForGuesses(Walker&, ValueID operand);
 bool otherHolderOfLoopMayBeListForGuesses(Walker&, BlockID inputHead, Reference list);
 ValueID findUnknownStoredInto(Walker&, BlockID inputHead, Reference list);
 Vector<Reference, 2> findOtherTargetsOfMoves(Walker&, BlockID inputHead, Reference list);
 bool headOnlyMeasuresConstantOfFileForGuesses(Walker&, BlockID inputHead, Reference list);
-bool readFindsListThatTurnsReckonWithForGuesses(Walker&, ValueID read);
 bool turnsOfLoopCallForGuesses(const BodyIndex&, LoopID);
 Vector<ValueID, 2> findOtherHoldersWalkedInStepThatMayBeBytesForGuesses(Walker&, BlockID inputHead, Reference holder, bool alsoThoseWithWordOfList = false);
 Vector<ValueID, 2> findOtherHoldersExpectedOfClassOfFirstForGuesses(Walker&, BlockID inputHead, Reference holder, TypeID tested, bool alsoThoseWithWordOfList = false);
@@ -5970,27 +5982,15 @@ struct HoistedUnknownField {
     Reference holder;
     Reference value;
 };
-Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker&, BlockID inputHead, const LoopPreview&, std::span<const HoistedUnknownField> = { });
-Vector<ValueID, 2> findUnknownListFields(Walker&, BlockID inputHead, const LoopPreview&);
+Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker&, BlockID inputHead, const LoopPreview&);
 bool copyElementsBeforeLoop(Walker&, BlockID inputHead, Vector<Reference, 8>& entering);
 bool movesElementsBeforeLoop(Walker&, BlockID inputHead);
 Reference hoistUnknownField(Walker&, ValueID read, BlockID fieldIsAbsent, Vector<HoistedUnknownField, 4>&);
 bool isFieldReadInLoop(const BodyIndex&, ValueID, uint32_t firstValueOfLoop);
 bool readsSameField(const BodyIndex&, ValueID, const BodyValue& field, uint32_t firstValueOfLoop);
 Reference findHoistedUnknownField(Walker&, PropertyKeyID, Reference holder);
-ValueID findRowThatHeadReadsOffListInFront(Walker&, BlockID inputHead, const LoopPreview&);
-Reference readRowInFrontOfLoop(Walker&, const BodyValue& read, BlockID whereRowIsNotFound, Origin);
-void noteRowReadInFrontOfLoop(Walker&, const BodyValue& read, Reference row);
-bool mayHoistUnknownField(Walker&, ValueID field);
-Reference readUnknownFieldAtSite(Walker&, const BodyValue& read);
 void noteHoistedUnknownField(Walker&, PropertyKeyID, Reference holder, Reference value);
 bool takeHoistedUnknownField(Walker&, const BodyValue& read);
-Reference rowFoundUnderKeyInFrontOfLoop(Walker&, const BodyValue& read);
-Walker::RowFoundUnderKey readVariablesOfRowInFrontOfLoop(Walker&, const BodyValue& read, BlockID whereRowIsNotFound, Origin);
-Reference rowRememberedOfReadBeingWalked(Walker&, const BodyValue& read);
-bool readsRowOfCopy(Walker&, const BodyValue& read);
-bool holdRowRememberedAgainstReadInTurn(Walker&, const BodyValue& read, Reference row);
-bool readRowOfCopyAgainInTurn(Walker&, const BodyValue& read);
 static constexpr size_t mostTextsToldApart = 4;
 static constexpr size_t mostTextsOfPassedKey = 16;
 static constexpr size_t maxDistinguishedCallees = 16;
@@ -6001,6 +6001,8 @@ bool readsOnlyVariableLength(const Program&, const BodyIndex&, VariableID);
 BitVector findHoldersOfElementsThatLoopComparesWithCharactersOrNumbers(const Walker&, const BodyIndex&, LoopID);
 bool comparesStepValuesWithCharacters(const Walker&, const BodyIndex&, LoopID, ValueID open);
 bool usesStepValuesAsCharacters(Walker&, const BodyIndex&, LoopID, ValueID open);
+bool usesStepValuesAsNumbers(Walker&, const BodyIndex&, LoopID, ValueID open);
+bool isListInferredFromUseAlone(Walker&, ValueID);
 bool writtenWordOfParameterNamesTextBesideList(Walker&, ValueID operand);
 bool readsElementUnderIndexOffOneOf(const BodyIndex&, const BodyValue& read, const BitVector& holders);
 TypeID carriedTypeByRows(Walker&, BlockID inputHead, uint32_t position, TypeID start, std::span<const TypeID> entering);

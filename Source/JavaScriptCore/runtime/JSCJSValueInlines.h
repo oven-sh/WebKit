@@ -47,6 +47,12 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 
 namespace JSC {
 
+#if ENABLE(AOT)
+namespace AOT {
+JS_EXPORT_PRIVATE void checkNameGivenByBuiltinFunction(JSGlobalObject*, JSCell* function, JSValue name);
+}
+#endif
+
 inline JSValue jsNumber(double d)
 {
     ASSERT(JSValue(d).isNumber());
@@ -192,6 +198,12 @@ ALWAYS_INLINE Identifier JSValue::toPropertyKey(JSGlobalObject* globalObject) co
 
     JSValue primitive = toPrimitive(globalObject, PreferString);
     RETURN_IF_EXCEPTION(scope, vm.propertyNames->emptyIdentifier);
+#if ENABLE(AOT)
+    if (isObject() && vm.mayLockBuiltins()) [[unlikely]] {
+        AOT::checkNameGivenByBuiltinFunction(globalObject, asCell(), primitive);
+        RETURN_IF_EXCEPTION(scope, vm.propertyNames->emptyIdentifier);
+    }
+#endif
     if (primitive.isSymbol())
         RELEASE_AND_RETURN(scope, Identifier::fromUid(asSymbol(primitive)->privateName()));
 

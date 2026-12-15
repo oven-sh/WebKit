@@ -1201,7 +1201,9 @@ TypeID Facts::typeBelievedOfEntryParameter(TypeArena& types, FunctionID id, unsi
     TypeID testable = types.testablePartOf(both);
     if ((types.at(testable).anyObject && !types.at(both).anyObject) || (types.at(testable).anyFunction && !types.at(both).anyFunction))
         asked = testable;
-    if (!m_linked.function(id).everyCallerIsKnown || !isSingleNamespaceInFacts(m_program, types, asked))
+    bool everyCallerIsKnown = m_linked.function(id).everyCallerIsKnown;
+    bool isTestedByMakers = !everyCallerIsKnown && m_program.at(id).entryParameterKind(entryParameter) == EntryParameter::Capture;
+    if (!isTestedByMakers && (!everyCallerIsKnown || !isSingleNamespaceInFacts(m_program, types, asked)))
         asked = typeThatEntryByValueMayTestFor(types, id, asked);
     if (declared && !declared->isEstablished()) {
         TypeID written = declared->written();
@@ -1577,7 +1579,8 @@ std::unique_ptr<Facts> computeFacts(Program& program, BuildContext& build, const
     PhaseTimes times(build, "scan and Link"_s);
     runLanes(loops, {
         [&] {
-            parts.summaries = makeUniqueWithoutFastMallocCheck<ThinSummaries>(scanBodies(program, build.diagnostics(), build.parallelLoops(), parts.mechanisms));
+            bool listsClaims = build.options().checksClaimsOfFlow;
+            parts.summaries = makeUniqueWithoutFastMallocCheck<ThinSummaries>(scanBodies(program, build.diagnostics(), build.parallelLoops(), parts.mechanisms, listsClaims));
         },
         [&] {
             StepTimes stepsOfLane(build, "facts"_s);
@@ -1697,6 +1700,7 @@ std::unique_ptr<Facts> computeFacts(Program& program, BuildContext& build, const
         [&] { judgeParametersForFacts(program, build, parts); },
         [&] { fillTablesOfFunctionsForFacts(program, request, build, parts); },
     });
+    parts.linked.functionsNearLoops = functionsNearLoopsIn(program, parts.linked);
     parts.layoutsByNames.dropFewSparseRecords(program, setsDeclaredInProgram.span());
     for (size_t layout = 0; layout < parts.linked.layouts.size() && layout < parts.tables.classes.size(); ++layout) {
         if (parts.tables.classes[layout].evaluations != ExecutionCount::AtMostOnce) {

@@ -772,7 +772,7 @@ bool Walker::hasOpenTrialVisit(size_t frameIndex, BlockID inputHead) const
     macro(m_state) macro(m_block) macro(m_origin) macro(m_opensGuesses) macro(m_closedArmKeepsSites) macro(m_closedArmIsBoundsExit) macro(m_assignedMemberChoice) macro(m_firstFreeOpenEdge) macro(m_pendingBlocks) macro(m_numberOfClosedArms) \
     macro(m_numberOfIterationsInFrontOfTheirLoops) macro(m_isLeadingHandlerEdge) \
     macro(m_numberOfLoopsThatMayBeLeft) macro(m_numberOfScopesWhereProofsHoldEverywhere) \
-    macro(m_loopsOverGenerators) macro(m_environmentCellsOfUnit) macro(m_operationsCopiedAtWrittenCall) macro(m_closuresThatAllocationAloneTakes) macro(m_valuesDefinedBehindBirth) macro(m_valuesWrittenBehindBirth) macro(m_layoutOfBirthThatListsWhatIsBehind) macro(m_coldCopyDepth) macro(m_checksBitsOfUnknownValues) macro(m_walksCopyWhereHolderIsNoBuiltin) macro(m_walksCopyForWhatIsNoBuiltin) macro(m_holderThatIsNoBuiltin) macro(m_genericVersionsInsideSpecialized) \
+    macro(m_loopsOverGenerators) macro(m_environmentCellsOfUnit) macro(m_operationsCopiedAtWrittenCall) macro(m_closuresThatAllocationAloneTakes) macro(m_valuesDefinedBehindBirth) macro(m_valuesWrittenBehindBirth) macro(m_layoutOfBirthThatListsWhatIsBehind) macro(m_coldCopyDepth) macro(m_checksBitsOfUnknownValues) macro(m_readsHoleAsNaN) macro(m_walksCopyWhereHolderIsNoBuiltin) macro(m_walksCopyForWhatIsNoBuiltin) macro(m_holderThatIsNoBuiltin) macro(m_genericVersionsInsideSpecialized) \
     macro(m_isWalkingAccess) macro(m_hasInlineLookup) macro(m_pollInFrontOfLoopBeingEntered) macro(m_edgeOfCodeBeingLed) macro(m_negatedTest) macro(m_callCopiedByLinkOfChain) \
     macro(m_numberOfFramesAtCallCopiedByLinkOfChain) macro(m_callIsAccountedFor) macro(m_calleeAccountedFor) \
     macro(m_holdsReadsOfVariablesAsConstants) macro(m_countsOfUnit) macro(m_speculationCount) macro(m_hoistedArrayGuardCount) macro(m_hoistedElementCheckCount) macro(m_hoistedNumberReadCount) macro(m_numberReadNearStoresCount) macro(m_mechanisms) \
@@ -801,14 +801,14 @@ bool Walker::hasOpenTrialVisit(size_t frameIndex, BlockID inputHead) const
     macro(m_storesOfCapturedValues) macro(m_way) macro(m_objectsOfScalars)
 
 #define FOR_EACH_FIELD_OF_WALKER_THAT_ITS_WRITER_PUTS_BACK(macro) \
-    macro(m_valuesStoodInFor) macro(m_restArrayAllocationBlock) macro(m_restArrayAllocator) macro(m_accessWhoseKeyIsTested) macro(m_depthOfCopiesAroundThatAccess) macro(m_accessWhoseKeyArmHolds) macro(m_endOfKeyHeldByArm) macro(m_depthOfCopiesAroundKeyHeldByArm) macro(m_staticFieldSeenInVariableByArm) macro(m_isMakingObjectsOfConstant) \
+    macro(m_valuesStoodInFor) macro(m_restArrayAllocationBlock) macro(m_restArrayAllocator) macro(m_aliasedSlotsOfStore) macro(m_accessWhoseKeyIsTested) macro(m_depthOfCopiesAroundThatAccess) macro(m_accessWhoseKeyArmHolds) macro(m_endOfKeyHeldByArm) macro(m_depthOfCopiesAroundKeyHeldByArm) macro(m_staticFieldSeenInVariableByArm) macro(m_isMakingObjectsOfConstant) \
     macro(m_trialVisitDepth) macro(m_nestingDepth) macro(m_serialOfNewestMark) macro(m_loopsInFinalBuild) macro(m_loopReentries) macro(m_constantTripLoops) macro(m_reversionableLoops) macro(m_frameLogSizes) macro(m_buysTwoBuilds) \
     macro(m_numberOfFormsHeardAsArms) macro(m_operationsThatRanOtherCodeOfRow) macro(m_guardsOfStoresAskedOfRow) macro(m_previewOutOfRow) macro(m_listsAreStruckInRow) macro(m_isInt32VersionRejected) macro(m_hasInt32Version) macro(m_otherCodeStaysInTypedBuildOfRow) macro(m_otherCodeIsKeptOutOfFirstCopyInVainOfRow) macro(m_otherCodeStayedInVainOfRow) macro(m_readsAskSitesThoughCallStaysOfRow) macro(m_sumsAreNotAskedInRow) macro(m_keysAreReadOffLookInRow) macro(m_keyWasTakenForCounterAskedInFront) macro(m_walksCopyThatAsksCountersAlone) macro(m_hoistsConditionalArrays) macro(m_headOfTypedBuildOverListsTestedInFront) \
     macro(m_frameOfTypedBuildOverListsTestedInFront) macro(m_listsMadeHereOfTypedBuildOverListsTestedInFront) macro(m_distinctAllocations) macro(m_inheritedSummaryHeader) macro(m_inheritedSummaryFrame) macro(m_inheritedEntryTypes) macro(m_inheritedParameterTypes) \
     macro(m_inheritedWideningRungs) macro(m_inheritedRarelyWidenedParameters) macro(m_inheritedOverreadWidenedParameters) macro(m_firstOtherCodeRanInCopyOfRow) macro(m_summaryHasUninlinedCall) macro(m_turnsOfRowAskLengthsOfViewsFromInFrontForWrittenPlaces) macro(m_turnsOfRowTakeApartListsFromInFront) macro(m_rowHasNameGuess) macro(m_versionIterationsCheckStaticFields) macro(m_handlersRunOtherCode) macro(m_rowSaysTurnsAreQuietOutsideArms) macro(m_effectsOutsideArmsOfRow) \
-    macro(m_testsSeenOfRow) macro(m_missingTestFinder) macro(m_isVersioningDryRun) macro(m_unswitchCandidates) macro(m_otherClassBelowMixin) macro(m_unswitchCollectors) macro(m_operatorsMadeInFrontOfLoops) macro(m_hoistedRows) macro(m_fieldArrayReads) macro(m_ordinalOfCopyOfLoop) macro(m_loopRestartingOuterIteration) macro(m_loopBuiltInFirstCopyAlone) macro(m_walksCopyWithoutSomeIterationGuesses) macro(m_walksCopyWithoutQuestionsOfEveryTurn) macro(m_ignoresNameGuesses) macro(m_checksKeysOneByOne) macro(m_keepsNameGuesses) macro(m_ignoredNameGuessesInVain) macro(m_walksCopyForAnotherKindOfStorage) macro(m_walksLoopOverBoxedNumbers) macro(m_walksNumericListCopy) macro(m_loopOfOtherKind) macro(m_frontsSharedWithTypedBuilds) macro(m_restartablePreviewHeader) \
+    macro(m_testsSeenOfRow) macro(m_missingTestFinder) macro(m_isVersioningDryRun) macro(m_unswitchCandidates) macro(m_otherClassBelowMixin) macro(m_unswitchCollectors) macro(m_operatorsMadeInFrontOfLoops) macro(m_hoistedRows) macro(m_fieldArrayReads) macro(m_ordinalOfCopyOfLoop) macro(m_loopRestartingOuterIteration) macro(m_loopBuiltInFirstCopyAlone) macro(m_walksCopyWithoutSomeIterationGuesses) macro(m_walksCopyWithoutQuestionsOfEveryTurn) macro(m_ignoresNameGuesses) macro(m_checksKeysOneByOne) macro(m_keepsNameGuesses) macro(m_ignoredNameGuessesInVain) macro(m_walksCopyForAnotherKindOfStorage) macro(m_walksLoopOverBoxedNumbers) macro(m_loopOfOtherKind) macro(m_frontsSharedWithTypedBuilds) macro(m_restartablePreviewHeader) \
     macro(m_numberOfStretchesBehindBytesOfMembers) macro(m_numbersOfFramesOfFunctions) macro(m_resultOfReadBeingTyped) macro(m_resultOfReadIsRemembered) macro(m_contentsBeingTyped) macro(m_handlerMadeOverCopies) \
-    macro(m_numberOfFramesBelowHandlerMade) macro(m_isBuildingInPlace) macro(m_answerThatStateGave) macro(m_rowOfCopyFoundUnderKey) macro(m_hasHoistedFields) macro(m_readArm) macro(m_inBoundsPath) macro(m_blockCheckedForArithmetic) macro(m_loopCheckedForStores) macro(m_numberOfLoopsAroundEdgeBeingLed) macro(m_readWhoseGuessIsOpen) macro(m_guardedReadArray) macro(m_isInArrayArms) macro(m_frameOfFusedChain) macro(m_fusesNoChain) macro(m_exitsChainAtGenericLoop) macro(m_storageOfFusedChain) macro(m_fusedChainCopiesFields) macro(m_fusesUncopiedMethod) macro(m_currentMethodChain) macro(m_weighsWhatIsWritten) macro(m_makesLetterOfStep)
+    macro(m_numberOfFramesBelowHandlerMade) macro(m_isBuildingInPlace) macro(m_answerThatStateGave) macro(m_hasHoistedFields) macro(m_readArm) macro(m_inBoundsPath) macro(m_blockCheckedForArithmetic) macro(m_loopCheckedForStores) macro(m_numberOfLoopsAroundEdgeBeingLed) macro(m_readWhoseGuessIsOpen) macro(m_guardedReadArray) macro(m_isInArrayArms) macro(m_frameOfFusedChain) macro(m_fusesNoChain) macro(m_exitsChainAtGenericLoop) macro(m_storageOfFusedChain) macro(m_fusedChainCopiesFields) macro(m_fusesUncopiedMethod) macro(m_currentMethodChain) macro(m_weighsWhatIsWritten) macro(m_makesLetterOfStep)
 
 #define FOR_EACH_FIELD_OF_WALKER_THAT_ITS_WRITER_SETS_AND_CLEARS(macro) \
     macro(m_dropsChecksOfProofs) macro(m_generatorReadTested) macro(m_buildsCallWithoutReturn) \
@@ -1685,6 +1685,7 @@ LoopPreview Walker::makePreviewFromSummary(BlockID inputHead, std::span<const Ty
         bool isNew = summary.types.size() <= parameter;
         bool isEqualityCounter = false;
         bool isMeetingBound = false;
+        bool isKeptWholeByDivisions = false;
         bool comesOutOfElementsOutsideViews = hasInheritedSummary && isTypedBuildOfPurchase && parameter < 64 && (m_inheritedOverreadWidenedParameters >> parameter & 1);
         bool integerIsKeptInTypedBuild = comesOutOfElementsOutsideViews;
         if (isNew) {
@@ -1702,6 +1703,7 @@ LoopPreview Walker::makePreviewFromSummary(BlockID inputHead, std::span<const Ty
                     if (std::optional<NumberThatDivisionsBringRound> broughtRound = findNumberThatDivisionsBringRound(*this, inputHead, parameter, entryTypes, WhatEntersHead::IsInteger)) {
                         summary.types[parameter] = m_types.unionOf(m_types.integer(broughtRound->integers), entering);
                         integerIsKeptInTypedBuild = true;
+                        isKeptWholeByDivisions = true;
                         if (broughtRound->hasCarriedDivisor)
                             count(StatisticID::CarriedDivisorsKeptIntegral);
                     } else if (comesOutOfElementsOutsideViews)
@@ -1733,6 +1735,7 @@ LoopPreview Walker::makePreviewFromSummary(BlockID inputHead, std::span<const Ty
                 else if (std::optional<NumberThatDivisionsBringRound> broughtRound = record.primitives == Primitive::Integer && !record.integers.isEmpty() && record.integers.isSubsetOf(Range::exact()) ? findNumberThatDivisionsBringRound(*this, inputHead, parameter, entryTypes, WhatEntersHead::IsInteger) : std::nullopt; broughtRound && broughtRound->hasCarriedDivisor) {
                     summary.types[parameter] = m_types.unionOf(m_types.integer(broughtRound->integers), entering);
                     integerIsKeptInTypedBuild = true;
+                    isKeptWholeByDivisions = true;
                     count(StatisticID::CarriedDivisorsKeptIntegral);
                 } else {
                     TypeID widened = m_types.withLiteralStringsWidened(entering);
@@ -1757,7 +1760,7 @@ LoopPreview Walker::makePreviewFromSummary(BlockID inputHead, std::span<const Ty
                 if (expected && m_types.at(expected).isJavaScriptValue() && !m_types.at(expected).isAnything() && !(m_types.at(expected).primitives & Primitive::Number) && !(m_types.at(entering).primitives & Primitive::Number) && m_types.at(entering).isUndefinedOrNull()
                     && !(parameter < index.block(inputHead).numberOfParameters() && NullishSteps(*this, index, inputHead, entryTypes).keepNullish(parameter)))
                     summary.types[parameter] = m_types.unionOf(entering, expected);
-                if (m_versionedLoops.isEmpty() && !hasInheritedSummary && parameter < index.block(inputHead).numberOfParameters() && !(parameter < summary.enteredWhereStartWasStruck.size() && summary.enteredWhereStartWasStruck[parameter]))
+                if (m_versionedLoops.isEmpty() && !hasInheritedSummary && !isKeptWholeByDivisions && parameter < index.block(inputHead).numberOfParameters() && !(parameter < summary.enteredWhereStartWasStruck.size() && summary.enteredWhereStartWasStruck[parameter]))
                     startAtCarriedType(summary, inputHead, parameter, entryTypes);
             }
         }
@@ -1780,9 +1783,10 @@ LoopPreview Walker::makePreviewFromSummary(BlockID inputHead, std::span<const Ty
             bool rowSaysWhatSumOfUnknownsGives = ofPlainWalk && ownStart && m_types.at(ownStart).isNumber() && m_types.at(ofPlainWalk).hasOnlyPrimitives(Primitive::Number | Primitive::AnyString | Primitive::BigInt);
             bool startsBelowPlainWalk = isTypedBuildOfPurchase && parameter < 64 && ((m_inheritedRarelyWidenedParameters >> parameter & 1) || rowSaysWhatSumOfUnknownsGives) && ofPlainWalk && ownStart && ownStart != ofPlainWalk
                 && m_types.at(ofPlainWalk).isJavaScriptValue() && m_types.at(ownStart).isJavaScriptValue() && m_types.isSubset(ownStart, ofPlainWalk) && !m_types.isSubset(ofPlainWalk, topsOfKindsInLoops(m_types, ownStart));
-            if (startsBelowPlainWalk && !(m_inheritedRarelyWidenedParameters >> parameter & 1))
+            bool backEdgesAskForNumber = checkedOnBackEdges == TypeID(TypeTable::number) && ownStart && m_types.isSubset(ownStart, TypeTable::number) && m_types.isSubset(entering, TypeTable::number) && ofPlainWalk && !m_types.isSubset(ofPlainWalk, TypeTable::number);
+            if (startsBelowPlainWalk && !backEdgesAskForNumber && !(m_inheritedRarelyWidenedParameters >> parameter & 1))
                 summary.sumsThatStartAtNumberThatEnters |= 1ull << parameter;
-            if (!startsBelowPlainWalk) {
+            if (!startsBelowPlainWalk && !backEdgesAskForNumber) {
                 summary.types[parameter] = ofPlainWalk;
                 summary.rungs[parameter] = m_inheritedWideningRungs[parameter];
             }
@@ -2423,6 +2427,7 @@ void Walker::handUpWhatCameRoundBesideParameters(const TrialVisit& trialVisit)
         const TrialVisit* taken = beside ? tryOfHeadParameter(trialVisit.headParametersThatEnter[parameter], parameterAround) : nullptr;
         if (!taken)
             continue;
+        beside = narrowToNumberTestedOnBackEdge(m_code.at(trialVisit.headParametersThatEnter[parameter]).block(), parameterAround, beside);
         Vector<TypeID, 8>& all = m_trialVisits[m_trialVisits.placeOf(*taken)].cameRoundBesideItself;
         if (all.size() <= parameterAround)
             all.grow(parameterAround + 1);
@@ -2925,6 +2930,7 @@ TypeID Walker::climbHeadAroundWith(const TrialVisit& trialVisit, size_t numberOf
     size_t place = std::ranges::lower_bound(parameters, around.index(), { }, [](ValueID each) { return each.index(); }) - parameters.begin();
     TypeID assumed = m_code.at(around).type;
     TypeID enteredUnderGuessedStart;
+    found = narrowToNumberTestedOnBackEdge(head, place, found);
     if (place < parameters.size() && parameters[place] == around && !m_types.isSubset(found, assumed))
         noteWhatCameRoundInTry(head, place, assumed, found, numberOfTriesAround, &enteredUnderGuessedStart);
     return enteredUnderGuessedStart;
@@ -3200,7 +3206,7 @@ bool Walker::runTrialVisits(BlockID inputHead, std::span<const Reference> enteri
         bool unswitches = !m_unswitchCandidates.empty() && !m_isVersioningDryRun;
         m_isUnswitchedVersionQuiet = false;
         m_hasUnswitchFailed = false;
-        return !generatorIsWalkedInLoop && mayBuildLoopSeveralTimes(inputHead) && ((!unswitches && buildLoopForEachMember(inputHead, learned, enteringKept.span())) || tryVersionLoop(inputHead, learned, enteringKept.span())) && (!unswitches || m_isUnswitchedVersionQuiet);
+        return !generatorIsWalkedInLoop && mayBuildLoopSeveralTimes(inputHead) && ((!unswitches && !isLargeLoopBuiltForOneKind(index, index.loopOf(inputHead)) && buildLoopForEachMember(inputHead, learned, enteringKept.span())) || tryVersionLoop(inputHead, learned, enteringKept.span())) && (!unswitches || m_isUnswitchedVersionQuiet);
     };
     auto makeBuildsAsRowSays = [&](LoopPreview& learned, const Vector<TypeID, 8>& entered, uint32_t numberOfEdgesThatCameRound, const auto& standInFrontAgain) {
         std::pair<uint32_t, BlockID> bought { static_cast<uint32_t>(frameIndex), inputHead };
@@ -3341,7 +3347,7 @@ bool Walker::runTrialVisits(BlockID inputHead, std::span<const Reference> enteri
         bool enclosingChecksFieldBound = std::exchange(m_typedVersionChecksFieldBound, false);
         SetForScope skipsFieldBounds(m_skipsFieldBounds, m_skipsFieldBoundsInVersion);
         bool isBuilt = makeBuildsAsRowSays(learned, entered, numberOfEdgesThatCameRound, standInFrontAgain);
-        bool sumWasAskedInVain = std::exchange(m_sumOfTypedBuildComesRoundUnproven, comesRoundUnprovenAround) && isBuilt && !m_sumsAreNotAskedInRow;
+        bool sumWasAskedInVain = std::exchange(m_sumOfTypedBuildComesRoundUnproven, comesRoundUnprovenAround) && isBuilt && !m_sumsAreNotAskedInRow && index.loop(loop).numberOfLoopsWithin == 1;
         bool keyWasTakenInVain = m_keyWasTakenForCounterAskedInFront && !isBuilt && !m_keysAreReadOffLookInRow;
         bool nameWasGuessedInVain = m_rowHasNameGuess && !isBuilt && !m_ignoresNameGuesses && !m_keepsNameGuesses && index.loop(loop).numberOfLoopsWithin == 1;
         bool copyBoughtNothing = std::exchange(m_ignoredNameGuessesInVain, false) && isBuilt && !m_keepsNameGuesses;
@@ -4532,8 +4538,7 @@ bool Walker::runTrialVisits(BlockID inputHead, std::span<const Reference> enteri
                     && !isSharedGenericVersionPending && !hasStringsInBuilders() && !walkBeganTexts && steppedInFrontOfLoop.asTheyEntered.isEmpty() && !handlersOutsideLoopReadItsValues(inputHead)
                     && !enteringKept.containsIf([&](Reference enters) { return isStringInBuilder(*this, enters); })
                     && !m_inputHeadsOfIterations.contains(inputHeadInFrame(m_frames[frameIndex].inlineFrame, inputHead))
-                    && m_code.at(m_frontOfLoopLeftOpen.head).parameters().size() == enteringKept.size() && m_frontOfLoopLeftOpen.block.index() < m_frontOfLoopLeftOpen.head.index()
-                    && !findRowThatHeadReadsOffListInFront(*this, inputHead, learned);
+                    && m_code.at(m_frontOfLoopLeftOpen.head).parameters().size() == enteringKept.size() && m_frontOfLoopLeftOpen.block.index() < m_frontOfLoopLeftOpen.head.index();
                 bool isBuilt;
                 bool sumsWereAsked = !m_sumsAreNotAskedInRow;
                 bool keysWereTakenForCounters = !m_keysAreReadOffLookInRow;

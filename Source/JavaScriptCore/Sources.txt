@@ -171,7 +171,6 @@ b3/B3EliminateRedundantPhiCycles.cpp @no-unify
 b3/B3EliminateWasmGCAllocations.cpp
 b3/B3EnsureLoopPreHeaders.cpp
 b3/B3EstimateFrequencies.cpp @no-unify
-b3/B3EstimateStaticExecutionCounts.cpp
 b3/B3ExtractValue.cpp
 b3/B3FenceValue.cpp
 b3/B3FixSSA.cpp
@@ -808,6 +807,8 @@ profiler/ProfilerProfiledBytecodes.cpp
 profiler/ProfilerTZoneImpls.cpp
 
 runtime/AbstractModuleRecord.cpp
+runtime/AbstractModuleSourceConstructor.cpp
+runtime/AbstractModuleSourcePrototype.cpp
 runtime/AggregateError.cpp
 runtime/AggregateErrorConstructor.cpp
 runtime/AggregateErrorPrototype.cpp

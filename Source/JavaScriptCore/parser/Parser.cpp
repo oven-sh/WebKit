@@ -329,7 +329,7 @@ std::expected<typename Parser<LexerType>::ParseInnerResult, String> Parser<Lexer
     scope->finalizeLexicalEnvironment();
 
     if (isGeneratorWrapperParseMode(parseMode) || isAsyncFunctionOrAsyncGeneratorWrapperParseMode(parseMode)) {
-        if (scope->usedVariablesContains(m_vm.propertyNames->arguments.impl()))
+        if (scope->usesEval() || scope->usedVariablesContains(m_vm.propertyNames->arguments.impl()))
             context.propagateArgumentsUse();
     }
 
@@ -579,6 +579,7 @@ template <class TreeBuilder> TreeSourceElements Parser<LexerType>::parseGenerato
     info.startOffset = parametersStart;
 
     SuperBinding bodySuperBinding = m_superBinding;
+    bool bodyDeclaresArguments = false;
     {
         AutoPopScope generatorBodyScope(this, pushScope());
 
@@ -591,8 +592,11 @@ template <class TreeBuilder> TreeSourceElements Parser<LexerType>::parseGenerato
         SyntaxChecker generatorFunctionContext(const_cast<VM&>(m_vm), m_lexer.get());
         failIfFalse(parseSourceElements(generatorFunctionContext, mode), "Cannot parse the body of a generator");
         bodySuperBinding = adjustSuperBindingForBaseConstructor(ConstructorKind::None, m_superBinding, SourceParseMode::GeneratorBodyMode, generatorBodyScope.scope());
+        bodyDeclaresArguments = declaresArgumentsVariable(generatorBodyScope.scope());
         popScope(generatorBodyScope, TreeBuilder::NeedsFreeVariableInfo);
     }
+    if (bodyDeclaresArguments)
+        currentScope()->useVariable(m_vm.propertyNames->arguments.impl(), false);
     info.body = context.createFunctionMetadata(startLocation, tokenLocation(), functionStart, functionNameStart, parametersStart, implementationVisibility(), lexicallyScopedFeatures(), ConstructorKind::None, bodySuperBinding, info.parameterCount, SourceParseMode::GeneratorBodyMode, false);
 
     // The body is parsed as its own source, so the current token is EOF; the closing brace is the
@@ -621,6 +625,7 @@ template <class TreeBuilder> TreeSourceElements Parser<LexerType>::parseAsyncFun
     SetForScope innerParseMode(m_parseMode, bodyParseMode);
 
     bool bodyUsesAwait = false;
+    bool bodyDeclaresArguments = false;
     SuperBinding bodySuperBinding = m_superBinding;
     SavePoint bodySavePoint = createSavePoint(context);
     {
@@ -644,6 +649,8 @@ template <class TreeBuilder> TreeSourceElements Parser<LexerType>::parseAsyncFun
         bodyUsesAwait = asyncFunctionBodyScope->usesAwait();
         if (bodyUsesAwait)
             bodySuperBinding = adjustSuperBindingForBaseConstructor(ConstructorKind::None, m_superBinding, bodyParseMode, asyncFunctionBodyScope.scope());
+
+        bodyDeclaresArguments = declaresArgumentsVariable(asyncFunctionBodyScope.scope());
 
         // When body doesn't use await, we'll inline it directly in the wrapper.
         // In this case, there's no body function, so we don't need to track closed variables
@@ -669,6 +676,9 @@ template <class TreeBuilder> TreeSourceElements Parser<LexerType>::parseAsyncFun
             return parseArrowFunctionSingleExpressionBodySourceElements(context);
         return parseSourceElements(context, mode);
     }
+
+    if (bodyDeclaresArguments && bodyParseMode != SourceParseMode::AsyncArrowFunctionBodyMode)
+        currentScope()->useVariable(m_vm.propertyNames->arguments.impl(), false);
 
     // Full async function path (has await) - create body function with generator parameters.
     auto sourceElements = context.createSourceElements();
@@ -713,6 +723,7 @@ template <class TreeBuilder> TreeSourceElements Parser<LexerType>::parseAsyncGen
     SourceParseMode parseMode = SourceParseMode::AsyncGeneratorBodyMode;
     SetForScope innerParseMode(m_parseMode, parseMode);
     SuperBinding bodySuperBinding = m_superBinding;
+    bool bodyDeclaresArguments = false;
     {
         AutoPopScope asyncFunctionBodyScope(this, pushScope());
 
@@ -732,8 +743,11 @@ template <class TreeBuilder> TreeSourceElements Parser<LexerType>::parseAsyncGen
                 failIfFalse(parseSourceElements(syntaxChecker, mode), "Cannot parse the body of async function");
         }
         bodySuperBinding = adjustSuperBindingForBaseConstructor(ConstructorKind::None, m_superBinding, parseMode, asyncFunctionBodyScope.scope());
+        bodyDeclaresArguments = declaresArgumentsVariable(asyncFunctionBodyScope.scope());
         popScope(asyncFunctionBodyScope, TreeBuilder::NeedsFreeVariableInfo);
     }
+    if (bodyDeclaresArguments)
+        currentScope()->useVariable(m_vm.propertyNames->arguments.impl(), false);
     info.body = context.createFunctionMetadata(startLocation, tokenLocation(), functionStart, functionNameStart, parametersStart, implementationVisibility(), lexicallyScopedFeatures(), ConstructorKind::None, bodySuperBinding, info.parameterCount, parseMode, isArrowFunctionBodyExpression);
 
     // The body is parsed as its own source, so the current token is EOF; the closing brace is the
@@ -2586,8 +2600,6 @@ template <class TreeBuilder> typename TreeBuilder::FormalParameterList Parser<Le
     addParameter(m_vm.propertyNames->generatorValuePrivateName.impl());
     // @generatorResumeMode
     addParameter(m_vm.propertyNames->generatorResumeModePrivateName.impl());
-    // @generatorFrame
-    addParameter(m_vm.propertyNames->generatorFramePrivateName.impl());
 
     return parameters;
 }
@@ -2820,6 +2832,8 @@ template <class TreeBuilder> bool Parser<LexerType>::parseFunctionInfo(TreeBuild
     });
     if (!nonLocalCapturesFromParameterExpressions.isEmpty())
         parentScope->collectFreeVariablesFrom(functionScope.scope(), TreeBuilder::NeedsFreeVariableInfo);
+    if (functionScope->isArrowFunction() && nonLocalCapturesFromParameterExpressions.contains(m_vm.propertyNames->arguments.impl()))
+        functionScope->setInnerArrowFunctionUsesArguments();
 
     auto performParsingFunctionBody = [&] {
         return parseFunctionBody(context, syntaxChecker, startLocation, functionStart, functionNameStart, parametersStart, constructorKind, expectedSuperBinding, functionBodyType, functionInfo.parameterCount);
@@ -3188,7 +3202,7 @@ template <class TreeBuilder> TreeClassExpression Parser<LexerType>::parseClass(T
         if (match(RESERVED_IF_STRICT) && m_token.m_data.ident == m_vm.propertyNames->staticKeyword.impl()) {
             SavePoint savePoint = createSavePoint(context);
             next();
-            if (match(OPENPAREN) || match(SEMICOLON) || match(EQUAL)) {
+            if (match(OPENPAREN) || match(SEMICOLON) || match(EQUAL) || match(CLOSEBRACE)) {
                 // Reparse "static()" as a method or "static" as a class field.
                 restoreSavePoint(context, savePoint);
             } else {
@@ -3226,8 +3240,8 @@ parseMethod:
             if (m_token.m_data.ident == m_vm.propertyNames->async.impl() && !m_token.m_data.escaped) [[unlikely]] {
                 if (!isGeneratorMethodParseMode(parseMode) && !isAsyncMethodParseMode(parseMode)) {
                     next();
-                    // We match SEMICOLON as a special case for a field called 'async' without initializer.
-                    if (match(OPENPAREN) || match(COLON) || match(SEMICOLON) || match(EQUAL) || m_lexer->hasLineTerminatorBeforeToken()) {
+                    // We match SEMICOLON and CLOSEBRACE as special cases for a field called 'async' without initializer.
+                    if (match(OPENPAREN) || match(COLON) || match(SEMICOLON) || match(EQUAL) || match(CLOSEBRACE) || m_lexer->hasLineTerminatorBeforeToken()) {
                         ident = m_vm.propertyNames->async.impl();
                         break;
                     }
@@ -3778,21 +3792,25 @@ template <class TreeBuilder> typename TreeBuilder::ImportSpecifier Parser<LexerT
         break;
     }
 
-    case ImportSpecifierType::DefaultImport: {
+    case ImportSpecifierType::DefaultImport:
+    case ImportSpecifierType::SourceImport: {
         // ImportedDefaultBinding :
         // ImportedBinding
         ASSERT(matchSpecIdentifier());
         localNameToken = m_token;
         localName = m_token.m_data.ident;
-        importedName = m_vm.propertyNames->defaultKeyword.impl();
+        importedName = specifierType == ImportSpecifierType::SourceImport ? m_vm.propertyNames->starSourcePrivateName.impl() : m_vm.propertyNames->defaultKeyword.impl();
         next();
         break;
     }
     }
 
-    semanticFailIfTrue(localNameToken.m_type == AWAIT, "Cannot use 'await' as an imported binding name");
+    // Namespace objects and module source objects are stored in a variable of the importing module.
+    auto importType = specifierType == ImportSpecifierType::NamespaceImport || specifierType == ImportSpecifierType::SourceImport ? DeclarationImportType::ImportedNamespace : DeclarationImportType::Imported;
+
+    semanticFailIfTrue(isPossiblyEscapedAwait(localNameToken), "Cannot use 'await' as an imported binding name");
     semanticFailIfTrue(localNameToken.m_type & KeywordTokenFlag, "Cannot use keyword as imported binding name");
-    DeclarationResultMask declarationResult = declareVariable(localName, DeclarationType::ConstDeclaration, (specifierType == ImportSpecifierType::NamespaceImport) ? DeclarationImportType::ImportedNamespace : DeclarationImportType::Imported);
+    DeclarationResultMask declarationResult = declareVariable(localName, DeclarationType::ConstDeclaration, importType);
     if (declarationResult != DeclarationResult::Valid) {
         failIfTrueIfStrict(declarationResult & DeclarationResult::InvalidStrictMode, "Cannot declare an imported binding named ", localName, " in strict mode");
         semanticFailIfTrue(declarationResult & DeclarationResult::InvalidDuplicateDeclaration, "Cannot declare an imported binding name twice: '", localName, "'");
@@ -3835,7 +3853,7 @@ template <class TreeBuilder> TreeStatement Parser<LexerType>::parseImportDeclara
     next();
 
     auto specifierList = context.createImportSpecifierList();
-    auto type = ImportDeclarationNode::ImportType::Normal;
+    auto phase = ModulePhase::Evaluation;
 
     if (match(STRING)) {
         // import ModuleSpecifier ;
@@ -3851,24 +3869,45 @@ template <class TreeBuilder> TreeStatement Parser<LexerType>::parseImportDeclara
         }
 
         failIfFalse(autoSemiColon(), "Expected a ';' following a targeted import declaration");
-        return context.createImportDeclaration(importLocation, type, specifierList, moduleName, attributesList);
+        return context.createImportDeclaration(importLocation, phase, specifierList, moduleName, attributesList);
     }
 
     bool isFinishedParsingImport = false;
-    bool hasImportDefer = false;
     if (Options::useImportDefer() && matchContextualKeyword(m_vm.propertyNames->deferKeyword.impl())) [[unlikely]] {
         SavePoint deferSavePoint = createSavePoint(context);
         next();
         if (match(TIMES)) {
             // import defer NameSpaceImport FromClause ;
-            type = ImportDeclarationNode::ImportType::Deferred;
-            hasImportDefer = true;
+            phase = ModulePhase::Defer;
         } else
             // import defer FromClause ;
             restoreSavePoint(context, deferSavePoint);
+    } else if (Options::useSourcePhaseImports() && matchContextualKeyword(m_vm.propertyNames->source.impl())) [[unlikely]] {
+        SavePoint sourceSavePoint = createSavePoint(context);
+        next();
+        bool isSourcePhase = matchSpecIdentifier();
+        if (isSourcePhase && matchContextualKeyword(m_vm.propertyNames->from.impl())) {
+            // "import source from" is ambiguous until we see the next token.
+            //     import source from "mod";      // Default import, named |source|.
+            //     import source from from "mod"; // Source phase import, named |from|.
+            SavePoint fromSavePoint = createSavePoint(context);
+            next();
+            isSourcePhase = matchContextualKeyword(m_vm.propertyNames->from.impl());
+            restoreSavePoint(context, fromSavePoint);
+        }
+        if (isSourcePhase)
+            phase = ModulePhase::Source;
+        else
+            restoreSavePoint(context, sourceSavePoint);
     }
 
-    if (matchSpecIdentifier() && !hasImportDefer) {
+    if (phase == ModulePhase::Source) {
+        // import source ImportedBinding FromClause ;
+        auto specifier = parseImportClauseItem(context, ImportSpecifierType::SourceImport);
+        failIfFalse(specifier, "Cannot parse the source phase import");
+        context.appendImportSpecifier(specifierList, specifier);
+        isFinishedParsingImport = true;
+    } else if (matchSpecIdentifier() && phase != ModulePhase::Defer) {
         // ImportedDefaultBinding :
         // ImportedBinding
         auto specifier = parseImportClauseItem(context, ImportSpecifierType::DefaultImport);
@@ -3923,7 +3962,7 @@ template <class TreeBuilder> TreeStatement Parser<LexerType>::parseImportDeclara
 
     failIfFalse(autoSemiColon(), "Expected a ';' following a targeted import declaration");
 
-    return context.createImportDeclaration(importLocation, type, specifierList, moduleName, attributesList);
+    return context.createImportDeclaration(importLocation, phase, specifierList, moduleName, attributesList);
 }
 
 template <typename LexerType>
@@ -4503,6 +4542,7 @@ template <class TreeBuilder> TreeExpression Parser<LexerType>::parseAwaitExpress
     ASSERT(isAsyncFunctionParseMode(sourceParseMode()) || isModuleParseMode(sourceParseMode()));
     ASSERT(m_parserState.functionParsePhase != FunctionParsePhase::Parameters);
     ASSERT(!m_parserState.classFieldInitMasksAsync);
+    failIfStackOverflow();
     JSTokenLocation location(tokenLocation());
     JSTextPosition divotStart = tokenStartPosition();
     next();
@@ -5621,7 +5661,8 @@ template <class TreeBuilder> TreeExpression Parser<LexerType>::parseMemberExpres
                 semanticFailIfFalse(!closestOrdinaryFunctionScope->isGlobalCode() || isFunctionEvalContextType || isClassFieldInitializer, "new.target is not valid inside arrow functions in global code");
                 currentScope()->setInnerArrowFunctionUsesNewTarget();
             }
-            base = context.createNewTargetExpr(location);
+            bool belongsToClassElement = isClassFieldInitializer || (currentScope()->isStaticBlock() && closestOrdinaryFunctionScope->containingScope());
+            base = belongsToClassElement ? context.createNewTargetExprOfClassElement(location) : context.createNewTargetExpr(location);
             newCount--;
             next();
         } else {
@@ -5658,7 +5699,7 @@ template <class TreeBuilder> TreeExpression Parser<LexerType>::parseMemberExpres
         next();
         JSTextPosition expressionEnd = lastTokenEndPosition();
         bool isImportMeta = false;
-        bool deferred = false;
+        auto phase = ModulePhase::Evaluation;
         if (consume(DOT)) {
             if (matchContextualKeyword(m_vm.propertyNames->builtinNames().metaPublicName().impl())) [[likely]] {
                 semanticFailIfFalse(m_scriptMode == JSParserScriptMode::Module, "import.meta is only valid inside modules");
@@ -5669,10 +5710,18 @@ template <class TreeBuilder> TreeExpression Parser<LexerType>::parseMemberExpres
             } else if (Options::useImportDefer() && matchContextualKeyword(m_vm.propertyNames->deferKeyword.impl())) {
                 // ImportCall : import . defer ImportCallArguments
                 // https://tc39.es/proposal-defer-import-eval/#sec-import-call-runtime-semantics-evaluation
-                deferred = true;
+                phase = ModulePhase::Defer;
+                next();
+                expressionEnd = lastTokenEndPosition();
+            } else if (Options::useSourcePhaseImports() && matchContextualKeyword(m_vm.propertyNames->source.impl())) {
+                // ImportCall : import . source ImportCallArguments
+                // https://tc39.es/proposal-source-phase-imports/#sec-import-call-runtime-semantics-evaluation
+                phase = ModulePhase::Source;
                 next();
                 expressionEnd = lastTokenEndPosition();
             } else {
+                if (Options::useSourcePhaseImports())
+                    failIfTrue(match(IDENT), Options::useImportDefer() ? "\"import.\" can only be followed with meta, defer or source" : "\"import.\" can only be followed with meta or source");
                 failIfTrue(match(IDENT), Options::useImportDefer() ? "\"import.\" can only be followed with meta or defer" : "\"import.\" can only be followed with meta");
                 failDueToUnexpectedToken();
             }
@@ -5692,7 +5741,7 @@ template <class TreeBuilder> TreeExpression Parser<LexerType>::parseMemberExpres
                 }
             }
             consumeOrFail(CLOSEPAREN, "import call expects one or two arguments");
-            base = context.createImportExpr(location, expr, optionExpression, deferred, expressionStart, expressionEnd, lastTokenEndPosition());
+            base = context.createImportExpr(location, expr, optionExpression, phase, expressionStart, expressionEnd, lastTokenEndPosition());
         }
     } else {
         const bool isAsync = matchContextualKeyword(m_vm.propertyNames->async.impl());
@@ -5825,6 +5874,7 @@ template <class TreeBuilder> TreeExpression Parser<LexerType>::parseMemberExpres
             case BACKQUOTE: {
                 semanticFailIfTrue(optionalChainBase, "Cannot use tagged templates in an optional chain");
                 semanticFailIfTrue(baseIsSuper, "Cannot use super as tag for tagged templates");
+                m_parserState.nonTrivialExpressionCount++;
                 JSTextPosition expressionDivot = tokenStartPosition();
                 SetForScope nonLHSCountScope(m_parserState.nonLHSCount);
                 typename TreeBuilder::TemplateLiteral templateLiteral = parseTemplateLiteral(context, LexerType::RawStringsBuildMode::BuildRawStrings);

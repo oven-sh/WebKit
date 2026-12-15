@@ -18,6 +18,7 @@
 #include <limits>
 #include <optional>
 #include <type_traits>
+#include <wtf/CheckedArithmetic.h>
 #include <wtf/HashSet.h>
 #include <wtf/MathExtras.h>
 
@@ -980,6 +981,7 @@ ALWAYS_INLINE void JumpThreader::listTestOfBranch(uint32_t indexOfBlock, const O
 {
     static_assert(Equal < NotEqual && LessThan < GreaterEqual && GreaterThan < LessEqual && Above < BelowEqual && Below < AboveEqual);
     static constexpr uint8_t goesByOperation = UINT8_MAX;
+    static constexpr uint8_t flagOfTestOfSum = 1 << 7;
     static_assert(numberOfOpcodes <= goesByOperation);
     static constexpr std::array<uint8_t, numberOfOpcodes> lowerOpcodesOfTests = [] {
         std::array<uint8_t, numberOfOpcodes> lowerOpcodes { };
@@ -1007,6 +1009,10 @@ ALWAYS_INLINE void JumpThreader::listTestOfBranch(uint32_t indexOfBlock, const O
             simplified.isInverted = !simplified.isInverted;
         }
         const Operation* first = children[0];
+        const Operation* sum = first->opcode() == Add && first->type() == Int32 && first->useCount() == 1 && isLoad(first->child(0)->opcode()) && first->child(0)->type() == Int32 ? first : nullptr;
+        bool testsSum = sum && sum->child(1)->hasInt() && children[1]->hasInt() && isInBounds<int16_t>(sum->child(1)->asInt()) && isInBounds<uint16_t>(children[1]->asInt());
+        if (testsSum)
+            first = sum->child(0);
         if (isLoad(first->opcode()) && test->useCount() == 1) {
             static_assert(Load - Load8Z < 7);
             constexpr int32_t endOfOffsets = 1 << 12;
@@ -1017,8 +1023,13 @@ ALWAYS_INLINE void JumpThreader::listTestOfBranch(uint32_t indexOfBlock, const O
                 first = first->child(0);
             }
         }
-        operands = static_cast<uint64_t>(first->index()) << 32 | children[1]->index();
+        static_assert(EqualOrUnordered + 1 < flagOfTestOfSum && BitAnd + 1 < flagOfTestOfSum);
         opcodeOfTest = static_cast<uint8_t>(opcode + 1);
+        if (testsSum && wordRead) {
+            operands = static_cast<uint64_t>(first->index()) << 32 | static_cast<uint32_t>(static_cast<uint16_t>(sum->child(1)->asInt())) << 16 | static_cast<uint16_t>(children[1]->asInt());
+            opcodeOfTest |= flagOfTestOfSum;
+        } else
+            operands = static_cast<uint64_t>((testsSum ? sum : first)->index()) << 32 | children[1]->index();
     }
     if (m_testsOfBranches.size() == m_testsOfBranches.capacity()) [[unlikely]]
         makeRoomForTestOfBranch();
@@ -1121,8 +1132,11 @@ void JumpThreader::passTestsThatWayHasDecided(Block* from)
         return;
     TestOfBlock own = m_testsOfBlocks[from->index()];
     for (unsigned index = 0; index < from->numSuccessors(); ++index) {
+        Block* const formerTarget = from->successor(index).block();
+        Block* target = formerTarget;
+        EdgeClass edgeClass = from->successor(index).edgeClass();
         for (;;) {
-            Block* passed = from->successor(index).block();
+            Block* passed = target;
             TestOfBlock test = m_testsOfBlocks[passed->index()];
             if (!test.number() || !has(passed, HoldsNothingButItsTest))
                 break;
@@ -1131,11 +1145,19 @@ void JumpThreader::passTestsThatWayHasDecided(Block* from)
                 answer = !index != own.isInverted() ? Answer::IsTrue : Answer::IsFalse;
             if (answer == Answer::Unknown)
                 break;
-            Block* target = passed->successor((answer == Answer::IsTrue) != test.isInverted() ? 0 : 1).block();
-            if (target == passed || !canGainPredecessor(target))
+            Edge taken = passed->successor((answer == Answer::IsTrue) != test.isInverted() ? 0 : 1);
+            if (taken.block() == passed || !canGainPredecessor(taken.block()))
                 break;
-            retarget(from, index, target);
+            EdgeClass classOfTaken = taken.edgeClass();
+            for (const Edge& edge : passed->successors()) {
+                if (edge.block() == taken.block())
+                    classOfTaken = std::min(classOfTaken, edge.edgeClass());
+            }
+            edgeClass = std::max(edgeClass, classOfTaken);
+            target = taken.block();
         }
+        if (target != formerTarget)
+            retargetPast(from, index, Edge(target, edgeClass));
     }
 }
 
@@ -1156,6 +1178,8 @@ bool JumpThreader::storesMayWriteWordReadBy(const Block* asked, uint32_t depth) 
     if (m_proc.traits().checksProofs)
         return true;
     const Operation* word = simplifyPredicateOfBranch(asked->last()->child(0)).predicate->child(0);
+    if (word->opcode() == Add)
+        word = word->child(0);
     RELEASE_ASSERT(isLoad(word->opcode()));
     const HeapTree& heapTree = m_proc.heapTree();
     unsigned lookedAt = 0;
