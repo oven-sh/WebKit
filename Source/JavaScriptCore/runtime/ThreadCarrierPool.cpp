@@ -57,12 +57,25 @@ auto ThreadCarrierPool::survey(ThreadCarrier& first, MonotonicTime now) -> Surve
     auto all = carriersInUse(first);
     Seconds stealDelay = Seconds::fromMicroseconds(Options::jsThreadStealDelay());
     unsigned fibersOfHost = UINT_MAX;
+    size_t numberOfSummaries = usesSummaries() ? std::min(all.size(), m_summaries.size()) : 0;
     for (size_t count = all.size(), index = first.m_index; count--; index = index + 1 < all.size() ? index + 1 : 0) {
+        if (index < numberOfSummaries) {
+            unsigned highestRankOfBetterHost = std::min(fibersOfHost, rankOfPrivate - 1);
+            for (; count && index + 1 < numberOfSummaries; ++index, --count) {
+                uint32_t summary = m_summaries[index].load();
+                uint8_t rank = summary;
+                if (rank <= highestRankOfBetterHost)
+                    break;
+                result.activity += summary - rank;
+                result.numberOfOpen += rank != rankOfPrivate;
+                result.numberOfEmpty += rank == 1;
+            }
+        }
         ThreadCarrier& carrier = *all[index];
         uintptr_t inbox = carrier.m_inbox.load();
         bool isIdle = inbox & ThreadCarrier::isIdleBit;
         bool isWanted = isIdle && ThreadCarrier::hasNews(inbox);
-        result.activity += carrier.m_numberOfEntries + carrier.m_numberOfStartedThreads;
+        result.activity += activityOf(carrier);
         if (isWanted) {
             result.withNews = &carrier;
             ++result.numberWithNews;
@@ -212,6 +225,7 @@ bool ThreadCarrierPool::tryWake(ThreadWorker& worker)
             wakeMonitor();
         return false;
     }
+    worker.clearSummary();
     worker.state.wake();
     return true;
 }
@@ -312,6 +326,27 @@ void ThreadCarrierPool::avoidCoresOfOthers(ThreadCarrier& carrier, MonotonicTime
     worker.timeToChangeCore = now + cost * (cost > 500_us ? 200 : 4);
 }
 
+// The state of its worker has been set to Sleeping.
+void ThreadCarrierPool::sleep(ThreadCarrier& carrier)
+{
+    ThreadWorker& worker = carrier.m_worker;
+    unsigned rank = 0;
+    if (worker.summary && usesSummaries() && !carrier.m_unstarted.size()) {
+        if (carrier.takesThreads())
+            rank = std::min(carrier.m_numberOfFibers + 1, rankOfPrivate - 1);
+        else if (carrier.m_isPrivate && !carrier.m_lastWaitWasForLock && !carrier.m_released.numberOfOffers)
+            rank = rankOfPrivate;
+    }
+    if (rank) {
+        worker.summary->store(activityOf(carrier) | rank);
+        // Its sender may have come too early to clear this.
+        if (ThreadCarrier::hasNews(carrier.m_inbox.load()))
+            worker.clearSummary();
+    }
+    worker.state.sleepIf(ThreadWorker::Sleeping, Seconds::infinity());
+    worker.clearSummary();
+}
+
 // Without a look for other work, which is left to the monitor. False if it was woken to look.
 bool ThreadCarrierPool::trySleepUntilNews(ThreadCarrier& carrier)
 {
@@ -319,7 +354,7 @@ bool ThreadCarrierPool::trySleepUntilNews(ThreadCarrier& carrier)
     worker.state.store(ThreadWorker::Sleeping);
     wakeMonitorIfAsleep();
     if (!ThreadCarrier::hasNews(carrier.m_inbox.load()))
-        worker.state.sleepIf(ThreadWorker::Sleeping, Seconds::infinity());
+        sleep(carrier);
     if (worker.state.exchange(ThreadWorker::Busy) == ThreadWorker::Spinning)
         m_lookouts -= oneSpinningWorker;
     if (!ThreadCarrier::hasNews(carrier.m_inbox.load()))
@@ -349,7 +384,7 @@ void ThreadCarrierPool::waitForWork(ThreadCarrier& carrier)
     m_lookouts += oneSpinningWorker;
     Seconds patience = timeToSpin;
     Seconds nap = 0_s;
-    for (uint64_t activity = found.activity; ;) {
+    for (uint32_t activity = found.activity; ;) {
         if (m_lookouts.load() & monitorLooksBit)
             m_lookouts &= ~monitorLooksBit;
         wakeMonitorIfAsleep();
@@ -406,7 +441,10 @@ void ThreadCarrierPool::waitForWork(ThreadCarrier& carrier)
             if (isLast && m_isActive.load() && !numberOfLiveThreads())
                 wakeMonitor();
             nap = std::clamp(nap * 1.25, 20_us, 200_us);
-            worker.state.sleepIf(state, naps ? nap : Seconds::infinity());
+            if (naps)
+                worker.state.sleepIf(state, nap);
+            else
+                sleep(carrier);
         }
         bool wasWoken = !worker.state.compare_exchange_strong(state, ThreadWorker::Spinning);
         if (wasWoken)
@@ -554,6 +592,8 @@ COLD bool ThreadCarrierPool::tryAddCarrier(uint32_t requests)
     carrier->m_client = &m_scheduler.client();
     carrier->m_realmToStartIn = m_realm;
     carrier->m_requests.store(requests);
+    if (index < m_summaries.size())
+        carrier->m_worker.summary = &m_summaries[index];
 
     auto entry = [this, room, carrier = carrier.get(), startedByRoot = m_root.m_numberOfStartedThreads.get()] {
         ThreadMemory::didStartNativeThread();
@@ -1003,7 +1043,7 @@ void ThreadCarrierPool::stopKeepingThreadsApart()
 void ThreadCarrierPool::runMonitor()
 {
     Locker locker { m_lock };
-    uint64_t activity = 0;
+    uint32_t activity = 0;
     MonotonicTime lastTimeWithHope = MonotonicTime::now();
     MonotonicTime timeOfLastLook = lastTimeWithHope;
     MonotonicTime timeToGrowForStranded;

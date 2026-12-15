@@ -1995,6 +1995,7 @@ NEVER_INLINE bool ThreadCarrier::tryPutOffWaking(ThreadCarrier& sleeper)
     auto survey = m_pool.survey(*this, now);
     if (survey.numberOfRunning + !m_pool.m_root.isInBlockingCall() < m_pool.m_numberOfCores)
         return false;
+    sleeper.m_worker.clearSummary();
     m_carrierToWake = &sleeper;
     m_timeToWake = now + 500_us;
     m_pool.wakeMonitorIfAsleep();

@@ -125,6 +125,9 @@ Threads that came to share one while there were more go on doing so. An heir sha
 The default is lower where memory, descriptors or native threads are scarce (`numberOfAffordableCarriers()`). It is off under a limit on memory, and for good
 once a carrier could not be made or as many have been terminated. A long native call is still a straggler for whoever stops the threads.
 
+While it is on and the pool is large, a survey reads one word of `m_summaries` in place of most carriers that have fallen asleep in that time. Whoever changes what a survey would read of one
+has to wake it, or to give it news and call `clearSummary()`.
+
 ### What Threads of one carrier still share
 
 Otherwise Threads share a carrier when more than `jsThreadCarriers` are blocked, when twice as many compute, or when `join()` runs one.

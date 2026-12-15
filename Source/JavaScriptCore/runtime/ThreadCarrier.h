@@ -142,6 +142,14 @@ struct alignas(64) ThreadWorker {
     // Where it last found work.
     Published<int> core { -1 };
     MonotonicTime timeToChangeCore;
+    // In ThreadCarrierPool::m_summaries, or null.
+    std::atomic<uint32_t>* summary { nullptr };
+
+    void clearSummary()
+    {
+        if (summary && summary->load())
+            summary->store(0);
+    }
 };
 
 // Fibers that need nothing of their carrier any more. Once one is woken it is on offer, and any carrier with access to the heap may claim it.
@@ -742,8 +750,9 @@ private:
         unsigned numberOfLongRunning { 0 };
         // Running, with more than one fiber.
         unsigned numberOfCrowded { 0 };
-        uint64_t activity { 0 };
+        uint32_t activity { 0 };
     };
+    static uint32_t activityOf(const ThreadCarrier& carrier) { return (carrier.m_numberOfEntries + carrier.m_numberOfStartedThreads) << 8; }
     Survey survey(ThreadCarrier& first, MonotonicTime);
     bool isFull(const Survey& survey) const { return survey.numberOfOpen + survey.numberBehindLocks >= m_targetSize || m_cannotGrow; }
     using Engrossed = ThreadCarrier::Engrossed;
@@ -755,6 +764,7 @@ private:
     size_t numberOfWorkersNeeded(const Survey&) const;
 
     void waitForWork(ThreadCarrier&);
+    void sleep(ThreadCarrier&);
     void avoidCoresOfOthers(ThreadCarrier&, MonotonicTime);
     bool hasWorkFor(ThreadCarrier&, const Survey&);
     bool askBusyCarriersToShare(MonotonicTime);
@@ -802,6 +812,8 @@ private:
     size_t m_numberOfAffordableCarriers { 0 };
     unsigned m_numberOfExtraCarriers { 0 };
     bool isSurveySlow() const { return m_numberOfCarriersInUse > 4 * m_targetSize + 1; }
+    // Once Threads are no longer kept apart, watch() ends the privacy of a carrier without waking it.
+    bool usesSummaries() const { return isSurveySlow() && m_mostThreadsKeptApart; }
     // The others have had no Thread for a while. Only the monitor looks at them, and takes back one that turns out to have work.
     std::span<ThreadCarrier* const> carriersInUse(const ThreadCarrier& own) const
     {
@@ -860,6 +872,12 @@ private:
     ThreadWaiterQueue m_waitersForAllThreads;
 
     ThreadCarrier m_root;
+
+    // By index, all that a survey would learn from a sleeping carrier: activityOf(), and in the lowest byte a rank.
+    // If it takes Threads, that is its number of fibers plus one, up to 254. 255 is private, without offers and not behind a Lock.
+    // Zero if the survey has to look at the carrier.
+    static constexpr unsigned rankOfPrivate = UINT8_MAX;
+    alignas(64) std::array<std::atomic<uint32_t>, 1024> m_summaries { };
 };
 
 ALWAYS_INLINE uint64_t ThreadCarrier::takeThreadID()
