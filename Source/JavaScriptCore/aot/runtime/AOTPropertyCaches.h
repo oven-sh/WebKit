@@ -362,6 +362,8 @@ public:
     bool hasChainDependentEntry(StructureID, UniquedStringImpl*) const;
     size_t removeChainDependentEntries(StructureID, UniquedStringImpl*);
     void clear();
+    // A large table is emptied and starts small again.
+    void releaseMemoryOfIdleThread();
 
     size_t removeDeadEntries(VM&, CollectionScope);
 
