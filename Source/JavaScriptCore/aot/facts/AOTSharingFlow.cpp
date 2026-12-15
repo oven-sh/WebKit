@@ -109,8 +109,8 @@ Flow::Flow(const Facts& facts, const Limits& limits)
         const BuiltinUseRecord* use = findFactRow(facts.builtinUses(), entry.builtin.index(), &BuiltinUseRecord::builtin);
         mayListenForUncaught |= use && hasFlag(use->uses, BuiltinUse::Called);
     }
-    // With --unhandled-rejections the library warns of them.
-    bool warnsOfRejections =  std::ranges::any_of(program.builtinsUsedAtStart, [&](auto& use) { return builtins.tokenOf(use.builtin) == "WarningsOfRejections"_s; });
+    // With --unhandled-rejections the library warns of them. A Worker calls custom inspect methods, which printerOf() does not follow.
+    bool hostListens = isSeenToStartWorker() || std::ranges::any_of(program.builtinsUsedAtStart, [&](auto& use) { return builtins.tokenOf(use.builtin) == "WarningsOfRejections"_s; });
     whenFilled(m_climbsFromUnknown, [this] {
         watch(storedKeysOf(m_writesToUnknown), [this](Object place) { add(willStoreIn(m_writesToPrototypes, places[place.index()].key), unknownProperty); });
     });
@@ -125,13 +125,13 @@ Flow::Flow(const Facts& facts, const Limits& limits)
                 letThreadsSeeEscapeOf(error);
         });
     });
-    mayListenForUncaught |= warnsOfRejections || facts.unseenCodeCanRun();
+    mayListenForUncaught |= hostListens || facts.unseenCodeCanRun();
     for (const Module& module : program.modules) {
         BuiltinID entry = module.runtimeModule ? builtins.namespaceOf(module.runtimeModule) : BuiltinID();
         mayHookModulesForThreads |= entry && builtins.has(BuiltinMark::HooksModulesForThreads, entry) && (!module.body || facts.mayBeReached(module.body));
     }
     prepareLocalCode();
-    if (warnsOfRejections)
+    if (hostListens)
         raise(m_hasListeners);
     if (facts.unseenCodeCanRun()) {
         add(m_hooksStackTraces, unknownObject);
@@ -301,7 +301,10 @@ void Flow::addToSet(uint32_t index, Object object)
     if (isFull && data.kind > ObjectKind::UnknownProperty && !set.isUnbounded) {
         m_cannotFollow |= m_limits.givesUpOnFullSet && !set.isCoarse;
         add(m_escaped, object);
-        addToSet(index, data.isAccessor() ? unknownProperty : unknownObject);
+        // Only the Unknown object publishes what it hides.
+        addToSet(index, unknownObject);
+        if (data.isAccessor())
+            addToSet(index, unknownProperty);
         return;
     }
     set.numberMadeByProgram += data.isMadeByProgram();
@@ -541,7 +544,7 @@ uint32_t Flow::placeOf(Object object, Key key)
     ObjectData& data = at(object);
     Place place;
     place.key = key;
-    place.stored = data.kind == ObjectKind::Frame ? newUnboundedNode() : newNode({ }, data.isCoarse);
+    place.stored = data.kind == ObjectKind::Frame || data.kind == ObjectKind::Outcome ? newUnboundedNode() : newNode({ }, data.isCoarse);
     places.append(place);
     data.places.append(index);
 
@@ -2043,6 +2046,11 @@ void Flow::callMethod(Node callee, Key key, const Call& call)
     watch(call.thisValue, [this, key](Object receiver) {
         if (receiver == m_aboveUnknown || receiver == m_maybeAboveUnknown || at(receiver).entry)
             willCallMethodOfCommonObject(receiver, key);
+    });
+    // The lookup below still finds a closure that a full set hides, but `callee` then has no age for it.
+    watch(callee, [this, step = call.step](Object object) {
+        if (object == unknownObject)
+            didRunUnknownCode(step);
     });
     Handler callFound = groupReceivers(call.step, call.thisValue, [this, callee, key, call](Object found, Node group) {
         Call narrowed = call;

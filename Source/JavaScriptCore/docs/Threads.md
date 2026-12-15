@@ -15,6 +15,8 @@ right by default, and so that the places which do have to know can be found by a
   embedder supplies that loop. What the function throws, or rejects with, is for whoever joins. The failure also posts a check to the
   event loop of the thread that started it, or of the root if that one has ended. If nobody has called `join()` or `asyncJoin()` by then,
   it is an uncaught exception of the root VM (`ThreadScheduler::threadDidFail()`), which waits for the root's event loop.
+  Until then the monitor has the root look at it four times a second, also inside a wait (`lookAtFailuresIfAsked()`). If no Thread can run,
+  the root prints a warning. That runs no JavaScript and reads only the name, the message and the stack.
   `new Thread` throws a `RangeError` if there can be no carrier at all.
 - **Waiting.** A blocking wait is `ThreadParker::park()`, and a termination interrupts it. An asynchronous one is a `ThreadWaiter`,
   in the mailbox or with a `DeferredWorkTimer` ticket of the thread that asked, so it keeps that thread alive and settles there.
@@ -30,6 +32,7 @@ right by default, and so that the places which do have to know can be found by a
   of the second, or of its target if it is a proxy without a trap that they would call. The global object has a copy, which they update under those locks.
   No code of the program runs between their read and their last store. So a property that only the global object has is defined on the other, not assigned,
   with the other threads stopped. And an exchange throws if the property would convert an object, as the `length` of an array does.
+  It also throws if the object only forwards to another, whose lock it does not have. A stop lets go of the locks too, so a store that needs one compares again inside it.
 - **`Thread.restrict`** makes the object exotic, with a method table that checks the thread. So it covers what a `Proxy` would
   see, and not private fields or internal slots. A proxy gets a restricted handler instead. It refuses functions and typed arrays,
   which are used without their method table, and classes whose casts compare the `ClassInfo`, as those of most host objects do. A restricted
@@ -112,7 +115,7 @@ Threads, started or not, none is left where only one carrier can run it, unless 
 
 - A carrier whose Thread waits and cannot move is *private* until that ends or can move again. It only runs what the Thread joins, and passes its offers on.
 - A Thread that can move is released before another runs, so any carrier can claim it.
-- Nobody is preempted for an offer or a new Thread. Those get a further carrier when they are overdue. A carrier that has run one Thread for 100 ms counts as stuck.
+- Nobody is preempted for an offer or a new Thread. Those get a further carrier when they are overdue, unless there is an empty one for each. A carrier that has run one Thread for 100 ms counts as stuck.
 - A carrier that has not run out of work for 5 time slices is *engrossed*: it may end Threads all the time, but looks at no other queue. If no core is free and no carrier is about to look, a Thread is
   *stranded* in the queue of the root, or of a carrier that is idle, stuck, reserved or given to an event loop. One such Thread at a time starts all the same, however new. That stops while as many private carriers as there
   are cores run without being engrossed. With more engrossed carriers than cores, all must have been so for 50 slices. The queue of a running carrier counts once it has not been empty for that long.
@@ -135,6 +138,7 @@ To test code against that: `--jsThreadCarriers=1 --jsThreadSpareCarriers=0 --jsT
   That is put off while the carrier is reserved or dedicated, has more than 64 Threads or only one that computes, or has one that is in a turn after its function has returned.
 - An unhandled rejection waits for a Thread that may have made the promise in its current turn (`PromisesOfTurns`). That can be one that has not, and
   that is blocked for good. The rejection of an older promise is reported by any Thread of its VM.
+  If `join()` returns a rejected promise that a Thread made, the joiner reports it and waits for nobody (`Client::didJoinRejectedPromise()`).
 - Native code that neither parks nor polls keeps the others waiting: one search of a regular expression, or an FFI call that is given a `JSValue` or WebAssembly memory that can move.
   If it waits for one of them, it waits in vain. So a Thread that `holdsForeignLock()` is only preempted after a second. In Bun that is one in a transaction,
   where the busy handler of SQLite cannot park: with the library of macOS, after `ATTACH` or with an extension.
@@ -965,6 +969,8 @@ operations are optimized as in a program without threads, and so are shared ones
   slot for the read behind it (`loadsSlotOnce()`), and the unit is compiled closed if anything comes between the two.
   A jump is not threaded past a repeated test of a word if a load that may be of the same word, or a patch, lies on the way: it may have found a later value.
   For the same reason a load is not fused into a user behind such a load, unless it is of an element of a view.
+  A loop over rows is left as written, with or without a shared operation, if its other form would read a list ahead of a test of the turn (`readsAheadOfTest()`).
+  That rules out sums and maps that take a row for each turn, and all nests and tiles. Sums of columns and gathers without a test remain.
 - **Arithmetic outside loops.** Each element is read [without the lock](#elements), where the program reads it, and gives NaN unless it is a number in the vector. Then the
   statements since the last store run as written, and the values that were read are dropped. A store is made where it stands.
 - **Views.** Their elements are as those of a `SharedArrayBuffer`, and loops over them are still vectorized. A loop whose exit tests one element reads it in
@@ -1069,9 +1075,9 @@ To compile any program with the bit, pass `admit=Threads` to `testaot` or `--aot
 
 A module of start-up *starts alone* if every other one that may start a thread waits for it. None does if unknown code may start a thread and may run during start-up without being called: code from disk, a Worker's script or preload, or what `import defer` evaluates at once. A module that can be found by name counts as a Worker's script if it, or what it loads, names `Thread` or evaluates text. Text that it hands to `node:vm` is missed, and the check below stops such a program if it is analyzed. Nor does one start alone that such code may load. The others run beside threads, and on them as soon as any thread runs unknown code, which every load of a module is. That does not rest on which thread the loader picks.
 
-Locks play no part: an access under a `Lock` is `Shared`. A write that may add or move a property makes every access to that object `Shared`, and a store to a field that it was made with only those to that name. Making an object a prototype gives it another structure, and is a write of the first kind. It stays a read of a built-in, and of the `prototype` that a function or class begins with.
+Locks play no part: an access under a `Lock` is `Shared`. A write that may add or move a property makes every access to that object `Shared`, and a store to a field that it was made with only those to that name. Making an object a prototype gives it another structure, and is a write of the first kind. It stays a read of a built-in, and of the `prototype` that a function or class begins with. The prototypes above it are read too.
 
-A program that takes too much work is followed again more coarsely, and in the end not at all, which makes everything `Shared`. The same goes for test runs, modules that can be reloaded, and builds that admit a debugger.
+A program that takes too much work is followed again more coarsely, and in the end not at all, which makes everything `Shared`. The same goes for test runs, modules that can be reloaded, and builds that admit a debugger. In the coarse attempts a full set lets further objects escape, and has the Unknown object in their place. That runs no unknown code, so a rule that walks over sets has to allow for what is hidden there. `--aot-testing=FollowCoarsely` makes only the last attempt.
 
 Nearly every large program has a way to `Function` or to a computed global, and so to `Thread`. The analysis does not take that for a start of a thread, unless the program spells the name in a string or lets the constructor escape. Instead the image lists the functions that the program was seen to start, and `new Thread` refuses any other. The list may be empty, and a bound function counts as its target. The check does not rest on knowing the ways to `Thread`: a listed function that unknown code can reach is taken to be started by it, and where there can be no list, as for a built-in, unknown code is taken to start anything. The same goes for `Thread.current`. Its getter returns a stand-in that has the `id`, is not extensible and cannot be joined, so no object that the analysis follows can be reached through it. Where the program writes `Thread.current` in those words, the front end adds a call of a private function that gives the real object. If the program is seen to read it in any other way, or is likely to, there is no stand-in and the `Thread` objects escape.
 
@@ -1083,7 +1089,7 @@ A program that can load an addon or run unseen code is not analyzed, and no othe
 
 A lookup that may find what unknown code has added makes much of a small program shared, which would hide a mistake in any other rule from its test. So the tests also run with `--aot-testing=AssumeNothingAdded`, which takes unknown code to store on no built-in and no prototype. That is unsound.
 
-An error that nothing handles is read, with all that it leads to, on the thread that prints it, and its getters run there. A `name` or `message` that the library has put on its built-in prototype is missed, and code there fails the main-thread check. If there may be a listener, a promise that may be rejected escapes.
+An error that nothing handles is read, with all that it leads to, on the thread that prints it, and its getters run there. A `name` or `message` that the library has put on its built-in prototype is missed, and code there fails the main-thread check. If there may be a listener, a promise that may be rejected escapes. A program that may start a Worker counts as having one, since a Worker formats such an error with its custom inspect method.
 
 The names `undefined`, `null`, `true` and `false`, and the integers that only a BigInt can spell, share the key of elements, because any computed key may be one of them. So an executable with threads refuses them on built-in prototypes, and refuses to store an object, a string or a symbol under them in a typed array.
 

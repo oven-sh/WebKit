@@ -62,7 +62,7 @@ void IntlLocaleConstructor::finishCreation(VM& vm, IntlLocalePrototype* localePr
 {
     Base::finishCreation(vm, 1, "Locale"_s, PropertyAdditionMode::WithoutStructureTransition);
     putDirectWithoutTransition(vm, vm.propertyNames->prototype, localePrototype, PropertyAttribute::DontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly);
-    localePrototype->putDirectWithoutTransition(vm, vm.propertyNames->constructor, this, static_cast<unsigned>(PropertyAttribute::DontEnum));
+    setConstructorOfIntlPrototype(vm, localePrototype, this);
 }
 
 // https://tc39.es/ecma402/#sec-Intl.Locale

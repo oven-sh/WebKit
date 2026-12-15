@@ -92,6 +92,16 @@ STATIC_ASSERT_IS_TRIVIALLY_DESTRUCTIBLE(IntlObject);
 static JSC_DECLARE_HOST_FUNCTION(intlObjectFuncGetCanonicalLocales);
 static JSC_DECLARE_HOST_FUNCTION(intlObjectFuncSupportedValuesOf);
 
+NEVER_INLINE void setConstructorOfIntlPrototype(VM& vm, JSObject* prototype, JSObject* constructor)
+{
+    constexpr unsigned attributes = static_cast<unsigned>(PropertyAttribute::DontEnum);
+    // The prototype is made with the first instance, such as that of localeCompare(). So other threads may have it by now.
+    if (threadsEnabled()) [[unlikely]]
+        prototype->putDirect(vm, vm.propertyNames->constructor, constructor, attributes);
+    else
+        prototype->putDirectWithoutTransition(vm, vm.propertyNames->constructor, constructor, attributes);
+}
+
 static JSValue createCollatorConstructor(VM& vm, JSObject* object)
 {
     IntlObject* intlObject = uncheckedDowncast<IntlObject>(object);

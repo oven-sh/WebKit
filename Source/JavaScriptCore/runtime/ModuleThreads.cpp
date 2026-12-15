@@ -101,6 +101,8 @@ struct Claims {
     HashMap<const void*, Ref<Record>> awaitedBySleepers;
     Vector<PostponedEnd> postponedEnds;
     Vector<Ref<Record>> kept;
+    // Those of them that stand for other claims, by a hash of the outer claim and the first order. They never change.
+    HashMap<const void*, Vector<Ref<Record>, 1>> keptCopies;
 };
 
 static Record* claimThatStartedThread(VM& vm)
@@ -109,13 +111,18 @@ static Record* claimThatStartedThread(VM& vm)
     return thread ? thread->moduleClaim() : nullptr;
 }
 
-static bool wasStartedInAsyncEvaluation(VM& vm, int64_t order)
+static bool isInAsyncEvaluation(Record* claim, int64_t order)
 {
-    for (Record* each = claimThatStartedThread(vm); each; each = each->outer.get()) {
+    for (Record* each = claim; each; each = each->outer.get()) {
         if (each->asyncOrders.contains(order))
             return true;
     }
     return false;
+}
+
+static bool wasStartedInAsyncEvaluation(VM& vm, int64_t order)
+{
+    return isInAsyncEvaluation(claimThatStartedThread(vm), order);
 }
 
 static bool wasStartedIn(VM& vm, const Record* claim)
@@ -288,22 +295,32 @@ bool Claims::waitFor(VM& vm, const void* key, Locker<Lock>& locker, bool& isCycl
 }
 
 // A claim that has ended is only asked for its orders, so one is kept for all that are alike.
+// The orders also stand for a claim that has some and has not ended: a module makes a new one after each await.
 Record* Claims::keep(VM& vm, Record* record)
 {
     if (!record || record->isKept)
         return record;
-    if (!record->owner) {
+    Ref result = *record;
+    if (!record->owner || !record->asyncOrders.isEmpty()) {
         Record* outer = keep(vm, record->outer.get());
-        for (auto& each : kept | std::views::reverse) {
-            if (!each->owner && each->group == vm.group() && each->outer == outer && each->asyncOrders == record->asyncOrders)
+        // The module has continued on a thread that it started.
+        if (std::ranges::all_of(record->asyncOrders, [&](int64_t order) { return isInAsyncEvaluation(outer, order); }))
+            return outer;
+        auto* key = std::bit_cast<const void*>(std::bit_cast<uintptr_t>(outer) + 2 * static_cast<uintptr_t>(record->asyncOrders.first() + 1));
+        auto& similar = keptCopies.add(key, Vector<Ref<Record>, 1> { }).iterator->value;
+        for (auto& each : similar) {
+            if (each->group == vm.group() && each->outer == outer && each->asyncOrders == record->asyncOrders)
                 return each.ptr();
         }
-        record->outer = outer;
+        result = adoptRef(*new Record());
+        result->asyncOrders = record->asyncOrders;
+        result->outer = outer;
+        similar.append(result);
     }
-    record->group = vm.group();
-    record->isKept = true;
-    kept.append(*record);
-    return record;
+    result->group = vm.group();
+    result->isKept = true;
+    kept.append(WTF::move(result));
+    return kept.last().ptr();
 }
 
 Record* Claims::add(VM& vm, const void* key, UniquedStringImpl* name)
@@ -1136,8 +1153,13 @@ void ModuleClaim::releaseKeptClaims(VMGroup& group)
 {
     auto& claims = ModuleThreadsInternal::Claims::singleton();
     Locker locker { claims.lock };
-    claims.kept.removeAllMatching([&](auto& record) {
+    auto isOfGroup = [&](auto& record) {
         return record->group == &group;
+    };
+    claims.kept.removeAllMatching(isOfGroup);
+    claims.keptCopies.removeIf([&](auto& entry) {
+        entry.value.removeAllMatching(isOfGroup);
+        return entry.value.isEmpty();
     });
 }
 

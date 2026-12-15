@@ -50,12 +50,21 @@ JSC_DEFINE_HOST_FUNCTION(arrayIteratorProtoFuncNextWithThreads, (JSGlobalObject*
     return JSValue::encode(createIteratorResultObject(globalObject, value, !hasValue));
 }
 
+static bool hasCompiledBuiltins([[maybe_unused]] JSGlobalObject* globalObject)
+{
+#if ENABLE(AOT)
+    return globalObject->aotHomeInstance();
+#else
+    return false;
+#endif
+}
+
 void ArrayIteratorPrototype::finishCreation(VM& vm, JSGlobalObject* globalObject)
 {
     Base::finishCreation(vm);
     ASSERT(inherits(info()));
-    // A compiled image has its own code for the built-in.
-    if (threadsEnabled() && !Options::runsCompiledImage()) [[unlikely]]
+    // A compiled image has its own code for the built-in, which only the realms that run the program get.
+    if (threadsEnabled() && !hasCompiledBuiltins(globalObject)) [[unlikely]]
         JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(vm.propertyNames->next, arrayIteratorProtoFuncNextWithThreads, static_cast<unsigned>(PropertyAttribute::DontEnum), 0, ImplementationVisibility::Public);
     else
         JSC_BUILTIN_FUNCTION_WITHOUT_TRANSITION(vm.propertyNames->next, arrayIteratorPrototypeNextCodeGenerator, static_cast<unsigned>(PropertyAttribute::DontEnum));

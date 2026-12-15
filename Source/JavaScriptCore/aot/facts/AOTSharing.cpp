@@ -214,6 +214,7 @@ private:
     void findMigrations();
     void findWhetherLocalCodeIsShared();
     void publishResultsLeftWithLibrary();
+    void reachInResult(std::span<const Object>, BitVector& reached, Vector<Object>& pending);
 
     std::span<const Object> prototypesOf(Object);
     BitVector findHeirsWithElements();
@@ -549,6 +550,22 @@ void Classifier::findWhatRunsOffMainThread()
     }
 }
 
+// A full set hides objects behind the Unknown object. Nothing else publishes those unless a thread runs unknown code.
+void Classifier::reachInResult(std::span<const Object> objects, BitVector& reached, Vector<Object>& pending)
+{
+    for (Object object : objects) {
+        if (reached.set(object.index()))
+            continue;
+        if (m_flow.at(object).isMadeByProgram())
+            pending.append(object);
+        for (uint32_t index = 0; object == unknownObject && index < m_objects.size(); ++index) {
+            const ObjectData& data = m_flow.objects[index];
+            if (data.side == Side::Thread && data.reach != Reach::Followed && !reached.set(index))
+                pending.append(Object(index));
+        }
+    }
+}
+
 // What a thread has left with the library can still run after a join: when a handle wakes its VM, or when the next thread gets that VM.
 void Classifier::publishResultsLeftWithLibrary()
 {
@@ -601,12 +618,7 @@ void Classifier::publishResultsLeftWithLibrary()
 
     Vector<Object> results;
     BitVector isResult;
-    auto addAll = [&](std::span<const Object> objects) {
-        for (Object object : objects) {
-            if (m_flow.at(object).isMadeByProgram() && !isResult.set(object.index()))
-                results.append(object);
-        }
-    };
+    auto addAll = [&](std::span<const Object> objects) { reachInResult(objects, isResult, results); };
     for (uint32_t index = 0; index < m_objects.size(); ++index) {
         if (m_flow.objects[index].kind == ObjectKind::Outcome)
             addAll(m_flow.contentsOf(Object(index), Slot::Value));
@@ -803,7 +815,9 @@ void Classifier::publishContents()
             };
             for (uint32_t other = 0; object == unknownObject && other < m_objects.size(); ++other) {
                 bool mayBeIt = m_flow.objects[other].reach != Reach::Followed;
-                if (threadsRunUnknownCode() ? mayBeIt || m_flow.objects[other].isSettledByHost : mayBeIt && m_objects[other].isUsedByThreads)
+                // Throwing an object is no use of it. The engine's error is left out, since every thread may throw that one.
+                bool threadsHaveIt = m_objects[other].isUsedByThreads || (m_flow.objects[other].side == Side::Thread && !m_flow.objects[other].isError);
+                if (threadsRunUnknownCode() ? mayBeIt || m_flow.objects[other].isSettledByHost : mayBeIt && threadsHaveIt)
                     publish(Object(other), mayEscapeOnlyAsResult(Object(other)) ? endOfThread : at(object).publishedBy, { });
             }
             if (!passesOnContents(object))
@@ -832,12 +846,7 @@ void Classifier::publishWhatWakesJoinedThreads()
 {
     BitVector reached;
     Vector<Object> pending;
-    auto reach = [&](Node node) {
-        for (Object object : m_flow.objectsOf(node)) {
-            if (m_flow.at(object).isMadeByProgram() && !reached.set(object.index()))
-                pending.append(object);
-        }
-    };
+    auto reach = [&](Node node) { reachInResult(m_flow.objectsOf(node), reached, pending); };
     for (uint32_t index = 0; index < m_objects.size(); ++index) {
         if (m_flow.objects[index].kind == ObjectKind::Outcome)
             pending.append(Object(index));
@@ -1278,6 +1287,16 @@ void Classifier::findRaces()
             at(object).mayLoseFields = true;
     }
 
+    // The guards of a class read its whole chain when it gets an heir.
+    for (const AccessData& access : m_flow.accesses) {
+        if (access.key != Slot::Prototype || !access.stored || !m_offMainThread.contains(access.step))
+            continue;
+        for (Object heir : m_flow.objectsOf(access.base)) {
+            for (Object prototype : prototypesOf(heir))
+                at(prototype).isLockedByThreads |= m_flow.at(prototype).isMadeByProgram();
+        }
+    }
+
     auto isOfAnyName = [](Key key) { return !key || key.isWildcard(); };
     auto note = [&](Object object, Key key, bool isOnThread, Effect effect) {
         Uses uses = isOnThread ? Use::ThreadReads : Use::MainReads;
@@ -1414,7 +1433,7 @@ void Classifier::findRaces()
     // A step of an async generator that begins before the first thread can end on another.
     for (const AccessData& access : m_flow.accesses) {
         for (Object object : access.key == Slot::Sent ? m_flow.objectsOf(access.base) : std::span<const Object>()) {
-            if (m_flow.at(object).is(BuiltinClasses::AsyncGenerator) && sharingOfObject(object) == Sharing::Shared)
+            if ((m_flow.at(object).is(BuiltinClasses::AsyncGenerator) || m_flow.isUnknown(object)) && sharingOfObject(object) == Sharing::Shared)
                 judge(access.step, object, Sharing::Shared);
         }
     }
@@ -2123,6 +2142,8 @@ static bool analyze(const Facts& facts, Wire::SharingSwitch switches, bool expla
     };
     return std::ranges::any_of(attempts, [&](Limits limits) {
         if (limits.coarseCode == CoarseCode::None && size > largestFollowedInFull)
+            return false;
+        if (limits.coarseCode != CoarseCode::All && hasFlag(switches, Wire::SharingSwitch::FollowCoarsely))
             return false;
         limits.assumesNothingAdded = hasFlag(switches, Wire::SharingSwitch::AssumeNothingAdded);
         SharingTables second = tables;

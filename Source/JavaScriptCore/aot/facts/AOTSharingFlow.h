@@ -566,6 +566,7 @@ private:
     void react(Step, Node promise, Step job);
 
     // AOTSharingOperations.cpp
+    bool isSeenToStartWorker() const { return !facts.workerEntries().empty() || !facts.workerStartsWithoutName().isEmpty() || !facts.tables().program.workerStartsFromURLs.isEmpty(); }
     void followModules();
     bool followModulesThatNothingLoads();
     void followBody(Activation);

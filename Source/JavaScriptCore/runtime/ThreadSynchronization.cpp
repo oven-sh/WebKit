@@ -192,6 +192,7 @@ void JSThreadLock::Waiters::visitChildrenImpl(JSCell* cell, Visitor& visitor)
             visitor.appendUnbarriered(request.promise);
             visitor.appendUnbarriered(request.function);
             visitor.appendUnbarriered(request.asyncContext);
+            visitor.appendUnbarriered(request.notifiedBy);
         }
     }
 }
@@ -657,6 +658,8 @@ void JSThreadLock::didAcquireAsync(JSGlobalObject* globalObject, const AsyncRequ
 
     if (isLockRequestDropped(globalObject, request.asyncContext)) [[unlikely]] {
         release(vm, holder);
+        if (request.notifiedBy)
+            uncheckedDowncast<JSThreadCondition>(request.notifiedBy)->notify(vm, 1);
         return;
     }
 
@@ -801,7 +804,7 @@ JSPromise* JSThreadCondition::asyncWait(JSGlobalObject* globalObject, JSThreadLo
         if (isLockRequestDropped(globalObject, asyncContext)) [[unlikely]]
             notify(globalObject->vm(), 1);
         else
-            lock->enqueue(globalObject->vm(), { nextHolder, promise, jsUndefined(), asyncContext });
+            lock->enqueue(globalObject->vm(), { nextHolder, promise, jsUndefined(), asyncContext, this });
     });
     auto* entry = new AsyncConditionWaiter(WTF::move(waiter));
     {

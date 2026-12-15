@@ -358,8 +358,11 @@ static ALWAYS_INLINE EncodedJSValue baseOfSuper(Instance* instance, VM& vm, Enco
         homeObject = objectArgument(JSValue::encode(classObject->prototypeProperty(vm)), entry);
         instance->state->objects->classes.rememberPlaceOfPrototypeProperty(vm, classObject, homeObject);
     }
-    if (homeObject->structure()->typeInfo().overridesGetPrototype()) [[unlikely]]
-        crashOnWrongOperand(entry);
+    if (homeObject->structure()->typeInfo().overridesGetPrototype()) [[unlikely]] {
+        // A restricted object overrides it only to check the thread, and GetSuperBase cannot throw.
+        if (!isRestrictedToThread(homeObject))
+            crashOnWrongOperand(entry);
+    }
     return JSValue::encode(homeObject->getPrototypeDirect());
 }
 

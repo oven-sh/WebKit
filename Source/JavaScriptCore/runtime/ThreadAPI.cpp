@@ -507,6 +507,20 @@ public:
         return lockers;
     }
 
+    // Does what the store would do on first use. The test of a field's type can load the module of a built-in.
+    void prepareToStore([[maybe_unused]] JSValue value)
+    {
+#if ENABLE(AOT)
+        if (AOT::Object* compiled = m_index || !value.isCell() ? nullptr : AOT::compiledObjectOrNull(m_object)) {
+            if (const AOT::FieldData* field = compiled->fieldNamed(compiled->state(), m_name))
+                std::ignore = compiled->state().objects->layouts.accept(*field, value);
+        }
+        // The methods of a class's prototype.
+        if (m_object->type() == ObjectType)
+            AOT::PropertyWalk::materializeLazyProperties(m_vm, m_object);
+#endif
+    }
+
     // The contexts and the object are locked for these. No code of the program runs from the read to the last store: it would let go of the locks.
     enum class Intent : bool { Read, Write };
     JSValue load(Intent intent)
@@ -554,6 +568,7 @@ public:
             throwTypeError(m_globalObject, scope, ReadonlyPropertyWriteError);
             return { };
         }
+        m_isOfAnotherObject = slot.isTaintedByOpaqueObject();
         RELEASE_AND_RETURN(scope, m_index ? slot.getValue(m_globalObject, *m_index) : slot.getValue(m_globalObject, m_name));
     }
 
@@ -601,6 +616,23 @@ public:
         if (loaded.isString())
             return hasPutOfHost();
         return m_index ? isTypedArrayType(m_object->type()) : m_name == m_vm.propertyNames->length.impl() && m_object->inherits<JSArray>();
+    }
+
+    // After load(). The object is only a view, such as the namespace of a mocked module, so its lock does not guard the value.
+    bool isOfAnotherObject() const { return m_isOfAnotherObject; }
+
+    // After load(). Whether a stop would come between the read and a store, or between two stores.
+    bool storeStopsOtherThreads(JSValue loaded, JSValue value) const
+    {
+#if ENABLE(AOT)
+        if (m_field && m_receiver != m_object) {
+            AOT::State& state = uncheckedDowncast<AOT::Object>(m_object)->state();
+            uint64_t bits = 0;
+            return !state.objects->layouts.accept(*m_field, value) || !AOT::tryWriteSlot(state.instance, m_field->slot.representation(), &bits, value);
+        }
+#endif
+        // process.env.TZ, whose case Windows ignores.
+        return loaded.isString() && value.isString() && !m_index && !m_isOfAnotherObject && hasPutOfHost() && equalLettersIgnoringASCIICase(StringView(m_name), "tz"_s);
     }
 
     // The other properties that are stored to without the lock. Too rare for a compare-and-swap of their own.
@@ -759,6 +791,7 @@ private:
     std::optional<uint32_t> m_index;
     PropertyOffset m_offset { invalidOffset };
     JSObject* m_contextWithProperty { nullptr }; // If the object lacks it.
+    bool m_isOfAnotherObject { false };
 #if ENABLE(AOT)
     const AOT::FieldData* m_field { nullptr };
 #endif
@@ -893,10 +926,15 @@ static JSValue waitOnProperty(JSGlobalObject* globalObject, AtomicProperty& prop
 static JSValue modifyPropertyAtomically(JSGlobalObject* globalObject, VM& vm, AtomicProperty& property, PropertyAtomic operation, JSValue operand, JSValue replacement)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
+    property.prepareToStore(operation == PropertyAtomic::CompareExchange ? replacement : operand);
+    RETURN_IF_EXCEPTION(scope, { });
     auto contextLockers = property.lockContexts<CellLocker>();
     CellLocker locker { property.object() };
+    std::optional<StopOtherThreadsScope> stopOtherThreads;
+    std::optional<DeferGCForAWhile> deferGC;
     for (;;) {
-        JSValue current = property.load(AtomicProperty::Intent::Write);
+        // load() can call the getters of a proxy's handler.
+        JSValue current = stopOtherThreads ? property.read(AtomicProperty::Intent::Write) : property.load(AtomicProperty::Intent::Write);
         RETURN_IF_EXCEPTION(scope, { });
 
         JSValue next;
@@ -917,13 +955,29 @@ static JSValue modifyPropertyAtomically(JSGlobalObject* globalObject, VM& vm, At
         else
             next = jsBitwiseXor(globalObject, current, operand);
         RETURN_IF_EXCEPTION(scope, { });
+        if (!next)
+            return current;
 
         // A plain store makes no use of what was read.
-        if (operation != PropertyAtomic::Store && next && next.isObject() && property.convertsObjects(current)) [[unlikely]] {
-            throwTypeError(globalObject, scope, "Atomics cannot exchange this property for an object"_s);
+        if (operation != PropertyAtomic::Store && property.isOfAnotherObject()) [[unlikely]] {
+            throwTypeError(globalObject, scope, "Atomics cannot exchange a property that belongs to another object"_s);
             return { };
         }
-        bool isDone = !next || property.tryReplace(current, next);
+        if (operation != PropertyAtomic::Store && (next.isObject() || current.isString()) && property.convertsObjects(current)) [[unlikely]] {
+            if (next.isObject()) {
+                throwTypeError(globalObject, scope, "Atomics cannot exchange this property for an object"_s);
+                return { };
+            }
+            // process.env would convert it too, after a warning that runs JavaScript.
+            next = next.toString(globalObject);
+            RETURN_IF_EXCEPTION(scope, { });
+        }
+        if (!stopOtherThreads && property.storeStopsOtherThreads(current, next)) [[unlikely]] {
+            stopOtherThreads.emplace(vm);
+            deferGC.emplace(vm);
+            continue;
+        }
+        bool isDone = property.tryReplace(current, next);
         RETURN_IF_EXCEPTION(scope, { });
         if (isDone)
             return current;

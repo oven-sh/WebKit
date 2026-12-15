@@ -936,7 +936,8 @@ COLD void ThreadCarrierPool::startOverdueThreads(const Survey& survey, Monotonic
     m_overdueVictim.store(victim);
 
     unsigned limit = std::max(m_targetSize + std::min(m_targetSize, Options::jsThreadSpareCarriers()), m_keepsThreadsApart ? m_mostThreadsKeptApart.get() : 0);
-    for (unsigned count = std::min(m_numberOfOverdueStarts, victim->m_unstarted.size() + std::max<unsigned>(victim->m_released.numberOfOffers, stalledOffers)); count--;) {
+    unsigned waiting = victim->m_unstarted.size() + std::max<unsigned>(victim->m_released.numberOfOffers, stalledOffers);
+    for (unsigned count = std::min(m_numberOfOverdueStarts, waiting); count--;) {
         auto load = [&](ThreadCarrier* carrier) -> uint64_t {
             if (!carrier->takesThreads() || carrier->m_isStuck || isStalled(carrier) || (carrier->m_requests.load() & ThreadCarrier::StartOverdue))
                 return UINT64_MAX;
@@ -944,6 +945,13 @@ COLD void ThreadCarrierPool::startOverdueThreads(const Survey& survey, Monotonic
         };
         auto all = carriersInUse(m_root);
         ThreadCarrier* host = *std::ranges::min_element(all, { }, load);
+        // An empty carrier that is not idle, or has been asked already, is sweeping or waits for a collection or a core. So would a new one.
+        if (m_keepsThreadsApart && survey.numberOfEmpty >= waiting && load(host) > UINT32_MAX) {
+            if (load(host) == UINT64_MAX || host->m_numberOfFibers)
+                break;
+            host->request(ThreadCarrier::StartOverdue);
+            continue;
+        }
         if (load(host) > UINT32_MAX && tryTakeCarrierIntoUse(ThreadCarrier::StartOverdue))
             continue;
         if (load(host) && !(m_keepsThreadsApart && load(host) <= UINT32_MAX) && survey.numberOfOpen + m_numberOfStartingCarriers < limit) {
@@ -1017,7 +1025,7 @@ void ThreadCarrierPool::runMonitor()
             m_lookouts &= ~monitorLooksBit;
         }
         MonotonicTime now = MonotonicTime::now();
-        MonotonicTime next = MonotonicTime::infinity();
+        MonotonicTime next = m_scheduler.askRootToLookAtFailures(now);
         bool isBusy = m_lookouts.load() & ~monitorLooksBit;
         bool isAnyEngrossed = false;
         for (ThreadCarrier* carrier : carriers()) {
@@ -1172,14 +1180,22 @@ void ThreadCarrierPool::wakeWaitersForAllThreads()
     m_waitersForAllThreads.wake();
 }
 
-bool ThreadCarrierPool::areOtherThreadsBlocked(ThreadCarrier& own)
+COLD uint32_t ThreadCarrierPool::numberOfSwitchesOfThreads()
+{
+    uint32_t switches = 0;
+    for (ThreadCarrier* carrier : carriers().subspan(1))
+        switches += carrier->m_numberOfSwitches;
+    return switches;
+}
+
+COLD bool ThreadCarrierPool::areOtherThreadsBlocked(ThreadCarrier& own, bool otherGroupsMayNotify)
 {
     auto look = [&]() -> std::optional<uint64_t> {
         uint64_t entries = 0;
         for (ThreadCarrier* carrier : carriers()) {
             entries += carrier->m_numberOfEntries;
             uintptr_t inbox = carrier->m_inbox.load();
-            if (carrier->m_unstarted.size() || carrier->numberOfOpenWaits > 0 || (inbox & ~ThreadCarrier::inboxBits) || carrier->hasReadyFiber())
+            if (carrier->m_unstarted.size() || carrier->numberOfOpenWaits > (otherGroupsMayNotify ? 0 : carrier->numberOfWaitsOnBuffers.get()) || (inbox & ~ThreadCarrier::inboxBits) || carrier->hasReadyFiber())
                 return std::nullopt;
             if (carrier != &own && carrier->m_hasVM && (!(inbox & ThreadCarrier::isIdleBit) || (carrier->m_requests.load() & (ThreadCarrier::Resume | ThreadCarrier::StartRequested))))
                 return std::nullopt;
