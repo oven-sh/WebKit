@@ -252,13 +252,16 @@ static bool collectMatchesByImageCode(VM& vm, RegExp* regExp, std::span<const Ch
         if (found < 0)
             return found == -1;
         unsigned end = regExp->ovectorSpan()[1];
-        if (!matches.tryAppend(static_cast<unsigned>(found)) || !matches.tryAppend(end)) [[unlikely]]
+        if (!matches.tryAppend(static_cast<unsigned>(found)) || !matches.tryAppend(end)) [[unlikely]] {
+            matches.shrink(0);
             return false;
+        }
         start = end + (end == static_cast<unsigned>(found));
     }
     return true;
 }
 
+// Returns whether it has all of them. If not, it may have the first ones.
 static bool collectMatches(VM& vm, RegExp* regExp, StringView source, Vector<unsigned, 128>& matches)
 {
     if (regExp->collectMatchesOfOneSetOrRun(vm, source, matches))
@@ -266,6 +269,23 @@ static bool collectMatches(VM& vm, RegExp* regExp, StringView source, Vector<uns
     if (!regExp->hasImageCodeFor(source.is8Bit()) || (!source.is8Bit() && regExp->eitherUnicode()))
         return false;
     return source.is8Bit() ? collectMatchesByImageCode(vm, regExp, source.span8(), matches) : collectMatchesByImageCode(vm, regExp, source.span16(), matches);
+}
+
+// A match that is over its backtracking budget is no reason to make those before it again. More such may follow, which a RunOfMatches would each begin twice.
+static NEVER_INLINE void collectRestOfMatches(JSGlobalObject* globalObject, VM& vm, RegExpObject* object, JSString* subject, StringView source, Vector<unsigned, 128>& matches)
+{
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    // This has to throw before a match is recorded.
+    object->setLastIndex(globalObject, 0);
+    RETURN_IF_EXCEPTION(scope, void());
+    MatchResult match { matches[matches.size() - 2], matches.last() };
+    do {
+        findNextMatch(globalObject, object->regExp(), subject, source, match);
+        RETURN_IF_EXCEPTION(scope, void());
+        if (!match)
+            return;
+    } while (matches.tryAppend(static_cast<unsigned>(match.start)) && matches.tryAppend(static_cast<unsigned>(match.end)));
+    throwOutOfMemoryError(globalObject, scope);
 }
 
 static JSArray* createArrayOfMatches(JSGlobalObject* globalObject, VM& vm, JSString* subject, const Vector<unsigned, 128>& matches)
@@ -303,8 +323,12 @@ static JSValue matchEveryPlaceInOnePass(JSGlobalObject* globalObject, VM& vm, Re
     auto source = subject->view(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
     Vector<unsigned, 128> matches;
-    if (!collectMatches(vm, regExp, source, matches))
-        return { };
+    if (!collectMatches(vm, regExp, source, matches)) {
+        if (matches.isEmpty()) [[likely]]
+            return { };
+        collectRestOfMatches(globalObject, vm, object, subject, source, matches);
+        RETURN_IF_EXCEPTION(scope, { });
+    }
     object->setLastIndex(globalObject, 0);
     RETURN_IF_EXCEPTION(scope, { });
     if (matches.isEmpty())

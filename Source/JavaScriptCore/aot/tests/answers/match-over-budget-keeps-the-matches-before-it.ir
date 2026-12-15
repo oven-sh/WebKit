@@ -1,0 +1,36 @@
+# Many dashes take one match over its backtracking budget. The search goes on from there, and does not begin again.
+# const word = /(?:--?)+=|\w+/g;
+# register(s => s.match(word), () => RegExp.lastMatch);
+# RUN: run-in-shell --aotCountsPath=/dev/null const counted = name => +new RegExp("(\\d+)\tcounter:RegExpMatches" + name).exec(aotRuntimeCounters())[1]; globalThis.register = (words, lastMatch) => { words("a"); const tell = rest => { const passes = counted("CollectedInOnePass"), over = counted("OverBudget"); print(words("a b " + "-".repeat(40) + rest).join(""), lastMatch(), counted("CollectedInOnePass") - passes, counted("OverBudget") > over); }; tell(" c d"); tell(""); };
+# CHECK: abcd d 1 true
+# CHECK-NEXT: ab b 1 true
+# CHECK-NEXT: exited with 0
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+variable g0 name="word" module=m0 declared={type=anything|absent} flags=[IsImmutable] place=2
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = NewRegExp pattern="(?:--?)+=|\\w+" regExpFlags=[Global] @13
+    PutModuleVariable v0 variable=g0 @6
+    v2 = Builtin builtin=GlobalThis
+    v3 = PropGet v2 key="register" [isFreeName] @31
+    v4 = NewClosure function=f1
+    v5 = NewClosure function=f2
+    v6 = Call v3, -, v4, v5 @31
+    v7 = Undefined
+    Return v7
+}
+function f1 name="f" module=m0 position=41 length=1 thisType={type=anything} parameters=[{type=string}] results=[{type=anything}] {
+  b0(v0: string):
+    v1 = PropGet v0 key="match" @47
+    v2 = GetModuleVariable variable=g0 @53
+    v3 = Call v1, v0, v2 calleeKey="match" calleeName="match" @47
+    Return v3
+}
+function f2 name="f" module=m0 position=61 thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = Builtin builtin=RegExp
+    v1 = PropGet v0 key="lastMatch" @73
+    Return v1
+}
