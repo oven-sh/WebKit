@@ -30,6 +30,13 @@ shouldBe(/^(?:(?!\d).)+$/.test("ab1Ж"), false);
 shouldBe(/(?:(?!a)\W)*$/.exec("b a!Ж?")?.[0], "!Ж?");
 shouldBe(/(?:(?!(a)|b).)*\1/.exec("ccab")?.[0], "cc");
 
+const line = "x".repeat(40) + "\n";
+shouldBe(/^(?:(?!ab)[^\n])*\Sz/.exec(line + "y".repeat(100)), null);
+shouldBe(/^(?:(?!ab)[^\n])*\Sz/.exec("xxxz\n")?.[0], "xxxz");
+shouldBe(/^(?:(?!ab)[^\n])*?\Sz/.exec("xxzxz\n")?.[0], "xxz");
+shouldBe(/^(?:(?!ab)[^\n])*\Sz/.exec("xxabz"), null);
+shouldBe(/(?:(?!ab)[^\n])*\S\d|y{3}/.exec(line + "yyy")?.[0], "yyy");
+
 const pieces = ["a", "b", ".", "/", "Ж", "\n", "A"];
 const lookaheads = ["(?!a)", "(?!ab)", String.raw`(?!(?:^|\/)\.)`, String.raw`(?!\/|b)`, "(?!Ж)", "(?!a*b)", "(?!$)", String.raw`(?!\ba)`, "(?!a)(?!b)"];
 const atoms = [".", "[^/]", "[ab.]", String.raw`\w`, "a"];

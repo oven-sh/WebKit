@@ -2428,7 +2428,8 @@ private:
     }
 
     // (?:(?!\*\/).)*: where the next character is none that the lookahead can begin with, a turn takes it and nothing else is to be asked. So the loop is [^*]*(?:(?!\*\/).[^*]*)*, and for a glob's
-    // (?:(?!(?:^|\/)\.).)*? it is [^./]*?(?:(?!(?:^|\/)\.).[^./]*?)*?. Either takes one character a turn, so it tries the same ends in the same order.
+    // (?:(?!(?:^|\/)\.).)*? it is [^./]*?(?:(?!(?:^|\/)\.).[^./]*?)*?. Only where what follows the loop begins with no character of the run:
+    // the turns of the loop would take again what the run gives back.
     std::optional<Run> runOfUnguardedCharacters(const PatternTerm& loop)
     {
         if (m_countsTurns || m_decodesSurrogatePairs || loop.quantityMinCount || loop.quantityMaxCount != quantifyInfinite || loop.quantityType == QuantifierType::FixedCount || loop.containsAnyCaptures())
@@ -2454,30 +2455,18 @@ private:
             }
         }
 
-        CharacterSetBits atomSet = m_program->characterSets[setForTerm(atom)];
-        CharacterSetBits unguarded;
-        FirstSetBits following;
-        for (unsigned word = 0; word < atomSet.bits.size(); ++word) {
-            unguarded.bits[word] = atomSet.bits[word] & ~guarded.bits[word];
-            following.bits[word] = atomSet.bits[word] & guarded.bits[word];
-        }
-        if (unguarded == CharacterSetBits { })
-            return std::nullopt;
-        bool isGreedy = loop.quantityType == QuantifierType::Greedy;
-        Run run { isGreedy ? Kind::GreedyRun : Kind::LazyRun, static_cast<unsigned>(m_program->characterSets.size()), 0, 0, quantifyInfinite, 0 };
-        m_program->characterSets.append(unguarded);
-
-        hasWideMembers = atomSet.wideRangeCount || atomSet.invertsWideRanges;
         auto behindLoop = latin1Bits(loop.m_followSet, hasWideMembers);
         if (!behindLoop)
-            return run;
-        addAll(following, *behindLoop);
-        if (!intersects({ unguarded.bits, false }, following))
-            run.kind = Kind::PossessiveRun;
-        else if (!hasWideMembers && !hasAllLatin1Characters(following)) {
-            run.kind = isGreedy ? Kind::GreedyRunBeforeKnownCharacters : Kind::LazyRunBeforeKnownCharacters;
-            run.firstSet = internFirstSet(following);
-        }
+            return std::nullopt;
+
+        CharacterSetBits atomSet = m_program->characterSets[setForTerm(atom)];
+        CharacterSetBits unguarded;
+        for (unsigned word = 0; word < atomSet.bits.size(); ++word)
+            unguarded.bits[word] = atomSet.bits[word] & ~guarded.bits[word];
+        if (unguarded == CharacterSetBits { } || intersects({ unguarded.bits, false }, *behindLoop))
+            return std::nullopt;
+        Run run { Kind::PossessiveRun, static_cast<unsigned>(m_program->characterSets.size()), 0, 0, quantifyInfinite, 0 };
+        m_program->characterSets.append(unguarded);
         return run;
     }
 
