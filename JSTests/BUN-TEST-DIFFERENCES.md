@@ -286,6 +286,7 @@ Not upstream's: a sync neither brings nor changes them. Most are named `stress/b
 | `stress/object-literal-duplicate-accessors-keep-key-order.js` | two accessors of one kind and name in a literal or class keep the place of the first one |
 | `stress/object-literal-computed-key-is-converted-before-value.js` | a computed key in a literal becomes a property key before its value is evaluated |
 | `stress/async-function-rejects-when-its-body-is-too-deep.js` | an async function whose body is too deep to generate rejects, and does not throw at its caller |
+| `stress/async-function-called-near-end-of-stack-compiles-later.js` | an async function whose body is too deep to compile where it is first called still compiles when it is called from an empty stack |
 | `stress/instanceof-that-throws-keeps-destination.js` | an `instanceof` that throws after an OSR exit leaves the variable it assigns to alone |
 | `stress/array-pattern-does-not-close-iterator-whose-value-throws.js` | an array pattern does not call `return()` of an iterator whose result throws from `done` or `value` |
 | `stress/class-field-new-target-in-arrow-function.js` | `new.target` in a class field or static block is undefined, also inside an arrow function of global code |

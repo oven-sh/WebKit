@@ -3332,12 +3332,13 @@ RegisterID* BytecodeGenerator::emitNewPromise(RegisterID* dst)
     return dst;
 }
 
-static bool isMostOfStackFree(VM& vm)
+static bool isStackNearlyEmpty(VM& vm)
 {
     auto* limit = static_cast<char*>(vm.softStackLimit());
     auto* origin = static_cast<char*>(Thread::currentSingleton().stack().origin());
     auto* top = static_cast<char*>(currentStackPointer());
-    return top > limit && top - limit > origin - top;
+    constexpr ptrdiff_t partsOfStack = 16;
+    return origin - top < (origin - limit) / partsOfStack;
 }
 
 void BytecodeGenerator::emitThrowAsyncFunctionBodyErrorIfNeeded()
@@ -3368,7 +3369,7 @@ unsigned BytecodeGenerator::emitNewGeneratorBodyFunction(RegisterID* dst, FuncEx
     UnlinkedFunctionCodeBlock* bodyCodeBlock = executable->unlinkedCodeBlockFor(m_vm, executable->linkedSourceCode(m_scopeNode->source()), CodeSpecializationKind::CodeForCall, m_codeGenerationMode, error, executable->parseMode(), optimizeBody, UnlinkedFunctionExecutable::UpdateCodeCache::No);
     if (!bodyCodeBlock) {
         ASSERT(error.isValid());
-        if (isAsyncFunctionWrapperParseMode(parseMode()) && error.type() != ParserError::SyntaxError && isMostOfStackFree(m_vm))
+        if (isAsyncFunctionWrapperParseMode(parseMode()) && error.type() != ParserError::SyntaxError && isStackNearlyEmpty(m_vm))
             m_asyncFunctionBodyError = error;
         else
             m_generatorBodyError = error;
