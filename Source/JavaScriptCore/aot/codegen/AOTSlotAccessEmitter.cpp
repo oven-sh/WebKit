@@ -984,6 +984,9 @@ std::optional<KeyOrderStep> SlotAccessEmitter::testKeyOrderStepOfSharedStores(co
 {
     if (std::optional<KeyOrderContinuation> expected = continuationExpectedOfSharedStores(m_program, m_plan, last.value(), access, createdKeys))
         return KeyOrderStep { equal(emitter<ShapeTestEmitter>().orderWordOf(cell), static_cast<int32_t>(expected->orderWordBefore)), word32(static_cast<int32_t>(expected->orderWordAfter)) };
+    // A constructor with heirs follows the first order, as code for one thread expects. Other orders may list the same keys behind fewer others.
+    if (access.membersWithField.size() > 1 && last->isExpectedToCreate())
+        return testLikeliestKeyOrderStep(cell, setOfMembersWithField(access), createdKeys);
     return testLikeliestKeyOrderStep(cell, setOfMembersWithField(access), createdKeys, keysCreatedNear(m_code, last, createdKeys).span());
 }
 
