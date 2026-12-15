@@ -1825,12 +1825,28 @@ static bool bringOperandsIntoFormsOfCalleeInWalkCalls(Walker& walker, Origin ori
     return true;
 }
 
+static void endAtCallThatLinkNeverMakesInWalkCalls(Walker& walker, const Draft& written, std::span<const Reference> operands)
+{
+    Origin origin = written.origin();
+    origin.isTailCall = false;
+    auto operand = std::ranges::find_if(operands, [](Reference operand) { return operand && operand.isValue(); });
+    if (operand != operands.end())
+        walker.buildCheckOfProof(*operand, TypeTable::never, TypeTable::anything, ProofSource::ResultOfCall, origin);
+    walker.endAsUnreachable(origin);
+}
+
 static bool walkDirectCallOfInputInWalkCalls(Walker& walker, const BodyValue& call)
 {
     Draft direct = walker.draftOf(call);
     walker.chooseConservativeFields(direct);
     FunctionID callee = direct.function();
     Vector<Reference, 8> operands(direct.variadicOperands());
+    const LinkTables& link = walker.facts().linked();
+    bool isNeverMade = callee.index() < link.functions.size() && !link.function(callee).isReached && !walker.plan().conventions().exists({ callee, direct.role() });
+    if (isNeverMade) {
+        endAtCallThatLinkNeverMakesInWalkCalls(walker, direct, operands.span());
+        return true;
+    }
     if (returnsResultOfFunction(direct.role())) {
         if (!bringOperandsIntoFormsOfCalleeInWalkCalls(walker, walker.originOf(call), CodeUnit { callee, direct.role() }, operands))
             return true;
@@ -2785,20 +2801,6 @@ FunctionID findFunctionBehindCompiledBuiltin(const Walker& walker, TypeID typeOf
     return builtin ? findFunctionThatRowsNameInWalkCalls(walker.program(), walker.program().builtins().canonicalID(builtin)) : FunctionID();
 }
 
-static bool trapAtCallThatLinkNeverMakesInWalkCalls(Walker& walker, const Draft& written)
-{
-    Origin origin = written.origin();
-    origin.isTailCall = false;
-    for (Reference argument : written.argumentsOperands()) {
-        if (!argument || !argument.isValue())
-            continue;
-        walker.buildCheckOfProof(argument, TypeTable::never, TypeTable::anything, ProofSource::ResultOfCall, origin);
-        walker.endAsUnreachable(origin);
-        return true;
-    }
-    return false;
-}
-
 bool replaceCallOfCompiledBuiltin(Walker& walker, const BodyValue& call)
 {
     Reference callee = walker.referenceOf(call.calleeOperand());
@@ -2823,8 +2825,10 @@ bool replaceCallOfCompiledBuiltin(Walker& walker, const BodyValue& call)
     request.calleeComesBack = true;
     if (walker.hasFailed() || buildDirectCallInWalkCalls(walker, call, written, request))
         return true;
-    if (walker.facts().linked().function(request.callee).isReached || !trapAtCallThatLinkNeverMakesInWalkCalls(walker, written))
+    if (walker.facts().linked().function(request.callee).isReached)
         walker.fail("the function behind a built-in without a function object does not take the call"_s);
+    else
+        endAtCallThatLinkNeverMakesInWalkCalls(walker, written, written.argumentsOperands());
     return true;
 }
 
