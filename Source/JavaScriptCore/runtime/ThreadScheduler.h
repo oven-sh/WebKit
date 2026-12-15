@@ -193,6 +193,9 @@ public:
         JS_EXPORT_PRIVATE virtual void postTask(VM&, void (*)(VM&));
         // On the root VM's thread.
         JS_EXPORT_PRIVATE virtual void reportUncaughtException(JSGlobalObject*, Exception*);
+        // join() returns the promise, whose rejection the current thread has just tracked as unhandled.
+        // Also for one from asyncJoin() on the root that has no handler, and may be about to reject.
+        virtual void didJoinRejectedPromise(VM&, JSPromise*) { }
         // Whether the client drops the work of a ticket that the current thread has taken in this async context.
         virtual bool dropsWorkOf(JSGlobalObject*, JSValue /* asyncContext */) { return false; }
     };

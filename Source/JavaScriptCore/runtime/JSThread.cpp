@@ -335,7 +335,7 @@ void JSThread::didFail(VM& vm, Exception* exception)
     vm.group()->scheduler().threadDidFail(this);
 }
 
-static void givePromiseToJoiner(JSPromise* promise)
+static void givePromiseToJoiner(VM& vm, JSPromise* promise)
 {
     CellLocker locker { promise };
     if (!(promise->flags() & JSPromise::isKeptForJoinerFlag))
@@ -344,6 +344,8 @@ static void givePromiseToJoiner(JSPromise* promise)
     if (promise->status() == JSPromise::Status::Rejected && !promise->isHandled()) {
         JSGlobalObject* realm = promise->realm();
         realm->globalObjectMethodTable()->promiseRejectionTracker(realm, promise, JSPromiseRejectionOperation::Reject);
+        locker.unlockEarly();
+        vm.group()->scheduler().client().didJoinRejectedPromise(vm, promise);
     }
 }
 
@@ -499,7 +501,7 @@ JSValue JSThread::joinSlow(JSGlobalObject* globalObject)
     }
     scope.release();
     if (auto* promise = dynamicDowncast<JSPromise>(result().get()); promise && !m_hasAsyncJoiner.load())
-        givePromiseToJoiner(promise);
+        givePromiseToJoiner(vm, promise);
     return result().get();
 }
 
@@ -522,8 +524,15 @@ JSPromise* JSThread::asyncJoin(JSGlobalObject* globalObject)
     }
 
     auto settle = [this](JSGlobalObject* globalObject, JSPromise* promise) {
-        if (JSValue thrown = thrownValue(globalObject, globalObject->vm()))
-            promise->reject(globalObject->vm(), thrown);
+        VM& vm = globalObject->vm();
+        JSValue thrown = thrownValue(globalObject, vm);
+        if (!promise->isHandled() && !vm.isThreadVM()) {
+            auto* returned = thrown ? nullptr : dynamicDowncast<JSPromise>(result().get());
+            if (thrown || (returned && returned->status() != JSPromise::Status::Fulfilled)) [[unlikely]]
+                vm.group()->scheduler().client().didJoinRejectedPromise(vm, promise);
+        }
+        if (thrown)
+            promise->reject(vm, thrown);
         else
             resolveOnCurrentThread(globalObject, promise, result().get(), this);
     };
