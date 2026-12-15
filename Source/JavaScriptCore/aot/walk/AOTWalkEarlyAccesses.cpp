@@ -125,6 +125,32 @@ EarlyAccesses::EarlyAccesses(Walker& walker, BlockID inputHead, NOESCAPE const S
             }
         }
     }
+    if (!m_runsOn[Side::Main] && !m_runsOn[Side::Thread])
+        return;
+    // The walk takes what has been stored without loading it again.
+    static constexpr uint32_t mostPlaces = 128;
+    walker.state().forEachValueInNewestPlaces(mostPlaces, [&](Reference value, Reference holder, std::optional<FieldReference> field, VariableID variable) {
+        if (field && !field->layout)
+            return;
+        if (field && walker.program().at(field->layout).isEnvironment())
+            variable = promoted.variableOf(field->layout, field->field);
+        if (variable)
+            noteHome(walker, value, { { }, { }, variable }, 0);
+        else if (holder && holder.isRecord())
+            noteHome(walker, value, { holder.id(), field ? keyOf(walker, *field) : Key::element() }, 0);
+    });
+}
+
+auto EarlyAccesses::keyOf(const Walker& walker, FieldReference field) const -> Key
+{
+    return walker.program().at(field.layout).isEnvironment() ? Key(Key::Kind::Field, field.field) : m_graph.keyOf(walker.plan().slots().keyOf(walker.program(), field));
+}
+
+void EarlyAccesses::noteHome(Walker& walker, Reference value, const Home& home, unsigned depth)
+{
+    ValueID cell = value.isRecord() && mayBeObjectOfEarlyAccess(walker, value) ? underlyingCellOf(walker.code(), value.id()) : ValueID();
+    if (cell && !(home.holder && underlyingCellOf(walker.code(), home.holder) == cell) && m_homes.add(cell.index(), home).isNewEntry)
+        noteParts(walker, cell, depth);
 }
 
 // The walk takes them without a load, also from an object that was passed or returned field by field.
@@ -134,10 +160,9 @@ void EarlyAccesses::noteParts(Walker& walker, ValueID holder, unsigned depth)
     const Operation& made = walker.code().at(holder);
     if (depth == deepest || !OpcodeSet { Opcode::NewObject, Opcode::NewClosure, Opcode::NewArray }.contains(made.opcode))
         return;
-    for (ValueID operand : made.variadicOperands()) {
-        ValueID part = operand && mayBeObjectOfEarlyAccess(walker, Reference::value(operand)) ? underlyingCellOf(walker.code(), operand) : ValueID();
-        if (part && m_holders.add(part.index(), holder).isNewEntry)
-            noteParts(walker, part, depth + 1);
+    for (size_t place = 0; place < made.variadicOperands().size(); ++place) {
+        if (ValueID part = made.variadicOperands()[place])
+            noteHome(walker, Reference::value(part), { holder, made.opcode == Opcode::NewObject ? keyOf(walker, { made.layout(), made.fields()[place] }) : Key() }, depth + 1);
     }
 }
 
@@ -231,6 +256,7 @@ auto EarlyAccesses::estimateOfHolder(Walker& walker, ValueID record, Side side, 
 
 auto EarlyAccesses::estimateOfLoad(Walker& walker, const Operation& read, Side side, unsigned& stepsLeft) const -> Estimate
 {
+    using SharingAnalysis::Slot;
     auto under = [&](Key key, bool asksPrototypes = false) { return load(estimateOfHolder(walker, read.operand(0), side, stepsLeft), key, side, asksPrototypes); };
     switch (read.opcode) {
     case Opcode::GetModuleVariable:
@@ -245,11 +271,19 @@ auto EarlyAccesses::estimateOfLoad(Walker& walker, const Operation& read, Side s
         return load(anyOfForEarlyAccess(m_graph.closuresByFunction.get(read.function().index()), true), { Key::Kind::Capture, read.index() }, side);
     case Opcode::GetSlot:
         return under(m_graph.keyOf(read.key()));
+    case Opcode::GetPropertyOfHeir:
+        return under(keyOf(walker, { read.layout(), read.field() }));
+    case Opcode::GetWordOfBoundFunction:
+        return under(!read.index() ? Slot::Target : read.index() == 1 ? Slot::This : Slot::Arguments);
+    case Opcode::GetOwnValueUnderKeyOrAbsent:
+    case Opcode::GetValueUnderKeyOrAbsent:
+        return under(Key::anyText(), read.opcode == Opcode::GetValueUnderKeyOrAbsent);
     case Opcode::GetSlotOrUndefined:
     case Opcode::GetStaticFieldOrAbsent:
     case Opcode::GetValueAtSiteOrAbsent:
         return under(m_graph.keyOf(read.key()), true);
     case Opcode::GetArrayElement:
+    case Opcode::GetContiguousIndex:
     case Opcode::GetOwnContiguousIndex:
     case Opcode::GetElementInStorageOrAbsent:
         return under(Key::element(), true);
@@ -259,10 +293,20 @@ auto EarlyAccesses::estimateOfLoad(Walker& walker, const Operation& read, Side s
     case Opcode::GetWatchedBuiltinValueOrAbsent:
         return Graph::Referents { { SharingAnalysis::unknownObject } };
     case Opcode::CallInline:
-        return read.inlineBuiltin() == InlineBuiltin::MapGet ? under({ }) : std::nullopt;
+        return read.inlineBuiltin() == InlineBuiltin::MapGet || read.inlineBuiltin() == InlineBuiltin::WeakMapGet ? under(Slot::Value) : std::nullopt;
     default:
         return std::nullopt;
     }
+}
+
+auto EarlyAccesses::estimateByHome(Walker& walker, ValueID cell, Side side, unsigned& stepsLeft) const -> Estimate
+{
+    std::optional<Home> home = m_homes.getOptional(cell.index());
+    if (!home)
+        return std::nullopt;
+    Estimate held = home->variable ? contentsOf(walker, home->variable, side) : load(estimateOfHolder(walker, home->holder, side, stepsLeft), home->key, side);
+    // Otherwise the analysis does not have the cell where the walk has it.
+    return held && held->containsIf([](const Graph::Referent& referent) { return referent.object != Graph::anyPrimitive; }) ? held : std::nullopt;
 }
 
 auto EarlyAccesses::estimate(Walker& walker, ValueID record, Side side, unsigned& stepsLeft) const -> Estimate
@@ -285,8 +329,8 @@ auto EarlyAccesses::estimate(Walker& walker, ValueID record, Side side, unsigned
     }
     if (operation.opcode == Opcode::Parameter)
         traced = estimateOfJoin(walker, cell, side, stepsLeft);
-    if (ValueID holder = traced ? ValueID() : m_holders.get(cell.index()))
-        traced = load(estimate(walker, holder, side, stepsLeft), { }, side);
+    if (!traced)
+        traced = estimateByHome(walker, cell, side, stepsLeft);
     if (!traced && operation.opcode == Opcode::NewClosure)
         traced = anyOfForEarlyAccess(m_graph.closuresByFunction.get(operation.function().index()), true);
     if (LayoutID scope = traced || !operation.type ? LayoutID() : walker.types().at(operation.type).environment)
@@ -307,8 +351,8 @@ bool EarlyAccesses::isForLibraryAlone(const Walker& walker) const
 auto EarlyAccesses::keyReadBy(Walker& walker, const Draft& draft, AbstractHeapSet reads) const -> Key
 {
     static constexpr OpcodeSet readNoName { Opcode::IsPristine, Opcode::HasLayoutPrototype, Opcode::HasStructureOfClass, Opcode::HasNoFieldOutsideSlot, Opcode::HasNoExtraProperties, Opcode::IsNotFrozen, Opcode::GetArrayElement };
-    if (draft.opcode == Opcode::GetEnvironmentField)
-        return { Key::Kind::Field, draft.field() };
+    if (draft.opcode == Opcode::GetEnvironmentField || draft.opcode == Opcode::GetPropertyOfHeir)
+        return keyOf(walker, { draft.layout(), draft.field() });
     if (draft.opcode == Opcode::GetClassPrototype)
         return m_graph.keyOf(walker.program().keyOf(BuiltinNames::prototype));
     if (draft.opcode == Opcode::GetValueAtSiteOrAbsent && walker.plan().fieldsReadByGetters().maskUnder(walker.program(), draft.key()))

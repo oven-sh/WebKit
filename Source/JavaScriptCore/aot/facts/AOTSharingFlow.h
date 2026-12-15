@@ -77,6 +77,9 @@ private:
     uint32_t m_bits { 0 };
 };
 
+// The operand that the analysis takes the result for, if any.
+ValueID operandPassedOn(const BodyValue&);
+
 // Functions are followed once for each side, to keep apart what they make there. Where code really runs is worked out later.
 enum class Side : uint8_t { Main, Thread };
 

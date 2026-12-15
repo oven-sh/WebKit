@@ -1906,6 +1906,34 @@ void Classifier::describeObject(Graph& graph, Object object)
     row.mayBeKeptByAnother[Side::Thread] = !isPublished(object);
 }
 
+// The analysis has one value for all the results of an operation, where the walk has one for each.
+static void describeResults(Graph::OfFunction& row)
+{
+    const BodyIndex& body = *row.body;
+    MapOfWords<Vector<ValueID, 2>> results;
+    for (uint32_t index = 0; index < body.numberOfValues(); ++index) {
+        ValueID origin(index);
+        bool isResult = false;
+        while (ValueID operand = body.isParameter(origin) ? ValueID() : operandPassedOn(body.value(origin)))
+            isResult = body.opcodeOf(std::exchange(origin, operand)) == Opcode::ResultAt;
+        if (isResult)
+            results.add(origin.index(), Vector<ValueID, 2>()).iterator->value.append(ValueID(index));
+    }
+    // The walk need not make a pair that is taken apart. It binds one of the parts instead.
+    auto takesApart = [&](const Graph::UseOfValue& use) {
+        return use.operation && body.opcodeOf(use.operation) == Opcode::IteratorOpen && body.value(use.operation).as<Opcode::IteratorOpen>().isDestructuring();
+    };
+    for (size_t place = results.isEmpty() ? 0 : row.values.size(); place--;) {
+        auto found = results.find(row.values[place].id.index());
+        if (found == results.end() || row.values[place].uses.containsIf(takesApart))
+            continue;
+        for (ValueID id : found->value) {
+            row.values.append(Graph::OfValue(row.values[place]));
+            row.values.last().id = id;
+        }
+    }
+}
+
 void Classifier::describeFunctions(Graph& graph)
 {
     Vector<Graph::BySide<bool>> sidesOfActivations(m_flow.activations.size());
@@ -1960,6 +1988,10 @@ void Classifier::describeFunctions(Graph& graph)
                 objects.shrinkToFit();
             }
         }
+    }
+    for (Graph::OfFunction& row : graph.functions) {
+        if (row.body)
+            describeResults(row);
     }
 }
 

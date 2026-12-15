@@ -31,12 +31,17 @@ std::optional<Graph::Referents> Graph::load(const Referents& holders, Key key, b
         found[place].age |= age;
         found[place].isNeverHandedOver |= isNeverHandedOver;
     };
+    auto matches = [&](Key other) {
+        if (!key)
+            return other != Slot::Prototype;
+        return key.isWildcard() ? other.isProperty() : other == key || (other.isWildcard() && other.kind() == key.kind());
+    };
     auto search = [&](const Referent& holder) {
         const OfObject& data = objects[holder.object.index()];
         bool isPublished = isPublishedInGraph(data, holder);
         bool isNeverHandedOver = hidesContentsInGraph(data, holder, side);
         for (const Part& part : data.parts) {
-            if (key ? part.key != key && !(part.key.isWildcard() && part.key.kind() == key.kind()) : part.key == Slot::Prototype)
+            if (!matches(part.key))
                 continue;
             for (Object object : part.contents)
                 add(object, isPublished ? anyAge : holder.age | part.age, isNeverHandedOver);
@@ -58,7 +63,7 @@ std::optional<Graph::Referents> Graph::load(const Referents& holders, Key key, b
         if (data.mayInheritUnknown && key != Key::element())
             add(unknownObject, anyAge, false);
     }
-    if (asksPrototypes && key != Key::element() && (found.isEmpty() || !key || keysOnObjectPrototype.contains(key)))
+    if (asksPrototypes && key != Key::element() && (found.isEmpty() || !key || key.isWildcard() || keysOnObjectPrototype.contains(key)))
         add(unknownObject, anyAge, false);
     if (found.containsIf([&](const Referent& referent) { return objects[referent.object.index()].isAccessor; }))
         return std::nullopt;

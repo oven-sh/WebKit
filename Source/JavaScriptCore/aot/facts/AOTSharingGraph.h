@@ -89,7 +89,7 @@ struct Graph {
 
     // No key stands for all.
     Key keyOf(PropertyKeyID id) const { return id && id.index() < keys.size() ? keys[id.index()] : Key(); }
-    // Nothing if the load may find anything.
+    // Nothing if the load may find anything. A wildcard stands for all properties.
     std::optional<Referents> load(const Referents&, Key, bool asksPrototypes, Side) const;
     Risk riskOfRead(const Referents&, Key, bool asksPrototypes, Side) const;
     Risk riskOfWrite(const Referents&, Side) const;

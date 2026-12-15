@@ -41,8 +41,17 @@ private:
         ValueID call;
     };
 
+    // Where a cell is known to be, or to have been, when the program comes to the loop.
+    struct Home {
+        ValueID holder;
+        Key key;
+        VariableID variable { };
+    };
+
     enum class Subject : uint8_t { Cell, PromotedScope, PromotedCapture };
 
+    Key keyOf(const Walker&, FieldReference) const;
+    void noteHome(Walker&, Reference value, const Home&, unsigned depth);
     void noteParts(Walker&, ValueID holder, unsigned depth);
     Estimate witnessed(Subject, uint32_t which, Side) const;
     Estimate load(const Estimate& holders, Key, Side, bool asksPrototypes = false) const;
@@ -51,6 +60,7 @@ private:
     Estimate estimateOfJoin(Walker&, ValueID parameter, Side, unsigned& stepsLeft) const;
     Estimate estimateOfHolder(Walker&, ValueID record, Side, unsigned& stepsLeft) const;
     Estimate estimateOfLoad(Walker&, const Operation&, Side, unsigned& stepsLeft) const;
+    Estimate estimateByHome(Walker&, ValueID cell, Side, unsigned& stepsLeft) const;
     Estimate estimate(Walker&, ValueID record, Side, unsigned& stepsLeft) const;
     bool isForLibraryAlone(const Walker&) const;
     Key keyReadBy(Walker&, const Draft&, AbstractHeapSet reads) const;
@@ -63,7 +73,7 @@ private:
     uint32_t m_firstRecord;
     Graph::BySide<bool> m_runsOn { true, true };
     SharingAnalysis::MapOfWords<Vector<Witness, 1>> m_witnesses;
-    SharingAnalysis::MapOfWords<ValueID> m_holders; // By cell: an object at hand that was made with it.
+    SharingAnalysis::MapOfWords<Home> m_homes; // By cell.
 };
 
 } } } // namespace JSC::AOT::Typed

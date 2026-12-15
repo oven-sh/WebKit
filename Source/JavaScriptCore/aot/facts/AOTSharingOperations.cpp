@@ -281,6 +281,26 @@ bool Flow::followModulesThatNothingLoads()
 
 // Bodies.
 
+ValueID operandPassedOn(const BodyValue& value)
+{
+    switch (value.opcode()) {
+    case Opcode::Upcast:
+    case Opcode::NarrowByField:
+    case Opcode::NarrowByTest:
+    case Opcode::Check:
+    case Opcode::Convert:
+    case Opcode::CheckInitialized:
+    case Opcode::RequireObjectCoercible:
+    case Opcode::RequireObject:
+    case Opcode::FinishObject:
+    case Opcode::FinishClass:
+    case Opcode::ResultAt:
+        return value.operand(0);
+    default:
+        return { };
+    }
+}
+
 class BodyFollower {
 public:
     BodyFollower(Flow& flow, Activation activation)
@@ -327,26 +347,6 @@ public:
 private:
     bool isAsync() const { return m_function.has(FunctionFlags::IsAsync); }
     bool isGenerator() const { return m_function.has(FunctionFlags::IsGenerator); }
-
-    static ValueID operandPassedOn(const BodyValue& value)
-    {
-        switch (value.opcode()) {
-        case Opcode::Upcast:
-        case Opcode::NarrowByField:
-        case Opcode::NarrowByTest:
-        case Opcode::Check:
-        case Opcode::Convert:
-        case Opcode::CheckInitialized:
-        case Opcode::RequireObjectCoercible:
-        case Opcode::RequireObject:
-        case Opcode::FinishObject:
-        case Opcode::FinishClass:
-        case Opcode::ResultAt:
-            return value.operand(0);
-        default:
-            return { };
-        }
-    }
 
     ValueID originOf(ValueID id) const
     {
