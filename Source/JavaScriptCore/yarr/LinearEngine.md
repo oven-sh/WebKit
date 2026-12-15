@@ -37,6 +37,9 @@ nothing but itself. Only the starts and the carries between blocks of 64 are kep
 The table alone could answer everything (`useRegExpLinearAutomata`), but it has to be filled for the whole subject before it answers
 once, and it serves no other subject.
 
+The path that finds the captures of a lookaround ends where it crosses the edge of a block as an earlier one did. Those crossings may take
+`regExpLinearMemoryLimit` or four bytes per character. If they do and a long path meets none, they are forgotten, and half as many edges count.
+
 With **backreferences** the table takes a reference to match anything. The backtracker tries only live branches, and remembers where it
 has failed by instruction, position and the texts of the groups that can still be referenced from there (`LinearProgram::tagsReadLater`).
 That is linear for a bounded number of such texts, as in `/(["']).*?\1/`. A lookaround without a backreference never runs on the

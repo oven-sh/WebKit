@@ -88,12 +88,15 @@ private:
     uint64_t positionsBehind(unsigned set);
     uint64_t positionsOfLookaround(const Part&, unsigned lookaround, unsigned block) const;
     unsigned follow(const LinearProgram&, unsigned pc, std::span<const uint64_t> words, unsigned bit);
+    void makeRoomForCrossings();
 
     const LinearPattern& m_pattern;
     const unsigned m_blockCount;
     Vector<Part> m_parts;
     int64_t m_steps { 0 };
     size_t m_sizeOfCrossings { 0 };
+    // Only the edges of blocks at multiples of this power of two count as crossings.
+    unsigned m_distanceOfCrossings { blockSize };
     uint64_t m_stamp { 0 };
 
     // Of the block that was read last. A boundary is a position of the subject that is not inside a surrogate pair.

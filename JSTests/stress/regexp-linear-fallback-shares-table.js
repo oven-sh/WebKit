@@ -49,6 +49,16 @@ for (let length = 1; length < 130; ++length)
 shouldBe(`${"ab".repeat(50)}${"a".repeat(90)}y`.replace(/(?=ba*(y)|a[ab]*(y))./g, (_, first) => first ? 1 : 2), `${"2b".repeat(49)}21${"2".repeat(90)}y`, "captures of two alternatives");
 
 shouldBe(/(?:(?:x?|y?){40}|(a))*b/.exec("aab"), ["aab", "a"], "an iteration with 2^40 ways to be empty, which are all live");
+// These paths have been in more places than a small memory holds. They still have to meet.
+const longRun = run.repeat(5);
+for (const [lookaround, lengthAt] of [[/(?<=(.*)a{0,8})a/g, i => Math.max(i - 8, 0)], [/(?=(.{1,8})*$)a/g, i => (longRun.length - i - 1) % 8 + 1]]) {
+    const before = $vm.regExpLinearEngineCounts().stepsOfLinearEngine;
+    shouldBe(Array.from(longRun.matchAll(lookaround), match => match[1].length), Array.from(longRun, (_, i) => lengthAt(i)), lookaround);
+    const steps = ($vm.regExpLinearEngineCounts().stepsOfLinearEngine - before) / longRun.length;
+    if (steps > 2000)
+        throw new Error(`${lookaround} took ${steps} steps for each match`);
+}
+
 shouldBe(/(([^]|)[^]*?\2\B)+/.exec("ééa"), ["é", "é", ""], "backreferences that forget in the middle of a match");
 
 // Two searches take the memory from each other.

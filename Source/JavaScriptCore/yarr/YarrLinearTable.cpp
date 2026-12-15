@@ -290,6 +290,17 @@ ALWAYS_INLINE unsigned LinearTable::follow(const LinearProgram& program, unsigne
     }
 }
 
+// The same paths could fill the memory again before any other has met them, so fewer of their crossings count from now on.
+void LinearTable::makeRoomForCrossings()
+{
+    for (auto& part : m_parts) {
+        part.outcomeOfCrossing.clear();
+        part.outcomes.clear();
+    }
+    m_sizeOfCrossings = 0;
+    m_distanceOfCrossings *= 2;
+}
+
 // A lookaround can cover the same text for every match, as in /\B(?=(\d{3})+$)/g. From where it meets an earlier path it ends as that did.
 bool LinearTable::retrace(StringView subject, unsigned partIndex, unsigned position, std::span<int> output, int64_t maxSteps)
 {
@@ -302,6 +313,7 @@ bool LinearTable::retrace(StringView subject, unsigned partIndex, unsigned posit
     const unsigned firstTag = isLookaround ? m_pattern.lookarounds[partIndex].firstTag : 1;
     const unsigned endTag = isLookaround ? m_pattern.lookarounds[partIndex].endTag : std::min<size_t>(m_pattern.tagCount, output.size());
     const size_t maxSizeOfCrossings = std::max<uint64_t>(Options::regExpLinearMemoryLimit(), std::min<uint64_t>(4ULL * subject.length(), Options::maxRegExpStackSize()));
+    const unsigned firstIndex = indexOf(part, position);
     Vector<Tag, 16> tags(FillWith { }, endTag - firstTag, Tag { });
     Vector<uint64_t, 16> newCrossings;
 
@@ -323,7 +335,7 @@ bool LinearTable::retrace(StringView subject, unsigned partIndex, unsigned posit
         position = m_pattern.advance(program.direction, subject, position);
 
         unsigned nextIndex = indexOf(part, position);
-        if (!isLookaround || nextIndex / blockSize == index / blockSize)
+        if (!isLookaround || (nextIndex ^ index) < m_distanceOfCrossings)
             continue;
         m_steps += stepsPerCrossing;
         uint64_t crossing = static_cast<uint64_t>(index / blockSize) << 32 | pc;
@@ -336,6 +348,11 @@ bool LinearTable::retrace(StringView subject, unsigned partIndex, unsigned posit
         }
         if (m_sizeOfCrossings + newCrossings.size() * bytesPerCrossing < maxSizeOfCrossings)
             newCrossings.append(crossing);
+        else if (firstIndex - nextIndex > 2 * (program.instructions.size() + m_distanceOfCrossings)) {
+            // Only a loop reads this far, and none of the crossings has ended it. Each later path could be as long.
+            newCrossings.clear();
+            makeRoomForCrossings();
+        }
     }
 
     if (!newCrossings.isEmpty()) {
