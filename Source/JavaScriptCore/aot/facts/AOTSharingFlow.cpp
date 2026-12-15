@@ -541,7 +541,7 @@ uint32_t Flow::placeOf(Object object, Key key)
     ObjectData& data = at(object);
     Place place;
     place.key = key;
-    place.stored = data.kind == ObjectKind::Frame ? newUnboundedNode() : newNode({ }, data.isCoarse);
+    place.stored = data.kind == ObjectKind::Frame || data.kind == ObjectKind::Outcome ? newUnboundedNode() : newNode({ }, data.isCoarse);
     places.append(place);
     data.places.append(index);
 
