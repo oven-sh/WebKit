@@ -2489,6 +2489,26 @@ JSValue LiteralParser<CharType, reviverMode>::parseRecursively(VM& vm, uint8_t* 
     return array;
 }
 
+void JSONRanges::Entry::destroyProperties()
+{
+    Vector<Properties, 8> nested;
+    nested.append(std::exchange(properties, Properties { }));
+    auto takeFrom = [&](Entry& entry) {
+        if (!std::holds_alternative<std::monostate>(entry.properties))
+            nested.append(std::exchange(entry.properties, Properties { }));
+    };
+    while (!nested.isEmpty()) {
+        Properties current = nested.takeLast();
+        if (auto* array = std::get_if<Array>(&current)) {
+            for (Entry& entry : *array)
+                takeFrom(entry);
+        } else if (auto* object = std::get_if<Object>(&current)) {
+            for (Entry& entry : object->values())
+                takeFrom(entry);
+        }
+    }
+}
+
 constexpr unsigned maximumRangesStackRecursion = 4500;
 
 template <typename CharType, JSONReviverMode reviverMode>
