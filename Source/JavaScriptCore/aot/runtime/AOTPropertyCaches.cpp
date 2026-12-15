@@ -50,6 +50,7 @@
 #include "RegExpObject.h"
 #include "SlotVisitorInlines.h"
 #include "StructureAlignedMemoryAllocator.h"
+#include "ThreadMemory.h"
 #include "ThreadPlatform.h"
 #include "VMGroup.h"
 #include <array>
@@ -1050,9 +1051,29 @@ void HashedSlotTable::clear()
     ASSERT(!m_numberOfFilledEntries);
 }
 
+void HashedSlotTable::releaseMemoryOfIdleThread()
+{
+    // Filling it again takes milliseconds, which a quiet server would pay for each request.
+    constexpr size_t largestSizeKept = 512 * KB;
+    if (allEntries().size_bytes() <= largestSizeKept)
+        return;
+    clear();
+    ThreadMemory::releasePages({ reinterpret_cast<uint8_t*>(m_entries), allEntries().size_bytes() });
+    m_numberOfEntries = initialNumberOfEntries;
+    m_evictionsWhileHalfFull = 0;
+    m_evictionsSinceCollection = 0;
+    m_evictedEntriesThatReturned = 0;
+    m_writtenRegions.didMoveTable(asByteSpan(allEntries()));
+    for (Instance* instance : m_vm.aotState().instances)
+        instance->propertyCaches.hashedSlotOffsetMask = offsetMask();
+}
+
 size_t HashedSlotTable::removeDeadEntries(VM& vm, CollectionScope scope)
 {
     m_evictionsSinceCollection = 0;
+    // Each native thread has a table. Given time, rare conflicts would make every one of them up to 32 times the size of its entries.
+    if (threadsEnabled()) [[unlikely]]
+        m_evictedEntriesThatReturned = 0;
     size_t numberOfRemovedEntries = 0;
     m_writtenRegions.forEachRegionToSweep(scope, [&](size_t beginOffset, size_t endOffset) {
         RememberedSlotSet::forEachEntryInRegion(allEntries(), beginOffset, endOffset, [&](Entry& entry) {
