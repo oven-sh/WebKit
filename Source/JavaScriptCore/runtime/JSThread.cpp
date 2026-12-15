@@ -394,6 +394,11 @@ void JSThread::didThrow(VM& vm)
     didFail(vm, exception);
 }
 
+static bool isOnlyKeptForJoiner(JSPromise* promise)
+{
+    return (promise->flags() & (JSPromise::isHandledFlag | JSPromise::isKeptForJoinerFlag)) == JSPromise::isKeptForJoinerFlag;
+}
+
 bool JSThread::tryMakeFailureUncaught()
 {
     if (m_hasJoiner.load())
@@ -402,10 +407,15 @@ bool JSThread::tryMakeFailureUncaught()
         return true;
     auto* promise = uncheckedDowncast<JSPromise>(result().get());
     CellLocker locker { promise };
-    if ((promise->flags() & (JSPromise::isHandledFlag | JSPromise::isKeptForJoinerFlag)) != JSPromise::isKeptForJoinerFlag)
+    if (!isOnlyKeptForJoiner(promise))
         return false;
     promise->markAsHandled();
     return true;
+}
+
+bool JSThread::isFailureUnhandled()
+{
+    return !m_hasJoiner.load() && (m_didThrow || !result() || isOnlyKeptForJoiner(uncheckedDowncast<JSPromise>(result().get())));
 }
 
 Exception* JSThread::uncaughtException(VM& vm)

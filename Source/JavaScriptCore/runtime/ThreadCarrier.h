@@ -307,6 +307,8 @@ public:
 
     // Those that can end although every thread of the group is waiting.
     Published<int> numberOfOpenWaits;
+    // Of those, the ones that only another group can end.
+    Published<int> numberOfWaitsOnBuffers;
 
     // For ModuleClaim.
     static inline constinit std::atomic<unsigned> numberOfWaitsForModules;
@@ -699,7 +701,9 @@ public:
     // False if no thread is left.
     bool addWaiterForAllThreads(ThreadWaiter&);
     void wakeWaitersForAllThreads();
-    bool areOtherThreadsBlocked(ThreadCarrier&);
+    bool areOtherThreadsBlocked(ThreadCarrier&, bool otherGroupsMayNotify = true);
+    // Changes when a Thread has run.
+    uint32_t numberOfSwitchesOfThreads();
     void wakeMonitorIfAsleep();
     void shutDown();
     void destroyVMs();

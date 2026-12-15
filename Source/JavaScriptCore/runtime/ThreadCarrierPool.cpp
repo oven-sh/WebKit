@@ -1017,7 +1017,7 @@ void ThreadCarrierPool::runMonitor()
             m_lookouts &= ~monitorLooksBit;
         }
         MonotonicTime now = MonotonicTime::now();
-        MonotonicTime next = MonotonicTime::infinity();
+        MonotonicTime next = m_scheduler.askRootToLookAtFailures(now);
         bool isBusy = m_lookouts.load() & ~monitorLooksBit;
         bool isAnyEngrossed = false;
         for (ThreadCarrier* carrier : carriers()) {
@@ -1172,14 +1172,22 @@ void ThreadCarrierPool::wakeWaitersForAllThreads()
     m_waitersForAllThreads.wake();
 }
 
-bool ThreadCarrierPool::areOtherThreadsBlocked(ThreadCarrier& own)
+COLD uint32_t ThreadCarrierPool::numberOfSwitchesOfThreads()
+{
+    uint32_t switches = 0;
+    for (ThreadCarrier* carrier : carriers().subspan(1))
+        switches += carrier->m_numberOfSwitches;
+    return switches;
+}
+
+COLD bool ThreadCarrierPool::areOtherThreadsBlocked(ThreadCarrier& own, bool otherGroupsMayNotify)
 {
     auto look = [&]() -> std::optional<uint64_t> {
         uint64_t entries = 0;
         for (ThreadCarrier* carrier : carriers()) {
             entries += carrier->m_numberOfEntries;
             uintptr_t inbox = carrier->m_inbox.load();
-            if (carrier->m_unstarted.size() || carrier->numberOfOpenWaits > 0 || (inbox & ~ThreadCarrier::inboxBits) || carrier->hasReadyFiber())
+            if (carrier->m_unstarted.size() || carrier->numberOfOpenWaits > (otherGroupsMayNotify ? 0 : carrier->numberOfWaitsOnBuffers.get()) || (inbox & ~ThreadCarrier::inboxBits) || carrier->hasReadyFiber())
                 return std::nullopt;
             if (carrier != &own && carrier->m_hasVM && (!(inbox & ThreadCarrier::isIdleBit) || (carrier->m_requests.load() & (ThreadCarrier::Resume | ThreadCarrier::StartRequested))))
                 return std::nullopt;

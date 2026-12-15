@@ -138,7 +138,9 @@ static NEVER_INLINE WaiterListManager::WaitSyncResult parkInWaiterList(VM& vm, W
         DropLockForScope dropLock { locker };
         auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
         ++ThreadCarrier::of(vm).numberOfOpenWaits;
+        ++ThreadCarrier::of(vm).numberOfWaitsOnBuffers;
         result = waiter->parker->park(vm, MonotonicTime::timePointFromNow(timeout));
+        --ThreadCarrier::of(vm).numberOfWaitsOnBuffers;
         --ThreadCarrier::of(vm).numberOfOpenWaits;
         EXCEPTION_ASSERT_UNUSED(scope, !!scope.exception() == (result == ThreadParker::Result::Terminated));
     }
