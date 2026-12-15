@@ -36,7 +36,7 @@ static bool isReadWithoutLookup(const BuiltinTable& table, BuiltinName name, Nam
 bool BuiltinTable::canBeReplacedInTestRuns(BuiltinID id) const
 {
     const Builtin& member = at(id);
-    if (member.mutability != BuiltinMutability::AlwaysLocked || member.scope != BuiltinScope::Realm || !member.holder || !member.name)
+    if (member.mutability != BuiltinMutability::AlwaysLocked || member.scope != BuiltinScope::Realm || !member.holder || !member.name || isAbsentWithoutThreads(id))
         return false;
     if (member.flags.containsAny({ BuiltinFlag::IsOwnPropertyOfInstances, BuiltinFlag::IsCompilerHelper, BuiltinFlag::IsDefaultExport }))
         return false;
@@ -139,12 +139,9 @@ void BuiltinTableOfBuild::lockByNames(BuiltinID wholeObject)
     m_closedKeys.insert(position, BuiltinClosedKeys { wholeObject, m_closedSymbols.last().span(), { } });
 }
 
-void BuiltinTableOfBuild::setHasThreads(bool hasThreads)
+void BuiltinTableOfBuild::addThreads()
 {
-    m_data.threads = hasThreads ? ThreadsOfBuiltinTable::Present : ThreadsOfBuiltinTable::Absent;
-    if (!hasThreads)
-        return;
-
+    m_data.threads = ThreadsOfBuiltinTable::Present;
     if (m_builtins.isEmpty()) {
         m_builtins = Vector<Builtin>(m_data.builtins);
         m_data.builtins = m_builtins.span();
@@ -229,6 +226,8 @@ Vector<PropertyKeyID> Program::keysTakenForAbsent() const
 
 void Program::unlockReplaceableBuiltins()
 {
+    if (!usesThreads)
+        m_tableOfBuild.leaveOutThreads();
     Vector<BuiltinID> members;
     Vector<BuiltinID> membersThatStayLocked;
     BitVector losesLockOfTable(m_builtins.builtinCount());
@@ -256,7 +255,8 @@ void Program::unlockReplaceableBuiltins()
         m_tableOfBuild.unlockForTestRun(members.span(), membersThatStayLocked.span(), holdersOfNewNames.span());
     else
         m_tableOfBuild.unlock(members.span(), holdersOfNewNames.span());
-    m_tableOfBuild.setHasThreads(usesThreads);
+    if (usesThreads)
+        m_tableOfBuild.addThreads();
     m_replacesLockedMembers = admitsReplacedBuiltins || !losesLockOfTable.isEmpty();
     m_testsReplaceBuiltins = m_replacesLockedMembers || !openedNames.isEmpty();
 }

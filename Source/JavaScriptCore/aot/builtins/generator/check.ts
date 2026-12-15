@@ -30,7 +30,7 @@ import type {
   ModelTypePart,
   TableModel,
 } from "./model.ts";
-import { resultFieldLayouts } from "./model.ts";
+import { needsThreads, resultFieldLayouts } from "./model.ts";
 import { globalThisPath } from "./paths.ts";
 import { cap } from "./support.ts";
 import {
@@ -1276,7 +1276,8 @@ export function checkMutability(model: Pick<TableModel, "builtins">, problems: P
         `${builtin.text} is an object and changes on its own: a read of it answers that object, so it lies there until the program writes. What its holder only inherits is a member of the object that has it`,
       );
     }
-    if (builtin.mutability === "AlwaysLocked" && builtin.marks.includes("MayBeAbsent")) {
+    // The engine knows whether a program has threads, and the table of the front end does not have these as locked.
+    if (builtin.mutability === "AlwaysLocked" && builtin.marks.includes("MayBeAbsent") && !needsThreads(builtin)) {
       problems.add(
         null,
         `${builtin.text} may be absent and is AlwaysLocked: whoever reads a locked name takes what the table says for what is there`,

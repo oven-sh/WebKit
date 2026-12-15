@@ -60,6 +60,9 @@ struct Subject {
     SourceLocation location { noSourceLocation };
 };
 
+// Follows the name. A dependency can turn threads on, so whoever writes one of their globals may not know that it is a built-in.
+inline constexpr ASCIILiteral hintOnGlobalOfThreads = " is a built-in because the program has threads. Use another name. Or, if it starts no thread, build without threads: don't pass --useJSThreads, and add `function keepThreadsOff() { Reflect.set(globalThis, \"Thread\", null); }` without calling it"_s;
+
 struct UserDiagnostic {
     UserDiagnosticKind kind;
     Typed::FunctionID function { };

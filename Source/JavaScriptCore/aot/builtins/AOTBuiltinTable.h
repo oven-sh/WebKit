@@ -1048,6 +1048,7 @@ public:
     BuiltinID canonicalID(BuiltinID id) const { return at(id).sameObjectAs ? at(id).sameObjectAs : id; }
     BuiltinID namespaceOf(RuntimeModuleID id) const { return at(id).namespaceObject; }
     bool existsOn(BuiltinID id, BuiltinPlatform platform) const { return at(id).platforms.contains(platform); }
+    bool isGlobalOfThreads(BuiltinID id) const { return id && has(BuiltinMark::NeedsThreads, id) && at(id).holder == Builtins::GlobalThis; }
     bool isAbsentWithoutThreads(BuiltinID id) const { return m_data.threads == ThreadsOfBuiltinTable::Absent && has(BuiltinMark::NeedsThreads, id); }
     bool isLocationOfLockedObject(BuiltinID) const;
     JS_EXPORT_PRIVATE bool canBeReplacedInTestRuns(BuiltinID) const;
@@ -1164,8 +1165,10 @@ public:
     std::span<const BuiltinID> membersWhoseLockIsLeftToProgram() const LIFETIME_BOUND { return m_membersWhoseLockIsLeftToProgram.span(); }
     bool isLockLeftToProgram(BuiltinID member) const { return m_isLockLeftToProgram.get(member.index()); }
 
-    // After unlock() or unlockForTestRun().
-    void setHasThreads(bool);
+    // Before unlock() or unlockForTestRun().
+    void leaveOutThreads() { m_data.threads = ThreadsOfBuiltinTable::Absent; }
+    // After them.
+    void addThreads();
 
 private:
     void lockByNames(BuiltinID wholeObject);

@@ -356,7 +356,7 @@ JSObject* createErrorForInvalidGlobalFunctionDeclaration(JSGlobalObject* globalO
 {
 #if ENABLE(AOT)
     if (globalObject->structure()->isImmutableProperty(ident.impl())) [[unlikely]]
-        return createTypeError(globalObject, withAOTErrorNote(makeString("Cannot declare '"_s, ident.string(), "': compiled code treats the global '"_s, ident.string(), "' as a constant, so code from a string can't replace it with a top-level function"_s)));
+        return createTypeError(globalObject, withAOTErrorNote(makeString("Cannot declare '"_s, ident.string(), "': compiled code treats the global '"_s, ident.string(), "' as a constant, so code from a string can't replace it with a top-level function"_s, AOT::hintOnLockedGlobal(globalObject->vm(), ident.impl()))));
 #endif
     String message = tryMakeString("Can't declare global function '"_s, ident.string(), "': property must be either configurable or both writable and enumerable"_s);
     if (!message) [[unlikely]]

@@ -37,7 +37,7 @@ const newError = {
 const threadClass = (name: string, options: b.ClassOptions) => {
   const proto = options.extends ? { ...options.proto } : { ...options.proto, "@@toStringTag": b.property(b.string) };
   return [
-    ...b.class(name, { constructorCallee: "Function", call: requiresNew, prototypeListsAllMembers: true, ...options, proto }),
+    ...b.class(name, { mutability: "AlwaysLocked", constructorCallee: "Function", call: requiresNew, prototypeListsAllMembers: true, ...options, proto }),
     ...b.extend(name, { marks: ["NeedsThreads", "IsAddedByOption", "MayBeAbsent"] }),
     ...[
       "prototype",

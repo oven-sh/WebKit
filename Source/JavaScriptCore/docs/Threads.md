@@ -1046,7 +1046,7 @@ or enter JavaScript outside a pause, whether or not another thread wants anythin
 
 One bit decides, `AdmittedCode::Threads`. The front end sets it if the code that it keeps uses the API. The image records it, the host sets the option from the image, and an image is refused if the two differ. The compiler asks `Program::usesThreads` or `StubOptions::usesThreads`, never `threadsEnabled()`, which speaks of the compiling process.
 
-`aot/builtins/thread.builtins.ts` describes the API, and `buffer.builtins.ts` Atomics on properties. Those entries and overloads are marked `NeedsThreads`, and the table of a build without the bit does not have them. The front end resolves a file before the bit is known, so it emits plain reads of globals for these names.
+`aot/builtins/thread.builtins.ts` describes the API, and `buffer.builtins.ts` Atomics on properties. Those entries and overloads are marked `NeedsThreads`, and the table of a build without the bit does not have them. The front end resolves a file before the bit is known, so it emits plain reads of globals for these names. The five globals are `AlwaysLocked`, as `Object` is. The table of the run time has them either way, so `FixedNamesOfBuiltin` asks `threadsEnabled()`. In the table of the front end they are not locked, since it takes a locked name to be there.
 
 To compile any program with the bit, pass `admit=Threads` to `testaot` or `--aot-testing=Threads` to Bun.
 
