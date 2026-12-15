@@ -8204,11 +8204,14 @@ private:
     void followAll();
     bool makesOtherObject(FunctionID, const BodyIndex&, ValueID);
     bool findFieldsThatHoldOtherObjects();
+    bool findParametersThatTakeOthers();
 
     const InputsOfProgramFacts& m_inputs;
     const Program& m_program;
     ProxiesInSight& m_found;
     HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_fieldsThatHoldOtherObjects;
+    HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_parametersThatTakeOthers;
+    bool m_looksForOtherArguments { false };
     BitVector m_isListed;
     Vector<FunctionID> m_functions;
     Vector<FunctionID> m_called;
@@ -8332,13 +8335,21 @@ void FinderOfProxies::follow(FunctionID function)
             FunctionID callee;
             for (uint32_t argument = 0; argument < arguments.size(); ++argument) {
                 NumberOfHandler number = arguments[argument] ? held[arguments[argument].index()] : ProxiesInSight::none;
-                if (!number)
+                if (!number && !m_looksForOtherArguments)
                     continue;
                 if (!callee)
                     callee = m_inputs.linked.calleeAt(function, id);
                 if (!callee || argument >= m_program.at(callee).numberOfPositionalParameters())
                     break;
-                if (m_found.putInEntryParameter(callee, m_program.at(callee).firstParameterIndex() + argument, number)) {
+                uint32_t parameter = m_program.at(callee).firstParameterIndex() + argument;
+                if (!number) {
+                    if (m_found.numberInEntryParameter(callee, parameter))
+                        m_parametersThatTakeOthers.add(ProxiesInSight::placeOf(callee, parameter));
+                    continue;
+                }
+                if (m_parametersThatTakeOthers.contains(ProxiesInSight::placeOf(callee, parameter)))
+                    continue;
+                if (m_found.putInEntryParameter(callee, parameter, number)) {
                     m_hasFoundMore = true;
                     m_called.append(callee);
                 }
@@ -8419,10 +8430,33 @@ bool FinderOfProxies::findFieldsThatHoldOtherObjects()
     return !m_fieldsThatHoldOtherObjects.isEmpty();
 }
 
+// The same of a parameter for which some call hands in what is not seen to be a proxy.
+bool FinderOfProxies::findParametersThatTakeOthers()
+{
+    if (m_found.parameters().isEmpty())
+        return false;
+    m_looksForOtherArguments = true;
+    for (FunctionID function : m_functions)
+        follow(function);
+    m_looksForOtherArguments = false;
+    BitVector isCalledByOthers(m_inputs.linked.functions.size());
+    for (const LinkedCall& call : m_inputs.linked.calls) {
+        if (!m_isListed.get(call.caller.index()))
+            isCalledByOthers.set(call.callee.index());
+    }
+    for (uint64_t place : m_found.parameters().keys()) {
+        if (isCalledByOthers.get(place >> 32))
+            m_parametersThatTakeOthers.add(place);
+    }
+    return !m_parametersThatTakeOthers.isEmpty();
+}
+
 void FinderOfProxies::run()
 {
     followAll();
-    if (!findFieldsThatHoldOtherObjects())
+    bool fieldsHoldOthers = findFieldsThatHoldOtherObjects();
+    bool parametersTakeOthers = findParametersThatTakeOthers();
+    if (!fieldsHoldOthers && !parametersTakeOthers)
         return;
     m_found = { };
     m_isListed.clearAll();

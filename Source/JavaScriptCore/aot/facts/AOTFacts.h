@@ -166,7 +166,9 @@ public:
     using Places = HashMap<uint64_t, NumberOfHandler, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>>;
     static constexpr NumberOfHandler none = 0;
     static uint64_t placeOf(ModuleID module, PropertyKeyID key) { return static_cast<uint64_t>(module.index()) << 32 | key.bits(); }
+    static uint64_t placeOf(FunctionID function, uint32_t parameter) { return static_cast<uint64_t>(function.index()) << 32 | parameter; }
     const Places& fields() const LIFETIME_BOUND { return m_fields; }
+    const Places& parameters() const LIFETIME_BOUND { return m_parameters; }
     NumberOfHandler add(const HandlerOfProxies& handler)
     {
         if (size_t place = m_handlers.find(handler); place != notFound)
@@ -186,7 +188,6 @@ public:
     bool returnFrom(FunctionID function, NumberOfHandler handler) { return m_results.add(function.index(), handler).isNewEntry; }
 
 private:
-    static uint64_t placeOf(FunctionID function, uint32_t parameter) { return static_cast<uint64_t>(function.index()) << 32 | parameter; }
     const HandlerOfProxies* find(const Places& places, uint64_t place) const LIFETIME_BOUND
     {
         NumberOfHandler number = places.get(place);
