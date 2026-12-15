@@ -26,6 +26,7 @@ using Flags = OptionSet<ImageFlag>;
 static constexpr Flags refusesOriginals { ImageFlag::RefusesOriginalsBesideMocks };
 static constexpr Flags closed = refusesOriginals;
 static constexpr Flags runsModuleFromOutside = refusesOriginals | Flags { ImageFlag::AdmitsUnknownJavaScript, ImageFlag::LoadsModulesByName, ImageFlag::AllowsLibrarySource, ImageFlag::LetsGlobalObjectGo };
+static constexpr Flags runsText = refusesOriginals | Flags { ImageFlag::AdmitsUnknownJavaScript, ImageFlag::LoadsModulesByName, ImageFlag::LetsGlobalObjectGo };
 static constexpr Flags findsModulesByName = refusesOriginals | Flags { ImageFlag::LoadsModulesByName };
 static constexpr Flags loadsCodeFromOutside = runsModuleFromOutside | Flags { ImageFlag::LoadsCodeOutsideImage };
 static constexpr Flags showsWaysBetweenModuleObjects = refusesOriginals | Flags { ImageFlag::ShowsWaysBetweenModuleObjects };
@@ -489,11 +490,21 @@ static void testWhatIsDoneToModuleCacheLeavesTheProgramClosed()
     });
 }
 
+// Module.prototype._compile() runs any text, where the host has it.
+static bool moduleObjectsCompileText()
+{
+    const BuiltinTable& builtins = BuiltinTable::singleton();
+    BuiltinName compile = builtins.nameOf(byteCast<uint8_t>("_compile"_s.span()));
+    return compile && builtins.findOwnMember(Builtins::ModuleObject, compile);
+}
+
 static void testFrontEndAloneSaysWhetherWaysBetweenModuleObjectsAreShown()
 {
+    Flags withoutCodeFromOutside = moduleObjectsCompileText() ? runsText : findsModulesByName;
     checkImageFlags({
-        { takesMainModuleAsFrontEndSays, (isHardenedBuild ? findsModulesByName : loadsCodeFromOutside) | showsWaysBetweenModuleObjects },
-        { takesMainModuleBehindFrontEnd, isHardenedBuild ? findsModulesByName : loadsCodeFromOutside },
+        { takesMainModuleAsFrontEndSays, (isHardenedBuild ? withoutCodeFromOutside : loadsCodeFromOutside) | showsWaysBetweenModuleObjects },
+        { takesMainModuleBehindFrontEnd, isHardenedBuild ? withoutCodeFromOutside : loadsCodeFromOutside },
+        { takesMainModuleAsFrontEndSays, withoutCodeFromOutside | showsWaysBetweenModuleObjects, { "exclude=CodeOutsideImage"_s } },
         { takesMainModuleAsFrontEndSays, open | showsWaysBetweenModuleObjects, { "admit=Inspector"_s, "exclude=CodeOutsideImage"_s } },
     });
 }
