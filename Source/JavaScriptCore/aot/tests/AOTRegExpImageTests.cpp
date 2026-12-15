@@ -779,7 +779,7 @@ static void stepThroughMatch(int, siginfo_t*, void* context)
         now[REG_EFL] &= ~trapFlag;
         auto& before = steppedMatch.atEntry->gregs;
         steppedMatch.hasKeptRegisters = now[REG_RSP] - before[REG_RSP] == sizeof(void*)
-            && std::ranges::all_of(std::array { REG_RBX, REG_RBP, REG_R12, REG_R13, REG_R14, REG_R15 }, [&](int index) { return now[index] == before[index]; });
+            && std::ranges::all_of(std::array<int, 6> { REG_RBX, REG_RBP, REG_R12, REG_R13, REG_R14, REG_R15 }, [&](int index) { return now[index] == before[index]; });
     }
 }
 
