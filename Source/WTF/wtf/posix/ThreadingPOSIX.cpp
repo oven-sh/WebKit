@@ -840,6 +840,49 @@ size_t Thread::getRegisters(const ThreadSuspendLocker&, PlatformRegisters& regis
 #endif
 }
 
+bool Thread::tryGetRegistersToChange(const ThreadSuspendLocker& locker, PlatformRegisters& registers)
+{
+#if OS(DARWIN)
+    UNUSED_PARAM(locker);
+    auto metadata = threadStateMetadata();
+    return thread_get_state(m_platformThread, metadata.flavor, std::bit_cast<thread_state_t>(&registers), &metadata.userCount) == KERN_SUCCESS;
+#else
+    return getRegisters(locker, registers);
+#endif
+}
+
+bool Thread::trySetRegisters(const ThreadSuspendLocker&, const PlatformRegisters& registers)
+{
+#if OS(DARWIN)
+    auto metadata = threadStateMetadata();
+    return thread_set_state(m_platformThread, metadata.flavor, std::bit_cast<thread_state_t>(&registers), metadata.userCount) == KERN_SUCCESS;
+#elif HAVE(MACHINE_CONTEXT)
+    ASSERT_WITH_MESSAGE(m_suspendCount, "We can set registers only if the thread is suspended.");
+    *m_platformRegisters = registers;
+    return true;
+#else
+    UNUSED_PARAM(registers);
+    return false;
+#endif
+}
+
+Seconds Thread::cpuTime()
+{
+#if OS(DARWIN)
+    thread_basic_info_data_t info;
+    mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
+    if (thread_info(m_platformThread, THREAD_BASIC_INFO, std::bit_cast<thread_info_t>(&info), &count) == KERN_SUCCESS)
+        return Seconds(info.user_time.seconds + info.system_time.seconds) + Seconds::fromMicroseconds(info.user_time.microseconds + info.system_time.microseconds);
+#else
+    clockid_t clock;
+    timespec time;
+    if (!pthread_getcpuclockid(m_handle, &clock) && !clock_gettime(clock, &time))
+        return Seconds(time.tv_sec) + Seconds::fromNanoseconds(time.tv_nsec);
+#endif
+    // As if it had run all the time.
+    return MonotonicTime::now().secondsSinceEpoch();
+}
+
 void Thread::barrierInstructionCache()
 {
 #if CPU(X86_64)
