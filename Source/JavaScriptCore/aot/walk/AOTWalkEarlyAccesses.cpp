@@ -22,6 +22,44 @@ static bool mayBeObjectOfEarlyAccess(Walker& walker, Reference value)
     return type && (walker.types().at(type).hasObjects() || walker.types().at(type).environment);
 }
 
+// The walk may bind a value of the input to a record that holds other things than the analysis believes. These are known not to.
+static bool isTraceableForEarlyAccess(Walker& walker, const Operation& operation)
+{
+    static constexpr OpcodeSet given {
+        Opcode::Parameter, Opcode::GetArgument, Opcode::ResultAt, Opcode::CatchValue, Opcode::Await, Opcode::AwaitBySavingFrame, Opcode::AwaitCallBySavingFrame,
+        Opcode::ToThis, Opcode::ToObject, Opcode::DefineOwnProperty,
+    };
+    static constexpr OpcodeSet calls {
+        Opcode::Call, Opcode::CallDirect, Opcode::CallInline, Opcode::CallList, Opcode::CallResolved, Opcode::CallTable, Opcode::Construct, Opcode::ConstructList,
+        Opcode::SuperConstruct, Opcode::SuperConstructList, Opcode::RequireModule,
+    };
+    static constexpr OpcodeSet made {
+        Opcode::NewObject, Opcode::NewDictionary, Opcode::CopyObject, Opcode::CopyObjectAndDefine, Opcode::CopyTwoObjects, Opcode::NewArray, Opcode::NewArrayLike,
+        Opcode::NewArrayOfGiven, Opcode::ArraySpeciesCreate, Opcode::CreateRest, Opcode::CreateMappedArguments, Opcode::CreateUnmappedArguments, Opcode::NewClosure,
+        Opcode::NewClass, Opcode::Data, Opcode::NewMapFromData, Opcode::NewSetFromData, Opcode::NewRegExp, Opcode::RegExpMatchLiteral, Opcode::NewStringSplitArray,
+        Opcode::NewTemplateObject,
+    };
+    static constexpr OpcodeSet loads {
+        Opcode::GetModuleVariable, Opcode::GetEnvironmentField, Opcode::GetCapture, Opcode::GetMappedArgument, Opcode::GetWordOfBoundFunction, Opcode::GetGlobalBinding,
+        Opcode::GetGlobalProperty, Opcode::Builtin, Opcode::GetBuiltinValue, Opcode::GetWatchedBuiltinValue, Opcode::GetWatchedBuiltinValueOrAbsent, Opcode::PropGet,
+        Opcode::PrivateGet, Opcode::SuperGet, Opcode::GetSlot, Opcode::GetSlotOrUndefined, Opcode::GetDeferredClosureSlot, Opcode::GetDeferredClosureSlotOrUndefined,
+        Opcode::GetPropertyOfHeir, Opcode::GetStaticFieldOrAbsent, Opcode::GetValueAtSiteOrAbsent, Opcode::ElemGet, Opcode::ElemGetByKeyParts, Opcode::GetByValWithThis,
+        Opcode::EnumeratorGetByVal, Opcode::GetKeyedProperty, Opcode::GetKeyedValueOrAbsent, Opcode::GetValueUnderKeyOrAbsent, Opcode::GetOwnValueUnderKeyOrAbsent,
+        Opcode::GetArrayElement, Opcode::GetContiguousIndex, Opcode::GetOwnContiguousIndex, Opcode::GetElementInStorageOrAbsent, Opcode::GetValueAtPlaceInMap,
+        Opcode::GetMapValueByTag, Opcode::GetMapValueByStringTag, Opcode::GetSharedMapValueByStringRange,
+    };
+    if (operation.opcode != Opcode::CallBuiltin)
+        return (given | calls | made | loads).contains(operation.opcode);
+    const BuiltinTable& table = walker.program().builtins();
+    BuiltinID called = table.at(operation.overload()).builtin;
+    // estimateOfHolder() makes up for the first.
+    const std::array<BuiltinID, 5> helpers {
+        Builtins::CompilerHelpersOwnEntriesFlat, Builtins::CompilerHelpersSortByDifference, Builtins::CompilerHelpersSortByReversedDifference,
+        Builtins::CompilerHelpersToSortedByDifference, Builtins::CompilerHelpersToSortedByReversedDifference,
+    };
+    return table.at(called).holder != Builtins::CompilerHelpers || std::ranges::contains(helpers, called);
+}
+
 EarlyAccesses::EarlyAccesses(Walker& walker, BlockID inputHead, NOESCAPE const ScopedLambda<ValueID(size_t)>& operationOf)
     : m_graph(walker.facts().sharing().graph())
     , m_function(walker.currentFunction())
@@ -165,14 +203,17 @@ auto EarlyAccesses::estimateOfJoin(Walker& walker, ValueID parameter, Side side,
 {
     const Code& code = walker.code();
     const Block& join = code.at(code.blockOf(parameter));
-    if (join.isEntry || join.isLoopHead || join.isHandlerBlock())
+    if (join.isEntry || join.isLoopHead || join.isHandlerBlock() || !join.firstEdgeIn() || join.beliefAheadOfEdges != BeliefAheadOfEdges::NoEdgeIsAwaited)
         return std::nullopt;
     size_t place = join.placeOfParameter(parameter);
     Estimate all { std::in_place };
     code.forEachIncomingEdgeUnsealed(code.blockOf(parameter), [&](const Edge& edge) {
         ValueID argument = all && place < edge.arguments().size() ? edge.arguments()[place] : ValueID();
-        if (argument && !mayBeObjectOfEarlyAccess(walker, Reference::value(argument)))
+        if (argument && !mayBeObjectOfEarlyAccess(walker, Reference::value(argument))) {
+            if (TypeID type = walker.ownTypeOf(Reference::value(argument)); type && !walker.types().at(type).isUndefinedOrNull())
+                all->append({ Graph::anyPrimitive });
             return;
+        }
         if (Estimate ofArgument = argument ? estimate(walker, argument, side, stepsLeft) : std::nullopt)
             all->appendVector(*ofArgument);
         else
@@ -181,9 +222,16 @@ auto EarlyAccesses::estimateOfJoin(Walker& walker, ValueID parameter, Side side,
     return all;
 }
 
+// The objects that hold in the analysis what this record holds.
+auto EarlyAccesses::estimateOfHolder(Walker& walker, ValueID record, Side side, unsigned& stepsLeft) const -> Estimate
+{
+    Estimate holder = estimate(walker, record, side, stepsLeft);
+    return isMadeByCallThatListsEntriesFlat(walker, Reference::value(record)) ? load(holder, Key::element(), side) : holder;
+}
+
 auto EarlyAccesses::estimateOfLoad(Walker& walker, const Operation& read, Side side, unsigned& stepsLeft) const -> Estimate
 {
-    auto under = [&](Key key, bool asksPrototypes = false) { return load(estimate(walker, read.operand(0), side, stepsLeft), key, side, asksPrototypes); };
+    auto under = [&](Key key, bool asksPrototypes = false) { return load(estimateOfHolder(walker, read.operand(0), side, stepsLeft), key, side, asksPrototypes); };
     switch (read.opcode) {
     case Opcode::GetModuleVariable:
         return contentsOf(walker, read.variable(), side);
@@ -224,6 +272,8 @@ auto EarlyAccesses::estimate(Walker& walker, ValueID record, Side side, unsigned
     --stepsLeft;
     ValueID cell = underlyingCellOf(walker.code(), record);
     const Operation& operation = walker.code().at(cell);
+    if (!isTraceableForEarlyAccess(walker, operation))
+        return std::nullopt;
     Estimate traced = estimateOfLoad(walker, operation, side, stepsLeft);
     if (Estimate seen = witnessed(Subject::Cell, cell.index(), side)) {
         // Only the holder has a use in a loop that loads the value again.

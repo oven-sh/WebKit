@@ -236,6 +236,7 @@ after it has let go.
 The marker takes a held lock for a nuked `StructureID`, and visits the object again later. So an object that other threads can reach
 is never nuked, with one exception: the extra properties of a compiled object grow under that object's lock and not their own. So machine code
 that decodes their `StructureID` without that lock tests the bit. The marker takes the lock itself where a butterfly's header can move.
+In a compiled program, an object that the sharing analysis finds only one thread to use counts as one that others cannot reach. They can still test its type, so compiled functions clear the bit.
 
 ## Named properties
 
@@ -953,9 +954,10 @@ operations are optimized as in a program without threads, and so are shared ones
     So it does not matter which branch, call or fold the access came out of, or what was said of the operation that it stands for.
   - `EarlyAccesses` checks that for each record that the walk builds there. It traces the operand through the loads that were built, back to a variable or to a value that the program
     has computed by the time that it comes to the loop. `SharingAnalysis::Graph` has the objects of that value, what they hold, and the risk of one more access on each side.
+    Only listed operations are traced (`isTraceableForEarlyAccess()`), since the walk may stand another kind of object in for a value, as it does for `Object.entries()`.
     An operand that cannot be traced is unsafe. A plain invariant then stays in its turn, and anything else is a fault of the loop.
   - The back end loads a list's storage on the way into a loop that pushes or pops. It asks the same of that load (`Code::isListReadableEarly()`).
-  - A test of a structure or of a first store and a read of a binding that is stored once need no shared form. The only thread that uses an object may nuke its `StructureID`, so compiled functions clear that bit when they decode one.
+  - A test of a structure or of a first store and a read of a binding that is stored once need no shared form.
   - Not judged: tests of a type or of a cell's header, the guards of a class, a promoted variable itself, and an operand that cannot be traced where the library reads it for a loop of its own.
     Nor is anything judged without the analysis, when every write to what two threads can reach is shared. An optimization that reads ahead outside a loop has to ask for itself.
 - **Back end.** Loads are forgotten at a shared operation. In its unit no load is made a second time or folded into an update of memory, as the second

@@ -22,6 +22,7 @@ enum class Risk : uint8_t {
 struct Graph {
     using Age = uint64_t;
     static constexpr Age anyAge = std::numeric_limits<Age>::max();
+    static constexpr Object anyPrimitive = numberObject; // Only what it inherits matters.
     static constexpr std::array sides { Side::Main, Side::Thread };
 
     template<typename Item> using Few = Vector<Item, 0, CrashOnOverflow, 1>;
@@ -97,6 +98,7 @@ struct Graph {
     Vector<OfFunction> functions;
     Vector<Object> variables; // None for those of the library.
     Vector<Key> keys;
+    Vector<Key> keysOnObjectPrototype;
     MapOfWords<Vector<Object>> environmentsByLayout;
     MapOfWords<Vector<Object>> closuresByFunction;
 };

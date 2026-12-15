@@ -49,6 +49,7 @@ private:
     Estimate moduleVariable(VariableID) const;
     Estimate contentsOf(Walker&, VariableID, Side) const;
     Estimate estimateOfJoin(Walker&, ValueID parameter, Side, unsigned& stepsLeft) const;
+    Estimate estimateOfHolder(Walker&, ValueID record, Side, unsigned& stepsLeft) const;
     Estimate estimateOfLoad(Walker&, const Operation&, Side, unsigned& stepsLeft) const;
     Estimate estimate(Walker&, ValueID record, Side, unsigned& stepsLeft) const;
     bool isForLibraryAlone(const Walker&) const;

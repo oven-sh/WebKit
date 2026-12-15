@@ -239,6 +239,7 @@ private:
     void fillLibrary(SharingTables&, Sharing most);
     void fillChecksOfThread(SharingTables&);
     void fillLayouts(SharingTables&, Sharing SharingTables::OfLayout::*, Sharing ofLibrary, Sharing ofUnknown, Sharing ofLocal, const ScopedLambda<Sharing(Object)>&);
+    void appendForGraph(Graph::Few<Object>&, std::span<const Object>);
     void describeObject(Graph&, Object);
     void describeFunctions(Graph&);
     Wire::SourceLocation locationOf(Step);
@@ -1830,12 +1831,27 @@ void Classifier::fill(SharingTables& tables)
     });
 }
 
+void Classifier::appendForGraph(Graph::Few<Object>& list, std::span<const Object> objects)
+{
+    bool hasPrimitive = false;
+    for (Object object : objects) {
+        if (!m_flow.at(object).isPrimitive())
+            list.append(object);
+        else if (!std::exchange(hasPrimitive, true))
+            list.append(Graph::anyPrimitive);
+    }
+}
+
 // The risk of one more access is what findRaces() would have made of it, and of those that it races with.
 void Classifier::describeObject(Graph& graph, Object object)
 {
     const ObjectData& data = m_flow.at(object);
     const OfObject& state = at(object);
     Graph::OfObject& row = graph.objects[object.index()];
+    if (data.isPrimitive()) {
+        row.mayInheritUnknown = true;
+        return;
+    }
     row.publishedBy = state.publishedBy;
     row.isAlwaysPublished = !data.isMadeByProgram() || state.isAlwaysShared;
     row.passesOnContents = passesOnContents(object);
@@ -1854,10 +1870,7 @@ void Classifier::describeObject(Graph& graph, Object object)
     for (uint32_t index : data.places) {
         const Place& place = m_flow.places[index];
         row.parts.append({ .key = place.key, .ofRead = { }, .age = m_ages[place.stored.index()], .contents = { } });
-        for (Object content : m_flow.objectsOf(place.stored)) {
-            if (!m_flow.at(content).isPrimitive())
-                row.parts.last().contents.append(content);
-        }
+        appendForGraph(row.parts.last().contents, m_flow.objectsOf(place.stored));
     }
 
     for (Side side : Graph::sides) {
@@ -1930,21 +1943,18 @@ void Classifier::describeFunctions(Graph& graph)
             values.append({ node.usedValue, 0, { }, { } });
         values[place].positionOfLastUse = std::max(values[place].positionOfLastUse, step.position);
         std::span<const Object> objects = m_flow.objectsOf(Node(index));
-        if (std::ranges::all_of(objects, [&](Object object) { return m_flow.at(object).isPrimitive(); }))
-            continue;
-        if (step.block)
+        if (step.block && !std::ranges::all_of(objects, [&](Object object) { return m_flow.at(object).isPrimitive(); }))
             values[place].uses.append({ step.block, step.isOperation ? ValueID(step.position) : ValueID(), sidesOfActivations[step.activation.index()], m_ages[index] | (step.suspends ? allEvents : at(node.step).events) });
         if (!valuesOfActivations.add(wordOf(step.activation.index(), node.usedValue.index())).isNewEntry)
             continue;
         for (Side side : Graph::sides) {
             if (sidesOfActivations[step.activation.index()][side])
-                values[place].objects[side].append(objects);
+                appendForGraph(values[place].objects[side], objects);
         }
     }
     for (Graph::OfFunction& row : graph.functions) {
         for (Graph::OfValue& value : row.values) {
             for (auto& objects : value.objects.values) {
-                objects.removeAllMatching([&](Object object) { return m_flow.at(object).isPrimitive(); });
                 std::ranges::sort(objects);
                 removeRepeatedElements(objects);
                 objects.shrinkToFit();
@@ -1963,7 +1973,7 @@ Graph Classifier::makeGraph()
         if (access.kind == AccessKind::Read || (access.kind == AccessKind::Hold && access.loaded) || !m_besideThreads.contains(access.step))
             continue;
         for (Object object : m_flow.objectsOf(access.base)) {
-            if (isPublished(object, m_ages[access.base.index()]))
+            if (m_flow.at(object).isPrimitive() || isPublished(object, m_ages[access.base.index()]))
                 continue;
             graph.objects[object.index()].mayBeKeptByAnother[Side::Thread] = true;
             graph.objects[object.index()].mayBeKeptByAnother[Side::Main] |= m_offMainThread.contains(access.step);
@@ -1975,6 +1985,10 @@ Graph Classifier::makeGraph()
     describeFunctions(graph);
     graph.variables = m_flow.variables.map([&](Object variable) { return variable && !m_flow.at(variable).isOfHost ? variable : Object(); });
     graph.keys = Vector<Key>(m_program.types.numberOfPropertyKeys(), [&](size_t index) { return m_flow.keyOf(PropertyKeyID(index)); });
+    for (Key key : graph.keys) {
+        if (m_flow.isNameOnObjectPrototype(key))
+            graph.keysOnObjectPrototype.append(key);
+    }
     return graph;
 }
 

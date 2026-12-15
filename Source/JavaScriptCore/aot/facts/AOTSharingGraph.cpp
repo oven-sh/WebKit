@@ -58,8 +58,7 @@ std::optional<Graph::Referents> Graph::load(const Referents& holders, Key key, b
         if (data.mayInheritUnknown && key != Key::element())
             add(unknownObject, anyAge, false);
     }
-    // It is a member of Object.prototype or of a primitive, if anything.
-    if (found.isEmpty() && asksPrototypes && key != Key::element())
+    if (asksPrototypes && key != Key::element() && (found.isEmpty() || !key || keysOnObjectPrototype.contains(key)))
         add(unknownObject, anyAge, false);
     if (found.containsIf([&](const Referent& referent) { return objects[referent.object.index()].isAccessor; }))
         return std::nullopt;
@@ -92,7 +91,7 @@ Risk Graph::riskOfWrite(const Referents& referents, Side side) const
     Risk risk = Risk::None;
     for (const Referent& referent : referents) {
         const OfObject& data = objects[referent.object.index()];
-        if (referent.isNeverHandedOver && side == Side::Thread)
+        if (referent.isNeverHandedOver && side == Side::Thread && referent.object != anyPrimitive)
             return Risk::Unsafe;
         if (isPublishedInGraph(data, referent))
             risk = std::max(risk, data.ofWrite[side]);
