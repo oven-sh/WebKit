@@ -2047,6 +2047,11 @@ void Flow::callMethod(Node callee, Key key, const Call& call)
         if (receiver == m_aboveUnknown || receiver == m_maybeAboveUnknown || at(receiver).entry)
             willCallMethodOfCommonObject(receiver, key);
     });
+    // The lookup below still finds a closure that a full set hides, but `callee` then has no age for it.
+    watch(callee, [this, step = call.step](Object object) {
+        if (object == unknownObject)
+            didRunUnknownCode(step);
+    });
     Handler callFound = groupReceivers(call.step, call.thisValue, [this, callee, key, call](Object found, Node group) {
         Call narrowed = call;
         narrowed.thisValue = at(found).entry ? select(call.step, group, [](auto& data) { return !data.entry || data.part == PartOfEntry::Prototype; }) : group;
