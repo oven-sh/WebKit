@@ -137,6 +137,8 @@ struct ModuleData {
     bool isImportableDuringEvaluation() const { return kind == ModuleKind::CommonJs && importedWhileItRunsOrAsNamespace; }
     bool isImportedAsNamespace() const { return kind == ModuleKind::SourceText && importedWhileItRunsOrAsNamespace; }
     bool loaderReturnsNamespace() const { return kind == ModuleKind::Data && importedWhileItRunsOrAsNamespace; }
+    // A file of data has one value: require() of the file answers it, and it is the default export of every import of the file.
+    bool holdsValueOfFile() const { return kind == ModuleKind::Data && requireResult == RequireResult::DefaultExport && !importedWhileItRunsOrAsNamespace; }
     bool hasRequireCacheValue() const { return (kind == ModuleKind::RuntimeSource || kind == ModuleKind::Runtime) && importedWhileItRunsOrAsNamespace; }
     SlotData requireCacheValue() const { return SlotData::create(value.offset + sizeof(EncodedJSValue), SlotRepresentation::JSValue); }
     bool isLibraryCodeWithFilePath() const { return isOfLibrary() && kind != ModuleKind::CommonJs && has(Flag::IsLibraryCodeWithFilePath); }

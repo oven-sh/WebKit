@@ -1,0 +1,34 @@
+# A file of data has one value. An import() behind a require() of the file gets the object that require() returned: the file does not run a second time.
+# settings.json is a file that a name made at run time may find (IsFoundByName), so the import asks whether the file has to run again for it.
+# main.mjs: const required = require("./settings.json"); const loaded = await import("./settings.json"); print(required === loaded.default, loaded.default.mode);
+# RUN: run-in-shell
+# CHECK: true first
+# CHECK-NEXT: exited with 0
+
+module m0 path="/settings.json" displayPath="settings.json" kind=Data flags=[IsFoundByName] requireResult=DefaultExport body=f0 data=d0 exports=[{name="default" variable=g0}]
+module m1 path="/main.mjs" displayPath="main.mjs" flags=[HasTopLevelAwait, CachesEvaluationError] body=f1 requests=[{target=m0 kind=Require completes=true}]
+entry module=m1
+layout L0 module=m0 fields=[{key="mode" declared={type=anything}}] ownFieldCount=1
+variable g0 name="_0" module=m0 declared={type=anything|absent} flags=[IsImmutable]
+data d0 root=Object{layout=L0 members=[{key="mode" value=String{value="first"}}]} module=m0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = Data data=d0
+    PutModuleVariable v0 variable=g0
+    v2 = Undefined
+    Return v2
+}
+function f1 module=m1 kind=Module flags=[IsAsync] thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = RequireModule module=m0 referrer=m1 specifier="./settings.json"
+    v1 = ImportModule module=m0 referrer=m1
+    v2 = Await v1
+    v3 = Builtin builtin=GlobalThis
+    v4 = PropGet v3 key="print" [isFreeName]
+    v5 = PropGet v2 key="default"
+    v6 = StrictEq v0, v5
+    v7 = PropGet v5 key="mode"
+    v8 = Call v4, -, v6, v7 calleeName="print"
+    v9 = Undefined
+    Return v9
+}

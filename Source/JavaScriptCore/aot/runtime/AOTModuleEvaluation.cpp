@@ -5187,14 +5187,26 @@ ModuleID Modules::formThatRequireFinds(ModuleID target, bool& answersNamespace)
     }
     if (file && !hasNotBegun(*file) && !wasEvictedByRemovedMock(*file))
         return *file;
+    // Nothing lists the importers of a form that holds the value of the file: a statement of a loaded module has imported it.
     auto wasImported = [&](ModuleID form) {
-        return (status(form) == ModuleStatus::Evaluated || hasBeenImported(form)) && !wasEvictedByRemovedMock(form);
+        return (status(form) == ModuleStatus::Evaluated || hasBeenImported(form) || (data(form).holdsValueOfFile() && wasImportedByStatement(form))) && !wasEvictedByRemovedMock(form);
     };
     bool loaderHoldsEntryWithoutType = loader()->moduleMap().contains(ModuleMapKey { key.impl(), ScriptFetchParameters::Type::JavaScript });
     if (!file && loaderHoldsEntryWithoutType && status(target) == ModuleStatus::Evaluated && !wasEvictedByRemovedMock(target))
         return target;
+    // What holds the value of the file answers with it, and in front of the namespace of any other form: the file that an import
+    // has loaded without a type first, then a form under the file's own type.
+    if (file && data(*file).holdsValueOfFile() && (hasBeenImported(*file) || wasImportedByStatement(*file)) && !wasEvictedByRemovedMock(*file))
+        return *file;
     auto first = m_formsAnsweredFirst.find(ModuleMapKey { key.impl(), ScriptFetchParameters::Type::HostDefined });
-    if (first != m_formsAnsweredFirst.end() && forms.contains(first->value.module) && status(first->value.module) == ModuleStatus::Evaluated && !wasEvictedByRemovedMock(first->value.module)) {
+    bool hasFirstRun = first != m_formsAnsweredFirst.end() && forms.contains(first->value.module) && status(first->value.module) == ModuleStatus::Evaluated && !wasEvictedByRemovedMock(first->value.module);
+    if (hasFirstRun && data(first->value.module).holdsValueOfFile())
+        return first->value.module;
+    for (ModuleID form : forms) {
+        if (data(form).holdsValueOfFile() && m_table.isFormOfType(form, "?json"_s) && wasImported(form))
+            return form;
+    }
+    if (hasFirstRun) {
         answersNamespace = true;
         return first->value.module;
     }
@@ -5204,6 +5216,8 @@ ModuleID Modules::formThatRequireFinds(ModuleID target, bool& answersNamespace)
         for (ModuleID form : forms) {
             if (m_table.isFormOfType(form, "?json"_s) != isJSON || !wasImported(form))
                 continue;
+            if (data(form).holdsValueOfFile())
+                return form;
             if (!isUnevaluatedTextForm(form)) {
                 answersNamespace = true;
                 return form;
@@ -5412,6 +5426,9 @@ void Modules::reevaluateDataFile(ModuleID file, ImportResolver resolver)
 {
     LoadedModule* loaded = loadedIfExists(file);
     if (data(file).kind != ModuleKind::Data || !loaded || !loaded->requiredValue || isMocked(file))
+        return;
+    // What require() has made of the file is what an import gets.
+    if (data(file).holdsValueOfFile())
         return;
     if (status(file) != ModuleStatus::Evaluated || hasBeenImported(file, resolver == ImportResolver::Loader ? ImportsYetToBeFetched::DoNotCount : ImportsYetToBeFetched::Count))
         return;
@@ -5941,6 +5958,10 @@ JSValue Modules::answerRequire(ModuleID target, ModuleID referrer, RequiredBy re
     if (!isAnsweredAsByLoader)
         loaded.requiredValue.set(*this, result);
     loaded.wasRequiredByHost |= requiredBy == RequiredBy::Program;
+    if (answersDefaultExport && targetData.holdsValueOfFile() && m_table.mayHaveAttributeVariants()) [[unlikely]] {
+        giveFormsValueThatRequireMade(target);
+        RETURN_IF_EXCEPTION(scope, { });
+    }
     if (isFetchedSynchronously(target)) {
         reevaluateDataFile(target, ImportResolver::Build);
         RETURN_IF_EXCEPTION(scope, { });

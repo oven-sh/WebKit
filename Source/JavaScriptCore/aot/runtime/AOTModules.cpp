@@ -5892,6 +5892,76 @@ bool Modules::takeWhatFormAnsweredFirstHolds(ModuleID form)
     return true;
 }
 
+// The module of a file of data takes the value that `holder` has, where nothing has loaded the module: its default export is `whole`,
+// and each other name is what `holder` exports under it, or else what `whole` holds under it. The module does not run.
+bool Modules::takeValueOfFile(ModuleID module, ModuleID holder, JSValue whole)
+{
+    JSGlobalObject* realm = m_instance.globalObject;
+    auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
+    if (!data(module).holdsValueOfFile() || !hasNotBegun(module) || isEvicted(module) || isMocked(module))
+        return false;
+    bool canTake = std::ranges::all_of(m_table.exports(module), [](const ModuleExportData& moduleExport) {
+        return moduleExport.kind() == ModuleExportKind::Variable && (moduleExport.staysIn || moduleExport.isReplaceable);
+    });
+    if (!canTake)
+        return false;
+    for (const ModuleExportData& moduleExport : m_table.exports(module)) {
+        if (moduleExport.staysIn)
+            continue;
+        Identifier name = identifier(moduleExport.name);
+        std::optional<unsigned> index = m_table.findExport(holder, name.impl());
+        JSValue value;
+        if (name == m_instance.vm->propertyNames->defaultKeyword)
+            value = whole;
+        else if (index && m_table.exports(holder)[*index].kind() == ModuleExportKind::Variable && !m_table.exports(holder)[*index].staysIn)
+            value = ProgramStatics::readVariable(m_instance, m_table.exports(holder)[*index].variable);
+        else if (whole.isObject()) {
+            value = asObject(whole)->get(realm, name);
+            RETURN_IF_EXCEPTION(scope, false);
+        }
+        ProgramStatics::writeVariable(m_instance, moduleExport.variable, value ? value : jsUndefined());
+    }
+    markEvaluated(module);
+    return true;
+}
+
+// A file of data has one value. What require() has made of it in `holder` is what an import of the file gets from now on, without a
+// type or under the file's own: a form that has not been loaded takes the exports of `holder`. A form that a statement of a loaded
+// module imports has been loaded: it keeps a value of its own, as two imports with no require() between them do.
+void Modules::giveFormsValueThatRequireMade(ModuleID holder)
+{
+    auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
+    Identifier key = keyWithoutForm(holder);
+    Vector<ModuleID, 2> forms = m_table.importAttributeVariants(key.string());
+    if (std::optional<ModuleID> file = findByName(key))
+        forms.append(*file);
+    std::optional<unsigned> defaultExport = m_table.findExport(holder, m_instance.vm->propertyNames->defaultKeyword.impl());
+    if (!defaultExport || m_table.exports(holder)[*defaultExport].kind() != ModuleExportKind::Variable)
+        return;
+    JSValue whole = ProgramStatics::readVariable(m_instance, m_table.exports(holder)[*defaultExport].variable);
+    for (ModuleID form : forms) {
+        if (form == holder || wasImportedByStatement(form))
+            continue;
+        takeValueOfFile(form, holder, whole);
+        RETURN_IF_EXCEPTION(scope, void());
+    }
+}
+
+// What require() has made of the file of `file`, in the module without a type or in a form under the file's own type.
+JSValue Modules::valueThatRequireMade(ModuleID file)
+{
+    Identifier key = keyWithoutForm(file);
+    Vector<ModuleID, 2> forms = m_table.importAttributeVariants(key.string());
+    if (std::optional<ModuleID> found = findByName(key))
+        forms.append(*found);
+    for (ModuleID form : forms) {
+        const LoadedModule* loaded = loadedIfExists(form);
+        if (loaded && loaded->requiredValue && data(form).holdsValueOfFile() && !isEvicted(form) && !isMocked(form))
+            return loaded->requiredValue.get();
+    }
+    return { };
+}
+
 void Modules::forgetFormAnsweredFirst(ModuleID file)
 {
     if (m_formsAnsweredFirst.isEmpty())
@@ -8330,6 +8400,12 @@ bool isDataFile(ModuleID module)
     return table && table->data(module).kind == ModuleKind::Data;
 }
 
+bool holdsValueOfFile(ModuleID module)
+{
+    std::optional<ModuleTable> table = currentModuleTable();
+    return table && table->data(module).holdsValueOfFile();
+}
+
 bool hasModuleBody(ModuleID module)
 {
     std::optional<ModuleTable> table = currentModuleTable();
@@ -8828,6 +8904,12 @@ bool wasRequired(JSGlobalObject* realm, ModuleID module)
 {
     Modules* modules = modulesOf(realm);
     return modules && modules->wasRequired(module);
+}
+
+JSValue valueThatRequireMade(JSGlobalObject* realm, ModuleID module)
+{
+    Modules* modules = modulesOf(realm);
+    return modules ? modules->valueThatRequireMade(module) : JSValue();
 }
 
 bool hasRequireCacheEntry(JSGlobalObject* realm, ModuleID module)

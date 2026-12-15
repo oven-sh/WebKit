@@ -159,6 +159,7 @@ JS_EXPORT_PRIVATE bool entryPointIsCommonJS(JSGlobalObject*);
 JS_EXPORT_PRIVATE bool isESModule(ModuleID);
 JS_EXPORT_PRIVATE bool isSynchronousESModule(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE bool isDataFile(ModuleID);
+JS_EXPORT_PRIVATE bool holdsValueOfFile(ModuleID);
 JS_EXPORT_PRIVATE bool hasModuleBody(ModuleID);
 std::optional<bool> hasReadOnlyBuiltins(ModuleID);
 class FetcherOfTextHandedIn : public ScriptFetcher {
@@ -212,6 +213,7 @@ JS_EXPORT_PRIVATE bool isCurrentRequireTarget(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE bool isEvictedDataFile(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE bool hasOnlyBeenRequired(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE bool wasRequired(JSGlobalObject*, ModuleID);
+JS_EXPORT_PRIVATE JSValue valueThatRequireMade(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE void willReplaceRequiredDataFile(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE void willImportEvictedDataOriginal(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE void setMockedAfterEviction(JSGlobalObject*, ModuleID file, bool isMockedAfterEviction);

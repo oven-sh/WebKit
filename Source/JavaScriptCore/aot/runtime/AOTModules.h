@@ -2057,6 +2057,7 @@ public:
         return loaded && (loaded->requiredValue || loaded->wasRequiredByHost);
     }
     ModuleID formThatRequireFinds(ModuleID, bool& answersNamespace);
+    JSValue valueThatRequireMade(ModuleID file);
     ModuleID textRequiredInPlaceOf(ModuleID);
     bool wasImportedByStatement(ModuleID) const;
     bool hasEvaluationPassedImport(ModuleID importer, ModuleID target) const;
@@ -2703,6 +2704,8 @@ private:
     void noteFormAnsweredFirst(const Identifier& key, const ScriptFetchParameters&, ModuleID file);
     void giveStatementsFormsThatLoaderHas(ModuleID importer);
     bool takeWhatFormAnsweredFirstHolds(ModuleID form);
+    void giveFormsValueThatRequireMade(ModuleID holder);
+    bool takeValueOfFile(ModuleID, ModuleID holder, JSValue whole);
     bool loaderOnlyHandsOverNamespace(ModuleID) const;
     JSPromise* askLoaderForImport(ModuleID, std::optional<int64_t> referrerAsyncOrder, JSPromise* resultPromise = nullptr);
     std::optional<int64_t> asyncEvaluationOrder(ModuleID) const;
