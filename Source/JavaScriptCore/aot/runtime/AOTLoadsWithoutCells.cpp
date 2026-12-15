@@ -229,7 +229,7 @@ bool LoadsWithoutCells::tryLoadRequests(ModuleID module, ModuleRecord* record, M
         for (uint32_t place = requests.first; place < requests.first + requests.count; ++place) {
             ModuleID target = m_requests[place];
             Identifier key = m_modules.keyOfRequest(target);
-            record->appendRequestedModule(key, nullptr, AbstractModuleRecord::ModulePhase::Evaluation);
+            record->appendRequestedModule(key, nullptr, ModulePhase::Evaluation);
             record->didRequestCompiledModule(key, target);
         }
         return true;
@@ -406,7 +406,7 @@ void LoadsWithoutCells::requestFromLoader(uint32_t number, ModuleID importer, Mo
     ModuleRecord* record = recordOf(importer);
     Identifier key = m_modules.keyOfRequest(target);
     record->didRequestCompiledModule(key, target);
-    requestFromLoader(number, *record, { key, nullptr, AbstractModuleRecord::ModulePhase::Evaluation });
+    requestFromLoader(number, *record, { key, nullptr, ModulePhase::Evaluation });
 }
 
 void LoadsWithoutCells::continueLoad(uint32_t number, ModuleID target)
@@ -450,7 +450,7 @@ void LoadsWithoutCells::endLoad(uint32_t number)
     if (!load.mayQueueEnd)
         return;
     if (ModuleGraphLoadingState* state = load.state())
-        m_modules.loader()->continueModuleLoading(m_modules.m_instance.globalObject, state, static_cast<AbstractModuleRecord*>(load.cells->record.get()));
+        m_modules.loader()->continueModuleLoading(m_modules.m_instance.globalObject, state, ModulePhase::Evaluation, static_cast<AbstractModuleRecord*>(load.cells->record.get()));
     else
         queue(*find(load.module), Step::Finish);
 }
@@ -769,7 +769,7 @@ void LoadsWithoutCells::giveCells(LoadedModule& loaded)
     }
 
     auto createContext = [&](const Importer& importer, ModuleLoadingContext::Step step) {
-        AbstractModuleRecord::ModuleRequest request { record->moduleKey(), nullptr, AbstractModuleRecord::ModulePhase::Evaluation };
+        AbstractModuleRecord::ModuleRequest request { record->moduleKey(), nullptr, ModulePhase::Evaluation };
         return ModuleLoadingContext::create(vm, loader, step, static_cast<CyclicModuleRecord*>(recordOf(importer.module)), request, payloadOf(importer.load), entry, nullptr);
     };
     ModuleLoadingContext* context = createContext(loaded.importer, ModuleLoadingContext::Step::Main);
@@ -793,7 +793,7 @@ void LoadsWithoutCells::giveCells(LoadedModule& loaded)
     loadPromise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::ModuleGraphLoadingError, nullptr, payloadOf(loaded.importer.load));
     takeLaterImporters(loaded, [&](const Importer& importer) {
         JSPromise* result = createHandledPromise(vm, realm);
-        loadPromise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::ModuleLoadStep, result, createContext(importer, ModuleLoadingContext::Step::Cached));
+        loadPromise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::ModuleLoadStep, result, createContext(importer, ModuleLoadingContext::Step::Finish));
         result->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::ModuleGraphLoadingError, nullptr, payloadOf(importer.load));
     });
 }

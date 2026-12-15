@@ -223,7 +223,6 @@ class Modules {
     WTF_MAKE_TZONE_ALLOCATED(Modules);
     friend class LoadsWithoutCells;
 public:
-    using ModulePhase = AbstractModuleRecord::ModulePhase;
 
     explicit Modules(State&);
     ~Modules();
