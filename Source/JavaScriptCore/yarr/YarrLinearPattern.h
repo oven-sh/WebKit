@@ -187,6 +187,7 @@ public:
     bool isUnicode { false };
     bool triesOneStart { false };
     bool hasBackReferences { false };
+    bool allBackReferencesIgnoreCase { true };
     // Whatever the subject: the referenced groups can hold only a few texts, and no lookaround has to be run again for its captures.
     bool backtrackerIsLinear { false };
     bool hasTooManyTagsForAutomata { false };

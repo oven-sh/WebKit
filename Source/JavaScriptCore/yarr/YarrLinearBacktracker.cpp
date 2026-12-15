@@ -115,7 +115,7 @@ unsigned LinearBacktracker::numberOfTexts(uint64_t tagsReadLater)
         if ((begin < 0) == (end < 0) && end - begin <= maxLengthCompared) {
             texts.append(end - begin);
             for (int i = begin; i < end; ++i)
-                texts.append(m_subject[i]);
+                texts.append(m_pattern.allBackReferencesIgnoreCase ? toASCIILower(m_subject[i]) : m_subject[i]);
         } else {
             texts.append(maxLengthCompared + 1);
             appendBound(begin);

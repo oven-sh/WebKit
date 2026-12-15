@@ -357,6 +357,7 @@ private:
     {
         RELEASE_ASSERT(m_pattern.hasBackReferences);
         m_program->hasBackReferences = true;
+        m_pattern.allBackReferencesIgnoreCase &= term.ignoreCase();
         auto emitFor = [&](unsigned group) {
             m_pattern.referencedGroups.set(group);
             next = emit(Op::BackReference, next, 2 * group);
@@ -656,11 +657,16 @@ private:
             forEachSuccessor(program.instructions[pc], [&](unsigned successor) { program.predecessors[--first[successor]] = pc; });
     }
 
+    // Those that LinearBacktracker::numberOfTexts() tells apart.
     unsigned countCharacters(const PatternTerm& term)
     {
+        auto capitalsBefore = [](unsigned character) { return std::clamp<unsigned>(character, 'A', 'Z' + 1) - 'A'; };
         unsigned count = 0;
-        for (auto range : m_pattern.sets[setOf(term)].ranges())
+        for (auto range : m_pattern.sets[setOf(term)].ranges()) {
             count += range.end + 1 - range.begin;
+            if (term.ignoreCase() && m_pattern.allBackReferencesIgnoreCase)
+                count -= capitalsBefore(range.end + 1) - capitalsBefore(range.begin);
+        }
         return count;
     }
 

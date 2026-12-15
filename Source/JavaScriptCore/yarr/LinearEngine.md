@@ -111,7 +111,7 @@ By the nature of the problem:
   per character the engine leaves the subject to backtracking, and after 2^16 and 16 per character where the work is
   not about linear and little of what it has remembered was of use (`LinearBacktracker::isOfUse()`), as here. Until then it can take a few times as long as backtracking alone.
   A pattern that allows no more than 64 texts has 2^24 and 4096 per character, however the work looks, unless a lookaround both
-  captures and has a backreference.
+  captures and has a backreference. If all references ignore case, texts that differ only in the case of ASCII letters are one.
 - The size of the pattern. Counted repetition is unrolled, and a character can cost a step for each instruction. Patterns of more
   than 2^18 instructions, or beyond the limits of `LinearCompiler`, are left to backtracking.
 - The answer, for both of those. The last turns end after a few times `Yarr::matchLimit` steps, and then it is still "no match".

@@ -42,6 +42,10 @@ function shouldNotBeLeftToBacktracking(regExp, tags) {
 shouldNotBeLeftToBacktracking(/<(t[dh])>.*?<\/\1>/i, "<td><th>");
 shouldNotBeLeftToBacktracking(/<(?=(h[1-6])>)(.*?)<\/\1>/i, "<h1><h2><h3><h4>");
 shouldNotBeLeftToBacktracking(/<([1-4]{2}|hr)>.*?<\/\1>/i, "<11><12><13><14><21><22><23><24><31><32><hr>");
+// The ways to spell a word are one text, unless some reference can tell them apart.
+const spellings = Array.from({ length: 128 }, (_, bits) => "heading".replace(/./g, (letter, i) => bits >> i & 1 ? letter.toUpperCase() : letter));
+shouldNotBeLeftToBacktracking(/<(heading\d)>.*?<\/\1>/i, spellings.map((word, i) => `<${word}${i % 3}>`).join(""));
+check(/(?:a+)+b|(x).*\1(?-i:\1)\1/i, a + "xX-XXX", ["X-XXX", "X"]);
 
 // Only the forced engine gets these. The table has 64 positions to a word, and a reference can end in another one.
 for (let length = 0; length < 130; ++length)
