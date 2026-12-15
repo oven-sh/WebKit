@@ -889,20 +889,29 @@ void VM::setLastStackTop(const Thread& thread)
     RELEASE_ASSERT(stack.contains(m_lastStackTop), 0x5510, m_lastStackTop, stack.origin(), stack.end());
 }
 
+static void* allocateZeroedMemoryForVM()
+{
+#if ENABLE(MALLOC_HEAP_BREAKDOWN)
+    return VMMalloc::zeroedMalloc(sizeof(VM));
+#else
+    return WTF_ZEROED_MALLOC_FOR_CLASS(VM, sizeof(VM));
+#endif
+}
+
 Ref<VM> VM::createContextGroup(HeapType heapType)
 {
-    return adoptRef(*new (NotNull, WTF_ZEROED_MALLOC_FOR_CLASS(VM, sizeof(VM))) VM(VMType::APIContextGroup, heapType));
+    return adoptRef(*new (NotNull, allocateZeroedMemoryForVM()) VM(VMType::APIContextGroup, heapType));
 }
 
 Ref<VM> VM::create(HeapType heapType, WTF::RunLoop* runLoop)
 {
-    return adoptRef(*new (NotNull, WTF_ZEROED_MALLOC_FOR_CLASS(VM, sizeof(VM))) VM(VMType::Default, heapType, runLoop));
+    return adoptRef(*new (NotNull, allocateZeroedMemoryForVM()) VM(VMType::Default, heapType, runLoop));
 }
 
 RefPtr<VM> VM::tryCreate(HeapType heapType, WTF::RunLoop* runLoop)
 {
     bool success = true;
-    RefPtr<VM> vm = adoptRef(new (NotNull, WTF_ZEROED_MALLOC_FOR_CLASS(VM, sizeof(VM))) VM(VMType::Default, heapType, runLoop, &success));
+    RefPtr<VM> vm = adoptRef(new (NotNull, allocateZeroedMemoryForVM()) VM(VMType::Default, heapType, runLoop, &success));
     if (!success) {
         // Here, we're destructing a partially constructed VM and we know that
         // no one else can be using it at the same time. So, acquiring the lock
