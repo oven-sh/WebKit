@@ -1852,6 +1852,8 @@ bool BytecodeGenerator::tryEmitTypeofIsUndefinedForStringComparison(RegisterID* 
     return true;
 }
 
+#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
+
 // The operation is a call and not a part of op_add and its like, because every tier knows that the results of those are no objects.
 // The call answers undefined, and has had no effect, if the operands are not Decimals. It cannot throw, so it needs no expression info.
 void BytecodeGenerator::emitDecimalOperator(DecimalOperator decimalOperator, RegisterID* dst, RegisterID* left, RegisterID* right, Label& ordinary)
@@ -1877,8 +1879,7 @@ void BytecodeGenerator::emitDecimalOperator(DecimalOperator decimalOperator, Reg
     move(dst, result.get());
 }
 
-template<typename Functor>
-RegisterID* BytecodeGenerator::emitWithDecimalOperator(DecimalOperator decimalOperator, RegisterID* dst, RegisterID* left, RegisterID* right, OperandTypes types, const Functor& emitOrdinary)
+RegisterID* BytecodeGenerator::emitWithDecimalOperator(DecimalOperator decimalOperator, RegisterID* dst, RegisterID* left, RegisterID* right, OperandTypes types, NOESCAPE const ScopedLambda<RegisterID*()>& emitOrdinary)
 {
     ASSERT(usesDecimalOperators());
     auto mightBeObject = [](RegisterID* operand, ResultType type) {
@@ -1973,6 +1974,8 @@ RegisterID* BytecodeGenerator::emitToNumericOrDecimal(RegisterID* dst, RegisterI
         return emitToNumeric(dst, src);
     });
 }
+
+#pragma clang attribute pop
 
 RegisterID* BytecodeGenerator::emitUnaryOp(OpcodeID opcodeID, RegisterID* dst, RegisterID* src, ResultType type)
 {

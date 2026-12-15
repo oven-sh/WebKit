@@ -7345,8 +7345,6 @@ Node* ByteCodeParser::handleDecimalLiteral(int registerOffset, NOESCAPE const Ch
     return newDecimal(decimalConstant(Decimal128::parse(text).value_or(Decimal128::nan())));
 }
 
-#pragma clang attribute pop
-
 template<typename ChecksFunctor>
 Node* ByteCodeParser::handleDecimalOperator(int registerOffset, SpeculatedType prediction, NOESCAPE const ChecksFunctor& insertChecks)
 {
@@ -7399,6 +7397,8 @@ Node* ByteCodeParser::handleDecimalOperator(int registerOffset, SpeculatedType p
     }
     RELEASE_ASSERT_NOT_REACHED();
 }
+
+#pragma clang attribute pop
 
 template<typename ChecksFunctor>
 bool ByteCodeParser::handleConstantFunction(
@@ -12644,6 +12644,8 @@ ByteCodeParser::InlineStackEntry::~InlineStackEntry()
     m_byteCodeParser->m_icContextStack.removeLast();
 }
 
+#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
+
 // The fast paths of baseline code record little, and comparisons nothing.
 static bool ordinaryOperatorIsKnownToHaveRun(CodeBlock* codeBlock, const DecimalOperatorPreamble& preamble)
 {
@@ -12733,6 +12735,8 @@ void ByteCodeParser::leaveOutHalvesOfOperators(Vector<JSInstructionStream::Offse
     jumpTargets.shrink(0);
     computePreciseJumpTargets(m_inlineStackTop->m_codeBlock, withoutJumps.span(), jumpTargets);
 }
+
+#pragma clang attribute pop
 
 const DecimalOperatorPreamble* ByteCodeParser::preambleAtCurrentIndex(const Vector<DecimalOperatorPreamble>& preambles)
 {

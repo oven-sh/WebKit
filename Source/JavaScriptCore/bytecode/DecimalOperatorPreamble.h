@@ -12,6 +12,8 @@
 
 namespace JSC {
 
+#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
+
 // What BytecodeGenerator::emitWithDecimalOperator() puts ahead of an operator. Unless left and right are Decimals, it has no effect and goes on at end.
 struct DecimalOperatorPreamble {
     JSInstructionStream::Offset begin;
@@ -100,5 +102,7 @@ void forEachDecimalOperatorPreamble(CodeBlock* codeBlock, NOESCAPE const Functor
             offset += instruction->size();
     }
 }
+
+#pragma clang attribute pop
 
 } // namespace JSC

@@ -5514,7 +5514,7 @@ private:
         return false;
     }
 
-    void fixupCheckNotBothDecimals(Node* node)
+    __attribute__((minsize)) void fixupCheckNotBothDecimals(Node* node)
     {
         if (node->isDecimalOperatorThatHasNotRun()) {
             m_graph.m_learnsFromExitSitesAlone = true;

@@ -1586,8 +1586,7 @@ namespace JSC {
         bool m_isBuiltinDefaultClassConstructor { false };
         bool m_usesSloppyEval { false };
         // Runs emitOrdinary, which has to write dst, unless the operands are Decimals. A unary operator passes its operand twice.
-        template<typename Functor>
-        RegisterID* emitWithDecimalOperator(DecimalOperator, RegisterID* dst, RegisterID* left, RegisterID* right, OperandTypes, const Functor& emitOrdinary);
+        RegisterID* emitWithDecimalOperator(DecimalOperator, RegisterID* dst, RegisterID* left, RegisterID* right, OperandTypes, NOESCAPE const ScopedLambda<RegisterID*()>& emitOrdinary);
         void emitDecimalOperator(DecimalOperator, RegisterID* dst, RegisterID* left, RegisterID* right, Label& ordinary);
         bool m_usesDecimalOperators { Options::useDecimal() && Options::useDecimalOperators() };
 
