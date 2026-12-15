@@ -4127,6 +4127,7 @@ public:
 
     bool canLockAtStartUp(BuiltinID member) const;
     bool canLockForSharing(BuiltinID member) const;
+    bool isGlobalOfThreadsThatIsNotSeenWritten(BuiltinID member) const;
     bool programReadsPrototypes() const { return m_programReadsPrototypes; }
     bool isLost(BuiltinID canonical) const { return m_isLost.quickGet(canonical.index()); }
     bool isStoredUnderThroughUnseen(PropertyKeyID) const;
@@ -4420,6 +4421,18 @@ bool WritesOnBuiltinsInProgramFacts::canLockForSharing(BuiltinID member) const
     if (reason == ReasonBuiltinStaysOpen::IsSpelledThroughUnseen || reason == ReasonBuiltinStaysOpen::IsWrittenThroughLostBuiltins)
         return entry.origin == BuiltinOrigin::Engine;
     return reason == ReasonBuiltinStaysOpen::None || reason == ReasonBuiltinStaysOpen::HolderIsLetGoByProgram;
+}
+
+// Most large programs let go of the global object. If that left Thread open, the function of every thread would escape.
+bool WritesOnBuiltinsInProgramFacts::isGlobalOfThreadsThatIsNotSeenWritten(BuiltinID member) const
+{
+    const Builtin& entry = m_builtins.at(member);
+    if (!m_source.usesThreads || m_source.admitsReplacedBuiltins || entry.holder != Builtins::GlobalThis || !m_builtins.has(BuiltinMark::NeedsThreads, member))
+        return false;
+    ReasonBuiltinStaysOpen reason = reasonToLeaveOpen(member);
+    PropertyKeyID key = m_source.keyOf(entry.name);
+    return (reason == ReasonBuiltinStaysOpen::HolderIsLetGoByProgram || reason == ReasonBuiltinStaysOpen::IsWrittenThroughLostBuiltins)
+        && !m_lookups.namesWrittenThroughLostBuiltins.get(key.index()) && !m_lookups.namesWrittenThroughUnseenByProgram.get(key.index());
 }
 
 bool WritesOnBuiltinsInProgramFacts::isReadOffUnseen(BuiltinName name) const
@@ -6362,6 +6375,8 @@ void BuilderOfProgramFacts::lockMembersThatNobodyWrites()
         }
         if (ReasonBuiltinStaysOpen reason = m_writes.reasonToLeaveOpen(member); reason != ReasonBuiltinStaysOpen::None) {
             RELEASE_ASSERT(!isTakenByLink);
+            if (m_isNamedByOperation.quickGet(index) && m_writes.isGlobalOfThreadsThatIsNotSeenWritten(member))
+                m_tables.globalsThatSharingLocks.set(index);
             m_tables.builtinMembersLeftOpen.append(BuiltinLeftOpen { member, reason });
             continue;
         }

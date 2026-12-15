@@ -191,6 +191,7 @@ public:
     BitVector constantBuiltinMembers;
     BitVector builtinMembersLockedAtStartUp;
     BitVector builtinMembersThatSharingMayLock;
+    BitVector globalsThatSharingLocks; // They stay open in a program that is not analyzed.
     Vector<BuiltinLeftOpen> builtinMembersLeftOpen;
     Vector<BuiltinID> builtinMembersThatTestsReplace;
     BitVector builtinHoldersWithOpenMembers;

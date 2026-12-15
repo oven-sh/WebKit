@@ -671,7 +671,8 @@ static bool isLockedInPlace(const Facts& facts, BuiltinID member)
     const BuiltinTable& builtins = facts.program().builtins();
     if (mayBeInheritedInstead(builtins, member))
         return false;
-    return builtins.at(member).mutability == BuiltinMutability::AlwaysLocked || builtins.isLocationOfLockedObject(member) || facts.builtinLocation(member) == BuiltinLocationState::Constant || facts.builtinMembersLockedAtStartUp().get(member.index());
+    return builtins.at(member).mutability == BuiltinMutability::AlwaysLocked || builtins.isLocationOfLockedObject(member) || facts.builtinLocation(member) == BuiltinLocationState::Constant || facts.builtinMembersLockedAtStartUp().get(member.index())
+        || facts.tables().globalsThatSharingLocks.get(member.index());
 }
 
 // Whether a built-in object has for good what the table says that it has under the key, be that nothing.
@@ -737,7 +738,7 @@ Node Flow::staysOpen(BuiltinID member)
 
 BitVector Flow::membersToLock()
 {
-    BitVector members;
+    BitVector members = facts.tables().globalsThatSharingLocks;
     for (auto& [member, replacements] : m_membersThatMayStayOpen) {
         if (objectsOf(replacements).empty())
             members.set(member);
