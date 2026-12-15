@@ -109,13 +109,18 @@ static Record* claimThatStartedThread(VM& vm)
     return thread ? thread->moduleClaim() : nullptr;
 }
 
-static bool wasStartedInAsyncEvaluation(VM& vm, int64_t order)
+static bool isInAsyncEvaluation(Record* claim, int64_t order)
 {
-    for (Record* each = claimThatStartedThread(vm); each; each = each->outer.get()) {
+    for (Record* each = claim; each; each = each->outer.get()) {
         if (each->asyncOrders.contains(order))
             return true;
     }
     return false;
+}
+
+static bool wasStartedInAsyncEvaluation(VM& vm, int64_t order)
+{
+    return isInAsyncEvaluation(claimThatStartedThread(vm), order);
 }
 
 static bool wasStartedIn(VM& vm, const Record* claim)
@@ -288,22 +293,29 @@ bool Claims::waitFor(VM& vm, const void* key, Locker<Lock>& locker, bool& isCycl
 }
 
 // A claim that has ended is only asked for its orders, so one is kept for all that are alike.
+// The orders also stand for a claim that has some and has not ended: a module makes a new one after each await.
 Record* Claims::keep(VM& vm, Record* record)
 {
     if (!record || record->isKept)
         return record;
-    if (!record->owner) {
+    Ref result = *record;
+    if (!record->owner || !record->asyncOrders.isEmpty()) {
         Record* outer = keep(vm, record->outer.get());
+        // The module has continued on a thread that it started.
+        if (std::ranges::all_of(record->asyncOrders, [&](int64_t order) { return isInAsyncEvaluation(outer, order); }))
+            return outer;
         for (auto& each : kept | std::views::reverse) {
             if (!each->owner && each->group == vm.group() && each->outer == outer && each->asyncOrders == record->asyncOrders)
                 return each.ptr();
         }
-        record->outer = outer;
+        result = adoptRef(*new Record());
+        result->asyncOrders = record->asyncOrders;
+        result->outer = outer;
     }
-    record->group = vm.group();
-    record->isKept = true;
-    kept.append(*record);
-    return record;
+    result->group = vm.group();
+    result->isKept = true;
+    kept.append(result);
+    return result.ptr();
 }
 
 Record* Claims::add(VM& vm, const void* key, UniquedStringImpl* name)
