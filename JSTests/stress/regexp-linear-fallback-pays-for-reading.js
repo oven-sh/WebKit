@@ -6,13 +6,20 @@
 
 load("./resources/regexp-time-limit.js", "caller relative");
 
+// With fewer letters backtracking finds each match again before the linear engine gets a turn. The bytecode pays more for them.
+const word = "x" + "a".repeat(jscOptions().useRegExpJIT ? 11 : 8);
 const count = 5000;
-const subject = "-" + "xaaaaaaaa".repeat(count) + " ".repeat(16000000);
+const subject = "-" + word.repeat(count) + " ".repeat(16000000);
 const regExp = /x(?:[^]{2})*(^)y|x(?:a+)+b|x/g;
+let steps = 0;
 for (let i = 0; i < count; ++i) {
-    if (!regExp.test(subject) || regExp.lastIndex !== 9 * i + 2)
+    steps -= $vm.regExpLinearEngineCounts().stepsOfLinearEngine;
+    if (!regExp.test(subject) || regExp.lastIndex !== word.length * i + 2)
         throw new Error(`match ${i} ends at ${regExp.lastIndex}`);
+    steps += $vm.regExpLinearEngineCounts().stepsOfLinearEngine;
     // A short subject in between must not make it any cheaper.
-    "-xaaaaaaaa".search(regExp);
+    ("-" + word).search(regExp);
 }
+if (!steps)
+    throw new Error("the linear engine had no turn");
 shouldNotHaveTakenMinutes();

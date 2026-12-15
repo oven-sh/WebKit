@@ -31,6 +31,13 @@ const cheap = [
 if (growthOf(n => cheap.forEach(([regExp, subjectOf]) => regExp.test(subjectOf(n))), 1, 5000))
     throw new Error("a cheap search was over budget");
 
+// Only a few of the searches that were abandoned keep their tables, though all the subjects are alive.
+const readsFar = /a*b|a/g;
+const liveSubjects = Array.from({ length: 40 }, (_, i) => "a".repeat(4000) + i);
+const growthOfTables = growthOf(subjects => subjects.forEach(subject => subject.matchAll(readsFar).take(20).toArray()), ["a"], liveSubjects);
+if (growthOfTables < 10000 || growthOfTables > 100000)
+    throw new Error(`tables grew by ${growthOfTables} bytes`);
+
 // These take few steps unless alternatives and fixed counts are counted.
 const words = Array.from({ length: 200 }, (_, i) => `[a${String.fromCharCode(0x100 + i)}]{40}\\d`);
 for (const regExp of [new RegExp(`(?:${words.join("|")})\\s*;|!`), /\w{1000}\d\s*;|!/, /a{1000}\d\s*;|!/, /(?:\wa){500}\d|!/, /\u{1f600}{1000}\d\s*;|!/u, /[\u{1f600}\u{1f601}]{1000}\d\s*;|!/u, /[\u{1f600}\u{20000}]{1000}\d\s*;|!/u]) {

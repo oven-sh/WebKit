@@ -29,7 +29,7 @@ ECMAScript rejects an optional iteration that is empty, and clears captures at e
 
 ### The table
 
-Automata are slow where states are many (`/a[ab]{20}c/`) or move many values (`/\w{1,255}@/`), where a lookaround reads far at every
+Automata are slow where states are many (`/a[ab]{20}c/`) or move many values (`/.{1,255}@/u`), where a lookaround reads far at every
 position, and where each of many matches does (`/a*b|a/g`). The table has a bit for each instruction and position: whether a thread
 there is **live**, that is, can get to a match. One pass against the direction of the program computes it, 64 positions to a word,
 and lookarounds first. A match then begins at the next live start and takes the preferred live branch at each split, so it reads
@@ -81,7 +81,7 @@ were given up with "no match", and the steps that this engine took. It always co
 `RegExpMatchesOverBudget` counts too.
 
 A new way to repeat work in `YarrJIT.cpp` or `YarrFlatProgramMatcher.cpp` has to be charged for, and needs a line in
-`JSTests/stress/regexp-linear-fallback.js`.
+`JSTests/stress/regexp-linear-fallback-charges.js`.
 
 ## Compiled programs
 

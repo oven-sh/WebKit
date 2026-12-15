@@ -12,14 +12,14 @@ function compareRegExpWithSpecification(firstSeed, patternCount, report = messag
     const pick = list => list[random(list.length)];
 
     const narrow = ["a", "b", "c", "A", "k", "s", "1", " ", "\n", "-", "(", "\0", "\xe9", "\xc9", "\xff"];
-    const wide = ["あ", "ち", " ", "K", "ſ", "ａ", "\u{1f600}", "\u{1f601}", "\ud83d", "\ude00"];
+    const wide = ["あ", "ち", "\u2028", "\u212a", "ſ", "ａ", "\u{1f600}", "\u{1f601}", "\ud83d", "\ude00"];
     const allAtoms = ["a", "b", "c", "k", "S", ".", "[ab]", "[^a]", "[^]", "[]", "\\w", "\\W", "\\s", "\\S", "\\d", "\\n", " ", "\xe9", "[^\\n-]", "あ", "[ぁ-ゖ]", "[^あ]", "[\\ud83d]", "[\\ude00]"];
     const unicodeAtoms = ["\u{1f600}", "[^\u{1f600}]", "[a\u{1f601}]", "\\p{L}", "\\P{Ll}"];
 
     // A node is { source, match }, and match(position, captures, continuation) returns what the continuation does, or null.
     let subject, steps;
     const tooSlow = { };
-    const isLineTerminator = c => c === "\n" || c === " ";
+    const isLineTerminator = c => c === "\n" || c === "\u2028";
     const splitsPair = i => isUnicode && i > 0 && subject.codePointAt(i - 1) > 0xffff;
 
     const predicates = new Map;

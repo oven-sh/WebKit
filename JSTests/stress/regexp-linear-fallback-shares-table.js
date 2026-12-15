@@ -48,6 +48,7 @@ for (let length = 1; length < 130; ++length)
     shouldBe(`${"a".repeat(length)}y${"b".repeat(62)}`.replace(/a(?=a*(y))/g, "$1"), "y".repeat(length + 1) + "b".repeat(62), `captures ${length} before the end`);
 shouldBe(`${"ab".repeat(50)}${"a".repeat(90)}y`.replace(/(?=ba*(y)|a[ab]*(y))./g, (_, first) => first ? 1 : 2), `${"2b".repeat(49)}21${"2".repeat(90)}y`, "captures of two alternatives");
 
+shouldBe(/(?:(?:x?|y?){40}|(a))*b/.exec("aab"), ["aab", "a"], "an iteration with 2^40 ways to be empty, which are all live");
 shouldBe(/(([^]|)[^]*?\2\B)+/.exec("ééa"), ["é", "é", ""], "backreferences that forget in the middle of a match");
 
 // Two searches take the memory from each other.

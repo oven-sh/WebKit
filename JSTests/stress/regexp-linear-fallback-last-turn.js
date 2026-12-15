@@ -11,3 +11,8 @@ if (match?.[0] !== "aaaaaaaab")
 // What test() has found has captures too, though there are too many for backtracking and for an automaton.
 if (!new RegExp("(?:(?!(?:a|b)*d)a)*c" + "(x)?".repeat(1600)).test("a".repeat(2000) + "cx") || RegExp.$1 !== "x")
     throw new Error("did not capture");
+
+// If the linear engine declines the pattern, the match is given up. It is the only one here.
+const declined = new RegExp(`^(?:a${groups})*${"(?=".repeat(9)}b${")".repeat(9)}`);
+if (declined.exec("a".repeat(5000) + "b") || $vm.regExpLinearEngineCounts().givenUp !== 1)
+    throw new Error("was not counted as given up");
