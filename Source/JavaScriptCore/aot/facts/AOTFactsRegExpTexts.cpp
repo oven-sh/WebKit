@@ -1233,7 +1233,6 @@ bool RehearsalOfRegExpTexts::mayMatchPatternMadeHere(JSValue callee, JSValue thi
     if (matches >= mostMatchesWithPatternMadeHere)
         return false;
     pattern->putDirect(*m_vm, m_markOfPatternMadeHere, jsNumber(matches + 1));
-    m_operationsLeft = std::min(m_operationsLeft, operationsFromOneStart);
     return true;
 }
 
