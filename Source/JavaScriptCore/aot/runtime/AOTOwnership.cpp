@@ -346,7 +346,15 @@ static bool paysToRemember(OwnershipWords& words, JSCell* cell)
         return true;
     // Another thread may have just given the object its first elements.
     WTF::loadLoadFence();
-    return words.random % (asObject(cell)->butterflyWithoutLock()->vectorLength() + 1) < elementsPaidForBySample;
+    unsigned length = asObject(cell)->butterflyWithoutLock()->vectorLength();
+    if (length < elementsPaidForBySample)
+        return true;
+    // The draws are the same in every thread and every run, so some lengths would always wait several times as long as they should.
+    words.elementsPaidFor += elementsPaidForBySample;
+    if (words.elementsPaidFor < length && words.random % (length + 1) >= elementsPaidForBySample)
+        return false;
+    words.elementsPaidFor -= std::min(words.elementsPaidFor, length);
+    return true;
 }
 
 static bool tryTag(Instance& instance, JSCell* cell, Use use)
@@ -520,6 +528,7 @@ void setIsMarking(Instance& instance, bool isMarking)
     if (instance.ownership.tag == NoTag || !instance.ownership.tag)
         return;
     RELEASE_ASSERT(!instance.ownership.section);
+    instance.ownership.elementsPaidFor = 0;
     Locker locker { s_lock };
     Carrier& carrier = s_carriers[instance.ownership.tag];
     carrier.isMarking = isMarking;

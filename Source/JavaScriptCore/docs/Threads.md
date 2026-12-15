@@ -593,7 +593,9 @@ An object, an array, a collection, an iterator over one, a promise or a coroutin
   one is for the two shared tags. When the fences have used up their share of the time, the words are changed so that no cell matches. The threads
   then lock, and a tag is taken off with no fence. Each thread changes its own back, within 60 ms of use.
 - **The collector** drops the tag when it visits a cell, and no cell matches while it marks. A sample of the locks that stubs take gives a tag again:
-  the VM's own to a cell of its heap that no other thread has been seen to lock, and otherwise a shared one. That remembers the cell. A young cell that never had a tag gets that of its heap's VM
+  the VM's own to a cell of its heap that no other thread has been seen to lock, and otherwise a shared one. That remembers the cell, so a long old list that may hold cells gets its tag only by chance,
+  or once the thread has paid for its vector, with about one lock of such lists for two slots. The tag of any of them spends that credit, and a collection cancels it.
+  Credit is per thread, since all threads wait while the list is visited. A young cell that never had a tag gets that of its heap's VM
   when a stub of that VM first locks it, by a compare-and-swap that fails if a lock bit is set. So the cells that C++ makes have owners too.
   A `CellLocker` does the same for a promise, an array or a plain object, in the compare-and-swap that sets the held bit. `putDirectIndex()` within the vector of such an array
   is a section, which releases the element and then stores the length behind a store fence.

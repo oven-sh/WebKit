@@ -387,6 +387,8 @@ struct OwnershipWords {
     std::array<uint8_t, 256> fieldsLeaveSlotsUnderLock;
     // Stale unless the section has Ownership::sectionHasSecondCell.
     JSCell* secondCellOfSection;
+    // Since the last collection, less those of the lists that the thread has remembered. See paysToRemember().
+    uint32_t elementsPaidFor;
 };
 
 struct Instance : InstanceHeader {
