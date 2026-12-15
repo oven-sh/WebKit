@@ -1753,6 +1753,8 @@ bool Flow::callThreadBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& cal
     }
     case Builtins::ThreadPrototypeAsyncJoin.position(): {
         Step job = jobOf(step);
+        // If the thread has finished, its result is asked for `then` at once.
+        addEdge(step, at(job).activation, EdgeKind::Call);
         Node promise = keepFor(job, newInstance(step, BuiltinClasses::Promise));
         Node outcome = load(job, keepFor(job, self), Slot::Target, AccessKind::Hold);
         // It is settled on this thread, whichever settles a promise that the function has returned.
