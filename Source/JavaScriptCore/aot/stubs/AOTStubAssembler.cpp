@@ -693,7 +693,7 @@ IndirectEntry indirectEntryOf(StubKey entry)
         || (isOneOf({ StubFamily::CallValue, StubFamily::CallValueFunctionOfEngine }) && entry.form() == static_cast<uint8_t>(CallPosition::Ordinary))
         || (family == StubFamily::CallInternalFunction && entry == callInternalFunction(CodeSpecializationKind::CodeForCall, entry.count()));
     bool hasAddressTaken = isReturnedByResolveCallValue
-        || isOneOf({ StubFamily::CallValueWithCount, StubFamily::CallCellWithCount, StubFamily::StartModuleThatRunTimeNames })
+        || isOneOf({ StubFamily::CallValueWithCount, StubFamily::CallCellWithCount, StubFamily::StartModuleThatRunTimeNames, StubFamily::ResumeSteppedGenerator })
         || entry == stepGenerator(GeneratorStepCheck::None)
         || entry == regExpMatch(RegExpMatchResult::Record);
     return hasAddressTaken ? IndirectEntry::Call : IndirectEntry::None;
