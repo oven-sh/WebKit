@@ -91,6 +91,8 @@ struct Graph {
     Key keyOf(PropertyKeyID id) const { return id && id.index() < keys.size() ? keys[id.index()] : Key(); }
     // Nothing if the load may find anything. A wildcard stands for all properties.
     std::optional<Referents> load(const Referents&, Key, bool asksPrototypes, Side) const;
+    bool isUnknown(Object object, Side side) const { return objects[object.index()].addedByUnknownCode[side] == object; }
+    bool handsOverCaptures(const Referents& closures, Side) const;
     Risk riskOfRead(const Referents&, Key, bool asksPrototypes, Side) const;
     Risk riskOfWrite(const Referents&, Side) const;
 
