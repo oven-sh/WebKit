@@ -2635,7 +2635,11 @@ static bool mayLoadAddonForSharing(const Facts& facts)
     auto getsNoObjects = [&](const UnseenCodeRecord& load) {
         return load.builtin != Wire::none && std::ranges::any_of(std::array { "BunFfiCFunction"_s, "BunFfiDlopen"_s, "BunFfiLinkSymbols"_s }, [&](ASCIILiteral token) { return builtins.tokenOf(BuiltinID(load.builtin)) == token; });
     };
-    return facts.unseenCodeCanRun() || !std::ranges::all_of(facts.loadsOfMachineCode(), getsNoObjects);
+    // The name may be "node:process", and Link does not count its dlopen() then.
+    auto loadsComputedName = [](const UnseenCodeRecord& record) {
+        return record.cause == UnseenCodeCause::LoadsModuleByName && record.builtin == Wire::none;
+    };
+    return facts.unseenCodeCanRun() || std::ranges::any_of(facts.unseenCode(), loadsComputedName) || !std::ranges::all_of(facts.loadsOfMachineCode(), getsNoObjects);
 }
 
 SharingFacts analyzeSharing(const Facts& facts, BuildContext& build)
