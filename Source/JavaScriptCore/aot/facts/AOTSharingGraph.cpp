@@ -85,7 +85,8 @@ Risk Graph::riskOfRead(const Referents& referents, Key key, bool asksPrototypes,
     Risk risk = Risk::None;
     auto ask = [&](const Referent& referent, BySide<Risk> OfObject::* ofWhole) {
         const OfObject& data = objects[referent.object.index()];
-        if (referent.isNeverHandedOver && data.mayBeKeptByAnother[side])
+        // The Unknown object may stand for an unpublished one, whose writes are not shared.
+        if (referent.isNeverHandedOver && (data.mayBeKeptByAnother[side] || isUnknown(referent.object, side)))
             risk = Risk::Unsafe;
         if (!isPublishedInGraph(data, referent))
             return;
