@@ -169,6 +169,9 @@ bool isClassOfRestrictedObjects(const ClassInfo* classInfo)
 
 bool isRestrictedToThreadSlow(const JSCell* cell)
 {
+    // The cell's own flags are stored after its structure, whose class the caller may have seen.
+    if (!cell->structure()->typeInfo().overridesGetPrototype()) [[likely]]
+        return false;
 #if ENABLE(AOT)
     if (AOT::Object* compiled = AOT::compiledObjectOrNull(cell))
         return compiled->isRestricted();

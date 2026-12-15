@@ -52,6 +52,7 @@ static constexpr double mostSurvive = 0.5;
 static constexpr size_t fixedCostOfHeapInMarkedBytes = 32 * KB;
 
 static constinit thread_local VM* s_currentVM;
+static constinit thread_local VM* s_rootOfCurrentVM;
 static constinit thread_local void* s_originOfStack;
 
 // The group whose other threads this one has stopped.
@@ -72,6 +73,7 @@ VM* VMGroup::currentVM()
 VM* VMGroup::exchangeCurrentVM(VM* vm)
 {
     AOT::Ownership::forgetWordsOfThread();
+    s_rootOfCurrentVM = vm ? &vm->rootVM() : nullptr;
     return std::exchange(s_currentVM, vm);
 }
 
@@ -84,7 +86,7 @@ VM& vmOfCurrentThreadSlow(VM& vm)
 {
     VM* current = s_currentVM;
     // The root is the usual argument, and its thread keeps writing next to its group().
-    if (current && &current->rootVM() == &vm) [[likely]]
+    if (s_rootOfCurrentVM == &vm) [[likely]]
         return *current;
     return current && (current == &vm || current->group() == vm.group()) ? *current : vm;
 }

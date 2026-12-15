@@ -185,6 +185,14 @@ static ALWAYS_INLINE JSCell* arrayToLock(JSValue value)
     return nullptr;
 }
 
+// Of `this`, under the lock of arrayToLock().
+static ALWAYS_INLINE uint64_t lengthUnderLock(JSGlobalObject* globalObject, JSObject* object)
+{
+    if (isJSArray(object) && !isRestrictedToThread(object)) [[likely]]
+        return object->getArrayLengthUnderLock();
+    return toLength(globalObject, object);
+}
+
 enum class RelativeNegativeIndex : bool {
     No,
     Yes,
@@ -500,7 +508,7 @@ JSC_DEFINE_HOST_FUNCTION_WITH_COPY_FOR_THREADS(arrayProtoFuncJoin, (JSGlobalObje
 #endif // USE(BUN_JSC_ADDITIONS)
 
     // 2. Let len be ? ToLength(? Get(O, "length")).
-    uint64_t length = toLength(globalObject, thisObject);
+    uint64_t length = lengthUnderLock(globalObject, thisObject);
     RETURN_IF_EXCEPTION(scope, encodedJSValue());
 
     // 3. If separator is undefined, let separator be the single-element String ",".
@@ -817,7 +825,7 @@ JSC_DEFINE_HOST_FUNCTION_WITH_COPY_FOR_THREADS(arrayProtoFuncSlice, (JSGlobalObj
     EXCEPTION_ASSERT(!!scope.exception() == !thisObj);
     if (!thisObj) [[unlikely]]
         return { };
-    uint64_t length = toLength(globalObject, thisObj);
+    uint64_t length = lengthUnderLock(globalObject, thisObj);
     RETURN_IF_EXCEPTION(scope, { });
 
     uint64_t begin = argumentClampedIndexFromStartOrEnd<RelativeNegativeIndex::Yes>(globalObject, callFrame->argument(0), length);
@@ -894,7 +902,7 @@ static ALWAYS_INLINE std::tuple<uint64_t, IndexingType, std::span<EncodedJSValue
     SharedCellLocker threadLocker { arrayToLock(thisObject) };
     // sortCommit() needs the length that goes with these elements, and a sort with a comparator has read it without the lock.
     if (threadsEnabled() && isJSArray(thisObject)) [[unlikely]]
-        length = thisObject->getArrayLength();
+        length = thisObject->getArrayLengthUnderLock();
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -1401,7 +1409,7 @@ ALWAYS_INLINE JSValue fastIndexOf(JSGlobalObject* globalObject, VM& vm, JSArray*
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     bool canDoFastPath = array->canDoFastIndexedAccess()
-        && array->getArrayLength() == length64 // The effects in getting `index` could have changed the length of this array.
+        && array->getArrayLengthUnderLock() == length64 // The effects in getting `index` could have changed the length of this array.
         && static_cast<uint32_t>(index64) == index64;
     if (!canDoFastPath)
         return JSValue();
@@ -1551,7 +1559,7 @@ JSC_DEFINE_HOST_FUNCTION_WITH_COPY_FOR_THREADS(arrayProtoFuncIndexOf, (JSGlobalO
     EXCEPTION_ASSERT(!!scope.exception() == !thisObject);
     if (!thisObject) [[unlikely]]
         return { };
-    uint64_t length = toLength(globalObject, thisObject);
+    uint64_t length = lengthUnderLock(globalObject, thisObject);
     RETURN_IF_EXCEPTION(scope, { });
     if (!length)
         return JSValue::encode(jsNumber(-1));
@@ -1628,7 +1636,7 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncLastIndexOf, (JSGlobalObject* globalObjec
     EXCEPTION_ASSERT(!!scope.exception() == !thisObject);
     if (!thisObject) [[unlikely]]
         return { };
-    uint64_t length = toLength(globalObject, thisObject);
+    uint64_t length = lengthUnderLock(globalObject, thisObject);
     RETURN_IF_EXCEPTION(scope, { });
     if (!length)
         return JSValue::encode(jsNumber(-1));
@@ -2048,7 +2056,7 @@ JSC_DEFINE_HOST_FUNCTION_WITH_COPY_FOR_THREADS(arrayProtoFuncConcat, (JSGlobalOb
             ASSERT(currentElement.isObject());
             auto* object = asObject(currentElement);
             SharedCellLocker threadLocker { arrayToLock(object) };
-            uint64_t length = toLength(globalObject, object);
+            uint64_t length = lengthUnderLock(globalObject, object);
             RETURN_IF_EXCEPTION(scope, { });
 
             CheckedUint64 checkedResultSize = length;
@@ -2158,7 +2166,7 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncToReversed, (JSGlobalObject* globalObject
     auto* thisObject = thisValue.toObject(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
 
-    uint64_t length = toLength(globalObject, thisObject);
+    uint64_t length = lengthUnderLock(globalObject, thisObject);
     RETURN_IF_EXCEPTION(scope, { });
 
     if (length > std::numeric_limits<uint32_t>::max()) [[unlikely]] {
@@ -2206,7 +2214,7 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncToSorted, (JSGlobalObject* globalObject, 
     auto* thisObject = thisValue.toObject(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
 
-    uint64_t length = toLength(globalObject, thisObject);
+    uint64_t length = lengthUnderLock(globalObject, thisObject);
     RETURN_IF_EXCEPTION(scope, { });
 
     if (length > std::numeric_limits<uint32_t>::max()) [[unlikely]] {
@@ -2254,7 +2262,7 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncWith, (JSGlobalObject* globalObject, Call
     auto* thisObject = thisValue.toObject(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
 
-    uint64_t length = toLength(globalObject, thisObject);
+    uint64_t length = lengthUnderLock(globalObject, thisObject);
     RETURN_IF_EXCEPTION(scope, { });
 
     int64_t actualIndex = argumentUnclampedIndexFromStartOrEnd(globalObject, callFrame->argument(0), length);
@@ -2312,7 +2320,7 @@ JSC_DEFINE_HOST_FUNCTION_WITH_COPY_FOR_THREADS(arrayProtoFuncIncludes, (JSGlobal
     auto* thisObject = thisValue.toObject(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
 
-    uint64_t length = toLength(globalObject, thisObject);
+    uint64_t length = lengthUnderLock(globalObject, thisObject);
     RETURN_IF_EXCEPTION(scope, { });
 
     if (!length)
@@ -2430,7 +2438,7 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncToSpliced, (JSGlobalObject* globalObject,
     auto* thisObject = thisValue.toObject(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
 
-    uint64_t length = toLength(globalObject, thisObject);
+    uint64_t length = lengthUnderLock(globalObject, thisObject);
     RETURN_IF_EXCEPTION(scope, { });
 
     uint64_t start = argumentClampedIndexFromStartOrEnd<RelativeNegativeIndex::Yes>(globalObject, callFrame->argument(0), length);
@@ -2553,7 +2561,7 @@ JSC_DEFINE_HOST_FUNCTION_WITH_COPY_FOR_THREADS(arrayProtoFuncFlat, (JSGlobalObje
     auto* thisObject = thisValue.toObject(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
 
-    uint64_t length = toLength(globalObject, thisObject);
+    uint64_t length = lengthUnderLock(globalObject, thisObject);
     RETURN_IF_EXCEPTION(scope, { });
 
     uint64_t depthNum = 1;
