@@ -51,7 +51,7 @@ for each attempt. Matching backreferences is NP-hard, so no engine is linear for
 
 1. `needsBacktrackingBudget()` bounds the steps of a pattern by its shape. Where that is linear, nothing is counted.
 2. Otherwise the JIT and the bytecode interpreter count steps. A match may take 256, plus 8 for each character it has got from its
-   start, forward or in a lookbehind. A `test()` that the DFG or FTL inlined gets those of up to 1024 characters at once.
+   start, forward or in a lookbehind. A `test()` that the DFG or FTL inlined gets those of the first 1024 characters at once.
    Elsewhere the steps that remain are in a register, but for the code of an image on x86-64 and for code that reads surrogate pairs or
    calls out. The interpreter has a copy that does not count, for patterns that need no budget.
    Where one backtracking engine leaves a match to another, it has got as far as the further of the two.

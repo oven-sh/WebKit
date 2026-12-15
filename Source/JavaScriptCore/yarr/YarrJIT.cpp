@@ -2958,8 +2958,9 @@ class YarrGenerator final : public YarrJITInfo {
     // Where the last lookbehind was entered. A search can get there without a step, and the lookbehind pays when it has gone back.
     MacroAssembler::Address indexOfLookbehindAddress() { return firstIndexAddress().withOffset(sizeof(uint32_t)); }
     MacroAssembler::Address savedIndexAddress() { return remainingStepsAddress().withOffset(3 * sizeof(int64_t)); }
-    // An inlined test gets all its steps at the start, and has this use for the second slot.
-    MacroAssembler::Address savedRegT1Address() { return furthestIndexAddress(); }
+    // An inlined test earns by its index alone, and has this use for the last slot.
+    MacroAssembler::Address savedRegT1Address() { return savedIndexAddress(); }
+    bool earnsForLookbehinds() const { return m_hasBudget && m_pattern.m_containsLookbehinds && m_executionMode != ExecutionMode::InlineTest; }
 
     // Through memory, each step of a loop would wait for the last. Only code that reads surrogate pairs or calls out has another use for the register.
     bool keepsRemainingStepsInRegister() const
@@ -3066,12 +3067,13 @@ class YarrGenerator final : public YarrJITInfo {
             return;
         MacroAssembler::Label begin = m_jit.label();
         if (m_executionMode == ExecutionMode::InlineTest) {
-            // It may look at little of a long subject. Its slow path earns by how far it gets.
+            // It may look at little of a long subject, so it earns the rest by how far it gets.
             constexpr int32_t maxLengthEarnedFor = 1024;
             m_jit.move(MacroAssembler::TrustedImm32(maxLengthEarnedFor), m_regs.regT0);
             MacroAssembler::Jump isLong = m_jit.branch32(MacroAssembler::Above, m_regs.length, m_regs.regT0);
             m_jit.zeroExtend32ToWord(m_regs.length, m_regs.regT0);
             isLong.link(&m_jit);
+            m_jit.store32(m_regs.regT0, furthestIndexAddress());
             m_jit.lshift64(MacroAssembler::TrustedImm32(stepsPerCharacterLog2()), m_regs.regT0);
             m_jit.add64(MacroAssembler::TrustedImm32(Options::regExpBacktrackingAllowance()), m_regs.regT0);
             m_jit.store64(m_regs.regT1, savedRegT1Address());
@@ -3080,7 +3082,7 @@ class YarrGenerator final : public YarrJITInfo {
             m_jit.load64(MacroAssembler::Address(GPRInfo::argumentGPR4, MatchingContextHolder::offsetOfBacktrackingAllowance()), m_regs.regT0);
             m_jit.store32(m_regs.index, furthestIndexAddress());
             m_jit.store32(m_regs.index, firstIndexAddress());
-            if (m_pattern.m_containsLookbehinds)
+            if (earnsForLookbehinds())
                 m_jit.store32(m_regs.index, indexOfLookbehindAddress());
             if (keepsRemainingStepsInRegister())
                 m_jit.move(m_regs.regT0, remainingStepsRegister());
@@ -3106,15 +3108,6 @@ class YarrGenerator final : public YarrJITInfo {
         if (!m_hasBudget && !reportsMatchLimit)
             return;
 
-        if (m_executionMode == ExecutionMode::InlineTest) {
-            for (auto& overdraft : m_overdrafts)
-                overdraft.from.link(&m_jit);
-            // The DFG lends us the register of the RegExpObject, which its slow path needs.
-            m_jit.load64(savedRegT1Address(), m_regs.regT1);
-            m_jit.move(MacroAssembler::TrustedImmPtr((void*)static_cast<size_t>(JSRegExpResult::JITCodeFailure)), m_regs.returnRegister);
-            return;
-        }
-
         // Several places share the code that earns steps, and leave their number for the way back.
         constexpr size_t maxOverdraftsSharingCode = 16;
         MacroAssembler::JumpList exhausted;
@@ -3130,7 +3123,7 @@ class YarrGenerator final : public YarrJITInfo {
             }
             earn.link(&m_jit);
             m_jit.store64(keepsRemainingStepsInRegister() ? remainingStepsRegister() : m_regs.regT0, remainingStepsAddress());
-            if (m_pattern.m_containsLookbehinds) {
+            if (earnsForLookbehinds()) {
                 m_jit.store64(m_regs.index, savedIndexAddress());
                 movePositionForBudgetToIndex(m_regs.regT0);
             }
@@ -3143,12 +3136,21 @@ class YarrGenerator final : public YarrJITInfo {
             exhausted.append(m_jit.branchTest64(MacroAssembler::Signed, m_regs.regT0));
             if (keepsRemainingStepsInRegister())
                 m_jit.move(m_regs.regT0, remainingStepsRegister());
-            if (m_pattern.m_containsLookbehinds)
+            if (earnsForLookbehinds())
                 m_jit.load64(savedIndexAddress(), m_regs.index);
             for (size_t i = 1; i < overdrafts.size(); ++i)
                 m_jit.branch8(MacroAssembler::Equal, overdraftNumberAddress(), MacroAssembler::TrustedImm32(i)).linkTo(overdrafts[i].resume, &m_jit);
             m_jit.jump(overdrafts[0].resume);
         }
+
+        if (m_executionMode == ExecutionMode::InlineTest) {
+            exhausted.link(&m_jit);
+            // The DFG lends us the register of the RegExpObject, which its slow path needs.
+            m_jit.load64(savedRegT1Address(), m_regs.regT1);
+            m_jit.move(MacroAssembler::TrustedImmPtr((void*)static_cast<size_t>(JSRegExpResult::JITCodeFailure)), m_regs.returnRegister);
+            return;
+        }
+
         MacroAssembler::JumpList hasFurthestIndex;
         MacroAssembler::JumpList keepsMatch;
         if (reportsMatchLimit) {
@@ -3184,7 +3186,7 @@ class YarrGenerator final : public YarrJITInfo {
     // positionForBudget(), in the index for want of another register.
     void movePositionForBudgetToIndex(MacroAssembler::RegisterID scratch)
     {
-        ASSERT(m_pattern.m_containsLookbehinds);
+        ASSERT(earnsForLookbehinds());
         m_jit.load32(firstIndexAddress(), scratch);
         MacroAssembler::Jump isAhead = m_jit.branch32(MacroAssembler::AboveOrEqual, m_regs.index, scratch);
         m_jit.add32(scratch, scratch);
@@ -3223,7 +3225,7 @@ class YarrGenerator final : public YarrJITInfo {
         finishExiting.link(&m_jit);
         if (m_hasBudget) {
             // How far it got. The interpreter can be over budget long before it gets there, and then all of this is wasted too.
-            if (m_pattern.m_containsLookbehinds)
+            if (earnsForLookbehinds())
                 movePositionForBudgetToIndex(m_regs.regT1);
             m_jit.load32(furthestIndexAddress(), m_regs.regT1);
             m_jit.moveConditionally32(MacroAssembler::Above, m_regs.index, m_regs.regT1, m_regs.index, m_regs.regT1, m_regs.returnRegister2);
@@ -7886,7 +7888,7 @@ class YarrGenerator final : public YarrJITInfo {
                 unsigned parenthesesFrameLocation = term->frameLocation;
                 storeToFrame(m_regs.index, parenthesesFrameLocation + BackTrackInfoParentheticalAssertion::beginIndex());
 
-                if (m_hasBudget && op.m_direction == Forward && term->matchDirection() == Backward)
+                if (earnsForLookbehinds() && op.m_direction == Forward && term->matchDirection() == Backward)
                     m_jit.store32(m_regs.index, indexOfLookbehindAddress());
 
                 // Realign the index register to the assertion point. In a forward
