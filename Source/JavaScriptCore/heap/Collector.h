@@ -132,6 +132,7 @@ public:
 
     // Whether no other thread marks or mutates. That lasts until the visitor donates, or its thread is done draining.
     bool marksAlone(const SlotVisitor&);
+    bool marksAloneBesideMutators(const SlotVisitor&);
 
     bool hasStartedHelpers() const { return m_hasStartedHelpers.load(std::memory_order_relaxed); }
     // Between the two calls, a collection that starts its helpers lazily starts none: the thread that conducts it marks alone.
@@ -267,6 +268,7 @@ private:
     // are here for both. Behind it the demand changes with m_markingMutex held: a helper that leaves takes it away
     // (helperWillLeave), recallHelpers() gives it back, and the End phase takes it away for the last time.
     void startHelpers();
+    bool helpersMayMark();
 
     // Whether the collection goes on when a mutator polls (Heap::stopIfNecessary), and not before: the concurrent phase
     // with the conn on a mutator. Nothing says when that is. A mutator can sleep in Atomics.wait or in a system call with

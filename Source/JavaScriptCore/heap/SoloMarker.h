@@ -30,8 +30,11 @@ public:
     // Returns about how many bytes it visited.
     static size_t drain(SlotVisitor&, MarkStackArray&, size_t bytes, MonotonicTime timeout);
 
+    // In a VMGroup it also works in company: with atomic marks if others mark, and a fence for each batch if others mutate.
+    static bool tryDrainInCompany(SlotVisitor&, MarkStackArray&, MonotonicTime timeout);
+
 private:
-    class Appender;
+    template<bool hasCompany> class Appender;
 
     // What it takes to visit the cells of one Structure.
     struct Plan {
@@ -56,8 +59,9 @@ private:
     explicit SoloMarker(SlotVisitor&);
     ~SoloMarker();
 
-    bool drainUntil(MarkStackArray&, size_t bytesVisited);
-    void visitWithoutPlans(std::span<JSCell*>);
+    static bool isEnabledFor(SlotVisitor&);
+    template<bool hasCompany> bool drainUntil(MarkStackArray&, size_t bytesVisited);
+    template<bool hasCompany> void visitWithoutPlans(std::span<JSCell*>);
     PRESERVE_MOST void makePlan(Plan&, JSCell*);
     PRESERVE_MOST void prepareBlockOf(HeapCell*);
     PRESERVE_MOST void spill(size_t count);
@@ -68,9 +72,13 @@ private:
     size_t m_bytesMarkedInVM { 0 };
     size_t m_bytesVisited { 0 };
     JSCell** m_top;
+    // These are marked, but not grey. To a mutator, one that is black from the last collection looks visited.
+    // A store then has it visited twice, and extra memory that it gains counts twice until the next full collection.
     std::array<JSCell*, capacity + maxFieldsOfPlan> m_stack;
     std::array<JSCell*, batchSize> m_batch;
     std::array<Plan, 128> m_plans;
+    // Only set in company.
+    bool m_othersMark;
 };
 
 } // namespace JSC

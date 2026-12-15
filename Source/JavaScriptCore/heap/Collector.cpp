@@ -626,7 +626,7 @@ NEVER_INLINE bool Collector::runBeginPhase(GCConductor conn)
                 bytesToVisit += heap.m_sizeAfterLastCollect;
             });
         }
-        if (m_group && bytesToVisit >= Options::minBytesToMarkInBatches()) {
+        if (m_group && bytesToVisit >= Options::minBytesToMarkInBatches() && (!Options::useSoloMarking() || !Options::minBytesToMarkInBatches())) {
             dataLogIf(Options::logGC(), "in batches ");
             forEachSlotVisitor([](SlotVisitor& visitor) {
                 visitor.startDrainingInBatches();
@@ -747,13 +747,24 @@ bool Collector::canSkipMarking()
     return result;
 }
 
+ALWAYS_INLINE bool Collector::helpersMayMark()
+{
+    return Options::useGlobalGC() || (hasStartedHelpers() && !m_parallelSlotVisitors.isEmpty());
+}
+
 bool Collector::marksAlone(const SlotVisitor& visitor)
 {
-    if (Options::useGlobalGC() || (hasStartedHelpers() && !m_parallelSlotVisitors.isEmpty()))
+    if (helpersMayMark())
         return false;
     if (&visitor == m_collectorSlotVisitor.get())
         return visitor.mutatorsAreStopped() && !(m_group && m_helpingThreads->size());
     return !m_group && &visitor == heap().m_mutatorSlotVisitor.get() && (heap().m_worldState.load() & Heap::mutatorHasConnBit);
+}
+
+bool Collector::marksAloneBesideMutators(const SlotVisitor& visitor)
+{
+    // The mutators of a group only mark in pauses.
+    return m_group && !helpersMayMark() && &visitor == m_collectorSlotVisitor.get() && !visitor.mutatorsAreStopped();
 }
 
 void Collector::startHelpers()

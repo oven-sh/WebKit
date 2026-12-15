@@ -798,6 +798,10 @@ NEVER_INLINE void SlotVisitor::drain(MonotonicTime timeout)
                         SoloMarker::drain(*this, stack, Options::numberOfGCMarkers() > 1 ? bytesBetweenDonations : SIZE_MAX, timeout);
                         return IterationStatus::Done;
                     }
+                    if (threadsEnabled()) [[unlikely]] {
+                        if (SoloMarker::tryDrainInCompany(*this, stack, timeout))
+                            return IterationStatus::Done;
+                    }
                     UnlimitedDrainBudget budget;
                     drainStack(stack, countdown, budget);
                     return IterationStatus::Done;
