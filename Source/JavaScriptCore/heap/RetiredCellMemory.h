@@ -134,13 +134,13 @@ private:
 };
 
 // The heaps of a VMGroup share their cage, so they share the list of each kind too. A subspace has the same name in all of them.
+// Subspaces of different classes must have different names, or they would take each other's blocks.
 class RetiredMemoryOfGroup {
     WTF_MAKE_NONCOPYABLE(RetiredMemoryOfGroup);
 public:
     RetiredMemoryOfGroup();
 
     RetiredPages& pages() LIFETIME_BOUND { return m_pages; }
-    RetiredMemory& blocksOfIsoSubspaces() LIFETIME_BOUND { return m_blocksOfIsoSubspaces; }
     RetiredMemory& blocksOf(const ASCIICString& subspaceName, size_t cellSize) LIFETIME_BOUND { return ensureKind(subspaceName, cellSize).blocks; }
     RetiredLargeCells& largeCellsOf(const ASCIICString& subspaceName) LIFETIME_BOUND { return ensureKind(subspaceName, 0).largeCells; }
 
@@ -152,7 +152,6 @@ public:
                 functor(piece);
         };
         Locker locker { m_lock };
-        visit(m_blocksOfIsoSubspaces);
         for (auto& kind : m_kinds) {
             visit(kind->blocks);
             for (auto& list : kind->largeCells.m_bySize)
@@ -174,7 +173,6 @@ private:
     Kind& ensureKind(const ASCIICString& subspaceName, size_t cellSize);
 
     RetiredPages m_pages;
-    RetiredMemory m_blocksOfIsoSubspaces;
     Lock m_lock;
     Vector<std::unique_ptr<Kind>> m_kinds WTF_GUARDED_BY_LOCK(m_lock);
 };

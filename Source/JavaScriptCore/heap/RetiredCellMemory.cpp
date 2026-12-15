@@ -276,10 +276,7 @@ void RetiredLargeCells::freeAll(MarkedSpace& space, AlignedMemoryAllocator& allo
     }
 }
 
-RetiredMemoryOfGroup::RetiredMemoryOfGroup()
-    : m_blocksOfIsoSubspaces(MarkedBlock::blockSize)
-{
-}
+RetiredMemoryOfGroup::RetiredMemoryOfGroup() = default;
 
 RetiredMemoryOfGroup::Kind::Kind()
     : blocks(MarkedBlock::blockSize)

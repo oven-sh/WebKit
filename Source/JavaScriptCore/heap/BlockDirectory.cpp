@@ -62,10 +62,6 @@ BlockDirectory::~BlockDirectory()
         m_localAllocators.begin()->remove();
 }
 
-#if BUSE(HARDENED_MALLOC)
-static bool cellsHoldChosenWords(Subspace&);
-#endif
-
 void BlockDirectory::setSubspace(Subspace* subspace)
 {
     m_attributes = subspace->attributes();
@@ -73,7 +69,7 @@ void BlockDirectory::setSubspace(Subspace* subspace)
 #if BUSE(HARDENED_MALLOC)
     JSC::Heap& heap = subspace->space().heap();
     if (auto* shared = subspace->alignedMemoryAllocator() == heap.cagedAllocator.get() ? heap.cage().retiredMemoryOfGroup() : nullptr)
-        m_retiredBlocksOfKind = cellsHoldChosenWords(*subspace) ? &shared->blocksOf(subspace->name(), m_cellSize) : &shared->blocksOfIsoSubspaces();
+        m_retiredBlocksOfKind = &shared->blocksOf(subspace->name(), m_cellSize);
 #endif
 }
 
@@ -152,22 +148,9 @@ MarkedBlock::Handle* BlockDirectory::findBlockForAllocation(LocalAllocator& allo
 }
 
 #if BUSE(HARDENED_MALLOC)
-// The classes whose blocks have a list of their own. (An IsoSubspace has the name of its class.)
-static bool cellsHoldChosenWords(Subspace& subspace)
-{
-    if (!subspace.isIsoSubspace())
-        return true;
-    static constexpr ASCIILiteral names[] = { "DateInstance"_s, "NumberObject"_s, "TemporalDuration"_s, "TemporalInstant"_s, "TemporalPlainDate"_s, "TemporalPlainDateTime"_s, "TemporalPlainTime"_s, "TemporalZonedDateTime"_s, "RegExpObject"_s, "JSBoundFunction"_s, "JSPromise"_s, "Exception"_s };
-    return std::ranges::any_of(names, [&](ASCIILiteral name) {
-        return equalSpans(subspace.name().span(), name.span());
-    });
-}
-
 RetiredMemory& BlockDirectory::retiredBlocks()
 {
     markedSpace().heap().assertIsAccessHolder();
-    if (!m_retiredBlocksOfKind)
-        m_retiredBlocksOfKind = cellsHoldChosenWords(*subspace()) ? &m_retiredBlocks : &markedSpace().heap().cagedAllocator->retiredBlocksOfIsoSubspaces();
     return *m_retiredBlocksOfKind;
 }
 
