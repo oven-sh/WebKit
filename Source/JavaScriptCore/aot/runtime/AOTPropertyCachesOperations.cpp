@@ -251,7 +251,7 @@ static bool tryStoreToPermanentDictionary(const NamedAccess& access, JSObject* o
     if (flattenOnce(vm, object))
         return false;
     unsigned attributes = 0;
-    PropertyOffset offset = object->type() == FinalObjectType ? structure->get(vm, uid, attributes) : invalidOffset;
+    PropertyOffset offset = object->type() == FinalObjectType && !structure->typeInfo().overridesPut() ? structure->get(vm, uid, attributes) : invalidOffset;
     if (!isValidOffset(offset) || attributes & PropertyAttribute::ReadOnlyOrAccessorOrCustomAccessorOrValue || structure->isImmutableProperty(uid) || isWriteJudgedByWriter(structure, uid) || structure->mayBePrototype()) {
         JSValue(object).putInline(access.instance->globalObject, access.ident, value, slot);
         return true;
