@@ -45,3 +45,6 @@ if (!jscOptions().useRegExpImageMode) {
     nextMatches(regExp, subject, 9000);
     shouldBeWithin(nextMatches(regExp, subject, 1).answeredByLinearEngine, 1, 1, "automata behind many losses");
 }
+
+// Each match reads a few hundred characters once, and no two paths through the table meet.
+shouldBeWithin(nextMatches(/a(?=(.{1,300}))/g, "a".repeat(8300), 8000).stepsOfLinearEngine, 1, 4e6, "windows");

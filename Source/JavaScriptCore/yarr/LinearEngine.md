@@ -65,7 +65,7 @@ for each attempt. Matching backreferences is NP-hard, so no engine is linear for
    with half as much after each that does not: a path through a long lookaround can read much of the table again. A path may run into
    debt, which is paid before the next. Automata that keep failing in a subject get less and less too, but neither gets less than
    2^-6 of the waste. All this is for searches in which some match has read far (`Search::hasReadFar`). In others the table only
-   finishes matches that are over budget.
+   finishes matches that are over budget, and gets less once hundreds of them have cost it more than backtracking.
 7. Where the table falls behind like that, each match reads far but hardly repeats itself, and backtracking is the fastest. The next
    matches then begin on it with the allowance that the last one needed (`Search::allowanceToGoFirst`). The table still gets its share.
 8. When backtracking reaches `Yarr::matchLimit` or runs out of memory, with a budget or without, the linear engine goes on alone.

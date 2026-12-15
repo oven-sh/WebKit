@@ -108,8 +108,13 @@ struct LinearMatcher::Search {
     void didFillTable() { trust = std::min(trust + hasReadFar, 3); }
     void didMatchWithTable(bool hasMatched, int64_t steps)
     {
-        if (!hasReadFar)
+        if (!hasReadFar) {
+            // Paths through a counted loop meet after as many matches as its count. It takes many to tell that they never do, as in /(?=(.{300}))/g.
+            constexpr int patience = 256;
+            lossesOfTable = std::clamp(lossesOfTable + (hasMatched && steps <= wasteOfMatch ? -1 : 1), 0, patience + maxDistrust);
+            trust = std::min(patience - lossesOfTable, 0);
             return;
+        }
         constexpr int maxTrust = 10;
         // The waste of this match says little if the table has answered early.
         wasteOfHardMatch = std::max(wasteOfMatch, wasteOfHardMatch - wasteOfHardMatch / 16);
@@ -143,6 +148,8 @@ struct LinearMatcher::Search {
     unsigned matchesToWaitForBacktracking { 0 };
     // In a row. What automata have built is kept, so it takes a few to tell that they are not worth it.
     unsigned lossesOfAutomata { 0 };
+    // Less its wins. They count only until a match has read far.
+    int lossesOfTable { 0 };
     std::unique_ptr<LinearTable> table { };
     std::unique_ptr<LinearBacktracker> backtracker { };
     bool isOutOfMemory { false };
@@ -197,7 +204,8 @@ void LinearMatcher::earn(Search& search, int64_t waste)
     int64_t creditForTable = search.trust < 0 ? waste >> -search.trust : std::min(waste, ampleSteps >> search.trust) << search.trust;
     search.waste = std::min(search.waste + waste, ampleSteps);
     search.wasteOfMatch = std::min(search.wasteOfMatch + waste, ampleSteps / 4);
-    search.hasReadFar |= 4 * search.wasteOfMatch >= search.length;
+    if (4 * search.wasteOfMatch >= search.length && !std::exchange(search.hasReadFar, true))
+        search.trust = 0;
     // Otherwise many cheap matches would save up for one that backtracking does far better.
     constexpr int64_t maxSavings = 1 << 20;
     m_credit = std::min(m_credit, maxSavings) + (waste >> std::min<unsigned>(search.lossesOfAutomata / 8, maxDistrust));
@@ -543,7 +551,7 @@ std::optional<MatchResult> LinearMatcher::matchWithTable(const Request& request,
         return std::nullopt;
     if (!wasFull)
         search.stepsToFillTable = search.table->steps();
-    if (!search.tableHasCredit() && (search.hasReadFar || search.stepsGivenUp) && !search.isAlone)
+    if (!search.tableHasCredit() && (search.hasReadFar || search.stepsGivenUp || search.trust < 0) && !search.isAlone)
         return std::nullopt;
     search.stepsGivenUp = 0;
     auto giveUp = [&search, steps = search.table->steps()] {
