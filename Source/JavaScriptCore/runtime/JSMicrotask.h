@@ -45,8 +45,8 @@ void runInternalMicrotask(JSGlobalObject*, VM&, InternalMicrotask, uint8_t paylo
 void runInternalMicrotask(JSGlobalObject*, VM&, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, MicrotaskCallCache* = nullptr);
 #endif
 
-// As the first resolving functions, for a promise that script settles while promise hooks are set.
-void settleFirstWithHooks(JSGlobalObject*, VM&, JSPromise*, JSValue resolution, JSPromise::Status);
+// Settles like the first resolving functions (only the first call counts), for a promise that script settles while promise hooks are set.
+void settleIfUnresolvedWithHooks(JSGlobalObject*, VM&, JSPromise*, JSValue resolution, JSPromise::Status);
 
 void asyncModuleResolveEvaluation(JSGlobalObject*, VM&, ThrowScope&, JSModuleRecord*, JSValue result);
 

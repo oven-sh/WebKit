@@ -2398,9 +2398,9 @@ static JSC_DECLARE_HOST_FUNCTION(functionSetAsyncContext);
 static JSC_DECLARE_HOST_FUNCTION(functionSetPromiseHooks);
 static JSC_DECLARE_HOST_FUNCTION(functionSetHeapSizeLimit);
 static JSC_DECLARE_HOST_FUNCTION(functionHeapSizeLimit);
-static JSC_DECLARE_HOST_FUNCTION(functionTimesHeapSizeLimitWasReached);
+static JSC_DECLARE_HOST_FUNCTION(functionHeapSizeLimitReachedCount);
 static JSC_DECLARE_HOST_FUNCTION(functionMarkingVersion);
-static JSC_DECLARE_HOST_FUNCTION(functionSpecifiersOfRequestsWithAttributes);
+static JSC_DECLARE_HOST_FUNCTION(functionRequestSpecifiersWithAttributes);
 static JSC_DECLARE_HOST_FUNCTION(functionSetMaxStackUsage);
 #endif
 #if ENABLE(FFI)
@@ -4584,19 +4584,19 @@ JSC_DEFINE_HOST_FUNCTION(functionSetPromiseHooks, (JSGlobalObject* globalObject,
     return JSValue::encode(jsUndefined());
 }
 
-static thread_local unsigned timesHeapSizeLimitWasReached;
-static thread_local unsigned timesHeapSizeLimitWasReachedWithCollectionDeferred;
+static thread_local unsigned heapSizeLimitReachedCount;
+static thread_local unsigned heapSizeLimitReachedWhileDeferredCount;
 
 // Usage: $vm.setHeapSizeLimit(bytes, maxEdenBytes, stays). $vm.heapSizeLimit() is zero once the limit is reached, unless it stays.
 // With "terminate" for stays, the script ends there.
 JSC_DEFINE_HOST_FUNCTION(functionSetHeapSizeLimit, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     DollarVMAssertScope assertScope;
-    timesHeapSizeLimitWasReached = 0;
-    timesHeapSizeLimitWasReachedWithCollectionDeferred = 0;
+    heapSizeLimitReachedCount = 0;
+    heapSizeLimitReachedWhileDeferredCount = 0;
     auto count = [](VM& vm) {
-        timesHeapSizeLimitWasReached++;
-        timesHeapSizeLimitWasReachedWithCollectionDeferred += vm.heap.isDeferred();
+        heapSizeLimitReachedCount++;
+        heapSizeLimitReachedWhileDeferredCount += vm.heap.isDeferred();
     };
     auto remove = [](VM& vm) { vm.heap.setSizeLimit(0, 0, nullptr); };
     auto terminate = [](VM& vm) { vm.notifyNeedTermination(); };
@@ -4606,11 +4606,11 @@ JSC_DEFINE_HOST_FUNCTION(functionSetHeapSizeLimit, (JSGlobalObject* globalObject
     return JSValue::encode(jsUndefined());
 }
 
-// Usage: $vm.timesHeapSizeLimitWasReached(withCollectionDeferred)
-JSC_DEFINE_HOST_FUNCTION(functionTimesHeapSizeLimitWasReached, (JSGlobalObject*, CallFrame* callFrame))
+// Usage: $vm.heapSizeLimitReachedCount(withCollectionDeferred)
+JSC_DEFINE_HOST_FUNCTION(functionHeapSizeLimitReachedCount, (JSGlobalObject*, CallFrame* callFrame))
 {
     DollarVMAssertScope assertScope;
-    return JSValue::encode(jsNumber(callFrame->argument(0).isTrue() ? timesHeapSizeLimitWasReachedWithCollectionDeferred : timesHeapSizeLimitWasReached));
+    return JSValue::encode(jsNumber(callFrame->argument(0).isTrue() ? heapSizeLimitReachedWhileDeferredCount : heapSizeLimitReachedCount));
 }
 
 // Goes up by one with each full collection.
@@ -4626,7 +4626,7 @@ JSC_DEFINE_HOST_FUNCTION(functionHeapSizeLimit, (JSGlobalObject* globalObject, C
     return JSValue::encode(jsNumber(globalObject->vm().heap.sizeLimit()));
 }
 
-// Usage: $vm.setMaxStackUsage(bytes, byOption). The second needs --disableOptionsFreezingForTesting.
+// Usage: $vm.setMaxStackUsage(bytes, useOption). The second needs --disableOptionsFreezingForTesting.
 JSC_DEFINE_HOST_FUNCTION(functionSetMaxStackUsage, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     DollarVMAssertScope assertScope;
@@ -4640,8 +4640,8 @@ JSC_DEFINE_HOST_FUNCTION(functionSetMaxStackUsage, (JSGlobalObject* globalObject
     return JSValue::encode(jsUndefined());
 }
 
-// Usage: $vm.specifiersOfRequestsWithAttributes(sourceOfModule). One for each request, after ModuleAnalyzer::nameRequestsWithAttributes().
-JSC_DEFINE_HOST_FUNCTION(functionSpecifiersOfRequestsWithAttributes, (JSGlobalObject* globalObject, CallFrame* callFrame))
+// Usage: $vm.requestSpecifiersWithAttributes(sourceOfModule). One for each request, after ModuleAnalyzer::includeAttributesInRequestNames().
+JSC_DEFINE_HOST_FUNCTION(functionRequestSpecifiersWithAttributes, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     DollarVMAssertScope assertScope;
     VM& vm = globalObject->vm();
@@ -4654,14 +4654,14 @@ JSC_DEFINE_HOST_FUNCTION(functionSpecifiersOfRequestsWithAttributes, (JSGlobalOb
     if (!node)
         return JSValue::encode(jsUndefined());
     ModuleAnalyzer analyzer(globalObject, globalObject->moduleLoader(), vm.propertyNames->emptyIdentifier, source, node->features());
-    analyzer.nameRequestsWithAttributes();
+    analyzer.includeAttributesInRequestNames();
     auto record = analyzer.analyze(*node);
     if (!record)
         return JSValue::encode(jsUndefined());
     JSArray* result = constructEmptyArray(globalObject, nullptr);
     RETURN_IF_EXCEPTION(scope, { });
     for (auto& request : record.value()->requestedModules()) {
-        result->push(globalObject, jsString(vm, ModuleAnalyzer::specifierOfRequest(request.m_specifier)));
+        result->push(globalObject, jsString(vm, ModuleAnalyzer::specifierFromRequestName(request.m_specifier)));
         RETURN_IF_EXCEPTION(scope, { });
     }
     return JSValue::encode(result);
@@ -6792,9 +6792,9 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, alwaysAllow, "setPromiseHooks"_s, functionSetPromiseHooks, 4);
     addFunction(vm, alwaysAllow, "setHeapSizeLimit"_s, functionSetHeapSizeLimit, 2);
     addFunction(vm, alwaysAllow, "heapSizeLimit"_s, functionHeapSizeLimit, 0);
-    addFunction(vm, alwaysAllow, "timesHeapSizeLimitWasReached"_s, functionTimesHeapSizeLimitWasReached, 0);
+    addFunction(vm, alwaysAllow, "heapSizeLimitReachedCount"_s, functionHeapSizeLimitReachedCount, 0);
     addFunction(vm, alwaysAllow, "markingVersion"_s, functionMarkingVersion, 0);
-    addFunction(vm, alwaysAllow, "specifiersOfRequestsWithAttributes"_s, functionSpecifiersOfRequestsWithAttributes, 1);
+    addFunction(vm, alwaysAllow, "requestSpecifiersWithAttributes"_s, functionRequestSpecifiersWithAttributes, 1);
     addFunction(vm, alwaysAllow, "setMaxStackUsage"_s, functionSetMaxStackUsage, 1);
 #endif
 #if ENABLE(FFI)

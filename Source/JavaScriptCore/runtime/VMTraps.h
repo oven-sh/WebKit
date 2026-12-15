@@ -182,12 +182,12 @@ public:
     static_assert(NumberOfEvents <= bitsInBitField);
     static constexpr BitField AllEvents = (1ull << NumberOfEvents) - 1;
     static constexpr BitField AsyncEvents = AllEvents & ~NeedExceptionHandling;
-    static constexpr BitField EventsForBytecodeOnly = NeedDebuggerBreak | NeedHeapSizeLimitHandling;
-    static constexpr BitField NonDebuggerEvents = AllEvents & ~EventsForBytecodeOnly;
-    static constexpr BitField NonDebuggerAsyncEvents = AsyncEvents & ~EventsForBytecodeOnly;
+    static constexpr BitField BytecodeOnlyEvents = NeedDebuggerBreak | NeedHeapSizeLimitHandling;
+    static constexpr BitField NonDebuggerEvents = AllEvents & ~BytecodeOnlyEvents;
+    static constexpr BitField NonDebuggerAsyncEvents = AsyncEvents & ~BytecodeOnlyEvents;
     // BBQ and OMG poll where nothing may collect. They leave the other events to bytecode, until these are overdue.
-    static constexpr BitField EventsForWasmEntry = NonDebuggerAsyncEvents;
-    static constexpr BitField EventsForWasmLoop = EventsForWasmEntry | NeedDebuggerBreak;
+    static constexpr BitField WasmEntryEvents = NonDebuggerAsyncEvents;
+    static constexpr BitField WasmLoopEvents = WasmEntryEvents | NeedDebuggerBreak;
 
     static constexpr bool isAsyncEvent(BitField event)
     {
@@ -216,9 +216,9 @@ public:
     static constexpr ptrdiff_t offsetOfTrapsBits() { return OBJECT_OFFSETOF(VMTraps, m_trapBits); }
 
     static constexpr ptrdiff_t offsetOfWasmPollsUntilOverdue() { return OBJECT_OFFSETOF(VMTraps, m_wasmPollsUntilOverdue); }
-    bool eventsForBytecodeAreOverdue() const { return m_wasmPollsUntilOverdue < 0; }
+    bool areBytecodeOnlyEventsOverdue() const { return m_wasmPollsUntilOverdue < 0; }
     // On the mutator, or while it is stopped.
-    void setEventsForBytecodeAreOverdue(bool areOverdue) { m_wasmPollsUntilOverdue = areOverdue ? -1 : wasmPollsUntilOverdue; }
+    void setBytecodeOnlyEventsOverdue(bool areOverdue) { m_wasmPollsUntilOverdue = areOverdue ? -1 : initialWasmPollsUntilOverdue; }
 
     enum class DeferAction {
         DeferForAWhile,
@@ -352,8 +352,8 @@ private:
     bool m_isShuttingDown { false };
     bool m_suspendedTerminationException { false };
     bool m_threadStopRequested { false };
-    static constexpr int32_t wasmPollsUntilOverdue = 1 << 24;
-    int32_t m_wasmPollsUntilOverdue { wasmPollsUntilOverdue };
+    static constexpr int32_t initialWasmPollsUntilOverdue = 1 << 24;
+    int32_t m_wasmPollsUntilOverdue { initialWasmPollsUntilOverdue };
     bool m_trapsDeferred { false };
 
     // Protects against a race between VMManager::requestResumeAll() and VMManager::notifyVMActivation()

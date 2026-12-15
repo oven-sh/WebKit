@@ -785,7 +785,7 @@ AbstractModuleRecord* JSModuleLoader::getImportedModule(AbstractModuleRecord* re
     return iter->value.m_module.get();
 }
 
-JSValue JSModuleLoader::asyncContextOfLoad(JSCell* payload)
+JSValue JSModuleLoader::moduleLoadAsyncContext(JSCell* payload)
 {
     ASSERT(isModuleLoaderHostDefinedPayload(payload));
     if (auto* state = dynamicDowncast<ModuleGraphLoadingState>(payload))
@@ -803,7 +803,7 @@ void ModuleLoaderAsyncContextScope::enterOutsideSynchronousDrain(VM& vm, JSGloba
 ModuleEvaluationAsyncContextScope::ModuleEvaluationAsyncContextScope(VM& vm, JSGlobalObject* globalObject, JSValue asyncContext)
     : ModuleLoaderJobAsyncContextScope(vm, globalObject, asyncContext)
     , m_vm(vm)
-    , m_asyncContextOfLoad(asyncContext)
+    , m_moduleLoadAsyncContext(asyncContext)
     , m_outer(std::exchange(vm.m_moduleEvaluationAsyncContextScope, this))
 {
 }
@@ -817,10 +817,10 @@ ModuleEvaluationAsyncContextScope::ModuleEvaluationAsyncContextScope(VM& vm, Cal
 }
 
 #if ENABLE(AOT)
-ModuleEvaluationAsyncContextScope::ModuleEvaluationAsyncContextScope(VM& vm, JSGlobalObject* globalObject, JSValue asyncContext, CallMadeAgainTag)
+ModuleEvaluationAsyncContextScope::ModuleEvaluationAsyncContextScope(VM& vm, JSGlobalObject* globalObject, JSValue asyncContext, RestartedImportTag)
     : ModuleLoaderJobAsyncContextScope(vm, DoNotEnter)
     , m_vm(vm)
-    , m_asyncContextOfLoad(asyncContext)
+    , m_moduleLoadAsyncContext(asyncContext)
     , m_outer(std::exchange(vm.m_moduleEvaluationAsyncContextScope, this))
 {
     if (!vm.isAsyncContextTrackingEnabled())
@@ -838,17 +838,17 @@ ModuleEvaluationAsyncContextScope::~ModuleEvaluationAsyncContextScope()
 JSValue JSModuleLoader::asyncContextForLoad(VM& vm, JSGlobalObject* globalObject)
 {
     JSValue asyncContext = AsyncContextSwapScope::current(vm, globalObject);
-    if (asyncContext.isUndefined() || !vm.asyncContextOfLoadFilter) [[likely]]
+    if (asyncContext.isUndefined() || !vm.moduleLoadAsyncContextFilter) [[likely]]
         return asyncContext;
-    return vm.asyncContextOfLoadFilter(globalObject, asyncContext);
+    return vm.moduleLoadAsyncContextFilter(globalObject, asyncContext);
 }
 
-JSValue JSModuleLoader::asyncContextOfModulesThatWait(VM& vm, JSGlobalObject* globalObject)
+JSValue JSModuleLoader::asyncContextForAsyncParentModules(VM& vm, JSGlobalObject* globalObject)
 {
     auto* evaluation = vm.m_moduleEvaluationAsyncContextScope;
     if (!evaluation)
         return { };
-    return evaluation->handsOnWhatIsCurrent() ? asyncContextForLoad(vm, globalObject) : evaluation->asyncContextOfLoad();
+    return evaluation->propagatesCurrentAsyncContext() ? asyncContextForLoad(vm, globalObject) : evaluation->moduleLoadAsyncContext();
 }
 #endif
 
@@ -979,7 +979,7 @@ JSPromise* JSModuleLoader::hostLoadImportedModule(JSGlobalObject* globalObject, 
         {
 #if USE(BUN_JSC_ADDITIONS)
             // The hooks of the host run under the async context of the load, whoever makes the request, and what a hook leaves in the slot ends with the hook.
-            ModuleLoaderAsyncContextScope asyncContextOfHook(vm, globalObject, asyncContextOfLoad(payload));
+            ModuleLoaderAsyncContextScope hookAsyncContextScope(vm, globalObject, moduleLoadAsyncContext(payload));
 #endif
             resolved = resolve(globalObject, specifier, referrerKey, scriptFetcher, useImportMap);
         }
@@ -1208,7 +1208,7 @@ JSPromise* JSModuleLoader::hostLoadImportedModule(JSGlobalObject* globalObject, 
         // Per "fetch the descendants of a module script", the referrer is the referring module's base URL.
         if (!promise) {
 #if USE(BUN_JSC_ADDITIONS)
-            ModuleLoaderAsyncContextScope asyncContextOfHook(vm, globalObject, asyncContextOfLoad(payload));
+            ModuleLoaderAsyncContextScope hookAsyncContextScope(vm, globalObject, moduleLoadAsyncContext(payload));
 #endif
             promise = fetch(globalObject, identifierToJSValue(vm, resolved), moduleReferrer(referrerKey), moduleRequest.m_attributes, scriptFetcher);
         }
@@ -1223,7 +1223,7 @@ JSPromise* JSModuleLoader::hostLoadImportedModule(JSGlobalObject* globalObject, 
 #endif
         mapEntry->ensureFetchPromise(globalObject)->pipeFrom(vm, promise);
     }
-    JSPromise* modulePromise = mapEntry->ensureModulePromise(globalObject, asyncContextOfLoad(payload));
+    JSPromise* modulePromise = mapEntry->ensureModulePromise(globalObject, moduleLoadAsyncContext(payload));
     RETURN_IF_EXCEPTION(scope, nullptr);
 
     // https://tc39.es/proposal-source-phase-imports/#sec-InnerModuleLoading
@@ -1281,7 +1281,7 @@ JSPromise* JSModuleLoader::loadModule(JSGlobalObject* globalObject, const Module
     JSPromise* promise = hostLoadImportedModule(globalObject, referrer, moduleRequest, payload, scriptFetcher, flags.contains(ModuleLoadFlag::UseImportMap));
     RETURN_IF_EXCEPTION(scope, nullptr);
 
-    auto* context = ModuleLoadingContext::create(vm, this, moduleRequest, WTF::move(scriptFetcher), flags, -1, asyncContextOfLoad(payload));
+    auto* context = ModuleLoadingContext::create(vm, this, moduleRequest, WTF::move(scriptFetcher), flags, -1, moduleLoadAsyncContext(payload));
     JSPromise* resultPromise = JSPromise::create(vm, globalObject->promiseStructure());
     resultPromise->markAsHandled();
 

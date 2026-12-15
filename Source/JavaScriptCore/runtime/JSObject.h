@@ -127,8 +127,8 @@ public:
 
     JS_EXPORT_PRIVATE static String calculatedClassName(JSObject*);
 #if USE(BUN_JSC_ADDITIONS)
-    // Structure::sourceConstructorName(), also for an object of a compiled program.
-    JS_EXPORT_PRIVATE String sourceConstructorName();
+    // Structure::originalConstructorName(), also for an object of a compiled program.
+    JS_EXPORT_PRIVATE String originalConstructorName();
 #endif
 
     // This is the fully virtual [[GetPrototypeOf]] internal function defined

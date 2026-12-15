@@ -4993,7 +4993,7 @@ static void queueStepOfImport(JSPromise* importPromise, JSValue module, uint8_t 
     realm->queueMicrotask(realm->vm(), InternalMicrotask::CompiledModuleImportStep, stepsLeft, importPromise, module, error, asyncContext);
 }
 
-static JSValue contextOfImportSettled(JSGlobalObject* realm, JSValue moduleForJob, JSValue asyncContext)
+static JSValue importSettledJobContext(JSGlobalObject* realm, JSValue moduleForJob, JSValue asyncContext)
 {
     return AsyncContextSwapScope::wrap(realm->vm(), realm, moduleForJob, asyncContext);
 }
@@ -6102,7 +6102,7 @@ void Modules::fulfillQueuedFetchAfterJobs(JSPromise* fetched)
         job = next;
     }
     JSFunction* fulfill = JSFunction::create(vm, realm, 2, String(), fulfillQueuedFetchInJob, ImplementationVisibility::Private);
-    AsyncContextSwapScope noAsyncContextOfCaller(vm, realm, jsUndefined());
+    AsyncContextSwapScope clearCallerAsyncContext(vm, realm, jsUndefined());
     job->performPromiseThenWithContext(vm, realm, fulfill, jsUndefined(), jsUndefined(), fetched);
 }
 
@@ -6231,7 +6231,7 @@ void Modules::startImportWhoseTextHasCome(JSPromise* importPromise, ModuleID mod
     VM& vm = *m_instance.vm;
     auto scope = DECLARE_THROW_SCOPE(vm);
     m_modulesOfQueuedImports.clear(module.index());
-    ModuleEvaluationAsyncContextScope jobOfImport(vm, m_instance.globalObject, asyncContext, ModuleEvaluationAsyncContextScope::CallMadeAgain);
+    ModuleEvaluationAsyncContextScope importJobScope(vm, m_instance.globalObject, asyncContext, ModuleEvaluationAsyncContextScope::RestartedImport);
     bool wasHeldBeforeWalk = holdsLinksOfLoadThatMayFail(module);
     bool wasHandled = importPromise->isHandled();
     JSPromise* loaded = startImport(module, referrerAsyncOrder, ImportCaller::Host, ImportSourceState::Arrived, loaderPromise);
@@ -7063,7 +7063,7 @@ void Modules::continueImport(JSPromise* importPromise, ModuleID module, std::opt
     RETURN_IF_EXCEPTION(scope, void());
     switch (evaluation->status()) {
     case JSPromise::Status::Pending:
-        evaluation->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::CompiledModuleImportSettled, importPromise, contextOfImportSettled(m_instance.globalObject, moduleForJob(module), asyncContext));
+        evaluation->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::CompiledModuleImportSettled, importPromise, importSettledJobContext(m_instance.globalObject, moduleForJob(module), asyncContext));
         return;
     case JSPromise::Status::Fulfilled:
         RELEASE_AND_RETURN(scope, resolveWithNamespace(importPromise, module));
@@ -11606,7 +11606,7 @@ void ModuleRecord::executeAsync(JSGlobalObject* globalObject)
     ASSERT(status() == Status::Evaluating || status() == Status::EvaluatingAsync);
     ASSERT(hasTLA());
 
-    JSValue asyncContext = moduleLoader()->asyncContextOfModulesThatWait(vm, globalObject);
+    JSValue asyncContext = moduleLoader()->asyncContextForAsyncParentModules(vm, globalObject);
     modules().willRunBodyOfRecord(m_module, this);
     JSValue result = modules().callBodyOfModuleEnteredByLoader(m_module);
     RETURN_IF_EXCEPTION(scope, void());

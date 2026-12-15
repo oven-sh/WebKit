@@ -309,7 +309,7 @@ private:
     void resolveOnPrimitives(uint16_t);
     bool primitiveStoresRunNoCode(uint16_t primitives);
     void resolveOnClasses(const LinkType& instances);
-    bool giveConstructorsOfClassAndOfClassesBelow(const LinkType& instances);
+    bool tryGiveClassAndSubclassConstructors(const LinkType& instances);
     void resolveUnderNameOnClass(const LinkType& instances);
     template<typename Functor> void forEachListOfElements(const LinkType& instances, const Functor&);
     void resolveContents(const LinkType& subject);
@@ -5634,7 +5634,7 @@ void AccessInLinkAccesses::resolveUnderNameOnClass(const LinkType& instances)
     if (tableSpeaksOfObject && name) {
         for (BuiltinClassID other : m_table.classesWithInstanceMember(name))
             tableSpeaksOfObject &= other == builtinClass || !m_table.isSameOrSubclassOf(other, builtinClass);
-        if (!tableSpeaksOfObject && isRead() && name == BuiltinNames::constructor && giveConstructorsOfClassAndOfClassesBelow(instances))
+        if (!tableSpeaksOfObject && isRead() && name == BuiltinNames::constructor && tryGiveClassAndSubclassConstructors(instances))
             return;
     }
     if (isRead() && tableSpeaksOfObject) {
@@ -5692,28 +5692,28 @@ void AccessInLinkAccesses::resolveUnderNameOnClass(const LinkType& instances)
     storeInto(m_flow.contentsOf(instances, SlotOfContents::underUnknownNames()));
 }
 
-bool AccessInLinkAccesses::giveConstructorsOfClassAndOfClassesBelow(const LinkType& instances)
+bool AccessInLinkAccesses::tryGiveClassAndSubclassConstructors(const LinkType& instances)
 {
     Vector<BuiltinClassID, 8> classes;
     for (unsigned index = 0; index < m_table.classCount(); ++index) {
-        BuiltinClassID below(index);
-        if (!below || !m_table.isSameOrSubclassOf(below, instances.builtinClass))
+        BuiltinClassID subclass(index);
+        if (!subclass || !m_table.isSameOrSubclassOf(subclass, instances.builtinClass))
             continue;
         BuiltinID member;
-        if (!m_table.mayHavePristineInstances(below) || m_table.mayDefineOnNewInstances(below, BuiltinNames::constructor) || lookUpFrom(prototypeOfInstancesOf(below), member) != LookupInLinkAccesses::Found)
+        if (!m_table.mayHavePristineInstances(subclass) || m_table.mayDefineOnNewInstances(subclass, BuiltinNames::constructor) || lookUpFrom(prototypeOfInstancesOf(subclass), member) != LookupInLinkAccesses::Found)
             return false;
         if (m_table.at(member).kind == BuiltinKind::Accessor || m_table.at(member).flags.contains(BuiltinFlag::IsOwnPropertyOfInstances))
             return false;
-        classes.append(below);
+        classes.append(subclass);
     }
     giveFrom(m_flow.contentsOf(instances, SlotOfContents::underUnknownNames()));
-    bool isEveryAnswerKnown = true;
+    bool areAllLookupsResolved = true;
     for (BuiltinClassID builtinClass : classes) {
         if (!m_flow.isInLibraryCode())
             m_flow.note(LinkFlow::Note::NameReadOffInstance, m_access.key.bits(), builtinClass.index());
-        isEveryAnswerKnown &= giveWhatIsFoundFrom(prototypeOfInstancesOf(builtinClass), EngineMayDefineInheritedNames::Yes);
+        areAllLookupsResolved &= giveWhatIsFoundFrom(prototypeOfInstancesOf(builtinClass), EngineMayDefineInheritedNames::Yes);
     }
-    if (!isEveryAnswerKnown)
+    if (!areAllLookupsResolved)
         m_flow.escapeAllOf(instances);
     return true;
 }

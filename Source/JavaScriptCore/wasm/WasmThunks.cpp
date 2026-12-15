@@ -71,9 +71,9 @@ void emitHandleVMTraps(CCallHelpers& jit, uint32_t events)
 
     jit.loadPtr(CCallHelpers::Address(GPRInfo::wasmContextInstancePointer, JSWebAssemblyInstance::offsetOfVM()), result);
     handle.append(jit.branchTest32(CCallHelpers::NonZero, trapBits, CCallHelpers::TrustedImm32(events | VMTraps::NeedExceptionHandling)));
-    auto nothingIsPending = jit.branchTest32(CCallHelpers::Zero, trapBits, CCallHelpers::TrustedImm32(VMTraps::AsyncEvents));
+    auto noPendingTraps = jit.branchTest32(CCallHelpers::Zero, trapBits, CCallHelpers::TrustedImm32(VMTraps::AsyncEvents));
     handle.append(jit.branchAdd32(CCallHelpers::Signed, CCallHelpers::TrustedImm32(-1), CCallHelpers::Address(result, VM::offsetOfTraps() + VMTraps::offsetOfWasmPollsUntilOverdue())));
-    nothingIsPending.link(&jit);
+    noPendingTraps.link(&jit);
     if (!Options::forceTrapAwareStackChecks()) {
         jit.move(CCallHelpers::TrustedImm32(0), result);
         done.append(jit.jump());

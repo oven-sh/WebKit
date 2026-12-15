@@ -1,3 +1,8 @@
+/*
+ * Copyright (C) 2026 Oven, Inc. All rights reserved.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
 #include "config.h"
 #include "V8ErrorMessages.h"
 
@@ -307,7 +312,7 @@ static bool isIdentifier(StringView text)
     return true;
 }
 
-static size_t endOfBrackets(StringView text, size_t start)
+static size_t indexAfterClosingBracket(StringView text, size_t start)
 {
     unsigned depth = 0;
     for (size_t i = start; i < text.length(); i++) {
@@ -340,7 +345,7 @@ static void appendExpression(StringBuilder& builder, StringView source, unsigned
             i++;
             continue;
         }
-        size_t end = endOfBrackets(source, i);
+        size_t end = indexAfterClosingBracket(source, i);
         StringView inside = source.substring(i + 1, end - i - 2);
         if (character == '(' && i)
             builder.append("(...)"_s);
@@ -358,14 +363,14 @@ static void appendExpression(StringBuilder& builder, StringView source, unsigned
     }
 }
 
-static StringView withoutArguments(StringView source)
+static StringView stripCallArguments(StringView source)
 {
     if (!source.endsWith(')'))
         return source;
     for (size_t i = 0; i < source.length(); i++) {
         if (source[i] != '(' && source[i] != '[')
             continue;
-        size_t end = endOfBrackets(source, i);
+        size_t end = indexAfterClosingBracket(source, i);
         if (end == source.length())
             return i ? source.left(i) : source;
         i = end - 1;
@@ -373,7 +378,7 @@ static StringView withoutArguments(StringView source)
     return source;
 }
 
-static CallFrame* frameOfRunningBuiltin(VM& vm)
+static CallFrame* runningBuiltinFrame(VM& vm)
 {
     CallFrame* callFrame = vm.topCallFrame;
     if (!callFrame || callFrame->isEmptyTopLevelCallFrameForDebugger() || callFrame->isZombieFrame() || callFrame->isNativeCalleeFrame() || vm.hasCompiledCode())
@@ -386,7 +391,7 @@ static CallFrame* frameOfRunningBuiltin(VM& vm)
     return codeBlock->unlinkedCodeBlock()->isBuiltinFunction() && !callFrame->codeOrigin().inlineCallFrame() ? callFrame : nullptr;
 }
 
-static String nameOfCallee(VM& vm, CallFrame* callFrame)
+static String calleeDisplayName(VM& vm, CallFrame* callFrame)
 {
     return getCalculatedDisplayName(vm, callFrame->jsCallee());
 }
@@ -403,7 +408,7 @@ static String expand(JSGlobalObject* globalObject, StringView text, const Captur
         if (kind == 'c')
             appendExpression(builder, capture);
         else if (kind == 'n')
-            appendExpression(builder, withoutArguments(capture));
+            appendExpression(builder, stripCallArguments(capture));
         else if (kind == 'q' && capture.length() > 1 && (capture[0] == '"' || capture[0] == '\''))
             builder.append(capture.substring(1, capture.length() - 2));
         else
@@ -419,7 +424,7 @@ static String expand(JSGlobalObject* globalObject, StringView text, const Captur
             continue;
         }
         VM& vm = globalObject->vm();
-        CallFrame* callFrame = frameOfRunningBuiltin(vm);
+        CallFrame* callFrame = runningBuiltinFrame(vm);
         if (!callFrame)
             return { };
         switch (char16_t kind = text[++i]) {
@@ -427,15 +432,15 @@ static String expand(JSGlobalObject* globalObject, StringView text, const Captur
             builder.append(describeAsV8(globalObject, callFrame->thisValue()));
             break;
         case 'f':
-            builder.append(nameOfCallee(vm, callFrame));
+            builder.append(calleeDisplayName(vm, callFrame));
             break;
         case 'e': {
-            String name = nameOfCallee(vm, callFrame);
+            String name = calleeDisplayName(vm, callFrame);
             builder.append(name.contains("64"_s) ? '8' : name.contains("32"_s) ? '4' : '2');
             break;
         }
         case 'm': {
-            String name = nameOfCallee(vm, callFrame);
+            String name = calleeDisplayName(vm, callFrame);
             bool isGetter = name.startsWith("get "_s);
             if (isGetter)
                 builder.append("get "_s);
@@ -468,7 +473,7 @@ static String expand(JSGlobalObject* globalObject, StringView text, const Captur
     return builder.hasOverflowed() ? String() : builder.toString();
 }
 
-static bool isPartOfName(char16_t character)
+static bool isBuiltinNameCharacter(char16_t character)
 {
     return isASCIIAlphanumeric(character) || character == '.' || character == '%';
 }
@@ -506,7 +511,7 @@ static String applyRules(JSGlobalObject* globalObject, std::span<const Rule> rul
             captures.shrink(0);
             if (!matches(rule.jsc, message, captures, lengthToSkip))
                 continue;
-            if (!startsWithName || pattern.front() != '%' || captures[0].containsOnly<isPartOfName>())
+            if (!startsWithName || pattern.front() != '%' || captures[0].containsOnly<isBuiltinNameCharacter>())
                 return expand(globalObject, rule.v8, captures);
         }
     }
@@ -533,25 +538,25 @@ static StringView lastPrivateName(StringView source, bool& isWrite)
     return source.substring(start + 1, end - start - 1);
 }
 
-static String messageThatDependsOnBuiltin(JSGlobalObject* globalObject, StringView message)
+static String specialCaseMessage(JSGlobalObject* globalObject, StringView message)
 {
     VM& vm = globalObject->vm();
-    bool isAboutLength = message == "Out of memory"_s || message.startsWith("length "_s) || message.startsWith("Length "_s);
-    CallFrame* callFrame = isAboutLength ? frameOfRunningBuiltin(vm) : nullptr;
-    String name = callFrame ? nameOfCallee(vm, callFrame) : String();
-    bool makesBuffer = name.endsWith("ArrayBuffer"_s);
-    bool makesTypedArray = name.endsWith("Array"_s) && name != "Array"_s;
-    if (message == "Out of memory"_s && makesTypedArray && callFrame->argument(0).isNumber() && callFrame->argument(0).asNumber() > static_cast<double>(MAX_ARRAY_BUFFER_SIZE))
+    bool isLengthError = message == "Out of memory"_s || message.startsWith("length "_s) || message.startsWith("Length "_s);
+    CallFrame* callFrame = isLengthError ? runningBuiltinFrame(vm) : nullptr;
+    String name = callFrame ? calleeDisplayName(vm, callFrame) : String();
+    bool constructsArrayBuffer = name.endsWith("ArrayBuffer"_s);
+    bool constructsTypedArray = name.endsWith("Array"_s) && name != "Array"_s;
+    if (message == "Out of memory"_s && constructsTypedArray && callFrame->argument(0).isNumber() && callFrame->argument(0).asNumber() > static_cast<double>(MAX_ARRAY_BUFFER_SIZE))
         return expand(globalObject, "Invalid typed array length: $0"_s, { });
     if (message == "Out of memory"_s)
-        return makesBuffer || makesTypedArray ? "Array buffer allocation failed"_s : "Invalid string length"_s;
+        return constructsArrayBuffer || constructsTypedArray ? "Array buffer allocation failed"_s : "Invalid string length"_s;
     if (message == "length cannot be negative"_s || message == "length larger than (2 ** 53) - 1"_s || message == "length too large"_s) {
-        if (makesBuffer)
+        if (constructsArrayBuffer)
             return "Invalid array buffer length"_s;
-        if (makesTypedArray)
+        if (constructsTypedArray)
             return expand(globalObject, callFrame->argument(0).isObject() ? "Invalid typed array length: $2"_s : "Invalid typed array length: $0"_s, { });
     }
-    if (message == "Length out of range of buffer"_s && makesTypedArray)
+    if (message == "Length out of range of buffer"_s && constructsTypedArray)
         return expand(globalObject, callFrame->argument(2).isUndefined() ? "Start offset $1 is outside the bounds of the buffer"_s : "Invalid typed array length: $2"_s, { });
     if (message.startsWith("undefined is not an object"_s) || message.startsWith("null is not an object"_s))
         return "Cannot convert undefined or null to object"_s;
@@ -664,7 +669,7 @@ JSObject* createErrorWithV8Message(JSGlobalObject* globalObject, ErrorType type,
     return ErrorInstance::create(globalObject->vm(), globalObject->errorStructure(type), message.isNull() ? "<error>"_s : message, JSValue(), nullptr, TypeNothing, type, true);
 }
 
-JSObject* rewordAsV8(JSGlobalObject* globalObject, JSObject* error, std::optional<StringView> descriptionOfValue)
+JSObject* rewordAsV8(JSGlobalObject* globalObject, JSObject* error, std::optional<StringView> valueDescription)
 {
     using namespace V8ErrorMessagesInternal;
     VM& vm = globalObject->vm();
@@ -672,12 +677,12 @@ JSObject* rewordAsV8(JSGlobalObject* globalObject, JSObject* error, std::optiona
     if (!value || !value.isString() || vm.exceptionForInspection())
         return error;
     String message = asString(value)->tryGetValue();
-    String reworded = messageThatDependsOnBuiltin(globalObject, message);
+    String reworded = specialCaseMessage(globalObject, message);
     ErrorType type = uncheckedDowncast<ErrorInstance>(error)->errorType();
-    unsigned lengthOfValue = descriptionOfValue && message.startsWith(*descriptionOfValue) ? descriptionOfValue->length() : 0;
-    if (reworded.isNull() && descriptionOfValue)
-        reworded = applyRules<valueRules>(globalObject, message, lengthOfValue);
-    if (reworded.isNull() && !lengthOfValue)
+    unsigned valueDescriptionLength = valueDescription && message.startsWith(*valueDescription) ? valueDescription->length() : 0;
+    if (reworded.isNull() && valueDescription)
+        reworded = applyRules<valueRules>(globalObject, message, valueDescriptionLength);
+    if (reworded.isNull() && !valueDescriptionLength)
         reworded = applyRules<runtimeRules>(globalObject, message, 0, true);
     if (reworded.isNull() && type == ErrorType::Error)
         reworded = applyRules<trapRules>(globalObject, message);
@@ -688,7 +693,7 @@ JSObject* rewordAsV8(JSGlobalObject* globalObject, JSObject* error, std::optiona
     return error;
 }
 
-String syntaxErrorMessageOfV8(const String& message, StringView source, unsigned tokenStart, unsigned tokenEnd)
+String v8SyntaxErrorMessage(const String& message, StringView source, unsigned tokenStart, unsigned tokenEnd)
 {
     using namespace V8ErrorMessagesInternal;
     if (tokenStart > tokenEnd || tokenEnd > source.length())
@@ -708,7 +713,7 @@ String syntaxErrorMessageOfV8(const String& message, StringView source, unsigned
     return message;
 }
 
-String regExpErrorMessageOfV8(ASCIILiteral message, StringView pattern, StringView flags)
+String v8RegExpErrorMessage(ASCIILiteral message, StringView pattern, StringView flags)
 {
     using namespace V8ErrorMessagesInternal;
     constexpr auto prefix = "Invalid regular expression: "_s;
@@ -825,11 +830,11 @@ private:
             m_message = makeString('"', m_source, "\" is not valid JSON"_s);
         else {
             bool isShort = length < 2 * context + 1;
-            bool cutsStart = !isShort && m_position >= context;
-            bool cutsEnd = !isShort && m_position < length - context;
-            unsigned start = cutsStart ? m_position - context : 0;
-            unsigned stop = cutsEnd ? m_position + context : length;
-            m_message = makeString("Unexpected token '"_s, m_source[m_position], "', "_s, cutsStart ? "..."_s : ""_s, '"', m_source.substring(start, stop - start), '"', cutsEnd ? "..."_s : ""_s, " is not valid JSON"_s);
+            bool isStartTruncated = !isShort && m_position >= context;
+            bool isEndTruncated = !isShort && m_position < length - context;
+            unsigned start = isStartTruncated ? m_position - context : 0;
+            unsigned stop = isEndTruncated ? m_position + context : length;
+            m_message = makeString("Unexpected token '"_s, m_source[m_position], "', "_s, isStartTruncated ? "..."_s : ""_s, '"', m_source.substring(start, stop - start), '"', isEndTruncated ? "..."_s : ""_s, " is not valid JSON"_s);
         }
         return false;
     }
@@ -924,7 +929,7 @@ private:
 
 } // namespace V8ErrorMessagesInternal
 
-String jsonSyntaxErrorMessageOfV8(StringView source)
+String v8JSONSyntaxErrorMessage(StringView source)
 {
     return V8ErrorMessagesInternal::JSONErrorFinder(source).run();
 }
@@ -988,7 +993,7 @@ bool rejectProperty(JSGlobalObject* globalObject, ThrowScope& scope, bool should
     return false;
 }
 
-JSObject* createNotIterableErrorOfV8(JSGlobalObject* globalObject, JSValue value)
+JSObject* createV8NotIterableError(JSGlobalObject* globalObject, JSValue value)
 {
     auto appender = [](const String& message, StringView source, RuntimeType, ErrorInstance::SourceTextWhereErrorOccurred occurrence) -> String {
         size_t start = source.find(" of "_s);
@@ -1002,7 +1007,7 @@ JSObject* createNotIterableErrorOfV8(JSGlobalObject* globalObject, JSValue value
     String type = jsTypeStringForValue(globalObject, value)->tryGetValue();
     bool showsValue = !value.isObject() && !value.isUndefined();
     String message = tryMakeString(type, showsValue ? " "_s : ""_s, showsValue ? describeAsV8(globalObject, value) : String(), " is not iterable (cannot read property Symbol(Symbol.iterator))"_s);
-    if (message.isNull() || V8ErrorMessagesInternal::frameOfRunningBuiltin(globalObject->vm()))
+    if (message.isNull() || V8ErrorMessagesInternal::runningBuiltinFrame(globalObject->vm()))
         return createErrorWithV8Message(globalObject, ErrorType::TypeError, message);
     return ErrorInstance::create(globalObject->vm(), globalObject->errorStructure(ErrorType::TypeError), message, JSValue(), appender, TypeNothing, ErrorType::TypeError, true);
 }
@@ -1027,7 +1032,7 @@ JSObject* createNullishAccessError(JSGlobalObject* globalObject, JSValue base, N
     if (!usesV8ErrorMessages()) [[likely]]
         return createNotAnObjectError(globalObject, base);
     if (propertyName == globalObject->vm().propertyNames->iteratorSymbol)
-        return createNotIterableErrorOfV8(globalObject, base);
+        return createV8NotIterableError(globalObject, base);
     return createNullishAccessError(globalObject, base, access, V8ErrorMessagesInternal::describeKey(propertyName));
 }
 

@@ -15,11 +15,11 @@ const { calls, loops, growByCalls, growByLoop } = new WebAssembly.Instance(new W
 for (const run of [calls, loops]) {
     fullGC();
     $vm.setHeapSizeLimit(8 * MB, MB, true);
-    for (const kept = []; $vm.timesHeapSizeLimitWasReached() < 3;) {
+    for (const kept = []; $vm.heapSizeLimitReachedCount() < 3;) {
         kept.push({ length: kept.length });
         run();
     }
-    if ($vm.timesHeapSizeLimitWasReached(true))
+    if ($vm.heapSizeLimitReachedCount(true))
         throw new Error("the embedder could not collect, though script ran");
     $vm.setHeapSizeLimit(0, 0);
 }
@@ -28,7 +28,7 @@ for (const grow of [growByCalls, growByLoop]) {
     fullGC();
     $vm.setHeapSizeLimit(8 * MB, MB, true);
     grow(4e5);
-    if (!$vm.timesHeapSizeLimitWasReached(true))
+    if (!$vm.heapSizeLimitReachedCount(true))
         throw new Error("the embedder was not called while the list grew");
     $vm.setHeapSizeLimit(0, 0);
 }

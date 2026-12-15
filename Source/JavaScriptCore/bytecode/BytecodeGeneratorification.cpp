@@ -240,7 +240,7 @@ void BytecodeGeneratorification::run()
         GeneratorLivenessAnalysis pass(*this);
         pass.run(m_codeBlock, m_instructions);
     }
-    if (Options::keepModuleVariablesAcrossAwait() && m_bytecodeGenerator.vm().codeCache()->generatesForThisProcess && m_bytecodeGenerator.codeType() == ModuleCode) [[unlikely]]
+    if (Options::keepModuleVariablesAcrossAwait() && m_bytecodeGenerator.vm().codeCache()->generatesForThisProcess() && m_bytecodeGenerator.codeType() == ModuleCode) [[unlikely]]
         keepModuleVariables();
 
     {

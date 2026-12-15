@@ -205,14 +205,14 @@ static NEVER_INLINE JSObject* throwNullishAccessError(JSGlobalObject* globalObje
     return nullptr;
 }
 
-JSObject* JSValue::synthesizePrototypeToRead(JSGlobalObject* globalObject, PropertyName propertyName) const
+JSObject* JSValue::synthesizePrototypeForRead(JSGlobalObject* globalObject, PropertyName propertyName) const
 {
     if (isUndefinedOrNull()) [[unlikely]]
         return throwNullishAccessError(globalObject, *this, NullishAccess::Read, propertyName);
     return synthesizePrototype(globalObject);
 }
 
-JSObject* JSValue::synthesizePrototypeToRead(JSGlobalObject* globalObject, unsigned propertyName) const
+JSObject* JSValue::synthesizePrototypeForRead(JSGlobalObject* globalObject, unsigned propertyName) const
 {
     if (isUndefinedOrNull()) [[unlikely]]
         return throwNullishAccessError(globalObject, *this, NullishAccess::Read, jsNumber(propertyName));

@@ -62,7 +62,7 @@ public:
     bool isLoading() const { return m_isLoading; }
     ScriptFetcher* scriptFetcher() const { return m_scriptFetcher.get(); }
     // The async context of the load that this state is for. The requests that the load makes for its modules inherit it:
-    // JSModuleLoader::asyncContextOfLoad().
+    // JSModuleLoader::moduleLoadAsyncContext().
     JSValue asyncContext() const { return m_asyncContext.get(); }
 
     void setPendingModulesCount(unsigned count) { m_pendingModulesCount = count; }

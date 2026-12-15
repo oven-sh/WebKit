@@ -277,16 +277,16 @@ NEVER_INLINE void JSPromise::callHook(VM& vm, VM::PromiseHook which, JSPromise* 
 {
     JSObject* hook = vm.promiseHook(which);
     JSGlobalObject* globalObject = hook->realmMayBeNull();
-    if (!vm.promiseHookSees(globalObject, realm()) || vm.hasExceptionsAfterHandlingTraps())
+    if (!vm.canPromiseHookObserve(globalObject, realm()) || vm.hasExceptionsAfterHandlingTraps())
         return;
 
     // The overflow is for the script that used up the stack to catch.
-    constexpr size_t stackOfHook = 32 * KB;
-    if (static_cast<uint8_t*>(currentStackPointer()) - stackOfHook < static_cast<uint8_t*>(vm.softStackLimit())) [[unlikely]]
+    constexpr size_t minimumStackSizeForHook = 32 * KB;
+    if (static_cast<uint8_t*>(currentStackPointer()) - minimumStackSizeForHook < static_cast<uint8_t*>(vm.softStackLimit())) [[unlikely]]
         return;
 
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
-    JSValue visibleParent = parent && vm.promiseHookSees(globalObject, parent->realm()) ? JSValue(parent) : jsUndefined();
+    JSValue visibleParent = parent && vm.canPromiseHookObserve(globalObject, parent->realm()) ? JSValue(parent) : jsUndefined();
     unsigned argumentCount = which == VM::PromiseHook::Init ? 2 : 1;
     // The cache takes neither a host function nor one with more parameters than it gets, and each miss would link an entry again.
     auto* function = hook->type() == JSFunctionType ? uncheckedDowncast<JSFunction>(hook) : nullptr;
@@ -326,7 +326,7 @@ public:
             after(m_vm, m_promiseOrCapability);
     }
 
-    static JSPromise* promiseOf(JSValue promiseOrCapability)
+    static JSPromise* unwrapPromise(JSValue promiseOrCapability)
     {
         if (auto* capability = dynamicDowncast<JSFinalObject>(promiseOrCapability); capability && capability->structure() == capability->realm()->promiseCapabilityObjectStructure())
             promiseOrCapability = capability->getDirect(promiseCapabilityPromisePropertyOffset);
@@ -335,13 +335,13 @@ public:
 
     static NEVER_INLINE void before(VM& vm, JSValue promiseOrCapability)
     {
-        if (auto* promise = promiseOf(promiseOrCapability))
+        if (auto* promise = unwrapPromise(promiseOrCapability))
             promise->willRunJobWithHooks(vm);
     }
 
     static NEVER_INLINE void after(VM& vm, JSValue promiseOrCapability)
     {
-        if (auto* promise = promiseOf(promiseOrCapability))
+        if (auto* promise = unwrapPromise(promiseOrCapability))
             promise->runHook(vm, VM::PromiseHook::After);
     }
 
@@ -575,7 +575,7 @@ void asyncFromSyncIteratorContinueOrDone(JSGlobalObject* globalObject, VM& vm, J
 }
 
 // Out of line, so that the caller has no registers to save around the hook.
-NEVER_INLINE void settleFirstWithHooks(JSGlobalObject* globalObject, VM& vm, JSPromise* promise, JSValue resolution, JSPromise::Status status)
+NEVER_INLINE void settleIfUnresolvedWithHooks(JSGlobalObject* globalObject, VM& vm, JSPromise* promise, JSValue resolution, JSPromise::Status status)
 {
     promise->willBeSettledByScript(vm);
     if (status == JSPromise::Status::Fulfilled)
@@ -595,7 +595,7 @@ static void runPromiseRaceResolveJob(JSGlobalObject*, VM& vm, InternalMicrotask,
         return;
 
     if (vm.hasPromiseHooks()) [[unlikely]]
-        return settleFirstWithHooks(globalObject, vm, promise, resolution, status);
+        return settleIfUnresolvedWithHooks(globalObject, vm, promise, resolution, status);
 
     switch (status) {
     case JSPromise::Status::Pending: {
@@ -1349,7 +1349,7 @@ static void runModuleRegistryFetchSettled(JSGlobalObject* globalObject, VM& vm, 
             }
             if (source) [[unlikely]] {
                 // This job runs again behind the source, and takes the async context again.
-                entry->giveBackAsyncContext(vm, asyncContext);
+                entry->restoreAsyncContext(vm, asyncContext);
                 source->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::ModuleRegistryFetchSettled, modulePromise, entry);
                 return;
             }

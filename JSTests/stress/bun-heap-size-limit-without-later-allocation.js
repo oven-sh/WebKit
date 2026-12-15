@@ -14,7 +14,7 @@ for (let i = 0; i < 5; ++i) {
     const first = new Array(2 * MB).fill(0);
     const second = new Array(MB / 8).fill(0);
     nothing();
-    if (!$vm.timesHeapSizeLimitWasReached())
+    if (!$vm.heapSizeLimitReachedCount())
         throw new Error("the limit was not reached");
     $vm.setHeapSizeLimit(0, 0);
 }
@@ -25,7 +25,7 @@ for (let i = 0; i < 5; ++i) {
     const warm = new Array(1);
     const only = new Array(2 * MB);
     nothing();
-    if (!$vm.timesHeapSizeLimitWasReached())
+    if (!$vm.heapSizeLimitReachedCount())
         throw new Error("the last allocation did not count");
     $vm.setHeapSizeLimit(0, 0);
 }
@@ -38,6 +38,6 @@ for (let i = 0; i < 20; ++i) {
     nothing();
 }
 const withLimit = $vm.markingVersion() - before;
-if ($vm.timesHeapSizeLimitWasReached() || withLimit > 10)
+if ($vm.heapSizeLimitReachedCount() || withLimit > 10)
     throw new Error(`the contents of buffers count: ${withLimit} full collections`);
 $vm.setHeapSizeLimit(0, 0);

@@ -77,8 +77,8 @@ function messageOf(func) {
         return error.message;
     }
 }
-const messagesOfEngine = ["a is not a constructor (evaluating 'new a')", "a is not a function. (In 'a()', 'a' is 1)", "a is not an Object. (evaluating 'b in a')", "a.prototype.b requires that |this| not be null or undefined"];
-for (const text of messagesOfEngine) {
+const engineMessages = ["a is not a constructor (evaluating 'new a')", "a is not a function. (In 'a()', 'a' is 1)", "a is not an Object. (evaluating 'b in a')", "a.prototype.b requires that |this| not be null or undefined"];
+for (const text of engineMessages) {
     shouldThrow(() => undefined[text], `TypeError: Cannot read properties of undefined (reading '${text}')`);
     shouldThrow(() => new text, "TypeError: text is not a constructor");
     shouldThrow(() => text(), "TypeError: text is not a function");

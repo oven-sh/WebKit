@@ -128,9 +128,9 @@ void StructureRareData::setImmutablePropertyNames(ImmutablePropertyNames& names)
 }
 
 #if USE(BUN_JSC_ADDITIONS)
-void StructureRareData::setSourceConstructorName(String&& name)
+void StructureRareData::setOriginalConstructorName(String&& name)
 {
-    ensureSpecialPropertyCache().m_sourceConstructorName = WTF::move(name);
+    ensureSpecialPropertyCache().m_originalConstructorName = WTF::move(name);
 }
 #endif
 

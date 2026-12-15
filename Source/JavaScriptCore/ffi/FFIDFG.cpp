@@ -59,7 +59,7 @@ bool tryConvertCallToCallFFI(DFG::Graph& graph, DFG::InsertionSet& insertionSet,
         return false;
 
     bool isStrict = ffiFunction->isStrict();
-    if (isStrict && !ffiFunction->isOpenWatchpointSet().isStillValid())
+    if (isStrict && !ffiFunction->notClosedWatchpointSet().isStillValid())
         return false;
 
     Signature& signature = ffiFunction->signature();
@@ -152,7 +152,7 @@ bool tryConvertCallToCallFFI(DFG::Graph& graph, DFG::InsertionSet& insertionSet,
     graph.varArgChild(node, 0) = DFG::Edge(graph.varArgChild(node, 0).node(), DFG::KnownCellUse);
 
     if (isStrict)
-        graph.watchpoints().addLazily(ffiFunction->isOpenWatchpointSet());
+        graph.watchpoints().addLazily(ffiFunction->notClosedWatchpointSet());
 
     node->convertToCallFFI(graph.freeze(ffiFunction));
     return true;

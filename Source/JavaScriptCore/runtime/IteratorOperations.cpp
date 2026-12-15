@@ -264,7 +264,7 @@ IterationRecord iteratorForIterable(JSGlobalObject* globalObject, JSObject* obje
 
     auto iteratorMethodCallData = JSC::getCallDataInline(iteratorMethod);
     if (iteratorMethodCallData.type == CallData::Type::None) {
-        throwException(globalObject, scope, usesV8ErrorMessages() ? createNotIterableErrorOfV8(globalObject, object) : createTypeError(globalObject));
+        throwException(globalObject, scope, usesV8ErrorMessages() ? createV8NotIterableError(globalObject, object) : createTypeError(globalObject));
         return { };
     }
 
@@ -293,7 +293,7 @@ IterationRecord iteratorForIterable(JSGlobalObject* globalObject, JSValue iterab
     
     auto iteratorFunctionCallData = JSC::getCallDataInline(iteratorFunction);
     if (iteratorFunctionCallData.type == CallData::Type::None) {
-        throwException(globalObject, scope, usesV8ErrorMessages() ? createNotIterableErrorOfV8(globalObject, iterable) : createTypeError(globalObject));
+        throwException(globalObject, scope, usesV8ErrorMessages() ? createV8NotIterableError(globalObject, iterable) : createTypeError(globalObject));
         return { };
     }
 

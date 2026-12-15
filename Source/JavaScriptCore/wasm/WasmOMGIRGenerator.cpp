@@ -1599,7 +1599,7 @@ OMGIRGenerator::OMGIRGenerator(AbstractHeapRepository& heaps, CompilationContext
                             if (pollsForVMTraps) {
                                 failureOrTrap.link(&jit);
                                 allFailures.append(jit.checkWasmStackOverflow(contextInstance, CCallHelpers::TrustedImm32(checkSize), fp));
-                                emitHandleVMTraps(jit, VMTraps::EventsForWasmEntry);
+                                emitHandleVMTraps(jit, VMTraps::WasmEntryEvents);
                                 jit.branchTestPtr(CCallHelpers::Zero, GPRInfo::nonPreservedNonArgumentGPR0).linkTo(trapResume, &jit);
                                 emitExceptionCheck(jit, Origin(), ExceptionType::Termination);
                             }
@@ -5836,7 +5836,7 @@ auto OMGIRGenerator::addLoop(BlockSignature&& signature, std::span<TypedExpressi
         handle->append(instanceValue(), ValueRep::reg(GPRInfo::wasmContextInstancePointer));
         handle->setGenerator([this, origin = this->origin()](CCallHelpers& jit, const B3::StackmapGenerationParams&) {
             AllowMacroScratchRegisterUsage allowScratch(jit);
-            emitHandleVMTraps(jit, VMTraps::EventsForWasmLoop);
+            emitHandleVMTraps(jit, VMTraps::WasmLoopEvents);
             CCallHelpers::Jump resume = jit.branchTestPtr(CCallHelpers::Zero, GPRInfo::nonPreservedNonArgumentGPR0);
             this->emitExceptionCheck(jit, origin, ExceptionType::Termination);
             resume.link(&jit);

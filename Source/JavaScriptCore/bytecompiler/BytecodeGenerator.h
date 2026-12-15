@@ -436,8 +436,8 @@ namespace JSC {
         RegisterID* generatorRegister() { return m_generatorRegister; }
 
         RegisterID* promiseRegister() { return m_promiseRegister; }
-        // What V8 calls the value that the next object pattern takes apart. Null in a pattern, empty for an argument.
-        String nameOfDestructuredValue;
+        // The name V8 gives the value that the next object pattern destructures. Null inside a pattern, empty for an argument.
+        void setDestructuredValueName(String&& name) { m_destructuredValueName = WTF::move(name); }
 
         Ref<Label> newLabel();
         Ref<Label> newEmittedLabel();
@@ -1498,6 +1498,7 @@ namespace JSC {
         HashMap<LinkTimeConstant, RegisterID*, WTF::IntHash<LinkTimeConstant>> m_linkTimeConstantRegisters;
         RegisterID* m_arrowFunctionContextLexicalEnvironmentRegister { nullptr };
         RegisterID* m_promiseRegister { nullptr };
+        String m_destructuredValueName;
 
         FinallyContext* m_currentFinallyContext { nullptr };
 

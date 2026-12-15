@@ -1190,7 +1190,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationWasmHandleTrapsAtLoop, void, (Probe::
     VM& vm = instance->vm();
     WasmOperationPrologueCallFrameTracer tracer(vm, context.fp<CallFrame*>(), context.pc());
     DeferGCForAWhile deferGC(vm);
-    vm.traps().handleTrapsIfNeeded(vm.traps().eventsForBytecodeAreOverdue() ? VMTraps::AsyncEvents : static_cast<VMTraps::BitField>(context.arg<uintptr_t>()));
+    vm.traps().handleTrapsIfNeeded(vm.traps().areBytecodeOnlyEventsOverdue() ? VMTraps::AsyncEvents : static_cast<VMTraps::BitField>(context.arg<uintptr_t>()));
     context.gpr(GPRInfo::nonPreservedNonArgumentGPR0) = static_cast<UCPURegister>(vm.hasPendingTerminationException());
 }
 

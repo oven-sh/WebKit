@@ -251,7 +251,7 @@ void ModuleRegistryEntry::setStatus(Status status)
 }
 
 #if USE(BUN_JSC_ADDITIONS)
-void ModuleRegistryEntry::giveBackAsyncContext(VM& vm, JSValue asyncContext)
+void ModuleRegistryEntry::restoreAsyncContext(VM& vm, JSValue asyncContext)
 {
     if (asyncContext && m_status <= Status::Fetching)
         m_asyncContext.set(vm, this, asyncContext);

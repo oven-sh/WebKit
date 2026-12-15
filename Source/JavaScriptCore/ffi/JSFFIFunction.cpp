@@ -117,7 +117,7 @@ void JSFFIFunction::close(VM& vm)
 {
     RELEASE_ASSERT(isStrict());
     m_target = nullptr;
-    m_isOpenWatchpointSet.invalidate(vm, StringFireDetail("FFI function was closed"));
+    m_notClosedWatchpointSet.invalidate(vm, StringFireDetail("FFI function was closed"));
 }
 
 JSFFIFunction* JSFFIFunction::createImpl(VM& vm, JSGlobalObject* globalObject, Structure* structure, Ref<FFI::Signature>&& signatureRef, void* target, const String& name, JSObject* owner, const FFI::CallHooks* hooks, FFI::ThrowStrictError throwStrictError)

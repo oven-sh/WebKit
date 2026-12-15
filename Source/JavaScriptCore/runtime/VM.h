@@ -585,7 +585,7 @@ public:
     VMType vmType;
     bool m_mightBeExecutingTaintedCode { false };
     bool m_mightHavePrevalentDomainTaintedCode { false };
-    // What has a part in every job. One byte, so that a job has one test for both.
+    // Features that observe every job. They share a byte, so that a job checks both with one test.
     static constexpr uint8_t TracksAsyncContext = 1 << 0;
     static constexpr uint8_t CallsPromiseHooks = 1 << 1;
     uint8_t m_jobObservers { 0 };
@@ -732,12 +732,12 @@ public:
     // v8::Context::SetPromiseHooks(), for every realm of the VM. A null function is no hook.
     // Refused where code was compiled ahead of time: that code rests on having seen all that reaches its promises.
     enum class PromiseHook : uint8_t { Init, Before, After, Settled };
-    // A hook sees the promises of its own realm, and those of another if this says yes of both. It must not run script.
+    // A hook observes the promises of its own realm, and those of another realm if this returns true for both realms. It must not run script.
     using SharesPromiseHooks = bool (*)(JSGlobalObject*);
     JS_EXPORT_PRIVATE bool setPromiseHooks(JSObject* init, JSObject* before, JSObject* after, JSObject* settled, SharesPromiseHooks = nullptr);
-    bool promiseHookSees(JSGlobalObject* realmOfHook, JSGlobalObject* realmOfPromise) const
+    bool canPromiseHookObserve(JSGlobalObject* hookRealm, JSGlobalObject* promiseRealm) const
     {
-        return realmOfHook == realmOfPromise || (realmOfHook && m_sharesPromiseHooks && m_sharesPromiseHooks(realmOfHook) && m_sharesPromiseHooks(realmOfPromise));
+        return hookRealm == promiseRealm || (hookRealm && m_sharesPromiseHooks && m_sharesPromiseHooks(hookRealm) && m_sharesPromiseHooks(promiseRealm));
     }
     JSObject* promiseHook(PromiseHook hook) const { return m_promiseHooks[static_cast<unsigned>(hook)].get(); }
     std::array<WriteBarrier<JSObject>, 4> m_promiseHooks;
@@ -1634,14 +1634,14 @@ public:
     // graph ends with the graph: a hook of the host, or a module of another loader, must not. So Bun lets a load that
     // begins in the context of a graph keep nothing. One filter for every loader of the VM, node:vm contexts included:
     // they share the slot.
-    JSValue (*asyncContextOfLoadFilter)(JSGlobalObject*, JSValue asyncContext) { nullptr };
+    JSValue (*moduleLoadAsyncContextFilter)(JSGlobalObject*, JSValue asyncContext) { nullptr };
 #if ENABLE(AOT)
     // While the innermost queue is this one, reactions go to the normal microtask queue. It stays in the chain so that the collector still visits it.
     SynchronousModuleQueue* m_suspendedSynchronousModuleQueue { nullptr };
     // The scope of the innermost job of the module loader on the stack that entered an async context:
     // ModuleLoaderJobAsyncContextScope. The AOT run time notes it where the files of a load begin to run ahead of the
     // loader. It points into the stack, and the scope takes itself out at its end.
-    ModuleLoaderJobAsyncContextScope* m_asyncContextScopeOfModuleLoaderJob { nullptr };
+    ModuleLoaderJobAsyncContextScope* m_moduleLoaderJobAsyncContextScope { nullptr };
 #endif
     // The queue that reactions are diverted to.
     SynchronousModuleQueue* synchronousModuleQueue() const

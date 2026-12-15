@@ -1667,7 +1667,7 @@ static ALWAYS_INLINE JSValue getByVal(VM& vm, JSGlobalObject* globalObject, Code
         }
     }
 
-    baseValue.requireObjectCoercibleToRead(globalObject, subscript);
+    baseValue.requireObjectCoercibleForRead(globalObject, subscript);
     RETURN_IF_EXCEPTION(scope, JSValue());
     auto property = subscript.toPropertyKey(globalObject);
     RETURN_IF_EXCEPTION(scope, JSValue());

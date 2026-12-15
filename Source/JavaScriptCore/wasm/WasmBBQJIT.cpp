@@ -3372,7 +3372,7 @@ void BBQJIT::emitEntryTierUpCheck()
             overflowOrTrap.link(&jit);
             jit.branchPtr(CCallHelpers::LessThan, wasmScratchGPR, CCallHelpers::Address(GPRInfo::wasmContextInstancePointer, JSWebAssemblyInstance::offsetOfSoftStackLimit())).linkThunk(CodeLocationLabel<JITThunkPtrTag>(Thunks::singleton().stub(throwStackOverflowFromWasmThunkGenerator).code()), &jit);
             jit.move(wasmScratchGPR, MacroAssembler::stackPointerRegister);
-            emitHandleVMTraps(jit, VMTraps::EventsForWasmEntry);
+            emitHandleVMTraps(jit, VMTraps::WasmEntryEvents);
             generator.recordJumpToThrowException(ExceptionType::Termination, jit.branchTestPtr(CCallHelpers::NonZero, GPRInfo::nonPreservedNonArgumentGPR0));
             jit.jump().linkTo(trapResume, &jit);
         });
@@ -3758,7 +3758,7 @@ void BBQJIT::emitLoopTierUpCheckAndOSREntryData(const ControlData& data, std::sp
     MacroAssembler::Label trapResume = m_jit.label();
     addLatePath(origin(), [needTrapHandling, trapResume](BBQJIT& bbq, CCallHelpers& jit) {
         needTrapHandling.link(&jit);
-        emitHandleVMTraps(jit, VMTraps::EventsForWasmLoop);
+        emitHandleVMTraps(jit, VMTraps::WasmLoopEvents);
         bbq.recordJumpToThrowException(ExceptionType::Termination, jit.branchTestPtr(CCallHelpers::NonZero, GPRInfo::nonPreservedNonArgumentGPR0));
         jit.jump().linkTo(trapResume, &jit);
     });

@@ -168,7 +168,7 @@ public:
 
     SourceProvenance provenance() const { return m_provenance; }
 
-    // `eval at f (file.js:1:2)`, with Options::useReceiverInStackTrace().
+    // `eval at f (file.js:1:2)`, with Options::useV8StackTraces().
     const String& evalOrigin() const LIFETIME_BOUND { return m_evalOrigin; }
     void setEvalOrigin(String&& origin) { m_evalOrigin = WTF::move(origin); }
 

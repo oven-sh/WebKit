@@ -52,13 +52,13 @@ public:
 
     void appendRequestedModule(const Identifier&, RefPtr<ScriptFetchParameters>&&, ModulePhase = ModulePhase::Evaluation);
 
-    Identifier nameOfRequest(ModuleNameNode&, ImportAttributesListNode*, RefPtr<ScriptFetchParameters>&);
+    Identifier computeRequestName(ModuleNameNode&, ImportAttributesListNode*, RefPtr<ScriptFetchParameters>&);
 
 #if USE(BUN_JSC_ADDITIONS)
-    // Requests that differ in any attribute stay apart: the name of a request has its attributes behind the specifier, and its parameters hold them.
-    void nameRequestsWithAttributes() { m_namesRequestsWithAttributes = true; }
-    // What was written in the source, of a request that was named so.
-    JS_EXPORT_PRIVATE static String specifierOfRequest(const Identifier& name);
+    // Keeps requests that differ in any attribute distinct: the attributes are appended to the specifier in the name of the request, and stored in its parameters.
+    void includeAttributesInRequestNames() { m_includesAttributesInRequestNames = true; }
+    // The specifier as written in the source, given a request name that includes attributes.
+    JS_EXPORT_PRIVATE static String specifierFromRequestName(const Identifier& name);
 #endif
 
     void fail(std::tuple<ErrorType, String>&& errorMessage) { m_errorMessage = errorMessage; }
@@ -71,7 +71,7 @@ private:
     EnumeratedArray<ModulePhase, HashSet<ModuleMapKey, ModuleMapHash>, ModulePhase::Source> m_requestedModules;
     std::tuple<ErrorType, String> m_errorMessage;
 #if USE(BUN_JSC_ADDITIONS)
-    bool m_namesRequestsWithAttributes { false };
+    bool m_includesAttributesInRequestNames { false };
 #endif
 };
 

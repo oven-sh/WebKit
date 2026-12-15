@@ -2062,7 +2062,7 @@ void evaluateOriginalAsync(JSGlobalObject* realm, JSModuleRecord* record)
 {
     VM& vm = realm->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
-    JSValue asyncContext = JSModuleLoader::asyncContextOfModulesThatWait(vm, realm);
+    JSValue asyncContext = JSModuleLoader::asyncContextForAsyncParentModules(vm, realm);
     JSValue result = modulesOf(realm)->evaluateOriginal(record);
     RETURN_IF_EXCEPTION(scope, void());
     auto* promise = dynamicDowncast<JSPromise>(result);

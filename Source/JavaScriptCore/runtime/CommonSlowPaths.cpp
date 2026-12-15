@@ -901,7 +901,7 @@ ALWAYS_INLINE UGPRPair iteratorOpenTryFastImpl(VM& vm, JSGlobalObject* globalObj
     case IterationMode::Generic: {
         auto validationResult = validateIterable(vm, iterable, symbolIterator);
         if (validationResult != IterableValidationResult::Valid) [[unlikely]] {
-            throwException(globalObject, throwScope, usesV8ErrorMessages() ? createNotIterableErrorOfV8(globalObject, iterable) : createTypeError(globalObject, getIteratorErrorMessage(validationResult, iterable)));
+            throwException(globalObject, throwScope, usesV8ErrorMessages() ? createV8NotIterableError(globalObject, iterable) : createTypeError(globalObject, getIteratorErrorMessage(validationResult, iterable)));
             return encodeResult(nullptr, reinterpret_cast<void*>(static_cast<uintptr_t>(IterationMode::Generic)));
         }
 
@@ -1546,7 +1546,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_get_by_val_with_this)
         RETURN_PROFILED(baseValue.get(globalObject, i, slot));
     }
 
-    baseValue.requireObjectCoercibleToRead(globalObject, subscript);
+    baseValue.requireObjectCoercibleForRead(globalObject, subscript);
     CHECK_EXCEPTION();
     auto property = subscript.toPropertyKey(globalObject);
     CHECK_EXCEPTION();

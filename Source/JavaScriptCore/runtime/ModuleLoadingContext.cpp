@@ -64,7 +64,7 @@ ModuleLoadingContext* ModuleLoadingContext::create(VM& vm, JSModuleLoader* loade
 {
     ASSERT(isModuleLoaderHostDefinedPayload(payload));
     AbstractModuleRecord::ModuleRequest requestCopy { moduleRequest };
-    auto* context = new (NotNull, allocateCell<ModuleLoadingContext>(vm)) ModuleLoadingContext(vm, vm.moduleLoadingContextStructure.get(), loader, step, referrer, WTF::move(requestCopy), payload, entry, WTF::move(scriptFetcher), JSModuleLoader::asyncContextOfLoad(payload));
+    auto* context = new (NotNull, allocateCell<ModuleLoadingContext>(vm)) ModuleLoadingContext(vm, vm.moduleLoadingContextStructure.get(), loader, step, referrer, WTF::move(requestCopy), payload, entry, WTF::move(scriptFetcher), JSModuleLoader::moduleLoadAsyncContext(payload));
     context->finishCreation(vm);
     return context;
 }

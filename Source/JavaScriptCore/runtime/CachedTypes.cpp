@@ -5335,8 +5335,8 @@ protected:
     // 18: the third argument of @importModule is the phase of the import (a ModulePhase), not whether it is deferred.
     // 19: op_new_promise says whether it is only for the promise hooks.
     static constexpr uint32_t cachedTypesFormatRevision = 19;
-    static uint32_t optionsThatChangeBytecode() { return !Options::useTailCalls() | Options::useReceiverInStackTrace() << 1 | Options::keepModuleVariablesAcrossAwait() << 2 | Options::useV8ErrorMessages() << 3; }
-    static uint32_t currentCacheVersion(VM& vm) { return computeJSCBytecodeCacheVersion() ^ (cachedTypesFormatRevision * 0x9E3779B9u) ^ (vm.codeCache()->generatesForThisProcess ? optionsThatChangeBytecode() : 0); }
+    static uint32_t bytecodeAffectingOptionBits() { return !Options::useTailCalls() | Options::useV8StackTraces() << 1 | Options::keepModuleVariablesAcrossAwait() << 2 | Options::useV8ErrorMessages() << 3; }
+    static uint32_t currentCacheVersion(VM& vm) { return computeJSCBytecodeCacheVersion() ^ (cachedTypesFormatRevision * 0x9E3779B9u) ^ (vm.codeCache()->generatesForThisProcess() ? bytecodeAffectingOptionBits() : 0); }
 
     GenericCacheEntry(Encoder& encoder, CachedCodeBlockTag tag)
         : m_cacheVersion(currentCacheVersion(encoder.vm()))

@@ -206,7 +206,7 @@ ALWAYS_INLINE bool JSValue::requireObjectCoercible(JSGlobalObject* globalObject)
     return false;
 }
 
-ALWAYS_INLINE bool JSValue::requireObjectCoercibleToRead(JSGlobalObject* globalObject, JSValue key) const
+ALWAYS_INLINE bool JSValue::requireObjectCoercibleForRead(JSGlobalObject* globalObject, JSValue key) const
 {
     VM& vm = getVM(globalObject);
     auto scope = DECLARE_THROW_SCOPE(vm);

@@ -5517,7 +5517,7 @@ template <class TreeBuilder> TreeExpression Parser<LexerType>::parsePrimaryExpre
         TreeExpression re = context.createRegExp(location, pattern, flags, start, skipSyntaxCheck);
         if (!re) [[unlikely]] {
             Yarr::ErrorCode errorCode = Yarr::checkSyntax(StringView { pattern }, StringView { flags });
-            regexFail(usesV8ErrorMessages() ? regExpErrorMessageOfV8(Yarr::errorMessage(errorCode), StringView { pattern }, StringView { flags }) : String::fromLatin1(Yarr::errorMessage(errorCode)));
+            regexFail(usesV8ErrorMessages() ? v8RegExpErrorMessage(Yarr::errorMessage(errorCode), StringView { pattern }, StringView { flags }) : String::fromLatin1(Yarr::errorMessage(errorCode)));
         }
         return re;
     }

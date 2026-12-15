@@ -11,10 +11,10 @@ const before = $vm.markingVersion();
 const kept = JSON.parse(text);
 const collections = $vm.markingVersion() - before;
 // No trap check of the script is between these calls.
-if ($vm.timesHeapSizeLimitWasReached())
+if ($vm.heapSizeLimitReachedCount())
     throw new Error("the embedder was called from an allocation");
 (() => { })();
-if ($vm.timesHeapSizeLimitWasReached() !== 1)
+if ($vm.heapSizeLimitReachedCount() !== 1)
     throw new Error("the limit was not reached");
 $vm.setHeapSizeLimit(0, 0);
 

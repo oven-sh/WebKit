@@ -80,7 +80,7 @@ namespace JSC {
 
 static NEVER_INLINE JSObject* createJSONSyntaxError(JSGlobalObject* globalObject, auto& jsonParser, StringView source)
 {
-    if (String message = usesV8ErrorMessages() ? jsonSyntaxErrorMessageOfV8(source) : String(); !message.isNull())
+    if (String message = usesV8ErrorMessages() ? v8JSONSyntaxErrorMessage(source) : String(); !message.isNull())
         return createErrorWithV8Message(globalObject, ErrorType::SyntaxError, message);
     return createSyntaxError(globalObject, jsonParser.getErrorMessage());
 }

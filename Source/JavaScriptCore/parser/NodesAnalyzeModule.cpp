@@ -115,7 +115,7 @@ bool ImportDeclarationNode::analyzeModule(ModuleAnalyzer& analyzer)
 
     VM& vm = analyzer.vm();
     auto moduleRequestType = result.value() ? result.value()->type() : ScriptFetchParameters::Type::JavaScript;
-    Identifier moduleName = analyzer.nameOfRequest(*m_moduleName, attributesList(), result.value());
+    Identifier moduleName = analyzer.computeRequestName(*m_moduleName, attributesList(), result.value());
     analyzer.appendRequestedModule(moduleName, WTF::move(result.value()), m_phase);
 
     auto importEntryType = [&](ImportSpecifierNode* specifier) {
@@ -148,7 +148,7 @@ bool ExportAllDeclarationNode::analyzeModule(ModuleAnalyzer& analyzer)
     }
 
     auto moduleRequestType = result.value() ? result.value()->type() : ScriptFetchParameters::Type::JavaScript;
-    Identifier moduleName = analyzer.nameOfRequest(*m_moduleName, attributesList(), result.value());
+    Identifier moduleName = analyzer.computeRequestName(*m_moduleName, attributesList(), result.value());
     analyzer.appendRequestedModule(moduleName, WTF::move(result.value()));
     analyzer.moduleRecord()->addStarExportEntry(moduleName, moduleRequestType);
     return true;
@@ -177,7 +177,7 @@ bool ExportNamedDeclarationNode::analyzeModule(ModuleAnalyzer& analyzer)
     }
 
     auto moduleRequestType = result.value() ? result.value()->type() : ScriptFetchParameters::Type::JavaScript;
-    Identifier moduleName = analyzer.nameOfRequest(*m_moduleName, attributesList(), result.value());
+    Identifier moduleName = analyzer.computeRequestName(*m_moduleName, attributesList(), result.value());
     analyzer.appendRequestedModule(moduleName, WTF::move(result.value()));
 
     for (auto* specifier : m_specifierList->specifiers()) {

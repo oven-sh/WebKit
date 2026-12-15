@@ -6201,7 +6201,7 @@ void ExportNamedDeclarationNode::emitBytecode(BytecodeGenerator&, RegisterID*)
 }
 
 // ------------------------------ DestructuringAssignmentNode -----------------
-static String nameAsV8(ExpressionNode* node)
+static String v8ExpressionName(ExpressionNode* node)
 {
     String path = emptyString();
     for (; node->isDotAccessorNode() && !node->isPrivateLocation() && path.length() < 256; node = static_cast<DotAccessorNode*>(node)->base())
@@ -6216,7 +6216,7 @@ RefPtr<RegisterID> DestructuringAssignmentNode::emitBytecode(BytecodeGenerator& 
     RefPtr<RegisterID> initializer = generator.tempDestination(dst);
     generator.emitNode(initializer.get(), m_initializer);
     if (Options::useV8ErrorMessages()) [[unlikely]]
-        generator.nameOfDestructuredValue = nameAsV8(m_initializer);
+        generator.setDestructuredValueName(v8ExpressionName(m_initializer));
     m_bindings->bindValue(generator, initializer.get());
     return generator.move(dst, initializer.get());
 }
@@ -6233,7 +6233,7 @@ static void assignDefaultValueIfUndefined(BytecodeGenerator& generator, Register
 
 void ArrayPatternNode::bindValue(BytecodeGenerator& generator, RegisterID* rhs) const
 {
-    generator.nameOfDestructuredValue = { };
+    generator.setDestructuredValueName({ });
     if (!generator.vm().isSafeToRecurse()) [[unlikely]] {
         generator.emitThrowExpressionTooDeepException();
         return;

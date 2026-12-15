@@ -1117,7 +1117,7 @@ void Object::setPrototypeAtCreation(VM& vm, JSValue prototype)
     setVariantOfStructure(vm, structures.withPrototype(vm, current, prototype));
 }
 
-JSObject* replacedPrototypeOfClass(JSObject* cell)
+JSObject* originalClassPrototypeIfReplaced(JSObject* cell)
 {
     Object* object = uncheckedDowncast<Object>(cell);
     State& state = object->state();

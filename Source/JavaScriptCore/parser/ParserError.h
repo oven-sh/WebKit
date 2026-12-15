@@ -101,7 +101,7 @@ public:
         case SyntaxError:
             error = addErrorInfo(
                 globalObject->vm(),
-                createSyntaxError(globalObject, usesV8ErrorMessages() ? syntaxErrorMessageOfV8(m_message, source.provider()->source(), m_token.location().startOffset, m_token.location().endOffset) : m_message),
+                createSyntaxError(globalObject, usesV8ErrorMessages() ? v8SyntaxErrorMessage(m_message, source.provider()->source(), m_token.location().startOffset, m_token.location().endOffset) : m_message),
                 overrideLineNumber == -1 ? m_line : overrideLineNumber, source);
             break;
         case EvalError:

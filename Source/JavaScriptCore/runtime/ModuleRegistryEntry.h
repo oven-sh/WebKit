@@ -94,8 +94,8 @@ public:
         m_asyncContext.clear();
         return asyncContext;
     }
-    // For that job where it runs again before the record is made.
-    void giveBackAsyncContext(VM&, JSValue asyncContext);
+    // Undoes takeAsyncContext() when that job has to run again before the record is made.
+    void restoreAsyncContext(VM&, JSValue asyncContext);
 #endif
     JSPromise* loadPromise() const;
     JSValue error(JSGlobalObject*) const;

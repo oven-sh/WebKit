@@ -281,8 +281,9 @@ public:
 #endif
 
     // False in a VM that generates bytecode for another process, where these options have their defaults:
-    // useTailCalls, useReceiverInStackTrace, keepModuleVariablesAcrossAwait, useV8ErrorMessages.
-    bool generatesForThisProcess { true };
+    // useTailCalls, useV8StackTraces, keepModuleVariablesAcrossAwait, useV8ErrorMessages.
+    bool generatesForThisProcess() const { return m_generatesForThisProcess; }
+    void setGeneratesForThisProcess(bool value) { m_generatesForThisProcess = value; }
 
     void clear()
     {
@@ -299,6 +300,7 @@ private:
 
     CodeCacheMap m_sourceCode;
     bool m_hasModuleRecordWithLiveExports { false };
+    bool m_generatesForThisProcess { true };
 };
 
 template <typename T> struct CacheTypes { };

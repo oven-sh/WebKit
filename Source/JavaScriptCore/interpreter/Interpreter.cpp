@@ -69,12 +69,12 @@
 #include "JSBoundFunctionInlines.h"
 #include "JSCInlines.h"
 #include "JSCellButterfly.h"
+#include "JSFunctionWithFields.h"
 #include "JSGenericTypedArrayViewInlines.h"
 #include "JSLexicalEnvironment.h"
 #include "JSModuleEnvironment.h"
 #include "JSModuleRecord.h"
 #include "JSObject.h"
-#include "JSFunctionWithFields.h"
 #include "JSPromise.h"
 #include "JSPromiseCombinatorsContext.h"
 #include "JSPromiseCombinatorsGlobalContext.h"
@@ -919,7 +919,7 @@ void Interpreter::getAsyncStackTrace(JSCell* owner, Vector<StackFrame>& results,
 }
 
 #if USE(BUN_JSC_ADDITIONS)
-// The host takes longer to describe a place than a short eval takes to run.
+// A cache: the host takes longer to compute a source location than a short eval takes to run.
 struct LastEvalSite final : SideDataRepository::SideData {
     SourceID source { 0 };
     unsigned offset { 0 };
@@ -933,9 +933,9 @@ static LastEvalSite& lastEvalSite(VM& vm)
     return vm.ensureSideData<LastEvalSite>(&key, [] { return makeUnique<LastEvalSite>(); });
 }
 
-void forgetLastEvalOrigin(VM& vm)
+void invalidateEvalOriginCache(VM& vm)
 {
-    if (Options::useReceiverInStackTrace())
+    if (Options::useV8StackTraces())
         lastEvalSite(vm).source = 0;
 }
 #endif
@@ -944,7 +944,7 @@ SourceCode Interpreter::withEvalOrigin([[maybe_unused]] JSGlobalObject* globalOb
 {
 #if USE(BUN_JSC_ADDITIONS)
     VM& vm = this->vm();
-    if (!Options::useReceiverInStackTrace() || !vm.onComputeErrorInfo()) [[likely]]
+    if (!Options::useV8StackTraces() || !vm.onComputeErrorInfo()) [[likely]]
         return source;
     DeferGCForAWhile deferGC(vm);
     Vector<StackFrame> caller;
@@ -978,8 +978,8 @@ SourceCode Interpreter::withEvalOrigin([[maybe_unused]] JSGlobalObject* globalOb
 }
 
 #if USE(BUN_JSC_ADDITIONS)
-// Of a promise, a capability or a resolving function.
-static JSPromise* promiseSettledBy(VM& vm, JSValue value)
+// `value` is a promise, a promise capability or a resolving function.
+static JSPromise* underlyingPromise(VM& vm, JSValue value)
 {
     if (!value || !value.isObject())
         return nullptr;
@@ -987,8 +987,8 @@ static JSPromise* promiseSettledBy(VM& vm, JSValue value)
         value = function->getField(JSFunctionWithFields::Field::ResolvingPromise);
     else if (auto* closure = dynamicDowncast<JSFunction>(value)) {
         // The two of the Promise constructor capture it and nothing else.
-        bool isOfEngine = closure->isBuiltinFunction() && closure->jsExecutable()->source().provider()->sourceURL().isEmpty();
-        auto* environment = isOfEngine ? dynamicDowncast<JSLexicalEnvironment>(closure->scope()) : nullptr;
+        bool isEngineBuiltin = closure->isBuiltinFunction() && closure->jsExecutable()->source().provider()->sourceURL().isEmpty();
+        auto* environment = isEngineBuiltin ? dynamicDowncast<JSLexicalEnvironment>(closure->scope()) : nullptr;
         value = environment && environment->symbolTable()->scopeSize() == 1 ? environment->variableAt(ScopeOffset(0)).get() : JSValue();
     } else if (JSObject* object = asObject(value); object->type() == FinalObjectType) {
         PropertyOffset offset = object->structure()->getConcurrently(vm.propertyNames->promise.impl());
@@ -997,7 +997,7 @@ static JSPromise* promiseSettledBy(VM& vm, JSValue value)
     return value ? dynamicDowncast<JSPromise>(value) : nullptr;
 }
 
-static JSValue receiverOfFrame(StackVisitor& visitor)
+static JSValue frameReceiver(StackVisitor& visitor)
 {
     CodeBlock* codeBlock = visitor->codeBlock();
     if (codeBlock && codeBlock->codeType() != FunctionCode)
@@ -1078,16 +1078,16 @@ void Interpreter::getStackTrace(JSCell* owner, Vector<StackFrame>& results, size
     EntryFrame* previousEntryFrame = nullptr;
     size_t previousEntryFrameStackTraceInsertPos = 0;
 #if USE(BUN_JSC_ADDITIONS)
-    JSPromise* promiseOfRunningJob = nullptr;
+    JSPromise* runningJobPromise = nullptr;
 #endif
     auto updateAsyncStackTraceOriginGenerator = [&]() -> void {
         ASSERT(Options::useAsyncStackTrace());
         auto* record = vmEntryRecord(previousEntryFrame);
         if (record->m_context) {
 #if USE(BUN_JSC_ADDITIONS)
-            if (Options::useReceiverInStackTrace()) [[unlikely]] {
-                if (auto* promise = record->m_context->inherits<JSAsyncFunctionGenerator>() ? asyncFunctionPromise(record->m_context) : promiseSettledBy(vm, record->m_context))
-                    promiseOfRunningJob = promise;
+            if (Options::useV8StackTraces()) [[unlikely]] {
+                if (auto* promise = record->m_context->inherits<JSAsyncFunctionGenerator>() ? asyncFunctionPromise(record->m_context) : underlyingPromise(vm, record->m_context))
+                    runningJobPromise = promise;
                 return;
             }
 #endif
@@ -1103,8 +1103,8 @@ void Interpreter::getStackTrace(JSCell* owner, Vector<StackFrame>& results, size
         if (filter && !(*filter)(results.last())) [[unlikely]]
             return results.removeLast();
 #if USE(BUN_JSC_ADDITIONS)
-        if (Options::useReceiverInStackTrace() && !visitor->isNativeCalleeFrame()) [[unlikely]]
-            results.last().setThisValue(vm, owner, receiverOfFrame(visitor));
+        if (Options::useV8StackTraces() && !visitor->isNativeCalleeFrame()) [[unlikely]]
+            results.last().setThisValue(vm, owner, frameReceiver(visitor));
 #endif
     };
 
@@ -1119,7 +1119,7 @@ void Interpreter::getStackTrace(JSCell* owner, Vector<StackFrame>& results, size
         results.constructAndAppend(vm, owner, function, codeBlock, generator->resumeBytecodeIndex(*codeBlock).value_or(BytecodeIndex(0)));
         if (filter && !(*filter)(results.last()))
             results.removeLast();
-        else if (Options::useReceiverInStackTrace())
+        else if (Options::useV8StackTraces())
             results.last().setThisValue(vm, owner, generator->internalField(static_cast<unsigned>(JSAsyncFunctionGenerator::Field::This)).get());
     };
 #endif
@@ -1205,7 +1205,7 @@ void Interpreter::getStackTrace(JSCell* owner, Vector<StackFrame>& results, size
             results.append(StackFrame(vm, owner, result));
             results.last().setThisValue(vm, owner, jsNumber(index * 4 + combinator));
         };
-        JSPromise* promise = promiseOfRunningJob;
+        JSPromise* promise = runningJobPromise;
         for (unsigned i = 0; promise && promise->status() == JSPromise::Status::Pending && results.size() < maxStackSize && i < maxPromisesToFollow; i++) {
             JSPromise* next = nullptr;
             size_t previousSize = results.size();
@@ -1222,26 +1222,26 @@ void Interpreter::getStackTrace(JSCell* owner, Vector<StackFrame>& results, size
                     next = asyncFunctionPromise(generator);
                 } else if (promiseReactionPacksGlobalContextAndIndex(task)) {
                     auto* globalContext = dynamicDowncast<JSPromiseCombinatorsGlobalContext>(cell);
-                    next = globalContext ? promiseSettledBy(vm, globalContext->promise()) : nullptr;
+                    next = globalContext ? underlyingPromise(vm, globalContext->promise()) : nullptr;
                     if (next && context.isNumber())
                         appendCombinator(next, task, globalContext, context.asNumber());
                 } else if (auto* finallyContext = context ? dynamicDowncast<JSSlimPromiseReaction>(context) : nullptr)
-                    next = promiseSettledBy(vm, finallyContext->promise());
+                    next = underlyingPromise(vm, finallyContext->promise());
                 else if (auto* handler = context ? dynamicDowncast<JSFunctionWithFields>(context) : nullptr) {
                     JSValue field = handler->getField(JSFunctionWithFields::Field::PromiseAllContext);
                     if (auto* element = field ? dynamicDowncast<JSPromiseCombinatorsContext>(field) : nullptr) {
-                        next = promiseSettledBy(vm, element->globalContext()->promise());
+                        next = underlyingPromise(vm, element->globalContext()->promise());
                         auto function = handler->nativeFunction();
                         bool isAll = function == toTagged(promiseAllFulfillFunction) || function == toTagged(promiseAllSlowFulfillFunction);
                         if (next)
                             appendCombinator(next, isAll ? InternalMicrotask::PromiseAllResolveJob : InternalMicrotask::PromiseAllSettledResolveJob, element->globalContext(), element->index());
                     } else
-                        next = promiseSettledBy(vm, handler);
+                        next = underlyingPromise(vm, handler);
                 } else {
                     if (context && context.inherits<JSFunction>())
-                        next = promiseSettledBy(vm, context);
+                        next = underlyingPromise(vm, context);
                     if (!next)
-                        next = promiseSettledBy(vm, cell);
+                        next = underlyingPromise(vm, cell);
                 }
                 return true;
             });

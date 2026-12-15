@@ -34,8 +34,8 @@ if (!$vm.heapSizeLimit())
     throw new Error("neither garbage nor the contents of buffers count");
 
 $vm.setHeapSizeLimit(8 * MB, MB, true);
-for (const kept = []; !$vm.timesHeapSizeLimitWasReached();)
+for (const kept = []; !$vm.heapSizeLimitReachedCount();)
     kept.push({ length: kept.length });
-if ($vm.timesHeapSizeLimitWasReached() !== 1)
-    throw new Error(`the embedder was called ${$vm.timesHeapSizeLimitWasReached()} times in a row`);
+if ($vm.heapSizeLimitReachedCount() !== 1)
+    throw new Error(`the embedder was called ${$vm.heapSizeLimitReachedCount()} times in a row`);
 $vm.setHeapSizeLimit(0, 0);

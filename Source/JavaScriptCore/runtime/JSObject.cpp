@@ -276,15 +276,15 @@ void JSFinalObject::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 DEFINE_VISIT_CHILDREN_WITH_MODIFIER(JS_EXPORT_PRIVATE, JSFinalObject);
 
 #if USE(BUN_JSC_ADDITIONS)
-String JSObject::sourceConstructorName()
+String JSObject::originalConstructorName()
 {
 #if ENABLE(AOT)
     if (type() == CompiledObjectType && !mayBePrototype()) {
-        JSObject* prototype = AOT::RuntimeHooks::replacedPrototypeOfClass(this);
+        JSObject* prototype = AOT::RuntimeHooks::originalClassPrototypeIfReplaced(this);
         return prototype ? calculatedClassName(prototype) : String();
     }
 #endif
-    return structure()->sourceConstructorName();
+    return structure()->originalConstructorName();
 }
 #endif
 

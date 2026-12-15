@@ -1,7 +1,7 @@
-//@ runDefault("--useReceiverInStackTrace=1")
-//@ runDefault("--useReceiverInStackTrace=1", "--useJIT=0")
-//@ runDefault("--useReceiverInStackTrace=1", "--collectContinuously=1", "--useJIT=0")
-//@ runDefault("--useReceiverInStackTrace=1", "--scribbleFreeCells=1", "--evacuateAuxiliaryBlocksAfterEveryFullCollection=1")
+//@ runDefault("--useV8StackTraces=1")
+//@ runDefault("--useV8StackTraces=1", "--useJIT=0")
+//@ runDefault("--useV8StackTraces=1", "--collectContinuously=1", "--useJIT=0")
+//@ runDefault("--useV8StackTraces=1", "--scribbleFreeCells=1", "--evacuateAuxiliaryBlocksAfterEveryFullCollection=1")
 class Type { }
 function method() { "use strict"; return new Error; }
 noInline(method);

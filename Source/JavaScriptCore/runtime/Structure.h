@@ -521,7 +521,7 @@ public:
 
     // The name of the constructor of a plain object's first prototype, if it has another one now.
     // Empty if that was no class or the object is a prototype itself. Otherwise null if the prototype was never changed.
-    JS_EXPORT_PRIVATE String sourceConstructorName() const;
+    JS_EXPORT_PRIVATE String originalConstructorName() const;
 #endif
 
     // NOTE: This method should only be called during the creation of structures, since the realm
@@ -1164,10 +1164,10 @@ private:
     void pin(const AbstractLocker&, VM&, PropertyTable*);
     void pinForCaching(const AbstractLocker&, VM&, PropertyTable*);
 #if USE(BUN_JSC_ADDITIONS)
-    StringImpl* findSourceConstructorName() const;
-    bool hasSourceConstructorNameToKeep() const;
-    // To call before the chain of transitions is cut.
-    JS_EXPORT_PRIVATE void keepSourceConstructorName(VM&);
+    StringImpl* findOriginalConstructorName() const;
+    bool shouldPreserveOriginalConstructorName() const;
+    // pin() calls this before clearPreviousID().
+    JS_EXPORT_PRIVATE void preserveOriginalConstructorName(VM&);
 #endif
     
     static bool isRareData(JSCell* cell)

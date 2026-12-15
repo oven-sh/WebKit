@@ -488,7 +488,7 @@ std::optional<uint64_t> strictSlotFromNumeric(Type type, JSValue value)
     return bits;
 }
 
-static const ArrayBufferDestructorFunction& destructorOfBorrowedBytes()
+static const ArrayBufferDestructorFunction& borrowedBufferDestructor()
 {
     static LazyNeverDestroyed<ArrayBufferDestructorFunction> destructor;
     static std::once_flag onceKey;
@@ -500,12 +500,12 @@ static const ArrayBufferDestructorFunction& destructorOfBorrowedBytes()
 
 Ref<ArrayBuffer> createBorrowedArrayBuffer(std::span<const uint8_t> bytes)
 {
-    return ArrayBuffer::createFromBytesInPlace(bytes, ArrayBufferDestructorFunction { destructorOfBorrowedBytes() });
+    return ArrayBuffer::createFromBytesInPlace(bytes, ArrayBufferDestructorFunction { borrowedBufferDestructor() });
 }
 
 uint64_t stableAddress(ArrayBuffer& buffer)
 {
-    if (buffer.isFixedLength() && !buffer.byteLength() && !buffer.hasDestructor(destructorOfBorrowedBytes()))
+    if (buffer.isFixedLength() && !buffer.byteLength() && !buffer.hasDestructor(borrowedBufferDestructor()))
         return 0;
     return reinterpret_cast<uintptr_t>(buffer.data());
 }

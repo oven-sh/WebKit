@@ -186,16 +186,16 @@ struct MockedModules {
     std::optional<Hub> hub;
 };
 
-class AsyncContextOutsideModuleLoaderJobsScope {
-    WTF_MAKE_NONCOPYABLE(AsyncContextOutsideModuleLoaderJobsScope);
+class SuspendModuleLoaderAsyncContextScope {
+    WTF_MAKE_NONCOPYABLE(SuspendModuleLoaderAsyncContextScope);
     WTF_FORBID_HEAP_ALLOCATION;
 public:
-    AsyncContextOutsideModuleLoaderJobsScope(VM&, ModuleLoaderJobAsyncContextScope* around);
-    ~AsyncContextOutsideModuleLoaderJobsScope();
+    SuspendModuleLoaderAsyncContextScope(VM&, ModuleLoaderJobAsyncContextScope* enclosingJob);
+    ~SuspendModuleLoaderAsyncContextScope();
 
 private:
     ModuleLoaderJobAsyncContextScope* m_outermostJob { nullptr };
-    JSValue m_asyncContextInsideJobs;
+    JSValue m_suspendedAsyncContext;
 };
 
 class LoadsWithoutCells;
@@ -2966,13 +2966,13 @@ private:
             uint32_t storeStep;
         };
         Vector<FileNotStored> filesNotStored { };
-        ModuleLoaderJobAsyncContextScope* jobAroundFiles { nullptr };
-        ModuleLoaderJobAsyncContextScope* jobAroundStepsInFront { nullptr };
+        ModuleLoaderJobAsyncContextScope* filesEnclosingJob { nullptr };
+        ModuleLoaderJobAsyncContextScope* precedingStepsEnclosingJob { nullptr };
 #if ASSERT_ENABLED
-        bool didNoteJobsAround { false };
+        bool didRecordEnclosingJobs { false };
 #endif
     };
-    void noteJobsAround(EagerLoad&, JSValue asyncContextOfLoad) const;
+    void recordEnclosingJobs(EagerLoad&, JSValue moduleLoadAsyncContext) const;
     std::optional<ModuleID> evaluatingModuleOrFacade(const EagerLoad&) const;
     std::optional<ModuleID> evaluatingRequestOfRoot(EagerLoad&) const;
     bool isEvaluatingModuleOrFileBehind(ModuleID moduleOrFacade) const;
@@ -2997,7 +2997,7 @@ private:
     bool reachesEagerLoadGraph(EagerLoad&, ModuleID required);
     void recaptureFilesNotStoredByLoads(ModuleID root);
     void rerunBodyOfFacade(ModuleID facade);
-    void runSynchronousStepsInFrontOf(ModuleID file, const AsyncContextOutsideModuleLoaderJobsScope&);
+    void runSynchronousStepsInFrontOf(ModuleID file, const SuspendModuleLoaderAsyncContextScope&);
     struct TransferredLoad {
         ModuleID root;
         Strong<JSPromise> promise;
@@ -3010,7 +3010,7 @@ private:
     };
     Vector<DeferredLinkStep, 1> m_deferredLinkSteps;
     void captureNoExports(ModuleID file);
-    void runStepsOfLoaderInFrontOf(ModuleID file, const AsyncContextOutsideModuleLoaderJobsScope&);
+    void runStepsOfLoaderInFrontOf(ModuleID file, const SuspendModuleLoaderAsyncContextScope&);
     void finishStepInWhichFileRan(ModuleID moduleOrFacade, JSValue error);
     std::optional<ModuleID> m_moduleBeingTransferred;
     EagerLoad* m_innermostEagerLoad { nullptr };

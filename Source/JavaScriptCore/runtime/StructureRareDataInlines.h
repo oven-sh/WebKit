@@ -58,7 +58,7 @@ struct SpecialPropertyCache {
     SpecialPropertyCacheEntry m_cache[numberOfCachedSpecialPropertyKeys];
     RefPtr<ImmutablePropertyNames> m_immutablePropertyNames;
 #if USE(BUN_JSC_ADDITIONS)
-    String m_sourceConstructorName;
+    String m_originalConstructorName;
 #endif
 
     static constexpr ptrdiff_t offsetOfCache(CachedSpecialPropertyKey key)
@@ -179,9 +179,9 @@ inline ImmutablePropertyNames* StructureRareData::immutablePropertyNames() const
 }
 
 #if USE(BUN_JSC_ADDITIONS)
-inline StringImpl* StructureRareData::sourceConstructorName() const
+inline StringImpl* StructureRareData::originalConstructorName() const
 {
-    return m_specialPropertyCache ? m_specialPropertyCache->m_sourceConstructorName.impl() : nullptr;
+    return m_specialPropertyCache ? m_specialPropertyCache->m_originalConstructorName.impl() : nullptr;
 }
 #endif
 

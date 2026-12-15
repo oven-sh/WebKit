@@ -41,13 +41,13 @@
 #include "JSModuleNamespaceObject.h"
 #include "JSModuleRecord.h"
 #include "JSPromise.h"
+#include "ModuleAnalyzer.h"
 #include "ModuleProgramExecutable.h"
 #include "SymbolTableInlines.h"
 #if USE(BUN_JSC_ADDITIONS)
 #include "SyntheticModuleRecord.h"
 #endif
 #include "UnlinkedModuleProgramCodeBlock.h"
-#include "ModuleAnalyzer.h"
 #include "V8ErrorMessages.h"
 #include "WebAssemblyModuleRecord.h"
 #include <wtf/Scope.h>
@@ -107,9 +107,9 @@ static bool validatePrelinkedResolution(JSGlobalObject* globalObject, PrelinkedM
     return false;
 }
 
-static JSObject* createMissingExportErrorOfV8(JSGlobalObject* globalObject, const Identifier& moduleRequest, const Identifier& exportName)
+static JSObject* createV8MissingExportError(JSGlobalObject* globalObject, const Identifier& moduleRequest, const Identifier& exportName)
 {
-    return createErrorWithV8Message(globalObject, ErrorType::SyntaxError, tryMakeString("The requested module '"_s, ModuleAnalyzer::specifierOfRequest(moduleRequest), "' does not provide an export named '"_s, exportName.string(), '\''));
+    return createErrorWithV8Message(globalObject, ErrorType::SyntaxError, tryMakeString("The requested module '"_s, ModuleAnalyzer::specifierFromRequestName(moduleRequest), "' does not provide an export named '"_s, exportName.string(), '\''));
 }
 #endif
 
@@ -203,7 +203,7 @@ void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, Ref
                 return;
 #endif
             if (usesV8ErrorMessages())
-                throwException(globalObject, scope, createMissingExportErrorOfV8(globalObject, e.moduleName, e.importName));
+                throwException(globalObject, scope, createV8MissingExportError(globalObject, e.moduleName, e.importName));
             else
                 throwSyntaxError(globalObject, scope, makeString("export '"_s, StringView(e.exportName.impl()), "' not found in '"_s, StringView(e.moduleName.impl()), "'"_s));
 #else
@@ -320,7 +320,7 @@ void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, Ref
                     return;
 #endif
                 if (usesV8ErrorMessages()) {
-                    throwException(globalObject, scope, createMissingExportErrorOfV8(globalObject, in.moduleRequest, in.importName));
+                    throwException(globalObject, scope, createV8MissingExportError(globalObject, in.moduleRequest, in.importName));
                     return;
                 }
                 if (!(in.localName.isNull() || in.localName.isPrivateName() || in.localName.isSymbol())) {
@@ -348,7 +348,7 @@ void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, Ref
             case Resolution::Type::Error:
 #if USE(BUN_JSC_ADDITIONS)
                 if (usesV8ErrorMessages()) {
-                    throwException(globalObject, scope, createMissingExportErrorOfV8(globalObject, in.moduleRequest, vm.propertyNames->defaultKeyword));
+                    throwException(globalObject, scope, createV8MissingExportError(globalObject, in.moduleRequest, vm.propertyNames->defaultKeyword));
                     return;
                 }
                 if (!(in.localName.isNull() || in.localName.isPrivateName() || in.localName.isSymbol())) {
@@ -840,7 +840,7 @@ void CyclicModuleRecord::executeAsync(JSGlobalObject* globalObject)
 #if USE(BUN_JSC_ADDITIONS)
     // The modules that wait for this one run in that job. It continues whoever evaluates this one, a job of the module
     // loader or a host function for its caller: ModuleEvaluationAsyncContextScope says under which async context.
-    promise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::AsyncModuleExecutionDone, nullptr, this, moduleLoader()->asyncContextOfModulesThatWait(vm, globalObject));
+    promise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::AsyncModuleExecutionDone, nullptr, this, moduleLoader()->asyncContextForAsyncParentModules(vm, globalObject));
 #else
     promise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::AsyncModuleExecutionDone, nullptr, this);
 #endif

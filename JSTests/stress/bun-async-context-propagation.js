@@ -262,9 +262,9 @@ let log = [];
     log = [];
     let open;
     globalThis.laterGate = new Promise(resolve => { open = resolve; });
-    let settledUnder = "not settled";
+    let settledContext = "not settled";
     const resources = "./resources/bun-async-context-propagation/";
-    import(resources + "later-importer.js").then(() => { settledUnder = get(); });
+    import(resources + "later-importer.js").then(() => { settledContext = get(); });
     inContext(A, () => drainMicrotasks());
     shouldBe(log.length, 1, "the dependency waits");
     open();
@@ -274,7 +274,7 @@ let log = [];
     for (const [name, ctx] of log)
         shouldBe(ctx, expected[name], name);
     shouldBe(log.length, Object.keys(expected).length, "the module that waited ran");
-    shouldBe(settledUnder, undefined, "import() of later importer");
+    shouldBe(settledContext, undefined, "import() of later importer");
 }
 
 // Where the job of a load entered the context of the load, the job behind an await gets what is current where the

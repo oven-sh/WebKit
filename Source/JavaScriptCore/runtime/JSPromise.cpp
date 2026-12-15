@@ -96,7 +96,7 @@ JSPromise* JSPromise::create(VM& vm, Structure* structure)
 {
 #if USE(BUN_JSC_ADDITIONS)
     if (vm.hasPromiseHooks()) [[unlikely]]
-        return createWithHooks(vm, structure, HookState::InitIsOwed);
+        return createWithHooks(vm, structure, HookState::InitHookPending);
 #endif
     return createWithoutHooks(vm, structure);
 }
@@ -109,22 +109,22 @@ static_assert(0 JSC_FOR_EACH_INTERNAL_MICROTASK(JSC_COUNT_INTERNAL_MICROTASK) <=
 NEVER_INLINE JSPromise* JSPromise::createWithHooks(VM& vm, Structure* structure, HookState state, JSPromise* parent)
 {
     JSPromise* promise = createWithoutHooks(vm, structure);
-    promise->setHookState(HookState::InitIsOwed);
-    if (state != HookState::InitIsOwed)
-        promise->showToHooks(vm, state, parent);
+    promise->setHookState(HookState::InitHookPending);
+    if (state != HookState::InitHookPending)
+        promise->exposeToHooks(vm, state, parent);
     return promise;
 }
 
-NEVER_INLINE void JSPromise::showToHooks(VM& vm, HookState state, JSPromise* parent)
+NEVER_INLINE void JSPromise::exposeToHooks(VM& vm, HookState state, JSPromise* parent)
 {
-    if (parent && parent->hookState() < HookState::SettledInJob)
-        parent->showToHooks(vm, HookState::SettledInJob);
+    if (parent && parent->hookState() < HookState::DeferredSettledHook)
+        parent->exposeToHooks(vm, HookState::DeferredSettledHook);
 
     HookState previous = hookState();
-    if (previous == HookState::SettledInPlace)
+    if (previous == HookState::ImmediateSettledHook)
         return;
     setHookState(state);
-    if (previous != HookState::InitIsOwed)
+    if (previous != HookState::InitHookPending)
         return;
     bool wasSettled = status() != Status::Pending;
     runHook(vm, VM::PromiseHook::Init, parent);
@@ -134,22 +134,22 @@ NEVER_INLINE void JSPromise::showToHooks(VM& vm, HookState state, JSPromise* par
 
 void JSPromise::willRunJobWithHooks(VM& vm)
 {
-    if (hookState() != HookState::SettledInPlace)
-        showToHooks(vm, HookState::SettledInPlace);
+    if (hookState() != HookState::ImmediateSettledHook)
+        exposeToHooks(vm, HookState::ImmediateSettledHook);
     runHook(vm, VM::PromiseHook::Before);
 }
 
 NEVER_INLINE void JSPromise::settleWithHooks(VM& vm, Status newStatus, JSValue argument)
 {
     HookState state = hookState();
-    if (state == HookState::SettledInPlace) {
+    if (state == HookState::ImmediateSettledHook) {
         runHook(vm, VM::PromiseHook::Settled);
         if (status() != Status::Pending) [[unlikely]]
             return;
-    } else if (state == HookState::SettledInJob && vm.promiseHook(VM::PromiseHook::Settled))
+    } else if (state == HookState::DeferredSettledHook && vm.promiseHook(VM::PromiseHook::Settled))
         realm()->queueMicrotask(vm, InternalMicrotask::PromiseHookSettledJob, 0, this, AsyncContextSwapScope::current(vm, realm()), jsUndefined());
 
-    setHookState(HookState::Unseen);
+    setHookState(HookState::Untracked);
     if (newStatus == Status::Fulfilled)
         fulfillPromise(vm, argument);
     else
@@ -164,14 +164,14 @@ std::pair<InternalMicrotask, JSValue> JSPromise::unwrapHookedAwait(JSValue& cont
     return { static_cast<InternalMicrotask>(task.asInt32()), asyncContext };
 }
 
-JSValue JSPromise::promiseOfCombinator(const JSPromiseCombinatorsContext* element)
+JSValue JSPromise::combinatorResultPromise(const JSPromiseCombinatorsContext* element)
 {
     JSValue promise = element->globalContext()->promise();
     auto* resolve = dynamicDowncast<JSFunctionWithFields>(promise);
     return resolve ? resolve->getField(JSFunctionWithFields::Field::FirstResolvingPromise) : promise;
 }
 
-static JSPromise* promiseOfWhatAwaits(JSValue context)
+static JSPromise* awaitingFunctionPromise(JSValue context)
 {
     if (auto* generator = dynamicDowncast<JSAsyncGenerator>(context))
         return dynamicDowncast<JSPromise>(generator->resumePromise());
@@ -200,23 +200,23 @@ NEVER_INLINE void JSPromise::awaitWithHooks(JSGlobalObject* globalObject, VM& vm
     }
 
     const VM::HookedAwait hookedAwait { dynamicDowncast<JSAsyncFunctionGenerator>(context), vm.topEntryFrame };
-    SetForScope isAwaiting(vm.m_hookedAwait, hookedAwait.generator ? &hookedAwait : vm.m_hookedAwait);
+    SetForScope hookedAwaitScope(vm.m_hookedAwait, hookedAwait.generator ? &hookedAwait : vm.m_hookedAwait);
     if (!awaited) {
-        awaited = createToBeSettledByScript(vm, globalObject->promiseStructure(), promiseOfWhatAwaits(context));
+        awaited = createToBeSettledByScript(vm, globalObject->promiseStructure(), awaitingFunctionPromise(context));
         awaited->resolve(globalObject, vm, resolution);
     }
 
-    JSPromise* promiseOfJob = nullptr;
+    JSPromise* jobPromise = nullptr;
     if (auto* iterator = dynamicDowncast<JSAsyncFromSyncIterator>(context); iterator && iterator->target())
-        promiseOfJob = dynamicDowncast<JSPromise>(iterator->target());
-    if (!promiseOfJob)
-        promiseOfJob = createToBeSettledByScript(vm, globalObject->promiseStructure(), awaited);
+        jobPromise = dynamicDowncast<JSPromise>(iterator->target());
+    if (!jobPromise)
+        jobPromise = createToBeSettledByScript(vm, globalObject->promiseStructure(), awaited);
     if (scope.exception()) [[unlikely]]
         return;
 
     // What reads a reaction for an async stack trace takes the first field of a tuple.
     JSValue taskAndAsyncContext = AsyncContextSwapScope::wrap(vm, globalObject, jsNumber(static_cast<uint8_t>(task)), asyncContext);
-    awaited->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::PromiseHookAwaitJob, promiseOfJob, InternalFieldTuple::create(vm, globalObject->internalFieldTupleStructure(), context, taskAndAsyncContext));
+    awaited->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::PromiseHookAwaitJob, jobPromise, InternalFieldTuple::create(vm, globalObject->internalFieldTupleStructure(), context, taskAndAsyncContext));
 }
 #endif
 
@@ -500,7 +500,7 @@ JSValue JSPromise::asyncStackTraceContext() const
                     break;
                 JSValue field = function->getField(JSFunctionWithFields::Field::FirstResolvingPromise);
                 if (auto* element = field ? dynamicDowncast<JSPromiseCombinatorsContext>(field) : nullptr)
-                    return promiseOfCombinator(element);
+                    return combinatorResultPromise(element);
                 if (function->nativeFunction() == toTagged(promiseFirstResolvingFunctionResolve))
                     return field;
             }
@@ -1078,7 +1078,7 @@ ALWAYS_INLINE void JSPromise::settleInlineHandler(VM& vm, JSGlobalObject* global
         globalObject->queueMicrotask(vm, InternalMicrotask::PromiseResolveWithoutHandlerJob, static_cast<uint8_t>(newStatus), resultPromise, argument, jsUndefined());
 }
 
-static constexpr uint16_t flagsOfReactionKind(JSPromise::InlineReactionKind kind)
+static constexpr uint16_t reactionKindFlags(JSPromise::InlineReactionKind kind)
 {
     return static_cast<uint16_t>(kind) << JSPromise::inlineReactionKindShift;
 }
@@ -1094,14 +1094,14 @@ void JSPromise::rejectPromise(VM& vm, JSValue argument)
         return settleWithHooks(vm, Status::Rejected, argument);
 #endif
 
-    case flagsOfReactionKind(InlineReactionKind::InternalMicrotask):
+    case reactionKindFlags(InlineReactionKind::InternalMicrotask):
         return settleInlineInternalMicrotask(vm, globalObject, Status::Rejected, argument, currentFlags);
 
-    case flagsOfReactionKind(InlineReactionKind::FulfillHandler):
-    case flagsOfReactionKind(InlineReactionKind::RejectHandler):
+    case reactionKindFlags(InlineReactionKind::FulfillHandler):
+    case reactionKindFlags(InlineReactionKind::RejectHandler):
         return settleInlineHandler(vm, globalObject, Status::Rejected, argument, currentFlags);
 
-    case flagsOfReactionKind(InlineReactionKind::None): {
+    case reactionKindFlags(InlineReactionKind::None): {
         JSPromiseReaction* reactions = uncheckedDowncast<JSPromiseReaction>(payloadCell());
         uint16_t settledFlags = currentFlags | static_cast<uint16_t>(Status::Rejected);
         setSlot(vm, argument);
@@ -1142,14 +1142,14 @@ ALWAYS_INLINE void JSPromise::fulfillPromiseImpl(VM& vm, JSValue argument)
         return settleWithHooks(vm, Status::Fulfilled, argument);
 #endif
 
-    case flagsOfReactionKind(InlineReactionKind::InternalMicrotask):
+    case reactionKindFlags(InlineReactionKind::InternalMicrotask):
         return settleInlineInternalMicrotask(vm, globalObject, Status::Fulfilled, argument, currentFlags);
 
-    case flagsOfReactionKind(InlineReactionKind::FulfillHandler):
-    case flagsOfReactionKind(InlineReactionKind::RejectHandler):
+    case reactionKindFlags(InlineReactionKind::FulfillHandler):
+    case reactionKindFlags(InlineReactionKind::RejectHandler):
         return settleInlineHandler(vm, globalObject, Status::Fulfilled, argument, currentFlags);
 
-    case flagsOfReactionKind(InlineReactionKind::None): {
+    case reactionKindFlags(InlineReactionKind::None): {
         JSPromiseReaction* reactions = uncheckedDowncast<JSPromiseReaction>(payloadCell());
         uint16_t settledFlags = currentFlags | static_cast<uint16_t>(Status::Fulfilled);
         setSlot(vm, argument);
@@ -1264,7 +1264,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseFirstResolvingFunctionResolve, (JSGlobalObject* 
     JSValue argument = callFrame->argument(0);
 
     if (globalObject->vm().hasPromiseHooks()) [[unlikely]]
-        settleFirstWithHooks(globalObject, globalObject->vm(), promise, argument, JSPromise::Status::Fulfilled);
+        settleIfUnresolvedWithHooks(globalObject, globalObject->vm(), promise, argument, JSPromise::Status::Fulfilled);
     else
         promise->resolve(globalObject, globalObject->vm(), argument);
     return JSValue::encode(jsUndefined());
@@ -1277,7 +1277,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseFirstResolvingFunctionReject, (JSGlobalObject* g
     JSValue argument = callFrame->argument(0);
 
     if (globalObject->vm().hasPromiseHooks()) [[unlikely]]
-        settleFirstWithHooks(globalObject, globalObject->vm(), promise, argument, JSPromise::Status::Rejected);
+        settleIfUnresolvedWithHooks(globalObject, globalObject->vm(), promise, argument, JSPromise::Status::Rejected);
     else
         promise->reject(globalObject->vm(), argument);
     return JSValue::encode(jsUndefined());

@@ -385,7 +385,7 @@ void forEachInIterable(JSGlobalObject& globalObject, JSObject* iterable, JSValue
 
     auto validationResult = validateIterable(vm, iterable, iteratorMethod);
     if (validationResult != IterableValidationResult::Valid) [[unlikely]] {
-        throwException(&globalObject, scope, usesV8ErrorMessages() ? createNotIterableErrorOfV8(&globalObject, iterable) : createTypeError(&globalObject, getIteratorErrorMessage(validationResult, iterable)));
+        throwException(&globalObject, scope, usesV8ErrorMessages() ? createV8NotIterableError(&globalObject, iterable) : createTypeError(&globalObject, getIteratorErrorMessage(validationResult, iterable)));
         return;
     }
 

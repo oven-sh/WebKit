@@ -2102,11 +2102,11 @@ bool Modules::evaluateImportedCommonJSModules(ModuleID root, EagerLoadJobPolicy 
     EagerLoad eagerLoad { root, std::nullopt, m_innermostEagerLoad, jobs == EagerLoadJobPolicy::DeferJobs, load };
     eagerLoad.runsBeforeLoaderSteps = jobs == EagerLoadJobPolicy::DeferLoaderSteps;
     eagerLoad.loadQueue = vm.synchronousModuleQueue();
-    JSValue asyncContextOfLoad = load ? load->asyncContext() : JSValue();
-    noteJobsAround(eagerLoad, asyncContextOfLoad);
+    JSValue moduleLoadAsyncContext = load ? load->asyncContext() : JSValue();
+    recordEnclosingJobs(eagerLoad, moduleLoadAsyncContext);
     SetForScope innermostEagerLoad(m_innermostEagerLoad, &eagerLoad);
     SetForScope modulesWithEagerLoads(vm.aotState().modulesWithEagerLoads, eagerLoad.runsBeforeLoaderJobs ? this : vm.aotState().modulesWithEagerLoads);
-    if (jobs == EagerLoadJobPolicy::DeferJobs && data(root).evaluatesItself() && data(root).isEntryPoint() && !doOtherJobsWait() && !m_rootWhoseFilesRun && !ModuleLoaderAsyncContextScope::wouldEnter(vm, asyncContextOfLoad)) {
+    if (jobs == EagerLoadJobPolicy::DeferJobs && data(root).evaluatesItself() && data(root).isEntryPoint() && !doOtherJobsWait() && !m_rootWhoseFilesRun && !ModuleLoaderAsyncContextScope::wouldEnter(vm, moduleLoadAsyncContext)) {
         ensureRecord(root)->retain();
         if (storedStatus(root) == StoredModuleStatus::InRecord) {
             bool hadQueuedTicks = hasQueuedTicks();
@@ -2240,9 +2240,9 @@ bool Modules::evaluateImportedCommonJSModules(ModuleID root, EagerLoadJobPolicy 
             didChangeWhetherFileIsStored(*eagerLoad.moduleOrFacade);
         eagerLoad.moduleOrFacade = imported;
         eagerLoad.jobCountBeforeModule = numberOfJobs;
-        std::optional<ModuleLoaderAsyncContextScope> asyncContextOfFile;
+        std::optional<ModuleLoaderAsyncContextScope> fileAsyncContextScope;
         if (jobs == EagerLoadJobPolicy::DeferJobs)
-            asyncContextOfFile.emplace(vm, m_instance.globalObject, asyncContextOfLoad);
+            fileAsyncContextScope.emplace(vm, m_instance.globalObject, moduleLoadAsyncContext);
         if (!isOriginalDue) [[likely]] {
             if (ModuleID file = fileOf(imported); isMocked(file) && !activeMock(file) && hasBypassingImporterBelow(root, imported)) [[unlikely]] {
                 evaluatePastPendingMock(imported);
@@ -2257,7 +2257,7 @@ bool Modules::evaluateImportedCommonJSModules(ModuleID root, EagerLoadJobPolicy 
             runFileBesideMock(fileOf(imported));
             RETURN_IF_EXCEPTION(scope, didRunFile);
         }
-        asyncContextOfFile.reset();
+        fileAsyncContextScope.reset();
         Exception* exception = scope.exception();
         bool didQueueJobsBeforeLoader = eagerLoad.runsBeforeLoaderJobs && (queuedJobCount(jobs) != numberOfJobs || (!hadQueuedTicks && hasQueuedTicks()));
         if (didQueueJobsBeforeLoader && !(exception && vm.isTerminationException(exception))) [[unlikely]] {
@@ -2346,45 +2346,45 @@ size_t Modules::queuedJobCount(EagerLoadJobPolicy jobs) const
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-void Modules::noteJobsAround(EagerLoad& files, JSValue asyncContextOfLoad) const
+void Modules::recordEnclosingJobs(EagerLoad& files, JSValue moduleLoadAsyncContext) const
 {
     VM& vm = *m_instance.vm;
 #if ASSERT_ENABLED
-    files.didNoteJobsAround = true;
+    files.didRecordEnclosingJobs = true;
 #endif
     for (const EagerLoad* outer = files.outer; files.load && outer; outer = outer->outer) {
         if (outer->load == files.load) {
             ASSERT(m_moduleBeingTransferred);
-            files.jobAroundFiles = outer->jobAroundFiles;
-            files.jobAroundStepsInFront = outer->jobAroundStepsInFront;
+            files.filesEnclosingJob = outer->filesEnclosingJob;
+            files.precedingStepsEnclosingJob = outer->precedingStepsEnclosingJob;
             return;
         }
     }
-    files.jobAroundFiles = vm.m_asyncContextScopeOfModuleLoaderJob;
-    bool isJobOfLoad = files.jobAroundFiles && ModuleLoaderAsyncContextScope::wouldEnter(vm, asyncContextOfLoad);
-    files.jobAroundStepsInFront = isJobOfLoad ? files.jobAroundFiles->outerJob() : files.jobAroundFiles;
+    files.filesEnclosingJob = vm.m_moduleLoaderJobAsyncContextScope;
+    bool jobBelongsToLoad = files.filesEnclosingJob && ModuleLoaderAsyncContextScope::wouldEnter(vm, moduleLoadAsyncContext);
+    files.precedingStepsEnclosingJob = jobBelongsToLoad ? files.filesEnclosingJob->outerJob() : files.filesEnclosingJob;
 }
 
-AsyncContextOutsideModuleLoaderJobsScope::AsyncContextOutsideModuleLoaderJobsScope(VM& vm, ModuleLoaderJobAsyncContextScope* around)
+SuspendModuleLoaderAsyncContextScope::SuspendModuleLoaderAsyncContextScope(VM& vm, ModuleLoaderJobAsyncContextScope* enclosingJob)
 {
-    ModuleLoaderJobAsyncContextScope* job = vm.m_asyncContextScopeOfModuleLoaderJob;
-    for (; job && job != around; job = job->outerJob())
+    ModuleLoaderJobAsyncContextScope* job = vm.m_moduleLoaderJobAsyncContextScope;
+    for (; job && job != enclosingJob; job = job->outerJob())
         m_outermostJob = job;
-    ASSERT(job == around);
+    ASSERT(job == enclosingJob);
     if (!m_outermostJob)
         return;
     InternalFieldTuple* asyncContextData = m_outermostJob->m_asyncContextData;
-    m_asyncContextInsideJobs = asyncContextData->getInternalField(0);
+    m_suspendedAsyncContext = asyncContextData->getInternalField(0);
     asyncContextData->putInternalField(vm, 0, m_outermostJob->m_restoreAsyncContext);
 }
 
-AsyncContextOutsideModuleLoaderJobsScope::~AsyncContextOutsideModuleLoaderJobsScope()
+SuspendModuleLoaderAsyncContextScope::~SuspendModuleLoaderAsyncContextScope()
 {
     if (!m_outermostJob)
         return;
     InternalFieldTuple* asyncContextData = m_outermostJob->m_asyncContextData;
     m_outermostJob->m_restoreAsyncContext = asyncContextData->getInternalField(0);
-    asyncContextData->putInternalField(m_outermostJob->m_vm, 0, m_asyncContextInsideJobs);
+    asyncContextData->putInternalField(m_outermostJob->m_vm, 0, m_suspendedAsyncContext);
 }
 
 void Modules::transferGraphsToLoader()
@@ -2423,14 +2423,14 @@ void Modules::transferGraphToLoader(EagerLoad& files, std::optional<ModuleID> fi
         ModuleRecord* record = recordIfExists(files.root);
         files.load->removeVisited(record);
         files.load->setDrainingInnerLoad(false);
-        ASSERT(files.didNoteJobsAround);
-        std::optional<AsyncContextOutsideModuleLoaderJobsScope> outsideOfLaterJobs(std::in_place, vm, files.jobAroundFiles);
+        ASSERT(files.didRecordEnclosingJobs);
+        std::optional<SuspendModuleLoaderAsyncContextScope> suspendLaterJobs(std::in_place, vm, files.filesEnclosingJob);
         loader()->innerModuleLoading(m_instance.globalObject, files.load, record);
         record->didResumeLoadReentrantly(*files.load);
         scope.assertNoException();
-        outsideOfLaterJobs.reset();
-        AsyncContextOutsideModuleLoaderJobsScope outsideOfJobs(vm, files.jobAroundStepsInFront);
-        runStepsOfLoaderInFrontOf(fileOf(*running), outsideOfJobs);
+        suspendLaterJobs.reset();
+        SuspendModuleLoaderAsyncContextScope suspendJobs(vm, files.precedingStepsEnclosingJob);
+        runStepsOfLoaderInFrontOf(fileOf(*running), suspendJobs);
         scope.assertNoException();
     }
     jobsOfFile->moveTasksAfter(0, queue);
@@ -2450,13 +2450,13 @@ void Modules::transferSynchronousLoad(EagerLoad& files)
     SetForScope moduleBeingTransferred(m_moduleBeingTransferred, fileOf(running));
     SetForScope isInHostRequest(m_currentHostRequest, true);
     takeUpWaysOfLoads();
-    ASSERT(files.didNoteJobsAround);
-    AsyncContextOutsideModuleLoaderJobsScope outsideOfJobs(vm, files.jobAroundStepsInFront);
-    SetForScope noEvaluationOfLaterJob(vm.m_moduleEvaluationAsyncContextScope, nullptr);
+    ASSERT(files.didRecordEnclosingJobs);
+    SuspendModuleLoaderAsyncContextScope suspendJobs(vm, files.precedingStepsEnclosingJob);
+    SetForScope clearEvaluationScope(vm.m_moduleEvaluationAsyncContextScope, nullptr);
     JSPromise* promise = loader()->loadModule(m_instance.globalObject, moduleKey(files.root), nullptr, nullptr, { ModuleLoadFlag::Evaluate, ModuleLoadFlag::Synchronous });
     scope.assertNoException();
     m_transferredSynchronousLoads.append({ files.root, Strong<JSPromise>(vm, promise) });
-    runSynchronousStepsInFrontOf(fileOf(running), outsideOfJobs);
+    runSynchronousStepsInFrontOf(fileOf(running), suspendJobs);
     scope.assertNoException();
     for (const EagerLoad::FileNotStored& made : files.filesNotStored) {
         ModuleRecord* record = recordIfExists(moduleWithExportsOf(made.file));
@@ -2471,7 +2471,7 @@ void Modules::transferSynchronousLoad(EagerLoad& files)
         queue->tasks.appendVector(std::exchange(innermost->tasks, { }));
 }
 
-void Modules::runSynchronousStepsInFrontOf(ModuleID file, const AsyncContextOutsideModuleLoaderJobsScope&)
+void Modules::runSynchronousStepsInFrontOf(ModuleID file, const SuspendModuleLoaderAsyncContextScope&)
 {
     VM& vm = *m_instance.vm;
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -2503,7 +2503,7 @@ void Modules::runSynchronousStepsInFrontOf(ModuleID file, const AsyncContextOuts
     steps.insertVector(0, unfinishedModuleSteps);
 }
 
-void Modules::runStepsOfLoaderInFrontOf(ModuleID file, const AsyncContextOutsideModuleLoaderJobsScope&)
+void Modules::runStepsOfLoaderInFrontOf(ModuleID file, const SuspendModuleLoaderAsyncContextScope&)
 {
     VM& vm = *m_instance.vm;
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -3622,9 +3622,9 @@ void Modules::evaluateCommonJSForLoader(ModuleID file)
     }
     if (vm.isTerminationException(exception))
         return;
-    if (host().reportThrowOfMainModule && host().isMainModuleImport(m_instance.globalObject, file)) {
+    if (host().reportMainModuleException && host().isMainModuleImport(m_instance.globalObject, file)) {
         TRY_CLEAR_EXCEPTION(scope, void());
-        bool wasReported = host().reportThrowOfMainModule(m_instance.globalObject, exception);
+        bool wasReported = host().reportMainModuleException(m_instance.globalObject, exception);
         RETURN_IF_EXCEPTION(scope, void());
         if (wasReported)
             return dropErrorOfFile(file);

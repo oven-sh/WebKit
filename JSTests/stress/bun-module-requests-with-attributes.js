@@ -1,5 +1,5 @@
 function shouldRequest(source, ...expected) {
-    const actual = JSON.stringify($vm.specifiersOfRequestsWithAttributes(source));
+    const actual = JSON.stringify($vm.requestSpecifiersWithAttributes(source));
     if (actual !== JSON.stringify(expected))
         throw new Error(`bad requests of ${source}: ${actual}`);
 }

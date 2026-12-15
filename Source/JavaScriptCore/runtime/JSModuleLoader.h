@@ -99,17 +99,17 @@ public:
     void setAsyncContext(VM& vm, JSValue asyncContext) { m_asyncContext.set(vm, this, asyncContext); }
 
     // What a load that begins here keeps of the async context of its caller: what is current, less what the host's
-    // filter takes away (VM::asyncContextOfLoadFilter).
+    // filter takes away (VM::moduleLoadAsyncContextFilter).
     JS_EXPORT_PRIVATE static JSValue asyncContextForLoad(VM&, JSGlobalObject*);
     // For CyclicModuleRecord::executeAsync(): the async context of the job that runs the modules that wait for a
     // top-level await. See ModuleEvaluationAsyncContextScope. Empty where there is no such scope.
-    static JSValue asyncContextOfModulesThatWait(VM&, JSGlobalObject*);
+    static JSValue asyncContextForAsyncParentModules(VM&, JSGlobalObject*);
 #endif
 
     // The async context of the load that a payload stands for: what was current where import() was called. A load
     // keeps it in its cells (ModuleLoadingContext, ModuleLoaderPayload, ModuleGraphLoadingState), and every request
     // that the load makes takes it from there, not from what is current where the request is made.
-    static JSValue asyncContextOfLoad(JSCell* payload);
+    static JSValue moduleLoadAsyncContext(JSCell* payload);
 
     DECLARE_INFO;
 

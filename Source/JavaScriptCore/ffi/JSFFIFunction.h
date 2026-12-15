@@ -81,7 +81,7 @@ public:
     void throwStrictError(JSGlobalObject* globalObject, FFI::StrictError error, unsigned detail) const { m_throwStrictError(globalObject, error, m_signature.get(), detail); }
     // For strict functions: every later call throws FFI::StrictError::Closed.
     JS_EXPORT_PRIVATE void close(VM&);
-    InlineWatchpointSet& isOpenWatchpointSet() { return m_isOpenWatchpointSet; }
+    InlineWatchpointSet& notClosedWatchpointSet() { return m_notClosedWatchpointSet; }
     static constexpr ptrdiff_t offsetOfTarget() { return OBJECT_OFFSETOF(JSFFIFunction, m_target); }
 
     DECLARE_VISIT_CHILDREN;
@@ -104,7 +104,7 @@ private:
     WriteBarrier<JSObject> m_owner; // Optional; keeps the owner (e.g. library handle object) alive.
     const FFI::CallHooks* m_hooks; // Optional, static lifetime; non-null => host path only.
     FFI::ThrowStrictError m_throwStrictError;
-    InlineWatchpointSet m_isOpenWatchpointSet { IsWatched };
+    InlineWatchpointSet m_notClosedWatchpointSet { IsWatched };
 };
 
 } // namespace JSC

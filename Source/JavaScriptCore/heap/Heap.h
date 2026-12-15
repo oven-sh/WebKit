@@ -555,7 +555,7 @@ public:
     
     JS_EXPORT_PRIVATE size_t extraMemorySize(); // Non-GC memory referenced by GC objects.
 #if USE(BUN_JSC_ADDITIONS)
-    // What extraMemorySize() only hears of at the next collection.
+    // Extra memory that extraMemorySize() does not include until the next collection.
     size_t extraMemoryAllocatedThisCycle() const { return m_extraMemoryAllocatedThisCycle; }
 #endif
     JS_EXPORT_PRIVATE size_t size();
@@ -574,7 +574,7 @@ public:
     using SizeLimitHandler = void (*)(VM&);
     JS_EXPORT_PRIVATE void setSizeLimit(size_t limit, size_t maxEdenSize, SizeLimitHandler);
     size_t sizeLimit() const { return m_sizeLimit; }
-    size_t bytesUnderSizeLimit() const { return m_sizeAfterLastCollect - std::min(m_bytesOutsideSizeLimit, m_sizeAfterLastCollect); }
+    size_t bytesCountedTowardSizeLimit() const { return m_sizeAfterLastCollect - std::min(m_bytesExcludedFromSizeLimit, m_sizeAfterLastCollect); }
     size_t bytesAllocatedSinceLastCollection() { return totalBytesAllocatedThisCycle(); }
     void handleSizeLimit();
 #endif
@@ -1031,16 +1031,16 @@ private:
     bool m_shouldDoFullCollection { false };
 #if USE(BUN_JSC_ADDITIONS)
     void applySizeLimit();
-    size_t bytesAllowedBySizeLimit() const;
+    size_t computeSizeLimitAllocationBudget() const;
     bool isNearSizeLimit(size_t bytes) const { return m_sizeLimit && bytes > m_sizeLimit - m_sizeLimit / 32; }
-    bool isNearSizeLimit() const { return isNearSizeLimit(bytesUnderSizeLimit()); }
+    bool isNearSizeLimit() const { return isNearSizeLimit(bytesCountedTowardSizeLimit()); }
     bool mayBeNearSizeLimit();
-    bool m_sizeUnderLimitIsExact { false };
+    bool m_isCountedSizeExact { false };
     bool m_sizeLimitTrapWasLeftPending { false };
     size_t m_sizeLimit { 0 };
-    size_t m_maxEdenSizeUnderSizeLimit { 0 };
-    size_t m_bytesOutsideSizeLimit { 0 };
-    size_t m_bytesAllowedBySizeLimit { std::numeric_limits<size_t>::max() };
+    size_t m_sizeLimitMaxEdenSize { 0 };
+    size_t m_bytesExcludedFromSizeLimit { 0 };
+    size_t m_sizeLimitAllocationBudget { std::numeric_limits<size_t>::max() };
     SizeLimitHandler m_sizeLimitHandler { nullptr };
 #endif
     Markable<CollectionScope> m_collectionScope;

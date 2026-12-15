@@ -3647,7 +3647,7 @@ ALWAYS_INLINE static JSValue getByVal(JSGlobalObject* globalObject, CallFrame* c
         }
     }
 
-    baseValue.requireObjectCoercibleToRead(globalObject, subscript);
+    baseValue.requireObjectCoercibleForRead(globalObject, subscript);
     RETURN_IF_EXCEPTION(scope, JSValue());
     auto propertyKey = subscript.toPropertyKey(globalObject);
     RETURN_IF_EXCEPTION(scope, JSValue());
@@ -3790,7 +3790,7 @@ ALWAYS_INLINE static JSValue getByValWithThis(JSGlobalObject* globalObject, Call
         }
     }
 
-    baseValue.requireObjectCoercibleToRead(globalObject, subscript);
+    baseValue.requireObjectCoercibleForRead(globalObject, subscript);
     RETURN_IF_EXCEPTION(scope, { });
     auto propertyKey = subscript.toPropertyKey(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
@@ -4039,7 +4039,7 @@ JSC_DEFINE_JIT_OPERATION(operationGetByValWithThisGeneric, EncodedJSValue, (JSGl
         }
     }
 
-    baseValue.requireObjectCoercibleToRead(globalObject, property);
+    baseValue.requireObjectCoercibleForRead(globalObject, property);
     OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
     auto propertyName = property.toPropertyKey(globalObject);
     OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());

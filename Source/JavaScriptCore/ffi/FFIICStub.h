@@ -46,7 +46,7 @@ class Signature;
 
 RefPtr<JITCode> generateICStubCode(VM&, JSGlobalObject*, Signature&, void* target, bool isStrict);
 
-// Accepts a part of what writeStrictArgumentSlot() accepts. Preserves valueGPR.
+// Accepts a subset of what writeStrictArgumentSlot() accepts. Preserves valueGPR.
 void emitStrictArgumentConversion(CCallHelpers&, Type, GPRReg valueGPR, GPRReg scratchGPR, GPRReg scratch2GPR, FPRReg scratchFPR, CCallHelpers::Address slot, CCallHelpers::JumpList& slowPath);
 
 } } // namespace JSC::FFI

@@ -1079,7 +1079,7 @@ Structure* Structure::removeNewPropertyTransition(VM& vm, Structure* structure, 
 
 #if USE(BUN_JSC_ADDITIONS)
 // Takes no reference: it is also called at the end of a collection.
-StringImpl* Structure::findSourceConstructorName() const
+StringImpl* Structure::findOriginalConstructorName() const
 {
     // As in V8, an object that has become a prototype is an Object.
     if (mayBePrototype())
@@ -1087,7 +1087,7 @@ StringImpl* Structure::findSourceConstructorName() const
     if (typeInfo().type() != FinalObjectType)
         return nullptr;
     for (const Structure* current = this; current; current = current->previousID()) {
-        if (StringImpl* name = current->hasRareData() ? current->rareData()->sourceConstructorName() : nullptr)
+        if (StringImpl* name = current->hasRareData() ? current->rareData()->originalConstructorName() : nullptr)
             return name;
         if (current->transitionKind() == TransitionKind::ChangePrototype)
             return StringImpl::empty();
@@ -1095,33 +1095,33 @@ StringImpl* Structure::findSourceConstructorName() const
     return nullptr;
 }
 
-String Structure::sourceConstructorName() const
+String Structure::originalConstructorName() const
 {
-    return findSourceConstructorName();
+    return findOriginalConstructorName();
 }
 
-bool Structure::hasSourceConstructorNameToKeep() const
+bool Structure::shouldPreserveOriginalConstructorName() const
 {
-    StringImpl* name = mayBePrototype() ? nullptr : findSourceConstructorName();
+    StringImpl* name = mayBePrototype() ? nullptr : findOriginalConstructorName();
     // The empty name only stops the class of the present prototype from being taken for the first.
     return name && (name->length() || !m_prototype.get().isNull());
 }
 
-void Structure::keepSourceConstructorName(VM& vm)
+void Structure::preserveOriginalConstructorName(VM& vm)
 {
-    if (!hasSourceConstructorNameToKeep())
+    if (!shouldPreserveOriginalConstructorName())
         return;
     // The caller holds m_lock, which a collection takes.
     DeferGCForAWhile deferGC(vm);
-    ensureRareData(vm)->setSourceConstructorName(sourceConstructorName());
+    ensureRareData(vm)->setOriginalConstructorName(originalConstructorName());
 }
 
-static String computeSourceConstructorName(VM& vm, Structure* oldStructure)
+static String computeOriginalConstructorName(VM& vm, Structure* oldStructure)
 {
     if (oldStructure->typeInfo().type() != FinalObjectType)
         return String();
 
-    if (String existing = oldStructure->sourceConstructorName(); !existing.isNull())
+    if (String existing = oldStructure->originalConstructorName(); !existing.isNull())
         return existing;
 
     if (oldStructure->hasPolyProto())
@@ -1178,8 +1178,8 @@ Structure* Structure::changePrototypeTransition(VM& vm, Structure* structure, JS
     WTF::storeStoreFence();
     checkOffset(transition->transitionOffset(), transition->inlineCapacity());
 #if USE(BUN_JSC_ADDITIONS)
-    if (String sourceName = computeSourceConstructorName(vm, structure); !sourceName.isEmpty())
-        transition->ensureRareData(vm)->setSourceConstructorName(WTF::move(sourceName));
+    if (String originalName = computeOriginalConstructorName(vm, structure); !originalName.isEmpty())
+        transition->ensureRareData(vm)->setOriginalConstructorName(WTF::move(originalName));
 #endif
     if (shouldChain) {
         GCSafeConcurrentJSLocker locker(structure->m_lock, vm);
@@ -1860,7 +1860,7 @@ bool Structure::canDropTransitionChain()
         && !protectPropertyTableWhileTransitioning()
         && isUnpinnedPropertyAddition(this)
 #if USE(BUN_JSC_ADDITIONS)
-        && !hasSourceConstructorNameToKeep()
+        && !shouldPreserveOriginalConstructorName()
 #endif
         && hasUnsharedTransitionChain(this);
 }

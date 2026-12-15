@@ -2159,7 +2159,7 @@ bool AbstractModuleRecord::importPromiseGatesAsyncDependency(JSPromise* importPr
             if (handler->nativeFunction() == toTagged(promiseResolvingFunctionResolve))
                 follow(field);
             else if (auto* element = field ? dynamicDowncast<JSPromiseCombinatorsContext>(field) : nullptr)
-                follow(JSPromise::promiseOfCombinator(element));
+                follow(JSPromise::combinatorResultPromise(element));
             else if (auto* reaction = field ? dynamicDowncast<JSSlimPromiseReaction>(field) : nullptr) {
                 follow(std::exchange(cell, jsUndefined()));
                 task = reaction->internalMicrotask();

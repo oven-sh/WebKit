@@ -15677,8 +15677,8 @@ IGNORE_CLANG_WARNINGS_END
 
 #if ENABLE(FFI)
 
-    // Accepts a part of what FFI::writeStrictArgumentSlot() accepts. Every block it makes ends in one of the two.
-    Vector<ValueFromBlock, 4> strictFFIArgument(FFI::Type type, LValue value, SpeculatedType valueType, LBasicBlock slowCase, LBasicBlock continuation)
+    // Accepts a subset of what FFI::writeStrictArgumentSlot() accepts. Every path ends in slowCase or continuation.
+    Vector<ValueFromBlock, 4> convertStrictFFIArgument(FFI::Type type, LValue value, SpeculatedType valueType, LBasicBlock slowCase, LBasicBlock continuation)
     {
         Vector<ValueFromBlock, 4> results;
         auto require = [&](LValue condition) {
@@ -15690,7 +15690,7 @@ IGNORE_CLANG_WARNINGS_END
             results.append(m_out.anchor(bits));
             m_out.jump(continuation);
         };
-        auto either = [&](LValue condition, const auto& ifTrue) {
+        auto emitIf = [&](LValue condition, const auto& ifTrue) {
             LBasicBlock taken = m_out.newBlock();
             LBasicBlock notTaken = m_out.newBlock();
             m_out.branch(condition, unsure(taken), unsure(notTaken));
@@ -15728,7 +15728,7 @@ IGNORE_CLANG_WARNINGS_END
             break;
         case FFI::Type::Int64:
         case FFI::Type::Uint64:
-            either(isInt32(value, valueType), convertInt32);
+            emitIf(isInt32(value, valueType), convertInt32);
             require(isCell(value, valueType));
             require(isHeapBigInt(value, valueType & SpecCell));
             convertBigInt();
@@ -15738,17 +15738,17 @@ IGNORE_CLANG_WARNINGS_END
             auto finishDouble = [&](LValue number) {
                 finish(type == FFI::Type::Double ? m_out.bitCast(number, Int64) : m_out.zeroExt(m_out.bitCast(m_out.doubleToFloat(number), Int32), Int64));
             };
-            either(isInt32(value, valueType), [&] { finishDouble(m_out.intToDouble(unboxInt32(value))); });
+            emitIf(isInt32(value, valueType), [&] { finishDouble(m_out.intToDouble(unboxInt32(value))); });
             require(isNumber(value, valueType));
             finishDouble(unboxDouble(value));
             break;
         }
         case FFI::Type::Pointer: {
-            either(isNotCell(value, valueType), [&] {
+            emitIf(isNotCell(value, valueType), [&] {
                 require(isOther(value, valueType & ~SpecCell));
                 finish(m_out.int64Zero);
             });
-            either(isHeapBigInt(value, valueType & SpecCell), convertBigInt);
+            emitIf(isHeapBigInt(value, valueType & SpecCell), convertBigInt);
             require(m_out.belowOrEqual(
                 m_out.sub(m_out.load8ZeroExt32(value, m_heaps.JSCell_typeInfoType), m_out.constInt32(FirstTypedArrayType)),
                 m_out.constInt32(LastTypedArrayType - FirstTypedArrayType)));
@@ -15768,7 +15768,7 @@ IGNORE_CLANG_WARNINGS_END
         return results;
     }
 
-    LValue callWithNumberOfFPRsForVariadicTarget(LType returnType, LValue callee, const Vector<LValue>& operands, const FFI::CallLayout& layout)
+    LValue callWithVariadicFPRCount(LType returnType, LValue callee, const Vector<LValue>& operands, const FFI::CallLayout& layout)
     {
         PatchpointValue* patchpoint = m_out.patchpoint(returnType);
         patchpoint->append(ConstrainedValue(callee, ValueRep::reg(GPRInfo::nonArgGPR0)));
@@ -15963,7 +15963,7 @@ IGNORE_CLANG_WARNINGS_END
                 if (isStrict) {
                     LBasicBlock slowCase = m_out.newBlock();
                     LBasicBlock continuation = m_out.newBlock();
-                    Vector<ValueFromBlock, 4> results = strictFFIArgument(type, value, provenType(edge), slowCase, continuation);
+                    Vector<ValueFromBlock, 4> results = convertStrictFFIArgument(type, value, provenType(edge), slowCase, continuation);
 
                     LBasicBlock lastNext = m_out.appendTo(slowCase, continuation);
                     if (needsArena) {
@@ -16109,7 +16109,7 @@ IGNORE_CLANG_WARNINGS_END
                 break;
             }
             LValue rawReturn = isX86()
-                ? callWithNumberOfFPRsForVariadicTarget(returnLType, callee, directOperands, signature.callLayout())
+                ? callWithVariadicFPRCount(returnLType, callee, directOperands, signature.callLayout())
                 : m_out.call(returnLType, callee, directOperands);
             TypedPointer returnSlot = slotPointer(nativeArgumentCount);
             switch (returnType) {

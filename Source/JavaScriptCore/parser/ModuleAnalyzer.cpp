@@ -50,10 +50,10 @@ void ModuleAnalyzer::appendRequestedModule(const Identifier& specifier, RefPtr<S
         moduleRecord()->appendRequestedModule(specifier, WTF::move(attributes), phase);
 }
 
-Identifier ModuleAnalyzer::nameOfRequest(ModuleNameNode& moduleName, [[maybe_unused]] ImportAttributesListNode* attributesList, [[maybe_unused]] RefPtr<ScriptFetchParameters>& parameters)
+Identifier ModuleAnalyzer::computeRequestName(ModuleNameNode& moduleName, [[maybe_unused]] ImportAttributesListNode* attributesList, [[maybe_unused]] RefPtr<ScriptFetchParameters>& parameters)
 {
 #if USE(BUN_JSC_ADDITIONS)
-    if (m_namesRequestsWithAttributes) {
+    if (m_includesAttributesInRequestNames) {
         StringView specifier { moduleName.moduleName() };
         StringBuilder builder;
         builder.append(specifier, '\0');
@@ -82,7 +82,7 @@ Identifier ModuleAnalyzer::nameOfRequest(ModuleNameNode& moduleName, [[maybe_unu
 }
 
 #if USE(BUN_JSC_ADDITIONS)
-String ModuleAnalyzer::specifierOfRequest(const Identifier& name)
+String ModuleAnalyzer::specifierFromRequestName(const Identifier& name)
 {
     const String& string = name.string();
     size_t end = string.reverseFind(u'\0');

@@ -138,7 +138,7 @@ struct ModuleHost {
     bool (*isESModuleInNode)(JSGlobalObject*, const String& path);
     void (*didEvictImporter)(JSGlobalObject*, const String& path);
     bool (*mayFactoryRequestModules)(JSGlobalObject*);
-    bool (*reportThrowOfMainModule)(JSGlobalObject*, Exception*) { nullptr };
+    bool (*reportMainModuleException)(JSGlobalObject*, Exception*) { nullptr };
 };
 
 const ModuleHost& moduleHostOf(JSGlobalObject*);
