@@ -112,6 +112,10 @@ public:
     void provideFailure(JSGlobalObject*, JSValue error);
     // loadPromise() is of a load that JSModuleLoader::loadModuleSync() ran.
     bool wasLoadStartedSynchronously() const { return m_wasLoadStartedSynchronously; }
+    // Every request of this module that came to the registry so far is a source phase import. While that holds, the loader
+    // makes no record of a module that can have no module source (JSModuleLoader::failLoadWithoutModuleSource()).
+    bool isRequestedAtSourcePhaseOnly() const { return m_isRequestedAtSourcePhaseOnly; }
+    void setIsRequestedAtSourcePhaseOnly(bool value) { m_isRequestedAtSourcePhaseOnly = value; }
     // For threadsEnabled(). Who made loadPromise(), if that is pending.
     enum class PendingLoad : uint8_t { None, OfThisThread, OfOtherThread };
     PendingLoad pendingLoad(VM&) const;
@@ -138,6 +142,7 @@ private:
 #if USE(BUN_JSC_ADDITIONS)
     bool m_isLoaded { false };
     bool m_wasLoadStartedSynchronously { false };
+    bool m_isRequestedAtSourcePhaseOnly { false };
     uint32_t m_threadOfLoad { 0 };
 #endif
 };
