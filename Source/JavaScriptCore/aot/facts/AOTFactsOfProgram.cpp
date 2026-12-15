@@ -8096,9 +8096,9 @@ static ValueID valueBehindCastsAndChecks(const BodyIndex& index, ValueID value)
     return value;
 }
 
-static const BodyIndex* bodyThatAssignsConstant(const Program& program, const BodyIndexTable& bodies, VariableID variable, ValueID& assigned)
+static const BodyIndex* bodyThatAssignsFirst(const Program& program, const BodyIndexTable& bodies, VariableID variable, ValueID& assigned)
 {
-    if (variable.index() >= program.variables.size() || !program.at(variable).flags.contains(VariableFlags::IsImmutable) || !program.at(variable).module)
+    if (variable.index() >= program.variables.size() || !program.at(variable).module)
         return nullptr;
     FunctionID body = program.at(program.at(variable).module).body;
     const BodyIndex* index = body ? bodies.find(body) : nullptr;
@@ -8122,7 +8122,7 @@ static std::optional<HandlerOfProxies> handlerOfClass(const InputsOfProgramFacts
     if (!callee || index.isParameter(callee) || index.opcodeOf(callee) != Opcode::GetModuleVariable)
         return std::nullopt;
     ValueID assigned;
-    const BodyIndex* body = bodyThatAssignsConstant(program, inputs.bodies, index.value(callee).as<Opcode::GetModuleVariable>().variable(), assigned);
+    const BodyIndex* body = bodyThatAssignsFirst(program, inputs.bodies, index.value(callee).as<Opcode::GetModuleVariable>().variable(), assigned);
     if (!body)
         return std::nullopt;
     assigned = valueBehindCastsAndChecks(*body, assigned);
@@ -8173,8 +8173,10 @@ static std::optional<HandlerOfProxies> handlerWrittenAt(const InputsOfProgramFac
 
 static std::optional<HandlerOfProxies> handlerInVariable(const InputsOfProgramFacts& inputs, VariableID variable)
 {
+    if (variable.index() >= inputs.program.variables.size() || !inputs.program.at(variable).flags.contains(VariableFlags::IsImmutable))
+        return std::nullopt;
     ValueID assigned;
-    const BodyIndex* index = bodyThatAssignsConstant(inputs.program, inputs.bodies, variable, assigned);
+    const BodyIndex* index = bodyThatAssignsFirst(inputs.program, inputs.bodies, variable, assigned);
     return index ? handlerWrittenAt(inputs, *index, assigned) : std::nullopt;
 }
 

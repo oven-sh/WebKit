@@ -307,15 +307,14 @@ const HandlerOfProxies* findHandlerOfProxyExpectedAt(const Walker& walker, Value
     }
 }
 
-static FunctionID trapOfHandlerInVariable(const Walker& walker, ValueID handler, LayoutID layout, BuiltinName trap)
+static const HandlerOfProxies* findHandlerKeptInVariable(const Walker& walker, ValueID handler)
 {
     const Code& code = walker.code();
     while (!code.isConstant(handler) && (code.at(handler).opcode == Opcode::CheckInitialized || cellPreservingOpcodes.contains(code.at(handler).opcode)))
         handler = code.at(handler).operand(0);
     if (code.isConstant(handler) || code.at(handler).opcode != Opcode::GetModuleVariable)
-        return { };
-    const HandlerOfProxies* kept = walker.facts().proxiesInSight().keptInVariable(code.at(handler).variable());
-    return !kept || kept->layout != layout ? FunctionID() : trap == BuiltinNames::set ? kept->set : kept->get;
+        return nullptr;
+    return walker.facts().proxiesInSight().keptInVariable(code.at(handler).variable());
 }
 
 static std::optional<ProxyWrittenIntoVariable> findProxyOfExpectedHandler(const Walker& walker, Reference proxy, ValueID value, BuiltinName trap)
@@ -350,6 +349,12 @@ bool accessThroughKnownProxy(Walker& walker, const BodyValue& access)
     std::optional<ProxyWrittenIntoVariable> written = sight ? std::nullopt : findProxyInVariable(walker, proxy, isStore ? BuiltinNames::set : BuiltinNames::get);
     if (!sight && !written)
         written = findProxyOfExpectedHandler(walker, proxy, access.objectOperand(), isStore ? BuiltinNames::set : BuiltinNames::get);
+    if (const HandlerOfProxies* kept = sight ? findHandlerKeptInVariable(walker, sight->handler) : nullptr) {
+        if (FunctionID function = isStore ? kept->set : kept->get) {
+            written = ProxyWrittenIntoVariable { .target = { }, .handler = kept->layout, .trap = function, .targetIsArray = false, .targetIsUnknown = true };
+            sight = std::nullopt;
+        }
+    }
     if (!sight && !written)
         return false;
     const Program& program = walker.program();
@@ -402,8 +407,6 @@ bool accessThroughKnownProxy(Walker& walker, const BodyValue& access)
         return holdsValue ? field : std::nullopt;
     };
     FunctionID trap = written ? written->trap : functionWrittenUnder(walker, nameOfTrap, sight->handler, sight->made);
-    if (!written && !trap)
-        trap = trapOfHandlerInVariable(walker, sight->handler, layoutOfHandler, isStore ? BuiltinNames::set : BuiltinNames::get);
     bool hasNoTrap = !isStore && !trap && (written || code.at(handler.id()).opcode == Opcode::NewObject);
     if (hasNoTrap && (!targetHasLayout || isKeyed))
         return false;
