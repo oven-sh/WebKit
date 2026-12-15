@@ -574,6 +574,7 @@ JSPromise* JSModuleLoader::requestImportModuleForKey(JSGlobalObject* globalObjec
             resultPromise = JSPromise::create(vm, globalObject->promiseStructure());
         resultPromise->markAsHandled();
         importModuleDirectly(globalObject, this, resultPromise, resolvedKey, moduleReferrer(referrer), WTF::move(parameters), WTF::move(scriptFetcher), phase, referrerAsyncOrder);
+        RETURN_IF_EXCEPTION(scope, nullptr);
         return resultPromise;
     }
 

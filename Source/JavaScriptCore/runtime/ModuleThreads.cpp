@@ -578,6 +578,9 @@ public:
     // `unboundRecords` alive until the next call.
     AbstractModuleRecord* run(JSGlobalObject*, MarkedArgumentBuffer& unboundRecords, JSValue asyncContextOfRootFetch = { });
 
+    // A registry hit never reaches the host. As in loadModule(), this is called during the request, whose maker may be trusted.
+    void checkAccessToRegisteredRoot(JSGlobalObject*);
+
     JSModuleLoader* loader() const { return m_loader; }
     ModulePhase phase() const { return m_request.m_phase; }
     AbstractModuleRecord* root() const { return m_root; }
@@ -601,6 +604,9 @@ private:
         AbstractModuleRecord* record { nullptr };
     };
     HashMap<AOT::ModuleRecord*, Vector<Step>> m_stepsOfCompiledModules;
+
+    void checkAccessToRoot(JSGlobalObject*, AbstractModuleRecord*);
+    bool m_didCheckAccessToRoot { false };
 #endif
 
     JSPromise* m_pending { nullptr };
@@ -675,6 +681,24 @@ static bool isCycleOfMainThread(VM& vm, JSModuleLoader* loader, const Identifier
     });
 }
 
+#if ENABLE(AOT)
+void DirectLoad::checkAccessToRoot(JSGlobalObject* globalObject, AbstractModuleRecord* root)
+{
+    if (root && root->inherits<AOT::ModuleRecord>() && m_loader == globalObject->moduleLoader() && !std::exchange(m_didCheckAccessToRoot, true))
+        AOT::ModuleRecord::checkAccessOnRegistryHit(globalObject, m_request.m_specifier, m_referrer);
+}
+#endif
+
+void DirectLoad::checkAccessToRegisteredRoot([[maybe_unused]] JSGlobalObject* globalObject)
+{
+#if ENABLE(AOT)
+    if (m_root || !globalObject->vm().hasCompiledCode())
+        return;
+    if (ModuleRegistryEntry* entry = m_loader->getRegisteredMayBeNull(m_request.m_specifier, m_request.type()))
+        checkAccessToRoot(globalObject, entry->recordOfAnyThread());
+#endif
+}
+
 AbstractModuleRecord* DirectLoad::obtainRecord(JSGlobalObject* globalObject, const Identifier& key, const Request& request, const String& referrer, [[maybe_unused]] CyclicModuleRecord* compiledImporter, JSValue asyncContextOfFetch)
 {
     VM& vm = globalObject->vm();
@@ -733,6 +757,10 @@ AbstractModuleRecord* DirectLoad::obtainRecord(JSGlobalObject* globalObject, con
     if (!isFulfilled(promise))
         return nullptr;
 
+#if ENABLE(AOT)
+    // The host has checked what it fetched.
+    m_didCheckAccessToRoot |= &request == &m_request && promise->result().inherits<AOT::ModuleRecord>();
+#endif
     if (request.m_phase == ModulePhase::Source) {
         // This entry is not registered, so the failure is only this import's.
         auto* entry = ModuleRegistryEntry::create(vm, m_loader, key, type, m_fetcher);
@@ -793,6 +821,11 @@ AbstractModuleRecord* DirectLoad::run(JSGlobalObject* globalObject, [[maybe_unus
         RETURN_IF_EXCEPTION(scope, nullptr);
         if (!root)
             return nullptr;
+#if ENABLE(AOT)
+        // Another thread may have registered it since the request.
+        checkAccessToRoot(globalObject, root);
+        RETURN_IF_EXCEPTION(scope, nullptr);
+#endif
         m_root = root;
     }
     if (phase() == ModulePhase::Source)
@@ -1566,9 +1599,14 @@ void importModuleDirectly(JSGlobalObject* globalObject, JSModuleLoader* loader, 
 {
     using namespace ModuleThreadsInternal;
     VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    Ref load = adoptRef(*new DirectLoad(loader, key, referrer, WTF::move(parameters), WTF::move(fetcher), phase, root));
+    load->checkAccessToRegisteredRoot(globalObject);
+    RETURN_IF_EXCEPTION(scope, void());
+    scope.release();
     JSPromise* loaded = JSPromise::create(vm, globalObject->promiseStructure());
     loaded->performPromiseThenWithInternalMicrotask(vm, phase == ModulePhase::Source ? InternalMicrotask::ImportModuleSource : InternalMicrotask::ImportModuleNamespace, result, jsUndefined());
-    continueDirectImportAfter(globalObject, fulfilledPromise(globalObject), adoptRef(*new DirectLoad(loader, key, referrer, WTF::move(parameters), WTF::move(fetcher), phase, root)), ModuleLoaderPayload::create(vm, loaded, phase == ModulePhase::Defer, referrerAsyncOrder));
+    continueDirectImportAfter(globalObject, fulfilledPromise(globalObject), WTF::move(load), ModuleLoaderPayload::create(vm, loaded, phase == ModulePhase::Defer, referrerAsyncOrder));
 }
 
 void provideFetchDirectly(JSGlobalObject* globalObject, JSModuleLoader* loader, const Identifier& key, ScriptFetchParameters::Type type, JSValue moduleData)
@@ -1598,8 +1636,11 @@ AbstractModuleRecord* requireModuleDirectly(JSGlobalObject* globalObject, JSModu
         steps.shrink(0);
     });
 
+    Ref load = adoptRef(*new DirectLoad(loader, key, String(), nullptr, nullptr, ModulePhase::Evaluation, root));
+    load->checkAccessToRegisteredRoot(globalObject);
+    RETURN_IF_EXCEPTION(scope, nullptr);
     MarkedArgumentBuffer unboundRecords;
-    AbstractModuleRecord* record = adoptRef(*new DirectLoad(loader, key, String(), nullptr, nullptr, ModulePhase::Evaluation, root))->run(globalObject, unboundRecords);
+    AbstractModuleRecord* record = load->run(globalObject, unboundRecords);
     RETURN_IF_EXCEPTION(scope, nullptr);
     if (!record)
         return nullptr;
