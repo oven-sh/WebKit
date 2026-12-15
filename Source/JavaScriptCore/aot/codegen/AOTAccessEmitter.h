@@ -105,10 +105,12 @@ public:
     std::optional<NumberedImmediate> answersOf(const OperationContext&, PropertyKeyID, SiteUse);
     bool canUseCallbackStubs(const ValueContext& call) const;
     const Operation* findClosurePassed(ValueID argument) const;
+    bool isBooleanPassed(ValueID argument) const;
     std::optional<uint32_t> siteOfCallback(FunctionID callback, const BodyIndex&, ValueID readByCallback);
     LValue distanceOfCallbackSite(FunctionID callback, const BodyIndex&, ValueID readByCallback, CallbackSource&);
     LValue valueUsedByCallback(const ValueContext& call, const Operation& closure, const Function& callback, const BodyIndex&, ValueID value);
     std::optional<StubKey> chooseCallbackStub(const ValueContext& call, const Operation& closure, CompiledMethodOfArray, uint32_t flags, Vector<LValue, 8>& arguments);
+    std::optional<StubKey> chooseStubOfBoolean(CompiledMethodOfArray, uint32_t flags, Vector<LValue, 8>& arguments);
     std::optional<StubKey> tryCallbackStub(const ValueContext& call, CompiledMethodOfArray, uint8_t lentArguments, Vector<LValue, 8>& arguments);
     std::optional<CompiledMethodOfArray> methodOfArrayNamed(PropertyKeyID) const;
     std::optional<StubKey> tryCallbackStubOfAnyReceiver(const ValueContext& call, PropertyKeyID, uint8_t lentArguments, Vector<LValue, 8>& arguments);
