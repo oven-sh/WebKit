@@ -1024,7 +1024,7 @@ void SharedAccessScope::finish()
 // that from each having its own, since a store may always be seen later than the loads that follow it.
 bool SharedAccessScope::isInRunOfStores() const
 {
-    Reference holder = m_value->opcode() == Opcode::PropSet && !m_hasEnteredCallee && !m_walker.isUnreachable() ? cellOfSharedAccess(m_walker, holderOfSharedAccess(m_walker, *m_value)) : Reference();
+    Reference holder = (m_value->opcode() == Opcode::PropSet || m_value->opcode() == Opcode::ElemSet) && !m_hasEnteredCallee && !m_walker.isUnreachable() ? cellOfSharedAccess(m_walker, holderOfSharedAccess(m_walker, *m_value)) : Reference();
     if (!holder || !holder.isValue())
         return false;
     const Code& code = m_walker.code();
@@ -1033,7 +1033,7 @@ bool SharedAccessScope::isInRunOfStores() const
         last = code.at(last).previous;
     if (!last || !code.at(last).hasSharedMark() || (code.at(last).opcode != Opcode::PutSlot && code.at(last).opcode != Opcode::PutSlotOrAdd))
         return false;
-    return !code.at(last).traits().mayRunOtherCode() && underlyingCellOf(code, code.at(last).objectOperand()) == holder.id();
+    return !code.at(last).traits().mayRunOtherCode() && underlyingCellOf(code, code.at(last).objectOperand()) == holder.id() && m_walker.asWalked(*m_value).opcode() == Opcode::PropSet;
 }
 
 bool SharedAccessScope::hasMadeSharedTest(Reference object, OpcodeSet tests, uint32_t endOfRecords) const

@@ -931,7 +931,7 @@ operations are optimized as in a program without threads, and so are shared ones
   are not undone for an iteration to run again. What is built for it says `isShared()`. It asks the guards of classes again, even if its holder is new.
   An access by name asks for shape, prototype and extra properties in each turn, so outside a burst its loops do not count those as written. They keep the tests of
   their own lists, and so their typed copies. Only the layout of the holder, which never changes, may be asked in front of the loop.
-  Only a store that directly follows a store to a slot of the same object keeps that one's tests (`isInRunOfStores()`).
+  Only a store that directly follows a store to a slot of the same object keeps that one's tests (`isInRunOfStores()`). A key that is a known symbol counts as a name.
   In `a.name === b.name && a.rare` the slot may be tested before the strings are compared, by tests that stand alone as the read would (`testAheadOfRead()`).
   A read of a field takes the value of the same read in front of it if no other access of memory, no poll and no loop head lies on any way between them (`findSharedReadJustMade()`).
   That is one of the orders in which the two loads could have run anyway, on any processor.

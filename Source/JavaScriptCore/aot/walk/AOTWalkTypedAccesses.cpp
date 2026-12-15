@@ -7515,7 +7515,7 @@ static std::optional<uint32_t> findLikelyOrderWordBehindSharedStore(Walker& walk
     constexpr size_t longestRow = 8;
     const BodyIndex& index = walker.currentBodyIndex();
     auto objectStoredToBy = [&](ValueID id) {
-        return storesByNameIntoSlots.contains(index.opcodeOf(id)) ? valueBehindOtherNamesAndJoinsForOrderWord(walker, index, index.value(id).objectOperand()) : ValueID();
+        return storesByNameIntoSlots.contains(walker.asWalked(index.value(id)).opcode()) ? valueBehindOtherNamesAndJoinsForOrderWord(walker, index, index.value(id).objectOperand()) : ValueID();
     };
     ValueID written = store.id() == currentSharedOperation(walker) && store.id().index() < index.numberOfValues() ? objectStoredToBy(store.id()) : ValueID();
     if (!written)
