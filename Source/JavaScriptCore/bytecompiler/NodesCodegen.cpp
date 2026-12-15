@@ -4206,7 +4206,8 @@ RefPtr<RegisterID> AssignResolveNode::emitBytecode(BytecodeGenerator& generator,
         RefPtr<RegisterID> result;
 
         if (isReadOnly) {
-            result = generator.emitNode(generator.tempDestination(dst), m_right); // Execute side effects first.
+            result = generator.tempDestination(dst);
+            result = generator.emitNode(result.get(), m_right); // Execute side effects first.
 
             if (m_assignmentContext == AssignmentContext::AssignmentExpression) {
                 generator.emitExpressionInfo(newDivot, divotStart(), newDivot);
