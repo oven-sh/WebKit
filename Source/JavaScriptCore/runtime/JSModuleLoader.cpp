@@ -81,6 +81,17 @@ bool JSModuleLoader::isFetchError(JSGlobalObject* globalObject, ErrorInstance* e
     return error->hasOwnProperty(globalObject, vm.propertyNames->builtinNames().moduleFetchFailureKindPrivateName());
 }
 
+#if USE(BUN_JSC_ADDITIONS)
+// A program tells the errors of the host apart by their `code`.
+static void copyErrorCode(VM& vm, ErrorInstance* from, ErrorInstance* to)
+{
+    auto name = Identifier::fromString(vm, "code"_s);
+    unsigned attributes = 0;
+    if (JSValue code = from->getDirect(vm, name, attributes); code && code.isString())
+        to->putDirect(vm, name, code, attributes);
+}
+#endif
+
 // Web Platform Tests requires that import() promises reject with difference error object instances for fetch errors.
 // It also requires that errors be cached. To satisfy both requirements, it's necessary to duplicate errors.
 ErrorInstance* JSModuleLoader::duplicateTypeError(JSGlobalObject* globalObject, ErrorInstance* error)
@@ -119,6 +130,9 @@ ErrorInstance* JSModuleLoader::duplicateTypeError(JSGlobalObject* globalObject, 
     if (!copyField(names.moduleFailureKindPrivateName()))
         return nullptr;
 
+#if USE(BUN_JSC_ADDITIONS)
+    copyErrorCode(vm, error, copy);
+#endif
     return copy;
 }
 
@@ -163,6 +177,9 @@ ErrorInstance* JSModuleLoader::duplicateError(JSGlobalObject* globalObject, Erro
     if (!copyField(names.moduleFailureKindPrivateName()))
         return nullptr;
 
+#if USE(BUN_JSC_ADDITIONS)
+    copyErrorCode(vm, error, out);
+#endif
     return out;
 }
 
