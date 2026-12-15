@@ -11,13 +11,37 @@ if (platformSupportsSamplingProfiler()) {
     }
     noInline(recurse);
 
-    // There is room for that many at first, so only the first walk does not get to the frame that it cannot make sense of.
+    // There is room for that many at first. Only a walk that has no more does not get to the frame that it cannot make sense of.
     const depth = jscOptions().forceSamplingProfilerToFailAtStackDepth;
-    for (let isServed = false; !isServed;) {
-        failIfOutOfTime(() => "not served");
-        const profilers = [depth, Infinity].map(maximumStackDepth => createSamplingProfiler({ intervalInMicroseconds: 200, maximumStackDepth }));
+    const create = maximumStackDepth => createSamplingProfiler({ intervalInMicroseconds: 200, maximumStackDepth });
+    function isServed(profiler) {
+        profiler.releaseSamples();
         recurse(350);
-        isServed = profilers[0].releaseSamples().stackTraces.some(({ frames }) => frames.includes("spin") && frames.length === depth);
-        profilers.forEach(profiler => profiler.shutdown());
+        return profiler.releaseSamples().stackTraces.some(({ frames }) => frames.includes("spin") && frames.length === depth);
     }
+    function repeatUntilServed(limited) {
+        for (;;) {
+            failIfOutOfTime(() => "not served");
+            const unlimited = create(Infinity);
+            // So that no sample is taken for only one of them.
+            spin(1);
+            if (isServed(limited))
+                return unlimited;
+            unlimited.shutdown();
+        }
+    }
+
+    const limited = create(depth);
+    repeatUntilServed(limited).shutdown();
+
+    // The room has been given back.
+    const unlimited = repeatUntilServed(limited);
+
+    // It is not while there is a use for it.
+    for (let i = 0; i < 5; i++) {
+        create(1).shutdown();
+        assert(!isServed(limited), "it had to make room again");
+    }
+    limited.shutdown();
+    unlimited.shutdown();
 }
