@@ -1650,6 +1650,11 @@ bool Flow::callPromiseBuiltin(BuiltinID id, const Call& call)
         handle(id == Builtins::PromisePrototypeCatch ? Node() : first, Slot::Value, results);
         handle(id == Builtins::PromisePrototypeThen ? call.argument(1) : first, Slot::Reason, at(job).thrown);
         resolve(job, promise, results);
+        // It passes the value on in the job that waits for a promise from the handler, and asks it for `then` there.
+        if (id == Builtins::PromisePrototypeFinally) {
+            Step later = jobOf(job);
+            thenablesIn(later, keepFor(later, load(job, source, Slot::Value)), newNode(later));
+        }
         reject(job, promise, at(job).thrown);
         return true;
     }
