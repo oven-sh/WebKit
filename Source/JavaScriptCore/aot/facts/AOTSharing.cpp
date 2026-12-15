@@ -1415,7 +1415,7 @@ void Classifier::findRaces()
     // A step of an async generator that begins before the first thread can end on another.
     for (const AccessData& access : m_flow.accesses) {
         for (Object object : access.key == Slot::Sent ? m_flow.objectsOf(access.base) : std::span<const Object>()) {
-            if (m_flow.at(object).is(BuiltinClasses::AsyncGenerator) && sharingOfObject(object) == Sharing::Shared)
+            if ((m_flow.at(object).is(BuiltinClasses::AsyncGenerator) || m_flow.isUnknown(object)) && sharingOfObject(object) == Sharing::Shared)
                 judge(access.step, object, Sharing::Shared);
         }
     }
