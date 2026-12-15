@@ -274,7 +274,7 @@ public:
     // For Client::reportUncaughtException(), if nothing handles the failure. May throw termination.
     JS_EXPORT_PRIVATE void willPrintFatalError(VM&);
     // For the monitor. Returns when to call it again.
-    MonotonicTime askRootToLookAtFailures(MonotonicTime now);
+    MonotonicTime askRootToLookAtFailures(MonotonicTime now, bool threadsKeepRootAlive);
     // On the root VM's thread, also in the middle of a wait. Warns of those that a blocked thread keeps from being reported.
     void lookAtFailuresIfAsked(VM&, bool rootWaitsWithoutEnd);
 

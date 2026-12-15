@@ -518,6 +518,8 @@ COLD NEVER_INLINE bool ThreadScheduler::forgetFinishedFailures(JSThread* reporte
 
 COLD void ThreadScheduler::watchUnfinishedFailure(JSThread* thread)
 {
+    if (m_pool->isTerminating())
+        return;
     MonotonicTime now = MonotonicTime::now();
     {
         Locker locker { m_lock };
@@ -538,16 +540,23 @@ COLD NEVER_INLINE void ThreadScheduler::replaceWatchedFailure(JSThread* thread, 
         *found = replacement;
 }
 
-MonotonicTime ThreadScheduler::askRootToLookAtFailures(MonotonicTime now)
+MonotonicTime ThreadScheduler::askRootToLookAtFailures(MonotonicTime now, bool threadsKeepRootAlive)
 {
     MonotonicTime time = m_timeToLookAtFailures.load();
     if (!time || now < time)
         return time ? time : MonotonicTime::infinity();
-    // The root may have found meanwhile that none is left.
-    m_timeToLookAtFailures.compare_exchange_strong(time, now + periodOfLooksAtFailures);
+    {
+        Locker locker { m_lock };
+        if (!forgetFinishedFailures() && std::ranges::none_of(m_watchedFailures, &Failure::thread)) {
+            m_timeToLookAtFailures.store({ });
+            return MonotonicTime::infinity();
+        }
+        m_timeToLookAtFailures.store(now + periodOfLooksAtFailures);
+    }
     m_isAskedToLookAtFailures.store(true);
     ThreadCarrier::of(m_group.rootVM()).request(ThreadCarrier::Interrupt);
-    if (!m_hasTaskToLookAtFailures.exchange(true)) {
+    // A task would revive an event loop that has run out of work. Without threads, each failure has its own task there.
+    if (threadsKeepRootAlive && !m_hasTaskToLookAtFailures.exchange(true)) {
         m_client->postTask(m_group.rootVM(), [](VM& vm) {
             vm.group()->scheduler().m_hasTaskToLookAtFailures.store(false);
             vm.group()->scheduler().lookAtFailuresIfAsked(vm, false);
@@ -608,8 +617,12 @@ COLD void ThreadScheduler::lookAtFailuresIfAsked(VM& vm, bool rootWaitsWithoutEn
                 thread = std::exchange(failure, { }).thread;
         }
         for (auto& failure : m_unfinishedFailures) {
-            if (!thread && failure.thread && failure.timeToWarn <= MonotonicTime::now()) {
-                thread = failure.thread;
+            if (thread || !failure.thread || failure.timeToWarn > MonotonicTime::now())
+                continue;
+            // Otherwise the program has handled the rejection, and nothing waits. One that has been made uncaught looks handled.
+            JSThread* failed = std::exchange(failure, { }).thread;
+            if (failed->hasJoiner() || failed->isFailureUnhandled() || std::ranges::contains(m_watchedFailures, failed, &Failure::thread)) {
+                thread = failed;
                 obstacle = "but a join waits for its timers, servers and other work"_s;
                 replaceWatchedFailure(thread, { });
             }

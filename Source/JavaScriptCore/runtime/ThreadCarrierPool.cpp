@@ -1025,7 +1025,7 @@ void ThreadCarrierPool::runMonitor()
             m_lookouts &= ~monitorLooksBit;
         }
         MonotonicTime now = MonotonicTime::now();
-        MonotonicTime next = m_scheduler.askRootToLookAtFailures(now);
+        MonotonicTime next = m_scheduler.askRootToLookAtFailures(now, m_isActive.load());
         bool isBusy = m_lookouts.load() & ~monitorLooksBit;
         bool isAnyEngrossed = false;
         for (ThreadCarrier* carrier : carriers()) {
