@@ -472,6 +472,21 @@ static bool buildArrayFilledWithDoubles(Walker& walker, const BodyValue& call, F
     return true;
 }
 
+// What made an argument may have run other code.
+static NEVER_INLINE bool askAgainWhetherListIsAsMade(Walker& walker, const BodyValue& call, Reference list)
+{
+    NotesOfStrings& notes = notesOfStrings(walker);
+    bool hasAsked = notes.callWhoseOperandIsTested == call.id() && notes.depthOfCopiesAroundThatCall == walker.depthOfCopies();
+    if (hasAsked || !walker.opensGuesses() || !walker.has(Mechanism::Guesses) || !walker.has(Mechanism::Inlining) || !walker.has(Mechanism::EscapeAnalysis) || walker.isUnreachable() || walker.isNestedTooDeeply())
+        return false;
+    if (!linksWordCanBeHeldAgainst(walker, list) || isNeverType(walker.typeOf(list)) || !walker.types().isSubset(walker.typeOf(list), walker.types().builtinClass(BuiltinClasses::Array)))
+        return false;
+    SetForScope callThatAsks(notes.callWhoseOperandIsTested, call.id());
+    SetForScope depthOfCall(notes.depthOfCopiesAroundThatCall, walker.depthOfCopies());
+    openGuessAtOperandTakenAsMade(walker, call, list, walker.typeOf(list));
+    return true;
+}
+
 bool callLibraryFunctionBehindRows(Walker& walker, const BodyValue& call)
 {
     if (call.opcode() != Opcode::Call || call.isDoneInPlace() || !walker.has(Mechanism::BuiltinCalls))
@@ -511,6 +526,12 @@ bool callLibraryFunctionBehindRows(Walker& walker, const BodyValue& call)
                 return true;
             if (fusesOne && (isForEach || isOfSubclass))
                 mayCopy = MayCopyFunctionCalledDirectly::Yes;
+            if (std::optional<bool> pays = walker.program().expectsDecimals ? copyPaysForDecimals(walker, firstArgument, call.as<Opcode::Call>().calleeKey(), { }) : std::nullopt) [[unlikely]] {
+                if (holdsElements || !*pays)
+                    mayCopy = *pays ? MayCopyFunctionCalledDirectly::Yes : MayCopyFunctionCalledDirectly::No;
+                else if (askAgainWhetherListIsAsMade(walker, call, receiver))
+                    return true;
+            }
             if (mayCopy == MayCopyFunctionCalledDirectly::Yes && !isLeafHandedToMethodOfLists(walker, walker.typeOf(firstArgument)))
                 walker.count(StatisticID::ArrayCallbacksInlinedWithCalls);
         } else if (!behind.named.isEmpty())

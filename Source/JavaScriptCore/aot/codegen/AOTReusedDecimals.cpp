@@ -240,6 +240,7 @@ public:
 
     void findGroups()
     {
+        Vector<std::tuple<Candidate*, Candidate*, EdgeID>, 4> waysOutOfLoops;
         for (BlockID id : m_order) {
             m_code.forEachEdgeOf(id, [&](EdgeID way, const Edge& edge) {
                 std::span<const ValueID> arguments = edge.arguments();
@@ -252,14 +253,30 @@ public:
                     bool isOfSamePlace = parameter && parameter->place == argument->place;
                     if (isOfSamePlace && parameter->isOtherName && !argument->waitsForStore)
                         m_namesPassedToJoins.append({ argument, parameter });
-                    else if (isOfSamePlace && !parameter->isOtherName && !argument->isAliveAtHead.get(edge.to.index()) && std::ranges::count(arguments, argument->value) == 1)
-                        groupOf(*argument).group = groupOf(*parameter).group;
-                    else {
+                    else if (isOfSamePlace && !parameter->isOtherName && !argument->isAliveAtHead.get(edge.to.index()) && std::ranges::count(arguments, argument->value) == 1) {
+                        size_t loop = m_innermostLoops[m_code.blockOf(m_runs.originOf(argument->value)).index()];
+                        if (!argument->place && loop != notFound && !m_loops[loop].get(edge.to.index()))
+                            waysOutOfLoops.append({ argument, parameter, way });
+                        else
+                            groupOf(*argument).group = groupOf(*parameter).group;
+                    } else {
                         argument->edgesThatLetGo.set(way.index());
                         argument->isRefused |= argument->waitsForStore;
                     }
                 }
             });
+        }
+        // Two totals of a loop may meet behind it.
+        for (auto [argument, parameter, way] : waysOutOfLoops) {
+            Vector<Candidate*, 8> both;
+            for (Candidate& candidate : m_candidates) {
+                if (&groupOf(candidate) == &groupOf(*argument) || &groupOf(candidate) == &groupOf(*parameter))
+                    both.append(&candidate);
+            }
+            if (takeTurns(both.span()))
+                groupOf(*argument).group = groupOf(*parameter).group;
+            else
+                argument->edgesThatLetGo.set(way.index());
         }
     }
 

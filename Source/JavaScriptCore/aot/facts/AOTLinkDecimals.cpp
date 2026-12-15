@@ -40,11 +40,12 @@ public:
         if (m_decimals.isEmpty())
             return { };
         findWhatDecimalsRefuse();
+        findCallbacks();
         Vector<Step> operations = findOperations();
         follow(operations, { });
         if (Vector<FlowNodeID> parameters = findParametersTakenAtTheirWord(); !parameters.isEmpty())
             follow(operations, WTF::move(parameters));
-        return { listCalls(), listFields(), listAppendedFields() };
+        return { listCalls(), listFields(), listAppendedFields(), WTF::move(m_callbacks) };
     }
 
 private:
@@ -92,12 +93,8 @@ private:
     // Behind the nodes of the flow: no edge leaves it.
     FlowNodeID nodeOf(PropertyKeyID key) const { return FlowNodeID(static_cast<uint32_t>(m_flow.numberOfNodes() + key.index())); }
 
-    std::optional<DecimalOperation> operationOf(const SummaryCall& call) const
-    {
-        if (call.callee != SummaryCall::Callee::Name || call.isMadeByProtocol || call.passesList || call.receiver == noSummaryNode || !call.site)
-            return std::nullopt;
-        return m_program.decimalOperationNamed(call.key);
-    }
+    static bool isWrittenCallOfMethod(const SummaryCall& call) { return call.callee == SummaryCall::Callee::Name && !call.isMadeByProtocol && !call.passesList && call.receiver != noSummaryNode && call.site; }
+    std::optional<DecimalOperation> operationOf(const SummaryCall& call) const { return isWrittenCallOfMethod(call) ? m_program.decimalOperationNamed(call.key) : std::nullopt; }
 
     void findMakers()
     {
@@ -238,6 +235,44 @@ private:
         });
     }
 
+    FunctionID callbackOf(FunctionID function, const ThinSummary& summary, const SummaryCall& call) const
+    {
+        static constexpr std::array methods { BuiltinNames::every, BuiltinNames::filter, BuiltinNames::find, BuiltinNames::findIndex, BuiltinNames::findLast, BuiltinNames::findLastIndex, BuiltinNames::flatMap,
+            BuiltinNames::forEach, BuiltinNames::map, BuiltinNames::reduce, BuiltinNames::reduceRight, BuiltinNames::some, BuiltinNames::sort, BuiltinNames::toSorted };
+        if (!isWrittenCallOfMethod(call) || !call.numberOfArguments || std::ranges::none_of(methods, [&](BuiltinName method) { return call.key == m_program.keyOf(method); }))
+            return { };
+        LinkType passed = m_flow.typeAt(m_flow.nodeOf(function, summary.arguments[call.firstArgument]));
+        return passed.functions == LinkType::Functions::Closure && !passed.hasUnknownObjects && m_flow.reached.get(passed.function.index()) ? passed.function : FunctionID();
+    }
+
+    // The flow follows nothing through a method of a list that is out of sight.
+    void findCallbacks()
+    {
+        forEachSummary(Library::IsLeftOut, [&](FunctionID function, const ThinSummary& summary) {
+            for (const SummaryCall& call : summary.calls) {
+                FunctionID callback = callbackOf(function, summary, call);
+                if (!callback)
+                    continue;
+                m_callbacks.append({ function, call.site, call.key, callback });
+                if (call.key == m_program.keyOf(BuiltinNames::forEach) && summary.nodes[summary.arguments[call.firstArgument]].kind == SummaryNode::Kind::Closure)
+                    m_callbacksOfForEach.set(callback.index());
+            }
+            for (uint32_t number = 0; number < summary.nodes.size(); ++number) {
+                if (summary.nodes[number].kind != SummaryNode::Kind::ResultOfCall)
+                    continue;
+                const SummaryCall& call = summary.calls[summary.nodes[number].first];
+                bool hasStart = call.numberOfArguments == 2 && (call.key == m_program.keyOf(BuiltinNames::reduce) || call.key == m_program.keyOf(BuiltinNames::reduceRight));
+                FunctionID callback = hasStart ? callbackOf(function, summary, call) : FunctionID();
+                if (!callback || !m_program.at(callback).numberOfPositionalParameters() || m_program.at(callback).isCoroutine())
+                    continue;
+                for (FlowNodeID total : { m_flow.nodeOf(function, summary.arguments[call.firstArgument + 1]), m_flow.result(callback, 0) }) {
+                    m_stepsThroughFolds.append(step(total, m_flow.parameter(callback, m_program.at(callback).firstParameterIndex())));
+                    m_stepsThroughFolds.append(step(total, m_flow.nodeOf(function, number)));
+                }
+            }
+        });
+    }
+
     // To the flow a Decimal is an unknown object: it follows none from the receiver to the result.
     Vector<Step> findOperations()
     {
@@ -249,7 +284,7 @@ private:
                     continue;
                 const SummaryCall& call = summary.calls[summary.nodes[number].first];
                 std::optional<DecimalOperation> operation = operationOf(call);
-                if (!operation || !givesDecimal(*operation))
+                if (!operation || !givesDecimal(*operation) || (call.isInTailPosition && m_callbacksOfForEach.get(function.index())))
                     continue;
                 FlowNodeID receiver = m_flow.nodeOf(function, call.receiver);
                 FlowNodeID result = m_flow.nodeOf(function, number);
@@ -324,7 +359,7 @@ private:
     void findKnownObjects(std::span<const Step> operations, Vector<FlowNodeID>&& holders)
     {
         BitVector results(m_flow.numberOfNodes());
-        Vector<Step> callsOfMethods;
+        Vector<Step> callsOfMethods = m_stepsThroughFolds;
         for (Step operation : operations) {
             results.quickSet(endOf(operation).index());
             if (namesObjects(m_flow.typeAt(endOf(operation))))
@@ -334,6 +369,7 @@ private:
             if (LinkType type = m_flow.typeAt(FlowNodeID(node)); (namesObjects(type) && !isLost(type) && !results.quickGet(node)) || (type.hasUnknownObjects && m_areTakenForOtherObjects.quickGet(node)))
                 holders.append(FlowNodeID(node));
         }
+        std::ranges::sort(callsOfMethods);
         m_holdKnownObjects = nodesReachedFrom(WTF::move(holders), [](const Type& test) { return test.hasObjects(); }, callsOfMethods.span(), results);
     }
 
@@ -465,6 +501,7 @@ private:
         m_firstParametersOfMethods.shrink(0);
         m_returnedByMethods.shrink(0);
         addStepsUnderKeys(steps);
+        steps.appendVector(m_stepsThroughFolds);
         for (Operand operand : { Operand::Argument, Operand::Receiver }) {
             addStepsToOperandsOutOfSight(steps, operand);
             m_holdDecimals = nodesReachedFrom(Vector<FlowNodeID>(m_decimals), passesEveryObject, steps.span());
@@ -488,6 +525,14 @@ private:
         return operation < DecimalOperation::ToString && !call.numberOfArguments;
     }
 
+    // The classes of the library stay with it.
+    bool nothingElseReckonsUnderName(FunctionID function, const ThinSummary& summary, const SummaryCall& call, DecimalOperation operation) const
+    {
+        if (!givesDecimal(operation) || !takesOtherDecimal(operation) || std::ranges::contains(m_firstParametersOfMethods, operation, &std::pair<DecimalOperation, FlowNodeID>::first))
+            return false;
+        return isOutOfSight(m_flow.nodeOf(function, summary.arguments[call.firstArgument]));
+    }
+
     Vector<LinkedCallOnDecimals> listCalls() const
     {
         Vector<uint64_t> calls;
@@ -500,7 +545,7 @@ private:
                 if (FlowNodeID receiver = m_flow.nodeOf(function, call.receiver); m_holdDecimals.get(receiver.index()))
                     calls.append(LinkTables::placeOfSite(function, call.site) << 1 | (m_constructorMayBeReplaced || m_holdKnownObjects.get(receiver.index())));
                 else if (mayMeetDecimalsOutOfSight(function, summary, call, *operation))
-                    calls.append(LinkTables::placeOfSite(function, call.site) << 1 | 1);
+                    calls.append(LinkTables::placeOfSite(function, call.site) << 1 | (m_constructorMayBeReplaced || !nothingElseReckonsUnderName(function, summary, call, *operation)));
             }
         });
         std::ranges::sort(calls);
@@ -535,6 +580,9 @@ private:
     Vector<FlowNodeID> m_constructors;
     Vector<Step> m_constructions;
     Vector<FlowNodeID> m_decimals;
+    Vector<LinkedCallback> m_callbacks;
+    Vector<Step> m_stepsThroughFolds;
+    BitVector m_callbacksOfForEach;
     BitVector m_standInProgram;
     BitVector m_pools;
     BitVector m_namesAddedToPrototype;

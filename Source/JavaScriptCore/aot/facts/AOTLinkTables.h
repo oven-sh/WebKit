@@ -328,12 +328,20 @@ struct LinkedCallOnDecimals {
     bool mayMeetOtherObjects { false };
 };
 
+struct LinkedCallback {
+    FunctionID function;
+    ValueID site;
+    PropertyKeyID method;
+    FunctionID callback;
+};
+
 struct LinkedDecimals {
     static uint64_t placeOfAppendedField(LayoutID layout, PropertyKeyID key) { return static_cast<uint64_t>(layout.index()) << 32 | key.bits(); }
 
     Vector<LinkedCallOnDecimals> calls;
     Vector<FieldReference> fields;
     Vector<uint64_t> appendedFields;
+    Vector<LinkedCallback> callbacks;
 };
 
 struct LinkedKeyOfAccessor {
@@ -1191,6 +1199,11 @@ struct LinkTables : LinkedFirstStores {
     std::span<const LinkedCallOnDecimals> callsOnDecimalsIn(FunctionID function) const LIFETIME_BOUND
     {
         auto found = std::ranges::equal_range(decimals.calls, function, { }, &LinkedCallOnDecimals::function);
+        return { found.begin(), found.end() };
+    }
+    std::span<const LinkedCallback> callbacksPassedIn(FunctionID function) const LIFETIME_BOUND
+    {
+        auto found = std::ranges::equal_range(decimals.callbacks, function, { }, &LinkedCallback::function);
         return { found.begin(), found.end() };
     }
     const LinkedCallOnDecimals* findCallOnDecimals(FunctionID function, ValueID site) const LIFETIME_BOUND
