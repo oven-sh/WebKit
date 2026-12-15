@@ -807,7 +807,9 @@ void Classifier::publishContents()
             };
             for (uint32_t other = 0; object == unknownObject && other < m_objects.size(); ++other) {
                 bool mayBeIt = m_flow.objects[other].reach != Reach::Followed;
-                if (threadsRunUnknownCode() ? mayBeIt || m_flow.objects[other].isSettledByHost : mayBeIt && m_objects[other].isUsedByThreads)
+                // Throwing an object is no use of it. The engine's error is left out, since every thread may throw that one.
+                bool threadsHaveIt = m_objects[other].isUsedByThreads || (m_flow.objects[other].side == Side::Thread && !m_flow.objects[other].isError);
+                if (threadsRunUnknownCode() ? mayBeIt || m_flow.objects[other].isSettledByHost : mayBeIt && threadsHaveIt)
                     publish(Object(other), mayEscapeOnlyAsResult(Object(other)) ? endOfThread : at(object).publishedBy, { });
             }
             if (!passesOnContents(object))

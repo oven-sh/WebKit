@@ -301,7 +301,10 @@ void Flow::addToSet(uint32_t index, Object object)
     if (isFull && data.kind > ObjectKind::UnknownProperty && !set.isUnbounded) {
         m_cannotFollow |= m_limits.givesUpOnFullSet && !set.isCoarse;
         add(m_escaped, object);
-        addToSet(index, data.isAccessor() ? unknownProperty : unknownObject);
+        // Only the Unknown object publishes what it hides.
+        addToSet(index, unknownObject);
+        if (data.isAccessor())
+            addToSet(index, unknownProperty);
         return;
     }
     set.numberMadeByProgram += data.isMadeByProgram();
