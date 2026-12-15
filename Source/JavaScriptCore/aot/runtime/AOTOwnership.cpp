@@ -344,6 +344,8 @@ static bool paysToRemember(OwnershipWords& words, JSCell* cell)
     constexpr unsigned elementsPaidForBySample = 512;
     if (!hasContiguous(cell->indexingType()) && !hasAnyArrayStorage(cell->indexingType()))
         return true;
+    // Another thread may have just given the object its first elements.
+    WTF::loadLoadFence();
     return words.random % (asObject(cell)->butterflyWithoutLock()->vectorLength() + 1) < elementsPaidForBySample;
 }
 
