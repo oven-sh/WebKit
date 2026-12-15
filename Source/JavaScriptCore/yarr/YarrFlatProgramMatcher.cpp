@@ -37,6 +37,7 @@
 #include <wtf/Atomics.h>
 #include <wtf/DataLog.h>
 #include <wtf/SIMDHelpers.h>
+#include <wtf/Scope.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/UnalignedAccess.h>
 #include <wtf/text/StringCommon.h>
@@ -881,6 +882,11 @@ struct Enclosure {
         auto isMember = [&](CharType unit) ALWAYS_INLINE_LAMBDA {
             return unit > 0xff ? wideRangesContain(program.wideRanges.span(), members, unit) : contains(members, program.wideRanges.span(), static_cast<Latin1Character>(unit));
         };
+        // To pass a unit by takes a fraction of the step that it saves.
+        constexpr unsigned unitsPerStep = 8;
+        auto chargeForUnitsSince = [&](unsigned begin) ALWAYS_INLINE_LAMBDA {
+            charge((position - begin) / unitsPerStep, position);
+        };
         unsigned distance = op.target & 0xffff;
         uint32_t& leastEndOfGreedyRun = registers[op.target >> 16];
         // Ends from here down are left to try.
@@ -889,6 +895,7 @@ struct Enclosure {
             unsigned begin = position;
             while (position < length && isMember(input[position]))
                 ++position;
+            chargeForUnitsSince(begin);
             if (position - begin < op.needed)
                 return cannotReadBackward;
             leastEndOfGreedyRun = begin + op.needed;
@@ -919,6 +926,7 @@ struct Enclosure {
         unsigned endsWithReference = length > distance ? length - distance : 0;
         if (step == FlatStepBackward::LazyRunBeforeReference) {
             last = std::min(last, endsWithReference ? endsWithReference - 1 : 0);
+            auto chargeForRun = makeScopeExit([&, previousEnd = position] { chargeForUnitsSince(previousEnd); });
             while (position < last && isMember(input[position])) {
                 ++position;
                 if (atReference[position] == first && canFollow(input[position]))

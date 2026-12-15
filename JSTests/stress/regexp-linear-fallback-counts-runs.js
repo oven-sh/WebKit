@@ -18,6 +18,13 @@ if (/.*a.*$/.test(subject) || /^.*?a.*$/.test(subject))
 if (/(a+)\1b|!/.exec("a".repeat(500000) + "!")?.[0] !== "!")
     throw new Error("did not match");
 
+// A flat program has loops of its own for a run in front of a backreference.
+for (const regExp of [/(["']).*?=\1/, /(["']).*=\1/]) {
+    const before = $vm.regExpLinearEngineCounts().overBudget;
+    if (regExp.test('"x=x'.repeat(500)) || $vm.regExpLinearEngineCounts().overBudget === before)
+        throw new Error(`${regExp} matched, or was not over budget`);
+}
+
 // In a longer subject the JIT runs out of memory, which ends the search on the bytecode.
 const group = /(?:a|c)(?:\w|\s)*?:|!/, short = "a".repeat(30000) + "!";
 for (let i = 0; i < 150 && jscOptions().useRegExpJIT; ++i) {
