@@ -209,6 +209,7 @@ private:
     void findMigrations();
     void findWhetherLocalCodeIsShared();
     void publishResultsLeftWithLibrary();
+    void reachInResult(std::span<const Object>, BitVector& reached, Vector<Object>& pending);
 
     std::span<const Object> prototypesOf(Object);
     BitVector findHeirsWithElements();
@@ -541,6 +542,22 @@ void Classifier::findWhatRunsOffMainThread()
     }
 }
 
+// A full set hides objects behind the Unknown object. Nothing else publishes those unless a thread runs unknown code.
+void Classifier::reachInResult(std::span<const Object> objects, BitVector& reached, Vector<Object>& pending)
+{
+    for (Object object : objects) {
+        if (reached.set(object.index()))
+            continue;
+        if (m_flow.at(object).isMadeByProgram())
+            pending.append(object);
+        for (uint32_t index = 0; object == unknownObject && index < m_objects.size(); ++index) {
+            const ObjectData& data = m_flow.objects[index];
+            if (data.side == Side::Thread && data.reach != Reach::Followed && !reached.set(index))
+                pending.append(Object(index));
+        }
+    }
+}
+
 // What a thread has left with the library can still run after a join: when a handle wakes its VM, or when the next thread gets that VM.
 void Classifier::publishResultsLeftWithLibrary()
 {
@@ -593,12 +610,7 @@ void Classifier::publishResultsLeftWithLibrary()
 
     Vector<Object> results;
     BitVector isResult;
-    auto addAll = [&](std::span<const Object> objects) {
-        for (Object object : objects) {
-            if (m_flow.at(object).isMadeByProgram() && !isResult.set(object.index()))
-                results.append(object);
-        }
-    };
+    auto addAll = [&](std::span<const Object> objects) { reachInResult(objects, isResult, results); };
     for (uint32_t index = 0; index < m_objects.size(); ++index) {
         if (m_flow.objects[index].kind == ObjectKind::Outcome)
             addAll(m_flow.contentsOf(Object(index), Slot::Value));
@@ -824,12 +836,7 @@ void Classifier::publishWhatWakesJoinedThreads()
 {
     BitVector reached;
     Vector<Object> pending;
-    auto reach = [&](Node node) {
-        for (Object object : m_flow.objectsOf(node)) {
-            if (m_flow.at(object).isMadeByProgram() && !reached.set(object.index()))
-                pending.append(object);
-        }
-    };
+    auto reach = [&](Node node) { reachInResult(m_flow.objectsOf(node), reached, pending); };
     for (uint32_t index = 0; index < m_objects.size(); ++index) {
         if (m_flow.objects[index].kind == ObjectKind::Outcome)
             pending.append(Object(index));
