@@ -693,13 +693,28 @@ NEVER_INLINE MatchResult RegExp::matchWithLinearCode(JSGlobalObject* nullOrGloba
         auto& matcher = *linearMatcher();
         auto& pool = vm.regExpCache()->ensureLinearMatcherPool();
         Yarr::LinearMatcher::Request request { s, string, startOffset, offsets };
-        result = m_state == LinearCode ? matcher.matchAtAnyCost(request) : matcher.tryToGoFirst(request);
-        pool.counts().answeredByLinearEngine += !!result;
+        auto& counts = vm.regExpCache()->fallbackCounts();
+        if (m_state == LinearCode) {
+            result = matcher.matchAtAnyCost(request);
+            ++counts.answeredByLinearEngine;
+        } else {
+            setBeginsOnLinearEngine(false);
+            result = matcher.tryToGoFirst(request, counts, [&](int64_t allowance) {
+                SetForScope executingScope(vm.m_executingRegExp, this);
+                // The matches before may have had other needs. See hasCodeFor().
+                auto charSize = s.is8Bit() ? Yarr::CharSize::Char8 : Yarr::CharSize::Char16;
+                offsetVector ? compileIfNecessary(vm, charSize, s) : compileIfNecessaryMatchOnly(vm, charSize, s);
+                return m_state == ParseError ? MatchResult::failed() : matchByBacktracking(vm, s, startOffset, offsetVector, allowance);
+            });
+        }
         pool.didUse(matcher);
+    }
+    if (m_state == ParseError) [[unlikely]] {
+        throwParseError(nullOrGlobalObject, vm);
+        return MatchResult::failed();
     }
 
     if (!result) {
-        setBeginsOnLinearEngine(false);
         if (offsetVector) {
             int start = matchInlineOnce<Yarr::MatchFrom::VMThread>(nullOrGlobalObject, vm, s, startOffset, offsets, string);
             result = start < 0 ? MatchResult::failed() : MatchResult(start, offsets[1]);
@@ -749,13 +764,13 @@ NEVER_INLINE MatchResult RegExp::matchWithBothEngines(JSGlobalObject* nullOrGlob
         Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
         auto& matcher = ensureLinearMatcher();
         auto& pool = vm.regExpCache()->ensureLinearMatcherPool();
-        result = matcher.takeTurns({ s, string, startOffset, unsafeMakeSpan(offsetVector, offsetVector ? offsetVectorSize() : 0) }, furthestOffset, pool.counts(), [&](int64_t allowance) {
+        result = matcher.takeTurns({ s, string, startOffset, unsafeMakeSpan(offsetVector, offsetVector ? offsetVectorSize() : 0) }, furthestOffset, vm.regExpCache()->fallbackCounts(), [&](int64_t allowance) {
             SetForScope executingScope(vm.m_executingRegExp, this);
             return matchByBacktracking(vm, s, startOffset, offsetVector, allowance);
         });
 #if ENABLE(AOT)
-        if (m_state == ImageCode && matcher.isCompiled())
-            AOT::countEvent(vm, AOT::RuntimeCounterID::RegExpLongSearchesInterpreted);
+        if (m_state == ImageCode)
+            AOT::countEvent(vm, AOT::RuntimeCounterID::RegExpMatchesOverBudget);
 #endif
         pool.didUse(matcher);
         setBeginsOnLinearEngine(matcher.wantsToGoFirst());
@@ -766,15 +781,19 @@ NEVER_INLINE MatchResult RegExp::matchWithBothEngines(JSGlobalObject* nullOrGlob
             result = MatchResult::failed();
     }
 
-    if (m_state == ParseError) {
-        if (nullOrGlobalObject) {
-            auto throwScope = DECLARE_THROW_SCOPE(vm);
-            throwScope.throwException(nullOrGlobalObject, errorToThrow(nullOrGlobalObject));
-        }
-        if (!hasHardError(m_constructionErrorCode))
-            reset();
-    }
+    if (m_state == ParseError)
+        throwParseError(nullOrGlobalObject, vm);
     return result;
+}
+
+void RegExp::throwParseError(JSGlobalObject* nullOrGlobalObject, VM& vm)
+{
+    if (nullOrGlobalObject) {
+        auto throwScope = DECLARE_THROW_SCOPE(vm);
+        throwScope.throwException(nullOrGlobalObject, errorToThrow(nullOrGlobalObject));
+    }
+    if (!hasHardError(m_constructionErrorCode))
+        reset();
 }
 
 void RegExp::compile(VM* vm, Yarr::CharSize charSize, std::optional<StringView> sampleString)

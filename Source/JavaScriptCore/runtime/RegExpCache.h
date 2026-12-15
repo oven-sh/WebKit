@@ -43,6 +43,15 @@ class LinearMatcherPool;
 enum class Flags : uint16_t;
 }
 
+// Matches of a VM that the non-backtracking engine (yarr/LinearEngine.md) was needed for. An embedder can report them at any time, from the
+// thread of the VM: they are always counted, and only on slow paths.
+struct RegExpFallbackCounts {
+    uint64_t overBudget { 0 };
+    uint64_t answeredByLinearEngine { 0 };
+    // With "no match", right or not.
+    uint64_t givenUp { 0 };
+};
+
 class RegExpCache final : private WeakHandleOwner {
     WTF_MAKE_TZONE_ALLOCATED(RegExpCache);
 
@@ -64,6 +73,8 @@ public:
 
     DECLARE_VISIT_AGGREGATE;
 
+    const RegExpFallbackCounts& fallbackCounts() const LIFETIME_BOUND { return m_fallbackCounts; }
+    RegExpFallbackCounts& fallbackCounts() LIFETIME_BOUND { return m_fallbackCounts; }
     Yarr::LinearMatcherPool& ensureLinearMatcherPool();
     void didCollectGarbage();
 
@@ -104,6 +115,7 @@ private:
     RegExpCacheMap m_weakCache WTF_GUARDED_BY_LOCK(m_lock); // Holds all regular expressions currently live.
     std::array<RegExp*, maxStrongCacheableEntries> m_strongCache { }; // Holds a select few regular expressions that have compiled and executed
     std::unique_ptr<Yarr::LinearMatcherPool> m_linearMatcherPool;
+    RegExpFallbackCounts m_fallbackCounts;
     RegExp* m_emptyRegExp { nullptr };
 };
 

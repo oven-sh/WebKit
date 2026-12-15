@@ -9,6 +9,7 @@
 namespace JSC {
 
 class JSString;
+struct RegExpFallbackCounts;
 
 namespace Yarr {
 
@@ -29,19 +30,9 @@ public:
     // After a collection. A table can be much larger than its subject.
     void forgetDeadSubjects();
 
-    // Of matches, for embedders to see how often patterns get here. Only slow paths count.
-    struct Counts {
-        uint64_t overBudget { 0 };
-        uint64_t answeredByLinearEngine { 0 };
-        // With "no match", right or not.
-        uint64_t givenUp { 0 };
-    };
-    Counts& counts() LIFETIME_BOUND { return m_counts; }
-
 private:
     void evictLeastRecentlyUsed();
 
-    Counts m_counts;
     DoublyLinkedList<LinearMatcher> m_matchers;
     size_t m_sizeInBytes { 0 };
 };
@@ -70,11 +61,12 @@ public:
     ~LinearMatcher();
 
     // Finishes a match that backtracking has begun with its first allowance.
-    MatchResult takeTurns(const Request&, unsigned furthestOffset, LinearMatcherPool::Counts&, const Backtrack&);
+    MatchResult takeTurns(const Request&, unsigned furthestOffset, RegExpFallbackCounts&, const Backtrack&);
 
-    // Whether a search is under way whose matches together have overrun the budget of its whole subject.
+    // Whether a search is under way whose matches together have overrun the budget of its whole subject. The next ones begin with what
+    // has served the last ones best, which can be backtracking with a larger allowance.
     bool wantsToGoFirst() const;
-    std::optional<MatchResult> tryToGoFirst(const Request&);
+    std::optional<MatchResult> tryToGoFirst(const Request&, RegExpFallbackCounts&, const Backtrack&);
 
     // For forceRegExpLinearEngine.
     bool compileAtAnyCost();
@@ -111,9 +103,11 @@ private:
     MatchResult continueSearch(const Request&, const Invocable<MatchResult(Progress&)> auto&);
     bool endsSearch(const Request&, MatchResult) const;
     bool isOfUse(const Search&) const;
+    bool mayPreferBacktracking(const Search&) const;
 
     void earn(Search&, int64_t credit);
     std::optional<MatchResult> takeTurn(const Request&, Progress&, int64_t credit);
+    std::optional<MatchResult> takeTurnOfTable(const Request&, Search&);
     std::optional<MatchResult> takeLastTurns(const Request&, Progress&, int64_t maxCredit);
     std::optional<MatchResult> matchWithAutomata(const Request&, Progress&);
     std::optional<MatchResult> matchWithTable(const Request&, Search&);

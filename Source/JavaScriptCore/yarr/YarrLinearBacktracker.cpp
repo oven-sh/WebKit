@@ -64,10 +64,12 @@ unsigned LinearBacktracker::numberOfTexts()
 {
     constexpr int maxLengthCompared = 64;
 
+    bool isLong = false;
     Vector<char16_t, 128> texts;
     for (size_t group : m_pattern.referencedGroups) {
         int begin = m_tags[2 * group];
         int end = m_tags[2 * group + 1];
+        isLong |= begin >= 0 && end > begin + 1;
         if ((begin < 0) == (end < 0) && end - begin <= maxLengthCompared) {
             texts.append(end - begin);
             for (int i = begin; i < end; ++i)
@@ -81,6 +83,7 @@ unsigned LinearBacktracker::numberOfTexts()
     m_table.addSteps(2 * stepsPerLookup + texts.size());
     if (auto entry = m_numberOfTexts.find<StringViewHashTranslator>(StringView(texts.span())); entry != m_numberOfTexts.end())
         return entry->value;
+    m_longTextCount += isLong;
     m_table.addSteps(stepsPerNewEntry);
     m_sizeOfMaps += bytesPerEntry + texts.sizeInBytes();
     return m_numberOfTexts.add(String(texts.span()), m_numberOfTexts.size() + 1).iterator->value;
@@ -206,6 +209,7 @@ JSRegExpResult LinearBacktracker::run(unsigned part, unsigned position)
             if (std::exchange(hasJoined, false)) {
                 Job job { Job::Kind::RememberOutcome, isInEmptyIteration, pc, position };
                 if (auto& outcomes = outcomesOf(part, job); (outcomes.known >> (position % 64)) & 1) {
+                    ++m_hitCount;
                     hasMatched = (outcomes.matched >> (position % 64)) & 1;
                     goesOn = false;
                     break;

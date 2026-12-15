@@ -72,6 +72,7 @@ const benchmarks = {
     "lookaround/behind": count(/(?<=this\.)\w+/g, code),
     "lookaround/password": testEach(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{8,}$/, () => word() + pick(["X", ""]) + random(999)),
     "lookaround/thousands": replace(/\B(?=(?:\d{3})+(?!\d))/g, log, ","),
+    "lookaround/wrap": count(/(?![^\n]{1,80}$)([^\n]{1,80})\s/g, prose),
     "lookaround/tempered": count(/<!--(?:(?!-->)[^])*-->/g, html),
     "utf16/katakana": count(/[ァ-ー]+/g, japanese),
     "utf16/date": execAll(/(\d+)年(\d+)月/g, japanese),

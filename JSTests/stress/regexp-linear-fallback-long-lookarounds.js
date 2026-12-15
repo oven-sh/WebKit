@@ -33,6 +33,17 @@ function sumOfLastLengths(k) {
 shouldBe(matchAll(/\w(?=(.{1,3000})*$)/g, words), `${words.length} ${sumOfLastLengths(3000)}`, "long counted group");
 shouldBe(matchAll(/\w(?=(.{1,300})*$)/g, words), `${words.length} ${sumOfLastLengths(300)}`, "short counted group");
 
+// Backtracking serves these best, whether or not they ask for the captures. The first of them decide what the others begin with.
+const lastWords = /\w(?=((?:\w{997})*)(\w*)$)/g;
+for (let i = 1; i <= words.length; ++i) {
+    const match = i % 1000 < 900 && lastWords.exec(words);
+    if (match ? match[2].length !== (words.length - i) % 997 || match[1].length + match[2].length !== words.length - i : !lastWords.test(words))
+        throw new Error(`match ${i}: ${match && match[2].length}`);
+    if (lastWords.lastIndex !== i)
+        throw new Error(`match ${i} ends at ${lastWords.lastIndex}`);
+}
+shouldBe(lastWords.test(words), false, "behind the last match");
+
 // The stack of the JIT's code does not hold so many iterations.
 const run = "a".repeat(80000);
 shouldBe(matchAll(/a(?=(?:(a)|b)*$)/g, run), `${run.length} ${run.length - 1}`, "many iterations");

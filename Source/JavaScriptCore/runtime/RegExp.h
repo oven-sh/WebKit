@@ -321,6 +321,7 @@ private:
     Yarr::LinearMatcher& ensureLinearMatcher();
     void setLinearMatcher(std::unique_ptr<Yarr::LinearMatcher>&&);
     bool compileToLinearCode(const Yarr::YarrPattern&);
+    void throwParseError(JSGlobalObject*, VM&);
 
     static uint8_t currentUseEpoch(VM&);
     template<Yarr::MatchFrom> void noteUse(VM&);

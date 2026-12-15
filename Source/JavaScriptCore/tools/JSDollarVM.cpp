@@ -5006,7 +5006,7 @@ JSC_DEFINE_HOST_FUNCTION(functionRegExpLinearEngineCounts, (JSGlobalObject* glob
     DollarVMAssertScope assertScope;
     VM& vm = globalObject->vm();
 
-    auto& counts = vm.regExpCache()->ensureLinearMatcherPool().counts();
+    auto& counts = vm.regExpCache()->fallbackCounts();
     JSObject* result = constructEmptyObject(globalObject);
     result->putDirect(vm, Identifier::fromString(vm, "overBudget"_s), jsNumber(counts.overBudget));
     result->putDirect(vm, Identifier::fromString(vm, "answeredByLinearEngine"_s), jsNumber(counts.answeredByLinearEngine));

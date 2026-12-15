@@ -60,18 +60,22 @@ reads is not remembered, as in `/(["'])(?:(?=(.*))a)*?\1/`. Matching backreferen
 6. What a step takes differs between the engines, and for the interpreter between subjects. So the table is credited with twice as
    much after each turn that fills it or answers with less work than backtracking, up to 2^10 times the waste (`Search::trust`), and
    with half as much after each that does not: a path through a long lookaround can read much of the table again. A path may run into
-   debt, which is paid before the next. Automata that keep failing in a subject get less and less too.
-7. When backtracking reaches `Yarr::matchLimit` or runs out of memory, with a budget or without, the linear engine goes on alone.
+   debt, which is paid before the next. Automata that keep failing in a subject get less and less too. All this is for searches in which
+   some match has read far (`Search::hasReadFar`). In others the table only finishes matches that are over budget.
+7. Where the table falls behind like that, each match reads far but hardly repeats itself, and backtracking is the fastest. The next
+   matches then begin on it with the allowance that the last one needed (`Search::allowanceToGoFirst`). The table still gets its share.
+8. When backtracking reaches `Yarr::matchLimit` or runs out of memory, with a budget or without, the linear engine goes on alone.
 
 Steps 3 and 5 have a price: `/foo(?=.*bar)/g` with a few matches in each long line takes up to three times as long. It can be
-ten times where a lookahead counts to hundreds and captures, as in `/\w(?=((?:\w{997})*)(\w*)$)/g`, because no two matches meet in it soon.
+more where a lookahead counts to hundreds and captures, as in `/\w(?=(.{1,1000})*$)/g`, because no two matches meet in it soon.
 
 A pattern that is hard for this engine, but backtracks little, is still answered by backtracking. When the matchers of a VM
 exceed `regExpLinearMemoryLimit`, the least recently used are emptied. The table of an abandoned search goes with its subject at a
 collection, after enough matches in other subjects, or when a fifth search of the same `RegExp` is under way.
 
-`$vm.regExpLinearEngineCounts()` returns how many matches of the VM went over budget, how many of all this engine answered, and how
-many were given up with "no match" (`LinearMatcherPool::Counts`).
+`vm.regExpCache()->fallbackCounts()` has how many matches of the VM went over budget, how many of all this engine answered, and how
+many were given up with "no match". It always counts, so an embedder can report it from production. `$vm.regExpLinearEngineCounts()` is
+for tests. In compiled programs, `RegExpMatchesOverBudget` counts too.
 
 A new way to repeat work in `YarrJIT.cpp` or `YarrFlatProgramMatcher.cpp` has to be charged for, and needs a line in
 `JSTests/stress/regexp-linear-fallback.js`.
@@ -100,7 +104,8 @@ turns to flat programs after 64 MB of code, so a fuzzer needs a new process ever
 By the nature of the problem:
 
 - Backreferences to many different texts: `/<(\w+)>.*?<\/\1>/` is quadratic in a subject of distinct tags. After 2^24 steps and 512
-  per character the engine leaves the subject to backtracking. Until then it can take several times as long as backtracking alone.
+  per character the engine leaves the subject to backtracking, and after 2^16 and 16 per character where nothing that it has remembered
+  was of use (`LinearBacktracker::isOfUse()`), as here. Until then it can take a few times as long as backtracking alone.
 - The size of the pattern. Counted repetition is unrolled, and a character can cost a step for each instruction. Patterns of more
   than 2^18 instructions, or beyond the limits of `LinearCompiler`, are left to backtracking.
 - The answer, for both of those. The last turns end after a few times `Yarr::matchLimit` steps, and then it is still "no match".
