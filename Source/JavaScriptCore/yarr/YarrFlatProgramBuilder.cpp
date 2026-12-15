@@ -2214,8 +2214,15 @@ private:
         m_hasDroppedFrames |= dropsEmptyTurnFrames;
         bool dropsFramesOfTurns = dropsEmptyTurnFrames || (isLastLoop && disjunction.m_minimumSize);
         Loop loop { min, max, term.quantityType == QuantifierType::NonGreedy, !disjunction.m_minimumSize, neededToEnter(disjunction, context.neededAfter), captureRange(term), m_countsTurns && jitCountsTurns, makesNoChoice, dropsFramesOfTurns };
+        std::optional<Run> run = isLastLoop ? std::nullopt : runOfUnguardedCharacters(term);
+        if (run)
+            emitRun(*run, context.neededAfter);
         return emitLoop(loop, [&] {
-            return emitGroupBody(term, context);
+            if (!emitGroupBody(term, context))
+                return false;
+            if (run)
+                emitRun(*run, context.neededAfter);
+            return true;
         });
     }
 
@@ -2417,6 +2424,60 @@ private:
             return run;
         run.kind = isGreedy ? Kind::GreedyRunBeforeKnownCharacters : Kind::LazyRunBeforeKnownCharacters;
         run.firstSet = internFirstSet(*following);
+        return run;
+    }
+
+    // (?:(?!\*\/).)*: where the next character is none that the lookahead can begin with, a turn takes it and nothing else is to be asked. So the loop is [^*]*(?:(?!\*\/).[^*]*)*, and for a glob's
+    // (?:(?!(?:^|\/)\.).)*? it is [^./]*?(?:(?!(?:^|\/)\.).[^./]*?)*?. Either takes one character a turn, so it tries the same ends in the same order.
+    std::optional<Run> runOfUnguardedCharacters(const PatternTerm& loop)
+    {
+        if (m_countsTurns || m_decodesSurrogatePairs || loop.quantityMinCount || loop.quantityMaxCount != quantifyInfinite || loop.quantityType == QuantifierType::FixedCount || loop.containsAnyCaptures())
+            return std::nullopt;
+        auto& alternatives = loop.parentheses.disjunction->m_alternatives;
+        if (alternatives.size() != 1 || alternatives[0]->m_terms.size() < 2)
+            return std::nullopt;
+        auto& terms = alternatives[0]->m_terms;
+        const PatternTerm& atom = terms.last();
+        if (!isAtom(atom) || atom.quantityType != QuantifierType::FixedCount || atom.quantityMaxCount != 1)
+            return std::nullopt;
+
+        FirstSetBits guarded;
+        bool hasWideMembers = false;
+        for (const PatternTerm& term : terms.span().first(terms.size() - 1)) {
+            if (term.type != PatternTerm::Type::ParentheticalAssertion || !term.invert() || term.matchDirection() != Forward)
+                return std::nullopt;
+            for (auto& alternative : term.parentheses.disjunction->m_alternatives) {
+                auto first = firstBits(*alternative, hasWideMembers);
+                if (!first)
+                    return std::nullopt;
+                addAll(guarded, *first);
+            }
+        }
+
+        CharacterSetBits atomSet = m_program->characterSets[setForTerm(atom)];
+        CharacterSetBits unguarded;
+        FirstSetBits following;
+        for (unsigned word = 0; word < atomSet.bits.size(); ++word) {
+            unguarded.bits[word] = atomSet.bits[word] & ~guarded.bits[word];
+            following.bits[word] = atomSet.bits[word] & guarded.bits[word];
+        }
+        if (unguarded == CharacterSetBits { })
+            return std::nullopt;
+        bool isGreedy = loop.quantityType == QuantifierType::Greedy;
+        Run run { isGreedy ? Kind::GreedyRun : Kind::LazyRun, static_cast<unsigned>(m_program->characterSets.size()), 0, 0, quantifyInfinite, 0 };
+        m_program->characterSets.append(unguarded);
+
+        hasWideMembers = atomSet.wideRangeCount || atomSet.invertsWideRanges;
+        auto behindLoop = latin1Bits(loop.m_followSet, hasWideMembers);
+        if (!behindLoop)
+            return run;
+        addAll(following, *behindLoop);
+        if (!intersects({ unguarded.bits, false }, following))
+            run.kind = Kind::PossessiveRun;
+        else if (!hasWideMembers && !hasAllLatin1Characters(following)) {
+            run.kind = isGreedy ? Kind::GreedyRunBeforeKnownCharacters : Kind::LazyRunBeforeKnownCharacters;
+            run.firstSet = internFirstSet(following);
+        }
         return run;
     }
 
