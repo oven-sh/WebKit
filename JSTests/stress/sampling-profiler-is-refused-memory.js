@@ -1,3 +1,4 @@
+//@ slow!
 //@ if $buildType == "debug" then runDefault("--maxSingleAllocationSize=524288") else skip end
 
 if (platformSupportsSamplingProfiler()) {
