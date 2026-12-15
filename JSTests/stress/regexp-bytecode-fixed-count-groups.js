@@ -2,7 +2,7 @@
 //@ runDefault("--useRegExpJIT=0", "--validateRegExpFlatProgram=1")
 //@ runDefault
 
-// Duplicate named groups, a class with strings and a lookbehind make a pattern run as bytecode where there is no JIT. There a group that is repeated a fixed number of times and makes no choice
+// Duplicate named groups, and a class with strings in a lookbehind, make a pattern run as bytecode where there is no JIT. There a group that is repeated a fixed number of times and makes no choice
 // keeps the contexts of its first and its last turn, so it takes any number of turns in 65536 bytes.
 function shouldBe(actual, expected, what) {
     if (actual !== expected)
@@ -17,7 +17,7 @@ const kinds = [
     // [what stands in front, what stands behind, flags, what it adds to the description]
     ["(?:(?<n>x)|(?<n>y))?", "", "", captures => ",-,-" + captures],
     ["", "(?:(?<n>x)|(?<n>y))?", "", captures => captures + ",-,-"],
-    ["", "[\\q{zz|z}]?", "v", captures => captures],
+    ["", "(?<=|[\\q{zz|z}])", "v", captures => captures],
     ["(?<=^|q)", "", "", captures => captures],
 ];
 
@@ -73,7 +73,7 @@ const restored = [
 ];
 for (const [source, subject, expected] of restored) {
     shouldBe(describe(new RegExp(source + "(?:(?<n>!)|(?<n>\\?))?").exec(subject)), expected === "null" ? expected : expected + ",-,-", source + " before duplicate named groups");
-    shouldBe(describe(new RegExp(source + "[\\q{zz|z}]?", "v").exec(subject)), expected, source + " before a class with strings");
+    shouldBe(describe(new RegExp(source + "(?<=|[\\q{zz|z}])", "v").exec(subject)), expected, source + " before a class with strings in a lookbehind");
 }
 
 // Behind the text, the turns are taken from right to left.

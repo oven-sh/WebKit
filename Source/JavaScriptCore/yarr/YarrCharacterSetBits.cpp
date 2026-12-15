@@ -56,8 +56,7 @@ static CharacterSetBits appendWideRanges(CharacterSetBits set, Vector<CharacterR
 
 CharacterSetBits buildCharacterSetBits(const CharacterClass& characterClass, bool isInverted, Vector<CharacterRange>& wideRanges)
 {
-    ASSERT(!characterClass.hasStrings());
-
+    // The strings of a class are alternatives beside it: see YarrPatternConstructor::expandClassWithStrings().
     CharacterSetBits set;
     Vector<CharacterRange, 8> wide;
     set.invertsWideRanges = isInverted;

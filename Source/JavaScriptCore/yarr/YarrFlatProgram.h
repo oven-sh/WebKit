@@ -118,7 +118,7 @@ struct FlatOp {
 #undef FLAT_OP_ENUMERATOR
     };
     Kind kind;
-    uint16_t set { 0 }; // Index into FlatProgram::characterSets.
+    uint16_t set { 0 }; // Index into FlatProgram::characterSets. ChoiceByTable: one more than the index into FlatProgram::wideDispatchTables, or 0.
     uint16_t firstSet { 0 }; // Index into FlatProgram::firstSets. ChoiceByFirst: what this alternative can begin with. *BeforeKnownCharacters: what follows the run.
     uint16_t laterFirstSet { 0 }; // Index into FlatProgram::firstSets. ChoiceByFirst: what any later alternative can begin with. *RunBeforeReference: 0 if the group ended before the run, else one more than the units between the run and the end of the group.
     uint16_t registerIndex { 0 }; // DotStarEnclosure: a FlatStepBackward.
@@ -218,6 +218,22 @@ public:
     static constexpr uint32_t firstDispatchTarget = 3;
     Vector<uint16_t> dispatchClasses;
     Vector<uint32_t> dispatchEntries;
+    // A disjunction of many alternatives also has a table for the characters from 256 up. Its ranges are sorted and disjoint, and no alternative begins with a character outside of them.
+    // A range lists the alternatives that can begin with its characters, in their order: each by its ChoiceByTable, and the last alternative of the disjunction, which has none, by its first op.
+    struct WideDispatchTable {
+        uint32_t firstRange { 0 };
+        uint32_t rangeCount { 0 };
+        uint32_t lastAlternative { 0 };
+    };
+    struct WideDispatchRange {
+        char32_t begin { 0 };
+        char32_t end { 0 };
+        uint32_t firstAlternative { 0 }; // Index into wideDispatchAlternatives.
+        uint32_t alternativeCount { 0 };
+    };
+    Vector<WideDispatchTable> wideDispatchTables;
+    Vector<WideDispatchRange> wideDispatchRanges;
+    Vector<uint32_t> wideDispatchAlternatives;
     Vector<CharacterRange> wideRanges;
     Vector<Latin1Character> text;
     Vector<char16_t> wideText;
@@ -424,7 +440,7 @@ enum class FlatProgramForm : uint8_t { Fast, CountsTurns, FindsEndsOfRuns, Drops
 enum class FlatMatchPolicy : uint8_t { HandsOverEarly, RemembersFromStart };
 
 enum class FlatProgramDecline : uint8_t {
-    ClassWithStrings,
+    ClassWithStringsInLookbehind,
     Lookbehind,
     DuplicateNamedGroups,
     UnsignedLengthPattern,

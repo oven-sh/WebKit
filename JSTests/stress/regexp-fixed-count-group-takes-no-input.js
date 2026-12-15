@@ -2,7 +2,7 @@
 //@ runDefault("--useRegExpJIT=0", "--validateRegExpFlatProgram=1", "--maxRegExpStackSize=65536")
 
 // Where there is no JIT, a group that is repeated a fixed number of times, makes no choice and takes no input ends every turn as it ended the first: it makes one turn, whatever the count is.
-// Duplicate named groups, a class with strings and a lookbehind make a pattern run as bytecode.
+// Duplicate named groups, and a class with strings in a lookbehind, make a pattern run as bytecode.
 function shouldBe(actual, expected, what) {
     if (actual !== expected)
         throw new Error(what + ": " + actual + " instead of " + expected);
@@ -17,7 +17,7 @@ const kinds = [
     ["", "", "", captures => captures],
     ["(?:(?<n>x)|(?<n>y))?", "", "", captures => ",-,-" + captures],
     ["", "(?:(?<n>x)|(?<n>y))?", "", captures => captures + ",-,-"],
-    ["", "[\\q{zz|z}]?", "v", captures => captures],
+    ["", "(?<=|[\\q{zz|z}])", "v", captures => captures],
     ["(?<=^|q)", "", "", captures => captures],
 ];
 
