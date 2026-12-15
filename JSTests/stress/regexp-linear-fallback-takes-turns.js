@@ -28,3 +28,20 @@ shouldBeWithin(nextMatches(lookingAheadThrough(64), "9".repeat(3000), 500).overB
 // The same where no match reads a large part of the subject.
 shouldBeWithin(nextMatches(/(.)(?=.*\1)/g, "ab".repeat(2000).padEnd(24000, "\n"), 500).overBudget, 1, 250, "repeated characters in a line");
 shouldBeWithin(nextMatches(lookingAheadThrough(20), `${"9".repeat(1000)}\n`.repeat(20), 1500).stepsOfLinearEngine, 1, 6e6, "wide lookahead in lines");
+
+// Backtracking is faster at these matches. The table is still tried now and then.
+{
+    const regExp = /a(?=(.){1,200})|b(?=.*$)/g;
+    const subject = `bb${"a".repeat(14000)}b`.padEnd(17000, "-");
+    nextMatches(regExp, subject, 4002);
+    shouldBeWithin(nextMatches(regExp, subject, 10000).answeredByLinearEngine, 8, 1000, "table behind many losses");
+}
+
+// The automata lose many matches, and then only they can help: the table of this pattern and subject would take too long to fill.
+// Image mode can run it as a flat program, whose own table of failed searches answers first.
+if (!jscOptions().useRegExpImageMode) {
+    const regExp = /a(?=(.*)$)|<b*b*b*c|=|x{1,12000}y/gm;
+    const subject = `${"a".repeat(1500)}\n`.repeat(6) + `<${"b".repeat(170)}=`.padEnd(400000, "-");
+    nextMatches(regExp, subject, 9000);
+    shouldBeWithin(nextMatches(regExp, subject, 1).answeredByLinearEngine, 1, 1, "automata behind many losses");
+}

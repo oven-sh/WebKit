@@ -81,6 +81,8 @@ void LinearMatcherPool::evictLeastRecentlyUsed()
 
 static constexpr unsigned maxLinearInstructions = 1 << 18;
 static constexpr int64_t growthOfPreferredBacktracking = 2;
+// How often the share of the table or of the automata can be halved. The next match may be one that only they can finish.
+static constexpr int maxDistrust = 6;
 
 // What the matches in one subject share.
 struct LinearMatcher::Search {
@@ -115,7 +117,7 @@ struct LinearMatcher::Search {
         if (hasMatched && steps <= 4 * wasteOfHardMatch)
             trust = std::min(trust + 1, maxTrust);
         else if (std::exchange(hasRetraced, true))
-            trust = std::max(std::min(trust, 0) - 1, -maxTrust);
+            trust = std::max(std::min(trust, 0) - 1, -maxDistrust);
     }
 
     unsigned length;
@@ -198,7 +200,7 @@ void LinearMatcher::earn(Search& search, int64_t waste)
     search.hasReadFar |= 4 * search.wasteOfMatch >= search.length;
     // Otherwise many cheap matches would save up for one that backtracking does far better.
     constexpr int64_t maxSavings = 1 << 20;
-    m_credit = std::min(m_credit, maxSavings) + (waste >> std::min(search.lossesOfAutomata / 8, 32U));
+    m_credit = std::min(m_credit, maxSavings) + (waste >> std::min<unsigned>(search.lossesOfAutomata / 8, maxDistrust));
     search.credit = std::min(search.credit + creditForTable, ampleSteps);
 }
 
