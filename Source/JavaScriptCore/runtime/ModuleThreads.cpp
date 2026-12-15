@@ -609,10 +609,24 @@ private:
     const Request* m_pendingRequest { nullptr };
 };
 
-static AbstractModuleRecord* findRecord(JSGlobalObject* globalObject, JSModuleLoader* loader, const Identifier& key, ScriptFetchParameters::Type type)
+// As in hostLoadImportedModule(), a failure of source phase imports says nothing to this request.
+static ModuleRegistryEntry* entryForRequest(JSModuleLoader* loader, const Identifier& key, ScriptFetchParameters::Type type, ModulePhase phase)
+{
+    ModuleRegistryEntry* entry = loader->getRegisteredMayBeNull(key, type);
+    if (!entry || !entry->isRequestedAtSourcePhaseOnly())
+        return entry;
+    if (entry->fetchError() && !entry->recordOfAnyThread()) {
+        loader->removeFailedFetchEntry(entry);
+        return nullptr;
+    }
+    entry->setIsRequestedAtSourcePhaseOnly(phase == ModulePhase::Source);
+    return entry;
+}
+
+static AbstractModuleRecord* findRecord(JSGlobalObject* globalObject, JSModuleLoader* loader, const Identifier& key, ScriptFetchParameters::Type type, ModulePhase phase)
 {
     auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
-    ModuleRegistryEntry* entry = loader->getRegisteredMayBeNull(key, type);
+    ModuleRegistryEntry* entry = entryForRequest(loader, key, type, phase);
     if (!entry)
         return nullptr;
     if (AbstractModuleRecord* record = entry->recordOfAnyThread())
@@ -629,19 +643,21 @@ static AbstractModuleRecord* findRecord(JSGlobalObject* globalObject, JSModuleLo
 }
 
 // Takes what makeModule() returned. The first record that any thread makes is the module's.
-static void registerOutcome(JSGlobalObject* globalObject, JSModuleLoader* loader, const Identifier& key, ScriptFetchParameters::Type type, JSPromise* made)
+static void registerOutcome(JSGlobalObject* globalObject, JSModuleLoader* loader, const Identifier& key, ScriptFetchParameters::Type type, ModulePhase phase, JSPromise* made)
 {
     VM& vm = globalObject->vm();
-    ModuleRegistryEntry* entry = loader->getRegisteredMayBeNull(key, type);
+    ModuleRegistryEntry* entry = entryForRequest(loader, key, type, phase);
     auto status = made->status();
     if (status == JSPromise::Status::Rejected && !entry)
         loader->ensureRegistered(globalObject, key, type)->provideFailure(globalObject, made->result());
     if (status != JSPromise::Status::Fulfilled)
         return;
     auto* record = uncheckedDowncast<AbstractModuleRecord>(made->result());
-    if (!entry)
-        loader->ensureRegistered(globalObject, key, type)->provideModule(vm, record);
-    else if (!entry->recordOfAnyThread())
+    if (!entry) {
+        entry = loader->ensureRegistered(globalObject, key, type);
+        entry->setIsRequestedAtSourcePhaseOnly(phase == ModulePhase::Source);
+        entry->provideModule(vm, record);
+    } else if (!entry->recordOfAnyThread())
         entry->setRecordOfOtherThread(vm, record);
 }
 
@@ -667,7 +683,7 @@ AbstractModuleRecord* DirectLoad::obtainRecord(JSGlobalObject* globalObject, con
     JSPromise* promise = std::exchange(m_pendingRequest, nullptr) == &request ? m_pending : nullptr;
     m_pending = nullptr;
 
-    AbstractModuleRecord* record = findRecord(globalObject, m_loader, key, type);
+    AbstractModuleRecord* record = findRecord(globalObject, m_loader, key, type, request.m_phase);
     RETURN_IF_EXCEPTION(scope, nullptr);
     if (record)
         return record;
@@ -675,7 +691,7 @@ AbstractModuleRecord* DirectLoad::obtainRecord(JSGlobalObject* globalObject, con
     // Making the record of a CommonJS module evaluates it.
     ModuleClaim claim { vm, ModuleClaim::pathIn(vm, m_loader->moduleScope(), key) };
     RETURN_IF_EXCEPTION(scope, nullptr);
-    record = findRecord(globalObject, m_loader, key, type);
+    record = findRecord(globalObject, m_loader, key, type, request.m_phase);
     RETURN_IF_EXCEPTION(scope, nullptr);
     if (record)
         return record;
@@ -717,6 +733,20 @@ AbstractModuleRecord* DirectLoad::obtainRecord(JSGlobalObject* globalObject, con
     if (!isFulfilled(promise))
         return nullptr;
 
+    if (request.m_phase == ModulePhase::Source) {
+        // This entry is not registered, so the failure is only this import's.
+        auto* entry = ModuleRegistryEntry::create(vm, m_loader, key, type, m_fetcher);
+        entry->setIsRequestedAtSourcePhaseOnly(true);
+        JSPromise* failure = JSPromise::create(vm, globalObject->promiseStructure());
+        failure->markAsHandled();
+        bool hasFailed = m_loader->failLoadWithoutModuleSource(globalObject, entry, promise->result(), failure);
+        RETURN_IF_EXCEPTION(scope, nullptr);
+        if (hasFailed) {
+            throwException(globalObject, scope, failure->result());
+            return nullptr;
+        }
+    }
+
     promise = m_loader->makeModule(globalObject, key, promise->result());
     RETURN_IF_EXCEPTION(scope, nullptr);
     // In a cycle, these are the exports that a CommonJS module has so far. Who imports it later gets them all.
@@ -729,7 +759,7 @@ AbstractModuleRecord* DirectLoad::obtainRecord(JSGlobalObject* globalObject, con
         claim.finish(vm);
         RETURN_IF_EXCEPTION(scope, nullptr);
     }
-    registerOutcome(globalObject, m_loader, key, type, promise);
+    registerOutcome(globalObject, m_loader, key, type, request.m_phase, promise);
     if (!isFulfilled(promise))
         return nullptr;
     record = m_loader->getRegisteredMayBeNull(key, type)->recordOfAnyThread();
@@ -1545,13 +1575,13 @@ void provideFetchDirectly(JSGlobalObject* globalObject, JSModuleLoader* loader, 
 {
     using namespace ModuleThreadsInternal;
     auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
-    AbstractModuleRecord* record = findRecord(globalObject, loader, key, type);
+    AbstractModuleRecord* record = findRecord(globalObject, loader, key, type, ModulePhase::Evaluation);
     RETURN_IF_EXCEPTION(scope, void());
     if (record)
         return;
     JSPromise* made = loader->makeModule(globalObject, key, moduleData);
     RETURN_IF_EXCEPTION(scope, void());
-    registerOutcome(globalObject, loader, key, type, made);
+    registerOutcome(globalObject, loader, key, type, ModulePhase::Evaluation, made);
 }
 
 AbstractModuleRecord* requireModuleDirectly(JSGlobalObject* globalObject, JSModuleLoader* loader, const Identifier& key, AbstractModuleRecord* root)

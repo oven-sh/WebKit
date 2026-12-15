@@ -25,6 +25,7 @@ class JSPromise;
 class JSScope;
 class JSThread;
 class ScriptFetcher;
+class SyntheticSourceProvider;
 class ThreadWaiter;
 class VMGroup;
 enum class InternalMicrotask : uint8_t;
@@ -195,6 +196,8 @@ private:
 bool anyModuleAwaits(JSPromise*, const ScopedLambda<bool(AbstractModuleRecord*)>&);
 
 // The rest is for threadsEnabled() only, under a ModuleLocker.
+
+SyntheticSourceProvider* syntheticProviderOf(JSValue moduleData);
 
 // Between two modules of a long load, which would otherwise hold up collections and the other threads' loads.
 void letOtherThreadsUseModules(VM&);
