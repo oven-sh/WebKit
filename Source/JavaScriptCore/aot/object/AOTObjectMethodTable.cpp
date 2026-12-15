@@ -99,7 +99,7 @@ NEVER_INLINE bool Object::extraPropertiesAreRestricted() const
     return extra && extra->structure()->typeInfo().overridesIsExtensible();
 }
 
-// No field of a restricted object is in its slot, so every access to one comes to the method table.
+// No public field of a restricted object is in its slot, so every access to one comes to the method table.
 void Object::restrictToCurrentThread(JSGlobalObject* globalObject)
 {
     VM& vm = globalObject->vm();

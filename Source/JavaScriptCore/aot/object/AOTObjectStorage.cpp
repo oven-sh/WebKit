@@ -507,7 +507,7 @@ bool tryCreateField(VM& vm, State& state, Object& object, const FieldData& field
 {
     ASSERT(!object.isInSlot(field) && !livesInExtraProperties(vm, object, field));
     std::optional<AcceptedValue> accepted = state.objects->layouts.accept(field, value);
-    if (!accepted || object.isRestricted() || !object.store(vm, field, *accepted))
+    if (!accepted || (object.isRestricted() && !field.isPrivate() && !field.isBrand()) || !object.store(vm, field, *accepted))
         return false;
     object.didCreateField(state, field, false);
     if (field.isFilledAtBirth)
