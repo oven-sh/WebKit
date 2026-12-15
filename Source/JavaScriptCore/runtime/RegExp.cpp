@@ -685,8 +685,8 @@ Yarr::LinearMatcher& RegExp::ensureLinearMatcher()
 
 bool RegExp::compileToLinearCode(const Yarr::YarrPattern& pattern)
 {
-    // One that has had a turn is in the pool, which may empty it.
-    setLinearMatcher(nullptr);
+    // One that has begun on backtracking stays there. It can need more code in the middle of a turn.
+    ASSERT(!hasCode());
     if (!ensureLinearMatcher().compileAtAnyCost())
         return false;
     m_state = LinearCode;
@@ -842,11 +842,10 @@ void RegExp::compile(VM* vm, Yarr::CharSize charSize, std::optional<StringView> 
         ASSERT(m_state == NotCompiled);
         if (!m_isComingFromLiteral)
             vm->regExpCache()->addToStrongCache(this);
+        if (Options::forceRegExpLinearEngine() && compileToLinearCode(pattern)) [[unlikely]]
+            return;
         m_state = ByteCode;
     }
-
-    if (Options::forceRegExpLinearEngine() && compileToLinearCode(pattern)) [[unlikely]]
-        return;
 
 #if ENABLE(YARR_JIT)
 #if ENABLE(AOT)
@@ -946,11 +945,10 @@ void RegExp::compileMatchOnly(VM* vm, Yarr::CharSize charSize, std::optional<Str
         ASSERT(m_state == NotCompiled);
         if (!m_isComingFromLiteral)
             vm->regExpCache()->addToStrongCache(this);
+        if (Options::forceRegExpLinearEngine() && compileToLinearCode(pattern)) [[unlikely]]
+            return;
         m_state = ByteCode;
     }
-
-    if (Options::forceRegExpLinearEngine() && compileToLinearCode(pattern)) [[unlikely]]
-        return;
 
 #if ENABLE(YARR_JIT)
 #if ENABLE(AOT)
