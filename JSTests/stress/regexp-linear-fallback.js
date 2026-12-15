@@ -55,7 +55,8 @@ check(/[^]{2}$/u, "a\u{1f600}\u{1f600}", ["\u{1f600}\u{1f600}"]);
 check(/(?<=a|cd)x/, "bdx", null);
 
 // The engines have to agree that nothing matches inside a surrogate pair.
-check(/^.*\B.*$/u, "a\u{1f600}b", null);
+for (const regExp of [/^.*\B.*$/u, /^.*\B(?=.).*$/u, /^.*\B(?=.?).*$/u, /^.*\B(?!a).*$/u, /^.*\B(?<=.).*$/u])
+    check(regExp, "a\u{1f600}b", null);
 
 // Patterns that it declines are still matched to the end.
 check(new RegExp(`(a+)+b|!${"(?=".repeat(9)}!${")".repeat(9)}`), a.slice(0, 14) + "!!", ["!", undefined]);

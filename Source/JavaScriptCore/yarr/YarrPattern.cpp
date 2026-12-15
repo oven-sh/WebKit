@@ -3847,13 +3847,15 @@ public:
         return false;
     }
 
-    bool alwaysConsumes(std::span<const PatternTerm> terms)
+    // Whether the terms have to match a character that begins where they do. None begins inside a surrogate pair.
+    bool alwaysReadsForward(std::span<const PatternTerm> terms)
     {
         return isSafeToRecurse() && std::ranges::any_of(terms, [&](const PatternTerm& term) {
             if (!term.quantityMinCount)
                 return false;
-            if (term.type == PatternTerm::Type::ParenthesesSubpattern)
-                return std::ranges::all_of(term.parentheses.disjunction->m_alternatives, [&](auto& alternative) { return alwaysConsumes(alternative->m_terms.span()); });
+            bool isPositiveLookahead = term.type == PatternTerm::Type::ParentheticalAssertion && !term.invert() && term.matchDirection() == Forward;
+            if (term.type == PatternTerm::Type::ParenthesesSubpattern || isPositiveLookahead)
+                return std::ranges::all_of(term.parentheses.disjunction->m_alternatives, [&](auto& alternative) { return alwaysReadsForward(alternative->m_terms.span()); });
             return term.type == PatternTerm::Type::PatternCharacter || term.type == PatternTerm::Type::CharacterClass;
         });
     }
@@ -3929,7 +3931,7 @@ public:
                 return;
 
             // An empty match can be found inside a surrogate pair, and once it is widened nothing tells that it has to be dropped.
-            if (m_pattern.eitherUnicode() && !alwaysConsumes(terms.span()))
+            if (m_pattern.eitherUnicode() && !alwaysReadsForward(terms.span()))
                 return;
 
             if (!containsCapturingTerms(alternative, firstExpressionTerm, endIndex)) {

@@ -46,6 +46,9 @@ for (const regExp of [/a(?<=(?=.*)^.*?)!|a/g, /a(?<=(?=.*)^-*?a*)!|a/g]) {
         throw new Error(`${regExp}: ${overBudget} matches over budget`);
 }
 
+// A lookahead between dot stars is searched for by itself, also where there are surrogate pairs to mind.
+shouldBe(countsOf(() => shouldBe(/.*(?=b).*/u.exec("a".repeat(1000) + "\nb"), ["b"])), [0, 0, 0]);
+
 // The table of a search that was abandoned goes with its subject.
 function sizeOfRegExps() {
     const { nodes, nodeClassNames } = generateHeapSnapshot();
