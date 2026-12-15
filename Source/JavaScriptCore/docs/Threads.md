@@ -506,7 +506,8 @@ so that one step is needed for stores that are not `Shared` too.
 The ordinary stubs for properties count on one thread. A shared operation gets those of `AOTStubsSharedProperties.cpp`, which look in the
 thread's hashed table, validate a read after the load, and store under the lock. They also create fields, add properties and grow storage there,
 as long as the allocator has room. A read first asks the answers of its site (`GetSharedAtSite`). That of a built-in method which is called next looks at the header
-of the receiver before that: a primitive, or a pristine instance of a built-in class, has the method of its class, and the call goes straight to its stub. Behind the answers, C++ finds a data property without the lock
+of the receiver before that: a primitive, or a pristine instance of a built-in class, has the method of its class, and the call goes straight to its stub. For `charCodeAt()` that look is in line, and in a loop so is the `length` of a string.
+Behind the answers, C++ finds a data property without the lock
 in the same way (`lookUpInSharedObject()`). `Object.assign()` stores in the order of the source, unless its target has just been made and only been filled (`isUnpublishedAt()`).
 A plan stores the extra properties first. Until it has stored the fields too, the target has the structure that does not name them, so their readers wait for the lock.
 The stubs of `Object.freeze()`, `Object.setPrototypeOf()` and stores to and definitions of private names lock. `Thread.restrict` moves every public field to the extra

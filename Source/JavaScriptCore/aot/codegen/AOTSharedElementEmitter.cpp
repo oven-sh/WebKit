@@ -22,6 +22,7 @@
 #include "AOTRuntimeCallEmitter.h"
 #include "AOTShapeTestEmitter.h"
 #include "AOTSharedFields.h"
+#include "AOTStringEmitter.h"
 #include "AOTStubCatalog.h"
 #include "AOTStubDescriptor.h"
 #include "AOTStubsArrays.h"
@@ -495,10 +496,16 @@ Boxed SharedElementEmitter::findLength(const OperationContext& context, Boxed re
         return askStub();
     LBasicBlock asksStub = newBlock();
     Join<Boxed> join(m_out);
+    LBasicBlock isNoArray = newBlock();
     branchUnless(isCell(receiver), asksStub);
-    join.add(boxInt32(low32(Integer(loadWithoutLock({ receiver.value() }, asksStub, false, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
+    join.add(boxInt32(low32(Integer(loadWithoutLock({ receiver.value() }, isNoArray, false, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
         emitLoadLengthIfSharedArray(jit, params[1].gpr(), params.gpScratch(0), params[0].gpr(), failed);
     })))));
+    m_out.appendTo(isNoArray);
+    LBasicBlock isString = newBlock();
+    branch(hasCellType(unboxCell(receiver), StringType), { normalEdge(isString), normalEdge(asksStub) });
+    m_out.appendTo(isString);
+    join.add(boxInt32(emitter<StringEmitter>().lengthOf(unboxCell(receiver))));
     m_out.appendTo(asksStub);
     join.add(askStub());
     return join.finish();

@@ -2143,7 +2143,19 @@ ALWAYS_INLINE_INTO_OTHER_FILES std::optional<Boxed> AccessEmitter::lookWhetherRe
         m_methodsThatMayBeUnread.set(read.id().index());
         noteSharedMethodRead({ read.id(), pattern, stubOfCall });
         StubKey looks = readSharedMethodUnlessReceiverFindsIt(*boxedCall, m_plan.slots().someLayoutWrittenInHasField(m_program.at(m_unit.function).module, key));
-        return Boxed(callStub(read, looks, { in<Boxed>(read->objectOperand()).value() }, { .numberedImmediate = *answers }).first);
+        Boxed receiver = in<Boxed>(read->objectOperand());
+        auto askStub = [&] { return Boxed(callStub(read, looks, { receiver.value() }, { .numberedImmediate = *answers }).first); };
+        if (*boxedCall != BoxedCallForm::StringCharCodeAt || inputs().stubCatalog.options().checksWalk)
+            return askStub();
+        // The stub leaves the method of a string unread.
+        LBasicBlock isNoString = newBlock();
+        Join<Boxed> join(m_out);
+        branchUnless(isCell(receiver), isNoString);
+        branchUnless(hasCellType(unboxCell(receiver), StringType), isNoString);
+        join.add(boxedConstant(JSValue()));
+        m_out.appendTo(isNoString);
+        join.add(askStub());
+        return join.finish();
     }
     std::optional<NumberedImmediate> answers = answersOfKeyThatIsNoSymbolOfRealm(read, key, SiteUse::Read);
     if (!answers)
