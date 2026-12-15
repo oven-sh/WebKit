@@ -99,14 +99,14 @@ StubRecording StubAssembler::generateBody(StubKey body, const ScopedLambda<void(
         align();
     Label start = label();
     m_headOfBody = start;
-    const bool bindsItsMarkedEntry = body.family() == StubFamily::CallValue;
-    if (!bindsItsMarkedEntry)
-        markIfEnteredThroughRegister(body);
+    const bool generatorBindsEntry = body.family() == StubFamily::CallValue;
+    if (!generatorBindsEntry)
+        emitIndirectBranchTargetIfNeeded(body);
     generator(*this);
     for (size_t index = 0; index < m_outOfLineParts.size(); ++index)
         std::exchange(m_outOfLineParts[index], nullptr)(*this);
     m_outOfLineParts.clear();
-    RELEASE_ASSERT(!ENABLE_BRANCH_TARGET_IDENTIFICATION || entryThroughRegisterOf(body) == EntryThroughRegister::None || m_recording.entries.contains(body) == bindsItsMarkedEntry);
+    RELEASE_ASSERT(!ENABLE_BRANCH_TARGET_IDENTIFICATION || indirectEntryOf(body) == IndirectEntry::None || m_recording.entries.contains(body) == generatorBindsEntry);
     if (!m_recording.entries.contains(body))
         bindEntryAt(body, start);
 
@@ -594,21 +594,21 @@ void StubAssembler::linkToStub(JumpList& jumps, StubKey target)
     jumps.clear();
 }
 
-void StubAssembler::loadStubAddressToCompare(StubKey target, GPRReg result)
+void StubAssembler::loadStubAddressForComparison(StubKey target, GPRReg result)
 {
     addReference(target, StubReference::Kind::Address);
     m_pendingStubAddresses.append({ movePCRelativeAddress(result, m_addressReach), target });
 }
 
-void StubAssembler::loadStubAddressToEnter(StubKey target, GPRReg result)
+void StubAssembler::loadStubAddressForIndirectCall(StubKey target, GPRReg result)
 {
-    RELEASE_ASSERT(takesCallsThroughRegister(target));
-    loadStubAddressToCompare(target, result);
+    RELEASE_ASSERT(isValidIndirectCallTarget(target));
+    loadStubAddressForComparison(target, result);
 }
 
 void StubAssembler::returnStubAddress(StubKey target)
 {
-    RELEASE_ASSERT(takesCallsThroughRegister(target));
+    RELEASE_ASSERT(isValidIndirectCallTarget(target));
     addReference(target, StubReference::Kind::ReturnedAddress);
     m_pendingStubAddresses.append({ movePCRelativeAddress(result(), m_addressReach), target });
     returnToCaller();
@@ -622,7 +622,7 @@ void StubAssembler::loadLabelAddress(Label target, GPRReg result)
 void StubAssembler::jumpThroughHandlerTable(BaseIndex tableEntry, std::span<const StubKey> handlers)
 {
     for (StubKey handler : handlers) {
-        RELEASE_ASSERT(takesCallsThroughRegister(handler));
+        RELEASE_ASSERT(isValidIndirectCallTarget(handler));
         addReference(handler, StubReference::Kind::Jump);
     }
     CCallHelpers::farJump(tableEntry, JITThunkPtrTag);
@@ -631,7 +631,7 @@ void StubAssembler::jumpThroughHandlerTable(BaseIndex tableEntry, std::span<cons
 void StubAssembler::callThroughHandlerTable(BaseIndex tableEntry, std::span<const StubKey> handlers, GPRReg scratch)
 {
     for (StubKey handler : handlers) {
-        RELEASE_ASSERT(takesCallsThroughRegister(handler));
+        RELEASE_ASSERT(isValidIndirectCallTarget(handler));
         addReference(handler, StubReference::Kind::Call);
     }
     loadPtr(tableEntry, scratch);
@@ -654,49 +654,49 @@ void StubAssembler::bindEntryBehindItsHead(StubKey entry)
 void StubAssembler::bindEntry(StubKey entry)
 {
     bindEntryAt(entry, label());
-    markIfEnteredThroughRegister(entry);
+    emitIndirectBranchTargetIfNeeded(entry);
 }
 
-void StubAssembler::markIfEnteredThroughRegister(StubKey entry)
+void StubAssembler::emitIndirectBranchTargetIfNeeded(StubKey entry)
 {
-    switch (entryThroughRegisterOf(entry)) {
-    case EntryThroughRegister::None:
+    switch (indirectEntryOf(entry)) {
+    case IndirectEntry::None:
         return;
-    case EntryThroughRegister::ByCall:
-        return markTargetOfCalls();
-    case EntryThroughRegister::ByJump:
-        return markTargetOfJumps();
+    case IndirectEntry::Call:
+        return emitIndirectCallTarget();
+    case IndirectEntry::Jump:
+        return emitIndirectJumpTarget();
     }
 }
 
-EntryThroughRegister entryThroughRegisterOf(StubKey entry)
+IndirectEntry indirectEntryOf(StubKey entry)
 {
     const StubFamily family = entry.family();
     auto isOneOf = [&](std::initializer_list<StubFamily> families) {
         return std::ranges::contains(families, family);
     };
     if (isOneOf({ StubFamily::Catch, StubFamily::RejectInFrame, StubFamily::RejectAwaitedCall }))
-        return EntryThroughRegister::ByJump;
-    // The first is returned to, and a signal handler leaves for the others.
+        return IndirectEntry::Jump;
+    // The first is entered by a return, the others by the return from a signal handler.
     if (isOneOf({ StubFamily::ReturnFromArgumentListFrame, StubFamily::ThrowAtFault, StubFamily::PollAtLoop }))
-        return EntryThroughRegister::None;
+        return IndirectEntry::None;
     switch (descriptorOf(family).linkage) {
     case StubLinkage::EnteredByRuntime:
     case StubLinkage::FrontEnd:
     case StubLinkage::Handler:
-        return EntryThroughRegister::ByCall;
+        return IndirectEntry::Call;
     case StubLinkage::CalledByCode:
     case StubLinkage::InternalEntry:
         break;
     }
-    bool isAnswerOfResolveCallValue = family == StubFamily::CallHostFunction
+    bool isReturnedByResolveCallValue = family == StubFamily::CallHostFunction
         || (isOneOf({ StubFamily::CallValue, StubFamily::CallValueFunctionOfEngine }) && entry.form() == static_cast<uint8_t>(CallPosition::Ordinary))
         || (family == StubFamily::CallInternalFunction && entry == callInternalFunction(CodeSpecializationKind::CodeForCall, entry.count()));
-    bool hasAddressTaken = isAnswerOfResolveCallValue
+    bool hasAddressTaken = isReturnedByResolveCallValue
         || isOneOf({ StubFamily::CallValueWithCount, StubFamily::CallCellWithCount, StubFamily::StartModuleThatRunTimeNames })
         || entry == stepGenerator(GeneratorStepCheck::None)
         || entry == regExpMatch(RegExpMatchResult::Record);
-    return hasAddressTaken ? EntryThroughRegister::ByCall : EntryThroughRegister::None;
+    return hasAddressTaken ? IndirectEntry::Call : IndirectEntry::None;
 }
 
 void StubAssembler::bindEntryAt(StubKey entry, Label location)

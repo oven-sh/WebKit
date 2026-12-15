@@ -736,7 +736,7 @@ void Encoder::run()
     findBlocksWithoutCode();
     placeColdCodeNearItsJumps();
 #if ENABLE(BRANCH_TARGET_IDENTIFICATION)
-    findBlocksEnteredThroughRegister();
+    findIndirectBranchTargets();
 #endif
     m_pendingJumps.reserve(m_arena, m_numberOfBlocksWithCode);
     switch (m_coverage) {
@@ -854,7 +854,7 @@ ALWAYS_INLINE void Encoder::encodeBlockUnder(Block* block)
     noteOrigin(Origin());
     noteFrameState(frame.isEnteredInFrame());
 #if ENABLE(BRANCH_TARGET_IDENTIFICATION)
-    markIfEnteredThroughRegister(block);
+    emitIndirectBranchTargetIfNeeded(block);
 #endif
     if (frame.isSetUpAtHead)
         setUpFrame(block);

@@ -42,7 +42,7 @@ FFIStubs generateFFIStubs(BuildContext& context)
     ImageAssembler jit;
     RelocationRecorder recorder(jit, context.assemblerPolicy());
     CCallHelpers::Label invoke = jit.label();
-    jit.markTargetOfCalls();
+    jit.emitIndirectCallTarget();
     FFI::emitInvokeStub(jit);
     auto moveContextAddress = [&](CCallHelpers&, GPRReg destination) {
         recorder.moveAddress(callbackContextSymbol, destination, PCRelativeReach::Far);
@@ -71,7 +71,7 @@ FFIStubs generateFFIStubs(BuildContext& context)
     size_t contextOffset = roundUpToMultipleOf<imagePageSize>(code.size());
     auto offsetOf = [&](CCallHelpers::Label label) {
         auto offset = safeCast<uint32_t>(buffer.linkBuffer().offsetOf(label));
-        RELEASE_ASSERT(takesCallsThroughRegister(code, offset));
+        RELEASE_ASSERT(isValidIndirectCallTarget(code, offset));
         return offset;
     };
 

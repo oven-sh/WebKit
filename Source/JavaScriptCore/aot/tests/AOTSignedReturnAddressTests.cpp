@@ -1328,73 +1328,78 @@ static void checkOutputInEveryWay(ASCIILiteral statements, ASCIILiteral expected
 
 #if ENABLE(BRANCH_TARGET_IDENTIFICATION)
 
-static constexpr uint32_t targetOfCalls = 0xd503245f;
-static constexpr uint32_t targetOfJumps = 0xd503249f;
-static constexpr uint32_t targetOfCallsAndJumps = 0xd50324df;
+static bool processorChecksBranchTargets()
+{
+    constexpr unsigned long hwcap2BTI = 1UL << 17;
+    return getauxval(AT_HWCAP2) & hwcap2BTI;
+}
+
+static constexpr uint32_t btiCall = 0xd503245f;
+static constexpr uint32_t btiJump = 0xd503249f;
+static constexpr uint32_t btiJumpCall = 0xd50324df;
 static constexpr uint32_t returnThroughLinkRegister = 0xd65f03c0;
 static constexpr uint32_t branchThrough(GPRReg target) { return 0xd61f0000 | target << 5; }
 
-static void testOnlyImagesAreMarked()
+static void testOnlyImagesHaveBTI()
 {
     auto emit = [](CCallHelpers& jit) {
-        jit.markTargetOfCalls();
-        jit.markTargetOfJumps();
-        jit.markTargetOfCallsAndJumps();
+        jit.emitIndirectCallTarget();
+        jit.emitIndirectJumpTarget();
+        jit.emitIndirectCallOrJumpTarget();
     };
-    AOT_TEST_CHECK(wordsForImage(emit) == (Vector<uint32_t> { targetOfCalls, targetOfJumps, targetOfCallsAndJumps }));
+    AOT_TEST_CHECK(wordsForImage(emit) == (Vector<uint32_t> { btiCall, btiJump, btiJumpCall }));
     AOT_TEST_CHECK(wordsForJIT(emit).isEmpty());
 }
 
-static void testSigningTakesPlaceOfMarkForCalls()
+static void testSigningReplacesBTICall()
 {
-    auto firstTwoWords = [](Emit inFrontOfSave) {
+    auto firstTwoWords = [](Emit emitInFrontOfSave) {
         Vector<uint32_t> words = wordsForImage([&](CCallHelpers& jit) {
-            inFrontOfSave(jit);
+            emitInFrontOfSave(jit);
             jit.pushPair(fp, lr);
         });
         return std::pair { words[0], words[1] };
     };
-    AOT_TEST_CHECK(firstTwoWords([](CCallHelpers& jit) { jit.markTargetOfCalls(); }).first == signWithStackPointer);
-    AOT_TEST_CHECK(firstTwoWords([](CCallHelpers& jit) { jit.markTargetOfJumps(); }) == std::pair(targetOfJumps, signWithStackPointer));
-    AOT_TEST_CHECK(firstTwoWords([](CCallHelpers& jit) { jit.markTargetOfCallsAndJumps(); }) == std::pair(targetOfCallsAndJumps, signWithStackPointer));
+    AOT_TEST_CHECK(firstTwoWords([](CCallHelpers& jit) { jit.emitIndirectCallTarget(); }).first == signWithStackPointer);
+    AOT_TEST_CHECK(firstTwoWords([](CCallHelpers& jit) { jit.emitIndirectJumpTarget(); }) == std::pair(btiJump, signWithStackPointer));
+    AOT_TEST_CHECK(firstTwoWords([](CCallHelpers& jit) { jit.emitIndirectCallOrJumpTarget(); }) == std::pair(btiJumpCall, signWithStackPointer));
     AOT_TEST_CHECK(firstTwoWords([](CCallHelpers& jit) {
-        jit.markTargetOfCalls();
+        jit.emitIndirectCallTarget();
         jit.label();
-    }) == std::pair(targetOfCalls, signWithStackPointer));
+    }) == std::pair(btiCall, signWithStackPointer));
 }
 
-static void testMarkStaysInFrontOfReturn()
+static void testBTIStaysInFrontOfReturn()
 {
     AOT_TEST_CHECK(wordsForImage([](CCallHelpers& jit) {
-        jit.markTargetOfCalls();
+        jit.emitIndirectCallTarget();
         jit.ret();
-    }) == (Vector<uint32_t> { targetOfCalls, returnThroughLinkRegister }));
+    }) == (Vector<uint32_t> { btiCall, returnThroughLinkRegister }));
 }
 
-static void testTagOfJumpChoosesRegister()
+static void testFarJumpChoosesRegisterByTag()
 {
-    auto wordsOfJump = [](GPRReg target, PtrTag tag) {
+    auto wordsForJump = [](GPRReg target, PtrTag tag) {
         return wordsForImage([&](CCallHelpers& jit) { jit.farJump(target, tag); });
     };
     for (PtrTag tag : { JSSwitchPtrTag, ExceptionHandlerPtrTag })
-        AOT_TEST_CHECK(wordsOfJump(x9, tag) == Vector<uint32_t> { branchThrough(x9) });
+        AOT_TEST_CHECK(wordsForJump(x9, tag) == Vector<uint32_t> { branchThrough(x9) });
     constexpr uint32_t moveX9ToX16 = 0xaa0903f0;
     for (PtrTag tag : { NoPtrTag, JSEntryPtrTag, OperationPtrTag, WasmEntryPtrTag })
-        AOT_TEST_CHECK(wordsOfJump(x9, tag) == (Vector<uint32_t> { moveX9ToX16, branchThrough(ip0) }));
-    AOT_TEST_CHECK(wordsOfJump(ip1, NoPtrTag) == Vector<uint32_t> { branchThrough(ip1) });
-    AOT_TEST_CHECK(wordsOfJump(lr, NoPtrTag) == Vector<uint32_t> { returnThroughLinkRegister });
+        AOT_TEST_CHECK(wordsForJump(x9, tag) == (Vector<uint32_t> { moveX9ToX16, branchThrough(ip0) }));
+    AOT_TEST_CHECK(wordsForJump(ip1, NoPtrTag) == Vector<uint32_t> { branchThrough(ip1) });
+    AOT_TEST_CHECK(wordsForJump(lr, NoPtrTag) == Vector<uint32_t> { returnThroughLinkRegister });
 }
 
-static void testCallBehindMarkEndsProcess()
+static void testCallPastBTICrashes()
 {
-    constexpr unsigned long hwcap2BTI = 1UL << 17;
     for (ASCIILiteral way : waysToCompilePrograms) {
         ProgramWhoseAddressesAreSpoiled program(way);
         for (auto [call, output] : { std::pair("calls(isLeaf)"_s, "caller goes on\ndone\n"_s), std::pair("isLeaf()"_s, "done\n"_s), std::pair("[1].forEach(isLeaf)"_s, "done\n"_s) }) {
             program.checkOutputWithNothingSpoiled(call, output);
             String statements = makeString("aotSkipFirstInstructionOfClosure(isLeaf); "_s, call);
-            // Without the feature it shows that nothing but the mark is skipped.
-            if (getauxval(AT_HWCAP2) & hwcap2BTI)
+            // Without the feature it shows that only the BTI is skipped.
+            if (processorChecksBranchTargets())
                 ProgramWhoseAddressesAreSpoiled::checkCrashed(program.run(statements));
             else
                 program.checkOutputWithNothingSpoiled(statements, output);
@@ -1438,11 +1443,11 @@ std::span<const NativeTest> signedReturnAddressTests()
         { "signed-return-addresses/generator-throws-at-once"_s, [] { checkOutputInEveryWay("try { throwsAtOnce().next(); } catch { print('caught'); }"_s, "caught\ndone\n"_s); } },
         { "signed-return-addresses/throw-after-cleanup-leaves-compiled-code"_s, [] { checkOutputInEveryWay("try { cleansUp(1); } catch { print('caught'); }"_s, "cleaned up\ncaught\ndone\n"_s); } },
 #if ENABLE(BRANCH_TARGET_IDENTIFICATION)
-        { "marked-branch-targets/assembler/only-images-are-marked"_s, testOnlyImagesAreMarked },
-        { "marked-branch-targets/assembler/signing-takes-place-of-mark-for-calls"_s, testSigningTakesPlaceOfMarkForCalls },
-        { "marked-branch-targets/assembler/mark-stays-in-front-of-return"_s, testMarkStaysInFrontOfReturn },
-        { "marked-branch-targets/assembler/tag-of-jump-chooses-register"_s, testTagOfJumpChoosesRegister },
-        { "marked-branch-targets/call-behind-mark-ends-process"_s, testCallBehindMarkEndsProcess },
+        { "branch-target-identification/assembler/only-images-have-bti"_s, testOnlyImagesHaveBTI },
+        { "branch-target-identification/assembler/signing-replaces-bti-call"_s, testSigningReplacesBTICall },
+        { "branch-target-identification/assembler/bti-stays-in-front-of-return"_s, testBTIStaysInFrontOfReturn },
+        { "branch-target-identification/assembler/far-jump-chooses-register-by-tag"_s, testFarJumpChoosesRegisterByTag },
+        { "branch-target-identification/call-past-bti-crashes"_s, testCallPastBTICrashes },
 #endif
     };
     return tests;

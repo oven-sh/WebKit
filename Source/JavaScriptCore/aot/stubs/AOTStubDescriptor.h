@@ -434,11 +434,10 @@ constexpr StubKey bodyOf(StubKey key)
     return key.withFamily(descriptorOf(key.family()).body);
 }
 
-// ByCall: also by a jump that leaves for what a call may enter.
-enum class EntryThroughRegister : uint8_t { None, ByCall, ByJump };
-JS_EXPORT_PRIVATE EntryThroughRegister entryThroughRegisterOf(StubKey);
-// True where nothing has to be marked.
-inline bool takesCallsThroughRegister(StubKey entry) { return !ENABLE_BRANCH_TARGET_IDENTIFICATION || entryThroughRegisterOf(entry) == EntryThroughRegister::ByCall; }
+// Call includes tail calls.
+enum class IndirectEntry : uint8_t { None, Call, Jump };
+JS_EXPORT_PRIVATE IndirectEntry indirectEntryOf(StubKey);
+inline bool isValidIndirectCallTarget(StubKey entry) { return !ENABLE_BRANCH_TARGET_IDENTIFICATION || indirectEntryOf(entry) == IndirectEntry::Call; }
 
 constexpr std::optional<StubKey> tryWithOperandRegister(StubKey key, GPRReg reg)
 {

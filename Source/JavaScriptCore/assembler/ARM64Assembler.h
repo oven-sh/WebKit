@@ -3845,20 +3845,20 @@ public:
 #endif
 
 #if ENABLE(BRANCH_TARGET_IDENTIFICATION)
-    // OfCalls takes BLR, and BR through x16 or x17. OfJumps takes BR through any register.
-    enum class BranchTarget : uint32_t { OfCalls = 0xd503245f, OfJumps = 0xd503249f, OfCallsAndJumps = 0xd50324df }; // BTI c, BTI j, BTI jc
-    static constexpr bool isBranchTargetOfCalls(uint32_t instruction)
+    // Call accepts BLR, BR through x16 or x17, and any BR from a page without PROT_BTI. Jump accepts any BR.
+    enum class BTI : uint32_t { Call = 0xd503245f, Jump = 0xd503249f, JumpCall = 0xd50324df };
+    static constexpr bool isValidIndirectCallTarget(uint32_t instruction)
     {
         constexpr uint32_t pacibsp = 0xd503237f;
-        return instruction == static_cast<uint32_t>(BranchTarget::OfCalls) || instruction == static_cast<uint32_t>(BranchTarget::OfCallsAndJumps) || instruction == pacibsp;
+        return instruction == static_cast<uint32_t>(BTI::Call) || instruction == static_cast<uint32_t>(BTI::JumpCall) || instruction == pacibsp;
     }
-    static constexpr bool isBranchTargetOfJumps(uint32_t instruction)
+    static constexpr bool isValidIndirectJumpTarget(uint32_t instruction)
     {
-        return instruction == static_cast<uint32_t>(BranchTarget::OfJumps) || instruction == static_cast<uint32_t>(BranchTarget::OfCallsAndJumps);
+        return instruction == static_cast<uint32_t>(BTI::Jump) || instruction == static_cast<uint32_t>(BTI::JumpCall);
     }
-    // Only what signs the link register by itself is code for an image. The memory of the JITs is not guarded.
-    bool marksBranchTargets() const { return m_signsLinkRegister; }
-    JS_EXPORT_PRIVATE void markBranchTarget(BranchTarget);
+    // Only code for an image does either. The memory of the JITs is mapped without PROT_BTI.
+    bool emitsBTI() const { return m_signsLinkRegister; }
+    JS_EXPORT_PRIVATE void btiIfNeeded(BTI);
 #endif
 
     // Admin methods:

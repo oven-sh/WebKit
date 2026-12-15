@@ -242,7 +242,7 @@ bool isARM64E_FPAC()
 #endif // CPU(ARM64E)
 
 #if OS(UNIX)
-int protectionOfCodeWithMarkedBranchTargets()
+int protectionForCodeWithBTI()
 {
 #if ENABLE(BRANCH_TARGET_IDENTIFICATION)
     // The headers of glibc 2.31 have neither. mprotect() fails where the processor lacks the feature.

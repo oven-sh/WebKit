@@ -397,8 +397,8 @@ public:
     void encodeBranchOnOverflow(Block*, const Step&);
     void encodeSwitch(Block*, const Step&);
 #if ENABLE(BRANCH_TARGET_IDENTIFICATION)
-    void findBlocksEnteredThroughRegister();
-    void markIfEnteredThroughRegister(const Block*);
+    void findIndirectBranchTargets();
+    void emitIndirectBranchTargetIfNeeded(const Block*);
 #endif
     void encodeSwitchByBits(Block*, GPRReg value, Width, unsigned begin, unsigned end);
     void encodeSwitchThroughTable(Block*, GPRReg value, int64_t firstValue, uint64_t numberOfEntries);
@@ -467,8 +467,8 @@ public:
     BitSpan m_blocksThatOnlyReturnWithoutFrame;
     BitSpan m_blocksThatStoreResultOfPatchAtHead;
 #if ENABLE(BRANCH_TARGET_IDENTIFICATION)
-    BitSpan m_blocksOfEntrypoints;
-    BitSpan m_blocksInJumpTables;
+    BitSpan m_entrypointBlocks;
+    BitSpan m_jumpTableBlocks;
 #endif
     UncheckedSpan<uint32_t> m_nextLayoutIndexWithCode;
     uint32_t m_numberOfBlocksWithCode { 0 };

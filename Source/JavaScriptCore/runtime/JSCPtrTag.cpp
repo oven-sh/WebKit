@@ -39,7 +39,7 @@
 #endif
 
 #if ENABLE(BRANCH_TARGET_IDENTIFICATION) && !defined(__ARM_FEATURE_BTI_DEFAULT)
-#error "Generated code marks its branch targets and C++ does not. Pass -mbranch-protection=pac-ret+bti"
+#error "Generated code has BTI and C++ does not. Pass -mbranch-protection=pac-ret+bti"
 #endif
 
 namespace JSC {

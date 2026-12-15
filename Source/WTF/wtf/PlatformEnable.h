@@ -1135,15 +1135,15 @@
 #error "ENABLE(RETURN_ADDRESS_SIGNING) is for ARM64 Linux"
 #endif
 
-/* LLInt and what ENABLE(AOT) compiles mark the places that a branch through a register may arrive at, and the code of an image is mapped
-   so that the processor refuses any other (aot/README.md, "Marked branch targets"). C++ is marked by the compiler (-mbranch-protection=bti).
-   What the JITs generate is not marked. The marks are hints, which a processor without FEAT_BTI ignores. */
+/* In LLInt and in what ENABLE(AOT) compiles the targets of indirect branches start with BTI, and the code of an image is mapped with PROT_BTI
+   (aot/README.md, "Branch target identification"). C++ gets BTI from the compiler (-mbranch-protection=bti). What the JITs generate has none.
+   BTI is a hint, which a processor without FEAT_BTI ignores. */
 #if !defined(ENABLE_BRANCH_TARGET_IDENTIFICATION)
 #define ENABLE_BRANCH_TARGET_IDENTIFICATION 0
 #endif
 
 #if ENABLE(BRANCH_TARGET_IDENTIFICATION) && !ENABLE(RETURN_ADDRESS_SIGNING)
-#error "ENABLE(BRANCH_TARGET_IDENTIFICATION) needs ENABLE(RETURN_ADDRESS_SIGNING): the processor does not ask a return for a mark"
+#error "ENABLE(BRANCH_TARGET_IDENTIFICATION) needs ENABLE(RETURN_ADDRESS_SIGNING): BTI does not check returns"
 #endif
 
 #if !defined(ENABLE_JIT_SCAN_ASSEMBLER_BUFFER_FOR_ZEROES) && CPU(X86_64) && PLATFORM(MAC)

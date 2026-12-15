@@ -218,7 +218,7 @@ static LinkedSection copyUnitsIntoSection(const SectionUnitGraph& graph, const S
         size_t numberOfVeneers = layout.veneersByPlace[place].size();
         for (size_t veneer = 0; veneer < numberOfVeneers; ++veneer) {
             const UnitTarget& target = layout.veneersByPlace[place][veneer].target;
-            memcpySpan(bytes.subspan(start + offsetOfSectionVeneers(unit) + veneer * templates.sizeOfVeneer()), templates.veneerTo(graph.units[target.unit].bytes, target.offset).bytes.span());
+            memcpySpan(bytes.subspan(start + offsetOfSectionVeneers(unit) + veneer * templates.sizeOfVeneer()), templates.veneerForTarget(graph.units[target.unit].bytes, target.offset).bytes.span());
         }
         section.numberOfVeneers += static_cast<uint32_t>(numberOfVeneers);
     }

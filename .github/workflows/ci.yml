@@ -542,8 +542,10 @@ jobs:
             done
             grep -a '^FAIL ' "$RUNNER_TEMP/jsc-tests.log" | head -3 | cut -c1-500 | while read -r line; do echo "::error::$LABEL: testaot $line"; done
           fi
-          if [ "$SIGNS_RETURN_ADDRESSES" = true ]; then ruby Tools/Scripts/aot/test-offlineasm-signing.rb || status=1; fi
-          if [ "$SIGNS_RETURN_ADDRESSES" = true ]; then ruby Tools/Scripts/aot/test-offlineasm-marking.rb || status=1; fi
+          if [ "$SIGNS_RETURN_ADDRESSES" = true ]; then
+            ruby Tools/Scripts/aot/test-offlineasm-signing.rb || status=1
+            ruby Tools/Scripts/aot/test-offlineasm-bti.rb || status=1
+          fi
           if [ "$lacks_authentication" = true ]; then exit 1; fi
           exit "$status"
       - name: Summary

@@ -404,18 +404,20 @@ inline std::optional<CodePtr<PlatformRegistersPCPtrTag>> instructionPointer(cons
     return std::nullopt;
 }
 
-// The instruction that faulted may be the first behind a branch through a register, for which the new one would be asked to be marked.
-inline void forgetBranchThroughRegister([[maybe_unused]] PlatformRegisters& regs)
+// If the interrupted instruction is the target of an indirect branch, the new one would have to be a BTI.
+inline void clearBranchType(PlatformRegisters& regs)
 {
 #if ENABLE(BRANCH_TARGET_IDENTIFICATION)
-    constexpr uint64_t branchType = 3 << 10; // PSTATE.BTYPE
-    regs.machineContext.pstate &= ~branchType;
+    constexpr uint64_t branchTypeMask = 3 << 10; // PSTATE.BTYPE
+    regs.machineContext.pstate &= ~branchTypeMask;
+#else
+    UNUSED_PARAM(regs);
 #endif
 }
 
 inline void setInstructionPointer(PlatformRegisters& regs, CodePtr<CFunctionPtrTag> value)
 {
-    forgetBranchThroughRegister(regs);
+    clearBranchType(regs);
 #if USE(PLATFORM_REGISTERS_WITH_PROFILE)
     WTF_WRITE_PLATFORM_REGISTERS_PC_WITH_PROFILE(regs, value.taggedPtr());
 #elif USE(DARWIN_REGISTER_MACROS)
@@ -427,7 +429,7 @@ inline void setInstructionPointer(PlatformRegisters& regs, CodePtr<CFunctionPtrT
 
 inline void setInstructionPointer(PlatformRegisters& regs, void* value)
 {
-    forgetBranchThroughRegister(regs);
+    clearBranchType(regs);
 #if USE(PLATFORM_REGISTERS_WITH_PROFILE)
     WTF_WRITE_PLATFORM_REGISTERS_PC_WITH_PROFILE(regs, value);
 #elif USE(DARWIN_REGISTER_MACROS) && HAVE(HARDENED_MACH_EXCEPTIONS) && CPU(ARM64E)

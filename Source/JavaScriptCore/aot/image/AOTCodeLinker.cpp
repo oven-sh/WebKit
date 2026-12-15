@@ -493,17 +493,17 @@ struct CodeLinker {
         uint64_t numberNotApplied = linkPart("stubs"_s, copy, stubs, { });
         if (size_t firstCopy = layout.sharedCodeCopies[0]; copy != firstCopy) {
             for (const StubEntryRange& entry : sharedCode.blob.entriesInFrontOfSingleReturnSites) {
-                size_t veneer = entry.offset;
+                size_t veneerOffset = entry.offset;
 #if ENABLE(BRANCH_TARGET_IDENTIFICATION)
                 // Code near this copy takes the address of the entry in this copy.
-                if (takesCallsThroughRegister(stubs.bytes.span(), entry.offset)) {
-                    constexpr auto mark = ARM64Assembler::BranchTarget::OfCalls;
-                    write(copy + veneer, asByteSpan(mark));
-                    veneer += sizeof(mark);
+                if (isValidIndirectCallTarget(stubs.bytes.span(), entry.offset)) {
+                    constexpr auto bti = ARM64Assembler::BTI::Call;
+                    write(copy + veneerOffset, asByteSpan(bti));
+                    veneerOffset += sizeof(bti);
                 }
 #endif
-                RELEASE_ASSERT(veneer + sizeOfVeneer() <= entry.end);
-                numberNotApplied += !writeVeneer({ }, inputs.templates.veneerTo(stubs.bytes.span(), entry.offset), copy + veneer, firstCopy + entry.offset);
+                RELEASE_ASSERT(veneerOffset + sizeOfVeneer() <= entry.end);
+                numberNotApplied += !writeVeneer({ }, inputs.templates.veneerForTarget(stubs.bytes.span(), entry.offset), copy + veneerOffset, firstCopy + entry.offset);
             }
         }
         size_t endOfParts = copy + stubs.bytes.size();

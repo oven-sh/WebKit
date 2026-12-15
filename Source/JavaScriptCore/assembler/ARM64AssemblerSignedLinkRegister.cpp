@@ -49,7 +49,7 @@ void ARM64Assembler::putSigningLinkRegister(int word)
     if (jumpsToIt(instruction))
         m_buffer.removeLastIntIfRemovable(loadThroughLinkRegister);
 #if ENABLE(BRANCH_TARGET_IDENTIFICATION)
-    // What stands behind a call is not marked.
+    // A return address has no BTI.
     if (instruction == static_cast<uint32_t>(unconditionalBranchRegister(BranchType_JMP, lr)))
         return m_buffer.putInt(unconditionalBranchRegister(BranchType_RET, lr));
 #endif
@@ -67,7 +67,7 @@ void ARM64Assembler::putSigningLinkRegister(int word)
     }
     if (use.isCopiedOut) {
 #if ENABLE(BRANCH_TARGET_IDENTIFICATION)
-        m_buffer.removeLastIntIfRemovable(static_cast<int32_t>(BranchTarget::OfCalls));
+        m_buffer.removeLastIntIfRemovable(static_cast<int32_t>(BTI::Call));
 #endif
         hint(PACIBSP);
     }
@@ -86,15 +86,15 @@ void ARM64Assembler::loadThroughAuthenticatedLinkRegister()
 }
 
 #if ENABLE(BRANCH_TARGET_IDENTIFICATION)
-// PACIBSP takes calls as well, and the place of their mark if it follows at once.
-void ARM64Assembler::markBranchTarget(BranchTarget target)
+// PACIBSP is a valid call target too, and replaces a BTI c that it follows directly.
+void ARM64Assembler::btiIfNeeded(BTI bti)
 {
-    if (!marksBranchTargets())
+    if (!emitsBTI())
         return;
-    if (target == BranchTarget::OfCalls)
-        m_buffer.putRemovableInt(static_cast<int32_t>(target));
+    if (bti == BTI::Call)
+        m_buffer.putRemovableInt(static_cast<int32_t>(bti));
     else
-        m_buffer.putInt(static_cast<int32_t>(target));
+        m_buffer.putInt(static_cast<int32_t>(bti));
 }
 #endif
 

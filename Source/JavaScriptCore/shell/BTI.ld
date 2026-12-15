@@ -1,8 +1,8 @@
-/* For ENABLE(BRANCH_TARGET_IDENTIFICATION). The sysroot's objects were compiled without -mbranch-protection. */
+/* For ENABLE(BRANCH_TARGET_IDENTIFICATION). The sysroot's objects have no BTI, so they get pages of their own. */
 SECTIONS {
-  HIDDEN(startOfMarkedCode = ADDR(.text));
-  .text.unmarked : ALIGN(CONSTANT(MAXPAGESIZE)) {
-    HIDDEN(startOfUnmarkedCode = .);
+  HIDDEN(jsc_bti_text_begin = ADDR(.text));
+  .text.nobti : ALIGN(CONSTANT(MAXPAGESIZE)) {
+    HIDDEN(jsc_bti_text_end = .);
     */Scrt1.o (.text .text.*)
     */crti.o (.text .text.*)
     */crtn.o (.text .text.*)
@@ -15,6 +15,6 @@ SECTIONS {
   }
   .init : { KEEP(*(SORT_NONE(.init))) }
   .fini : { KEEP(*(SORT_NONE(.fini))) }
-  /* It would have the loader guard all of the above too. */
+  /* It would make the loader map all of the above with PROT_BTI too. */
   /DISCARD/ : { *(.note.gnu.property) }
 } INSERT AFTER .text;

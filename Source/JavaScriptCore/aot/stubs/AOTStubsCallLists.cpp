@@ -81,7 +81,7 @@ static void emitPopArgumentRegisters(StubAssembler& jit, GPRReg words)
 
 static void emitCallValueFromArgumentListFrame(StubAssembler& jit)
 {
-    jit.loadStubAddressToEnter(callValueWithCount(jit.callPosition()), valueEntryGPR);
+    jit.loadStubAddressForIndirectCall(callValueWithCount(jit.callPosition()), valueEntryGPR);
     jit.jumpToStub(callFromArgumentListFrame());
 }
 

@@ -223,7 +223,7 @@ public:
             const Vector<uint32_t>& targets = procedure.jumpTable(table).targetOffsets;
             RELEASE_ASSERT(place + targets.size() * sizeof(int32_t) <= bytes.size());
             for (size_t entry = 0; entry < targets.size(); ++entry) {
-                RELEASE_ASSERT(takesJumpsThroughRegister(bytes, targets[entry]));
+                RELEASE_ASSERT(isValidIndirectJumpTarget(bytes, targets[entry]));
                 int32_t distance = static_cast<int32_t>(targets[entry]) - static_cast<int32_t>(place);
                 memcpySpan(bytes.subspan(place + entry * sizeof(int32_t), sizeof(int32_t)), asByteSpan(distance));
             }
@@ -574,7 +574,7 @@ struct WasmModuleCompiler {
             uint32_t place = 0;
             if (handler.m_type != Wasm::HandlerType::Delegate) {
                 place = buffer.linkBuffer().offsetOf(context.catchEntrypoints[numberOfEntrypointsTaken++]);
-                RELEASE_ASSERT(takesJumpsThroughRegister(buffer.bytes(), place));
+                RELEASE_ASSERT(isValidIndirectJumpTarget(buffer.bytes(), place));
             }
             result.handlers.append(Wasm::HandlerInImage { static_cast<uint32_t>(handler.m_type), handler.m_start, handler.m_end, handler.m_tryDepth, handler.m_exceptionIndexOrDelegateTarget, place });
         }
@@ -619,7 +619,7 @@ struct WasmModuleCompiler {
         };
         auto generateWithoutRelocations = [&](ASCIILiteral what, uint32_t index, const auto& emit) -> Vector<uint8_t> {
             RelocatableCode stub = generate(what, index, [&](CCallHelpers& jit, RelocationRecorder&) {
-                jit.markTargetOfCalls();
+                jit.emitIndirectCallTarget();
                 emit(jit);
             });
             RELEASE_ASSERT(stub.relocations.isEmpty());
@@ -637,7 +637,7 @@ struct WasmModuleCompiler {
             recorder.jump({ SymbolSpace::WebAssembly, Wasm::imageSymbolOf(Wasm::ImageStub::ThrowException) });
         });
         stubOf(Wasm::ImageStub::CatchRunway) = generate("stub"_s, 2, [](CCallHelpers& jit, RelocationRecorder&) {
-            jit.markTargetOfJumps();
+            jit.emitIndirectJumpTarget();
             Wasm::emitCatchInWasm(jit);
         });
         stubOf(Wasm::ImageStub::FaultWithoutFrame) = generate("stub"_s, 3, [](CCallHelpers& jit, RelocationRecorder&) {
@@ -879,7 +879,7 @@ namespace {
 struct ModuleUnits {
     uint32_t append(const RelocatableCode& code, std::optional<Wasm::ImageCodeFlavor> flavor = std::nullopt, uint32_t directEntry = 0, uint32_t directEntryWithZero = 0)
     {
-        RELEASE_ASSERT(!flavor || takesCallsThroughRegister(code.bytes.span(), 0));
+        RELEASE_ASSERT(!flavor || isValidIndirectCallTarget(code.bytes.span(), 0));
         units.append(LinkUnit { code.bytes.span(), code.relocations.span(), codeUnitAlignment });
         flavors.append(flavor);
         directEntries.append({ directEntry, directEntryWithZero });
@@ -888,7 +888,7 @@ struct ModuleUnits {
 
     uint32_t append(const Vector<uint8_t>& bytes)
     {
-        RELEASE_ASSERT(takesCallsThroughRegister(bytes.span(), 0));
+        RELEASE_ASSERT(isValidIndirectCallTarget(bytes.span(), 0));
         units.append(LinkUnit { bytes.span(), { }, codeUnitAlignment });
         flavors.append(std::nullopt);
         directEntries.append({ 0, 0 });

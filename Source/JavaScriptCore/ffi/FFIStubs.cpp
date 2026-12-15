@@ -122,7 +122,7 @@ std::optional<Stubs::BlockOfCallbackEntries> Stubs::tryMapCallbackEntries() cons
     };
     struct stat status;
     bool fileHoldsPages = descriptor >= 0 && !fstat(descriptor, &status) && S_ISREG(status.st_mode) && status.st_size >= m_callbackEntries.offsetInFile + static_cast<int64_t>(codeSize);
-    uint8_t* code = fileHoldsPages ? mapRegion(protectionOfCodeWithMarkedBranchTargets(), 0, descriptor, m_callbackEntries.offsetInFile) : nullptr;
+    uint8_t* code = fileHoldsPages ? mapRegion(protectionForCodeWithBTI(), 0, descriptor, m_callbackEntries.offsetInFile) : nullptr;
     if (code && mmap(code + codeSize, m_callbackEntries.contextSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) == MAP_FAILED) {
         munmap(code, regionSize);
         code = nullptr;
@@ -136,7 +136,7 @@ std::optional<Stubs::BlockOfCallbackEntries> Stubs::tryMapCallbackEntries() cons
         if (!code)
             return std::nullopt;
         memcpy(code, pages, codeSize);
-        if (mprotect(code, codeSize, protectionOfCodeWithMarkedBranchTargets())) {
+        if (mprotect(code, codeSize, protectionForCodeWithBTI())) {
             munmap(code, regionSize);
             return std::nullopt;
         }

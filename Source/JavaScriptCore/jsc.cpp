@@ -4339,23 +4339,23 @@ static void startTimeoutThreadIfNeeded(VM& vm)
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 #if ENABLE(BRANCH_TARGET_IDENTIFICATION)
-// shell/UnmarkedCode.ld. Weak, because an embedder may link this object without such a script.
-extern "C" __attribute__((weak)) char startOfMarkedCode[];
-extern "C" __attribute__((weak)) char startOfUnmarkedCode[];
+// shell/BTI.ld. Weak, because an embedder may link this object without such a script.
+extern "C" __attribute__((weak)) char jsc_bti_text_begin[];
+extern "C" __attribute__((weak)) char jsc_bti_text_end[];
 
-static void guardMarkedCode()
+static void enableBTIOnExecutable()
 {
-    if (!startOfMarkedCode)
+    if (!jsc_bti_text_begin)
         return;
-    char* start = WTF::roundDownToMultipleOf(pageSize(), startOfMarkedCode);
-    mprotect(start, startOfUnmarkedCode - start, protectionOfCodeWithMarkedBranchTargets());
+    char* begin = WTF::roundDownToMultipleOf(pageSize(), jsc_bti_text_begin);
+    mprotect(begin, jsc_bti_text_end - begin, protectionForCodeWithBTI());
 }
 #endif
 
 int main(int argc, char** argv)
 {
 #if ENABLE(BRANCH_TARGET_IDENTIFICATION)
-    guardMarkedCode();
+    enableBTIOnExecutable();
 #endif
 
 #if OS(DARWIN)

@@ -67,8 +67,8 @@ const HARDENING =
 // nothing between these libraries and a bun that is compiled without (for Rust it is -Zbranch-protection=pac-ret), and what
 // walks the frame pointers there, as bun's crash handler does, has to take the signatures off too.
 //
-// And what a branch through a register may arrive at is marked, with hints again: by clang, and by LLInt and compiled programs. The marks
-// count in pages that are mapped with PROT_BTI: the code of a compiled program, and that of a program which asks for it, as jsc does.
+// The targets of indirect branches start with BTI, which is a hint too: in what clang generates, in LLInt and in compiled programs.
+// The processor checks for it in pages that are mapped with PROT_BTI: the code of a compiled program, and jsc's own.
 const BRANCH_PROTECTION = " -mbranch-protection=pac-ret+bti -DENABLE_RETURN_ADDRESS_SIGNING=1 -DENABLE_BRANCH_TARGET_IDENTIFICATION=1";
 // On top of HARDENING: BUSE(HARDENED_MALLOC) (bmalloc/BPlatform.h). The libraries then link only with a bun whose allocator, C++ and Rust are
 // compiled for it too. jsc and the test programs link the vendored mimalloc, which keeps nothing apart.

@@ -98,30 +98,30 @@ A mistake in these ends the process or misses a comparison on a processor with p
 
 Not signed: the targets of calls and jumps through memory (the words of closures, the table of the run time, slot handlers, leaf steps of generators, the places that Yarr backtracks to, the handler that the unwinder hands to `Catch`, and any other label whose address is kept without going through the link register), what the unwinder remembers of call sites (`CallSiteCache`), the mark in the place of a return address in the frame that a stub lays out for a host function (nothing returns to it), saved frame pointers and other saved registers, and the registers that the kernel saves for a signal. A signed word can be used again at the same address. The assembler does not look at words that are put in its buffer or in a `RelocatableCode` as data. Nor does it keep anyone from taking the signature off a copy by arithmetic, as keeping only 32 bits of it does, and jumping through that register.
 
-## Marked branch targets
+## Branch target identification
 
-With `ENABLE(BRANCH_TARGET_IDENTIFICATION)` (ARM64 Linux, on in the hardened lanes) an image marks the places that a branch through a register may arrive at, and its code is mapped with `PROT_BTI`. A branch to any other instruction of the image ends the process with `SIGILL`. As with signing there is no option, and the marks are hints: on a processor without `FEAT_BTI` the image runs unguarded. So it does in a sandbox that refuses both `mprotect()` and `mmap()` with `PROT_EXEC`.
+With `ENABLE(BRANCH_TARGET_IDENTIFICATION)` (ARM64 Linux, on in the hardened lanes) the targets of indirect branches in an image start with `BTI`, and its code is mapped with `PROT_BTI`. An indirect branch to any other instruction of the image ends the process with `SIGILL`. As with signing there is no option, and `BTI` is a hint: on a processor without `FEAT_BTI` nothing is checked. Nor is it in a sandbox that refuses `PROT_BTI`, or both `mprotect()` and `mmap()` with `PROT_EXEC`.
 
-The assembler cannot do this by itself, because it does not know which labels have their address kept. Whoever keeps one marks it, directly behind the label:
+The assembler cannot do this by itself, because it does not know which labels have their address taken. The code that takes one calls one of these directly behind the label:
 
-| A place that is entered by | is marked with | which emits |
+| A place that is entered by | calls | which emits |
 | --- | --- | --- |
-| a call through a register, or a jump that stands for one: entries of functions, stubs, leaf steps, regular expressions, FFI and WebAssembly code, and where a frame that lies on the heap resumes | `markTargetOfCalls()` | `BTI c`, or nothing if `PACIBSP` comes next: the kernel has that take the same branches |
-| a jump inside a function or into one: jump tables, handlers, the places that Yarr backtracks to | `markTargetOfJumps()` | `BTI j` |
-| both | `markTargetOfCallsAndJumps()` | `BTI jc` |
-| a return, also into a frame that was copied back to the stack | nothing | `RET` is not asked for a mark, and `BR x30` is emitted as `RET`. The address is signed |
+| an indirect call or tail call: entries of functions, stubs, leaf steps, regular expressions, FFI and WebAssembly code, and where a frame that lies on the heap resumes | `emitIndirectCallTarget()` | `BTI c`, or nothing if `PACIBSP` comes next: Linux has that accept the same branches |
+| an indirect jump inside a function or into one: jump tables, handlers, the places that Yarr backtracks to | `emitIndirectJumpTarget()` | `BTI j` |
+| both | `emitIndirectCallOrJumpTarget()` | `BTI jc` |
+| a return, also into a frame that was copied back to the stack | nothing | `RET` is not checked, and `BR x30` is emitted as `RET`. The address is signed |
 
-`BTI c` takes `BLR`, and `BR` through x16 or x17 alone. `BTI j` takes any `BR`. So `farJump()` goes through x16, but to a register with `JSSwitchPtrTag` or `ExceptionHandlerPtrTag`, which then reaches no target of calls.
+`BTI c` accepts `BLR`, `BR` through x16 or x17, and any `BR` that comes from a page without `PROT_BTI`. `BTI j` accepts any `BR`. So `farJump()` goes through x16, but to a register with `JSSwitchPtrTag` or `ExceptionHandlerPtrTag`, which then cannot reach a `BTI c`.
 
 What this asks of new code:
 
-- Mark a label whose address is loaded, stored or written into a table. The compiler stops at an entry, a case of a jump table or a handler without its mark (`takesCallsThroughRegister()`, `takesJumpsThroughRegister()`).
-- Say in `entryThroughRegisterOf()` which stub is entered through a register. `loadStubAddressToEnter()` and `StubBlob::offsetToEnter()` ask it, `loadStubAddressToCompare()` and `offsetOf()` do not.
+- Emit a target at a label whose address is loaded, stored or written into a table. The compiler stops at an entry, a case of a jump table or a handler without one (`isValidIndirectCallTarget()`, `isValidIndirectJumpTarget()`).
+- Say in `indirectEntryOf()` which stub is entered by an indirect branch. `loadStubAddressForIndirectCall()` and `StubBlob::offsetForIndirectCall()` ask it, `loadStubAddressForComparison()` and `offsetOf()` do not.
 - Do not keep a value in x16 across a `farJump()`.
 
-offlineasm marks every label of LLInt that C++ can name or whose address the code takes. A `jmp` through a register with a tag goes through x16 (`Tools/Scripts/aot/test-offlineasm-marking.rb`). These marks, and those of the compiler, count where the program that embeds the engine guards its own code, as `jsc` does (`shell/UnmarkedCode.ld`, `Tools/Scripts/check-marked-branch-targets.py`).
+offlineasm inserts `BTI` at every label of LLInt that C++ can name or whose address the code takes. A `jmp` through a register with a tag goes through x16 (`Tools/Scripts/aot/test-offlineasm-bti.rb`). The processor checks the engine's own code only where the embedder maps it with `PROT_BTI`, as `jsc` does (`shell/BTI.ld`, `Tools/Scripts/check-indirect-branch-targets.py`).
 
-Not guarded: the memory of the JITs, and shared libraries that the loader does not guard. Every function that saves its link register stays a target of calls, whether its address is taken or not, and so does any `PACIBSP` in the middle of one. Every entry is marked, also one that only `BL` names or that the spill of the argument registers falls into. A mark does not say who may branch to it, and Yarr backtracks through x16, which every mark takes. A veneer to a place without a mark ends in `RET x16`.
+Not checked: the memory of the JITs, and shared libraries that the loader maps without `PROT_BTI`. Every function that saves its link register is a valid call target, whether its address is taken or not, and so is any `PACIBSP` in the middle of one. Every entry has a `BTI`, also one that only `BL` names or that the spill of the argument registers falls into. `BTI` does not say who may branch to it, and Yarr backtracks through x16, which every `BTI` accepts. A veneer to a place without one ends in `RET x16`.
 
 ## Rules
 

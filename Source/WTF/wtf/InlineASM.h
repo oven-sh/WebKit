@@ -95,11 +95,11 @@
 #define LOCAL_LABEL_STRING(name) ".L" #name
 #endif
 
-// The compiler marks what it generates, and says of the whole object that it is marked.
+// The compiler adds no BTI to inline assembly.
 #if ENABLE(BRANCH_TARGET_IDENTIFICATION)
-#define BRANCH_TARGET_OF_CALLS "hint #34\n" // BTI c
+#define INDIRECT_CALL_TARGET "hint #34\n" // BTI c
 #else
-#define BRANCH_TARGET_OF_CALLS
+#define INDIRECT_CALL_TARGET
 #endif
 
 #if CPU(ARM_THUMB2)

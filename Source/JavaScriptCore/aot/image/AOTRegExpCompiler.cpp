@@ -170,7 +170,7 @@ void ImageCodeAddressing::linkReturnAddresses(WTF::Vector<Yarr::ReturnAddressRec
         return;
     m_jit.addLinkTask([records = WTF::move(records), kind = addressKindFor(m_reach), areInReach = m_returnAddressesAreInReach](LinkBuffer& linkBuffer) {
         for (auto& record : records) {
-            RELEASE_ASSERT(takesJumpsThroughRegister(unsafeMakeSpan(static_cast<const uint8_t*>(linkBuffer.debugAddress()), linkBuffer.size()), linkBuffer.offsetOf(record.target)));
+            RELEASE_ASSERT(isValidIndirectJumpTarget(unsafeMakeSpan(static_cast<const uint8_t*>(linkBuffer.debugAddress()), linkBuffer.size()), linkBuffer.offsetOf(record.target)));
             if (!linkBuffer.link(record.site.pcRelativeAddress, kind, record.target))
                 *areInReach = false;
         }
@@ -249,7 +249,7 @@ RegExpCodeOrFailureReason compileFailureRoutine(const AssemblerPolicy& policy, B
 {
     ImageAssembler jit;
     ImageCodeAddressing addressing(jit, PCRelativeReach::Far, policy, context);
-    jit.markTargetOfCalls();
+    jit.emitIndirectCallTarget();
     jit.tagReturnAddress();
     jit.move(MacroAssembler::TrustedImm64(static_cast<int64_t>(Yarr::JSRegExpResult::JITCodeFailure)), GPRInfo::returnValueGPR);
     jit.move(MacroAssembler::TrustedImm32(0), GPRInfo::returnValueGPR2);
@@ -352,7 +352,7 @@ static RegExpCodeOrFailureReason generateRegExpCode(const RegExpCompilerInputs& 
         .policy = policy,
         .createCodeAddressing = [&](ImageAssembler& jit) -> std::unique_ptr<Yarr::CodeAddressing> {
             auto addressing = makeUnique<ImageCodeAddressing>(jit, reachWithinBody, inputs.assemblerPolicy, inputs.context);
-            jit.markTargetOfCalls();
+            jit.emitIndirectCallTarget();
             if (bitParallel)
                 emitBitParallelRegExp(jit, *addressing, *bitParallel);
             return addressing;

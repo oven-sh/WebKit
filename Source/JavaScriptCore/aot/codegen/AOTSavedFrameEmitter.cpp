@@ -509,7 +509,7 @@ static void emitLeafStep(CCallHelpers& jit, StubCalls& stubCalls, const LeafStep
         return scratchOfLeafStep;
     };
     *step.start = jit.label();
-    jit.markTargetOfCalls();
+    jit.emitIndirectCallTarget();
     for (const InstructionOfLeafStep& instruction : step.instructions) {
         switch (instruction.kind) {
         case Kind::LoadDouble: jit.loadDouble(frameWord(instruction), leafFPR(instruction.result)); break;

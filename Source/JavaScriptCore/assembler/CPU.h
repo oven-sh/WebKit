@@ -173,8 +173,8 @@ int32_t hwNumberOfCores(CoreCategory);
 #endif
 
 #if OS(UNIX)
-// For mmap() and mprotect(). The processor refuses a branch through a register to anything else in such pages, if it knows how.
-JS_EXPORT_PRIVATE int protectionOfCodeWithMarkedBranchTargets();
+// PROT_READ | PROT_EXEC, and PROT_BTI where the build and the processor have the feature.
+JS_EXPORT_PRIVATE int protectionForCodeWithBTI();
 #endif
 
 constexpr size_t prologueStackPointerDelta()

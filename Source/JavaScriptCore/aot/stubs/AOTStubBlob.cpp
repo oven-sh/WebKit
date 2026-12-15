@@ -144,10 +144,10 @@ std::optional<uint32_t> StubBlob::offsetOf(StubKey key) const
     return placement->offset;
 }
 
-std::optional<uint32_t> StubBlob::offsetToEnter(StubKey key) const
+std::optional<uint32_t> StubBlob::offsetForIndirectCall(StubKey key) const
 {
     std::optional<uint32_t> offset = offsetOf(key);
-    RELEASE_ASSERT(!offset || takesCallsThroughRegister(key));
+    RELEASE_ASSERT(!offset || isValidIndirectCallTarget(key));
     return offset;
 }
 
@@ -178,9 +178,9 @@ static std::expected<StubBlob, LinkFailure> buildStubBlob(BuildContext& context,
     }));
     for (auto& entry : jit.boundEntries()) {
         uint32_t offset = linkBuffer.offsetOf(entry.label);
-        EntryThroughRegister way = entryThroughRegisterOf(entry.key);
-        RELEASE_ASSERT(way != EntryThroughRegister::ByCall || takesCallsThroughRegister(blob.code.bytes.span(), offset));
-        RELEASE_ASSERT(way != EntryThroughRegister::ByJump || takesJumpsThroughRegister(blob.code.bytes.span(), offset));
+        IndirectEntry indirectEntry = indirectEntryOf(entry.key);
+        RELEASE_ASSERT(indirectEntry != IndirectEntry::Call || isValidIndirectCallTarget(blob.code.bytes.span(), offset));
+        RELEASE_ASSERT(indirectEntry != IndirectEntry::Jump || isValidIndirectJumpTarget(blob.code.bytes.span(), offset));
         blob.placements.append(StubPlacement { entry.key, offset });
     }
     AOT::sortInLine(blob.placements, { }, &StubPlacement::key);

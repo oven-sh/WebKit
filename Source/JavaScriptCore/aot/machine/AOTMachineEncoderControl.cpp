@@ -539,41 +539,41 @@ static ArenaVector<EncodedSwitchSegment> segmentsOfEncodedSwitch(const Encoder& 
 }
 
 #if ENABLE(BRANCH_TARGET_IDENTIFICATION)
-void Encoder::findBlocksEnteredThroughRegister()
+void Encoder::findIndirectBranchTargets()
 {
-    m_blocksOfEntrypoints = BitSpan::create(m_arena, m_proc.numberOfBlocks());
+    m_entrypointBlocks = BitSpan::create(m_arena, m_proc.numberOfBlocks());
     for (const Entrypoint& entrypoint : m_proc.m_entrypoints)
-        m_blocksOfEntrypoints.set(blockEnteredThrough(entrypoint.block)->index());
+        m_entrypointBlocks.set(blockEnteredThrough(entrypoint.block)->index());
 
     for (const Block* block : m_order.blocksInLayout()) {
         if (block->numSuccessors() <= minCasesForJumpTable || block->last()->opcode() != Switch || !hasCode(block))
             continue;
-        if (!m_blocksInJumpTables.size())
-            m_blocksInJumpTables = BitSpan::create(m_arena, m_proc.numberOfBlocks());
+        if (!m_jumpTableBlocks.size())
+            m_jumpTableBlocks = BitSpan::create(m_arena, m_proc.numberOfBlocks());
         std::span<const int64_t> values = block->last()->switchData().caseValues;
         ArenaVector<EncodedSwitchSegment> segments = segmentsOfEncodedSwitch(*this, block, m_allocation.step(m_allocation.stepsOf(block).terminator));
         for (const EncodedSwitchSegment& segment : segments.span()) {
             if (segment.way != WayOfSwitchSegment::Table)
                 continue;
             for (unsigned place = segment.begin; place < segment.end; ++place)
-                m_blocksInJumpTables.set(blockEnteredThrough(block->successor(place).block())->index());
+                m_jumpTableBlocks.set(blockEnteredThrough(block->successor(place).block())->index());
             bool hasHoles = static_cast<uint64_t>(values[segment.end - 1]) - static_cast<uint64_t>(values[segment.begin]) >= segment.end - segment.begin;
             if (hasHoles)
-                m_blocksInJumpTables.set(blockEnteredThrough(block->successor(block->numSuccessors() - 1).block())->index());
+                m_jumpTableBlocks.set(blockEnteredThrough(block->successor(block->numSuccessors() - 1).block())->index());
         }
     }
 }
 
-void Encoder::markIfEnteredThroughRegister(const Block* block)
+void Encoder::emitIndirectBranchTargetIfNeeded(const Block* block)
 {
-    bool isEntrypoint = m_blocksOfEntrypoints.get(block->index());
-    bool isInJumpTable = m_blocksInJumpTables.get(block->index());
+    bool isEntrypoint = m_entrypointBlocks.get(block->index());
+    bool isInJumpTable = m_jumpTableBlocks.get(block->index());
     if (isEntrypoint && isInJumpTable)
-        m_jit.markTargetOfCallsAndJumps();
+        m_jit.emitIndirectCallOrJumpTarget();
     else if (isEntrypoint)
-        m_jit.markTargetOfCalls();
+        m_jit.emitIndirectCallTarget();
     else if (isInJumpTable)
-        m_jit.markTargetOfJumps();
+        m_jit.emitIndirectJumpTarget();
 }
 #endif
 
@@ -755,7 +755,7 @@ void Encoder::encodeSwitchThroughTable(Block* block, GPRReg value, int64_t first
     GPRReg table = m_jit.scratchRegister();
     m_relocations.moveAddress(CodeSymbol { SymbolSpace::JumpTable, tableIndex }, table, PCRelativeReach::Far);
     m_jit.load32SignedExtendTo64(MacroAssembler::BaseIndex(table, place, MacroAssembler::TimesFour), index);
-    // Through the scratch register of the assembler the jump could arrive at any target of calls too.
+    // The table is in a scratch register of the assembler, and BR through x16 or x17 could reach any BTI c too.
     GPRReg target = ENABLE_BRANCH_TARGET_IDENTIFICATION ? index : table;
     m_jit.add64(target == index ? table : index, target);
     m_jit.farJump(target, JSSwitchPtrTag);

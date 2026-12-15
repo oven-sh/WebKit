@@ -5627,21 +5627,23 @@ public:
     }
 
 #if ENABLE(BRANCH_TARGET_IDENTIFICATION)
-    void markTargetOfCalls() { m_assembler.markBranchTarget(Assembler::BranchTarget::OfCalls); }
-    void markTargetOfJumps() { m_assembler.markBranchTarget(Assembler::BranchTarget::OfJumps); }
-    void markTargetOfCallsAndJumps() { m_assembler.markBranchTarget(Assembler::BranchTarget::OfCallsAndJumps); }
+    void emitIndirectCallTarget() { m_assembler.btiIfNeeded(Assembler::BTI::Call); }
+    void emitIndirectJumpTarget() { m_assembler.btiIfNeeded(Assembler::BTI::Jump); }
+    void emitIndirectCallOrJumpTarget() { m_assembler.btiIfNeeded(Assembler::BTI::JumpCall); }
 
-    static constexpr bool namesTargetOfJumps(PtrTag tag) { return tag == JSSwitchPtrTag || tag == ExceptionHandlerPtrTag; }
+    static constexpr bool isIndirectJumpTargetTag(PtrTag tag) { return tag == JSSwitchPtrTag || tag == ExceptionHandlerPtrTag; }
 #endif
 
-    void farJump(RegisterID target, [[maybe_unused]] PtrTag tag)
+    void farJump(RegisterID target, PtrTag tag)
     {
 #if ENABLE(BRANCH_TARGET_IDENTIFICATION)
-        if (m_assembler.marksBranchTargets() && !namesTargetOfJumps(tag) && target != dataTempRegister && target != memoryTempRegister && target != linkRegister) {
+        if (m_assembler.emitsBTI() && !isIndirectJumpTargetTag(tag) && target != dataTempRegister && target != memoryTempRegister && target != linkRegister) {
             m_dataMemoryTempRegister.invalidate();
             move(target, dataTempRegister);
             target = dataTempRegister;
         }
+#else
+        UNUSED_PARAM(tag);
 #endif
         m_assembler.br(target);
     }

@@ -381,7 +381,7 @@ static void checkRecordedStubReferences(StubKey plain, StubRegister scratch)
         GPRReg reg = jit.allocateScratch(scratch);
         jit.callStub(calledStub);
         jit.jumpToStub(calledStub);
-        jit.loadStubAddressToCompare(calledStub, reg);
+        jit.loadStubAddressForComparison(calledStub, reg);
     });
     constexpr std::array kinds { StubReference::Kind::Call, StubReference::Kind::Jump, StubReference::Kind::Address };
     AOT_TEST_CHECK(everyKind.references.size() == kinds.size());

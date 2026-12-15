@@ -1310,7 +1310,7 @@ private:
         patchpoint->effects = Effects();
         patchpoint->effects.terminal = true;
         patchpoint->setRunsWithoutFrame(true);
-        patchpoint->setJumpsToSuccessorsThroughRegister(true);
+        patchpoint->setJumpsToSuccessorsIndirectly(true);
         patchpoint->appendSomeRegister(target);
         patchpoint->clobber(RegisterSet::macroClobberedGPRs());
 

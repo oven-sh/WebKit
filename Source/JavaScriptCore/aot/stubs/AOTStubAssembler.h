@@ -202,8 +202,8 @@ public:
     void jumpToStub(StubKey target) { linkToStub(jump(), target); }
     void linkToStub(Jump, StubKey);
     void linkToStub(JumpList&, StubKey);
-    void loadStubAddressToCompare(StubKey, GPRReg);
-    void loadStubAddressToEnter(StubKey, GPRReg);
+    void loadStubAddressForComparison(StubKey, GPRReg);
+    void loadStubAddressForIndirectCall(StubKey, GPRReg);
     void returnStubAddress(StubKey);
     void loadLabelAddress(Label, GPRReg);
     void jumpThroughHandlerTable(BaseIndex tableEntry, std::span<const StubKey> handlers);
@@ -342,7 +342,7 @@ private:
     void pollIfBelow(Address limit, StubKey poll);
     void pollAtStubEntry(StubKey poll, StubReference::Kind = StubReference::Kind::Call);
     void bindEntryAt(StubKey, Label);
-    void markIfEnteredThroughRegister(StubKey);
+    void emitIndirectBranchTargetIfNeeded(StubKey);
     Label labelOf(StubKey entry) const;
 
     const StubOptions m_options;
