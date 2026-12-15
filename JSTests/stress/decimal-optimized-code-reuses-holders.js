@@ -37,7 +37,9 @@ for (const [place, declaration] of [["box.t", "const box = { t: null }"], ["box.
 }
 test("box.t = zero; let i = 0; for (const x of list) { if (++i & 1) box.t = { net: box.t.net, tax: box.t.tax.add(x) }; else box.t = { net: box.t.net.add(x), tax: box.t.tax }; }", `${record}; const box = { t: null }`);
 test("let t = zero; each(list, x => { t = t.add(x); }); return t;", `${money}; ${each}`);
-test("let t = { left: zero, right: zero }; each(list, x => { t = { left: t.left.add(x), right: t.right.add(x) }; }); return t;", `${money}; ${each}`);
+// With a poll for traps the callback is too large to be inlined.
+if (!jscOptions().usePollingTraps)
+    test("let t = { left: zero, right: zero }; each(list, x => { t = { left: t.left.add(x), right: t.right.add(x) }; }); return t;", `${money}; ${each}`);
 test("const t = { total: one }; each(list, x => { t.total = t.total.add(x); }); return t;", each);
 test("box.t = zero; for (let i = 0; i < list.length; ++i) { if (!(i & 63)) other(); box.t = box.t.add(list[i]); }", `${money}; const box = { t: null }`, 1 / 64);
 test("box.inner.t = zero; for (let i = 0; i < list.length; ++i) { box.inner.t = box.inner.t.add(list[i]); if (!(i & 63)) other(); }", `${money}; const box = { inner: { t: null } }`, 1 / 64);
