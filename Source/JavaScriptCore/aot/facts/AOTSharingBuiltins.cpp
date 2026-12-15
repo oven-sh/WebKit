@@ -1434,7 +1434,7 @@ bool Flow::callReflectionBuiltin(BuiltinID id, BuiltinCallMode mode, const Call&
     case Builtins::FunctionPrototypeSymbolHasInstance.position():
         has(step, first, Slot::Prototype);
         get(step, self, BuiltinNames::prototype);
-        invoke(step, load(step, select(step, self, [](auto& data) { return data.kind == ObjectKind::BoundFunction; }), Slot::Target, AccessKind::Hold), BuiltinNames::hasInstanceSymbol, { first });
+        invoke(step, load(step, select(step, self, [](auto& data) { return data.kind == ObjectKind::BoundFunction || data.kind == ObjectKind::Unknown; }), Slot::Target, AccessKind::Hold), BuiltinNames::hasInstanceSymbol, { first });
         return answer(m_number);
     case Builtins::FunctionPrototypeToString.position():
         return answer(m_string);
