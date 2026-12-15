@@ -8201,10 +8201,14 @@ private:
     NumberOfHandler numberOfHandlerGivenTo(const BodyIndex&, ValueID construction);
     NumberOfHandler numberOfHandlerOf(FunctionID, const BodyIndex&, ValueID, std::span<const NumberOfHandler> held);
     void follow(FunctionID);
+    void followAll();
+    bool makesOtherObject(FunctionID, const BodyIndex&, ValueID);
+    bool findFieldsThatHoldOtherObjects();
 
     const InputsOfProgramFacts& m_inputs;
     const Program& m_program;
     ProxiesInSight& m_found;
+    HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_fieldsThatHoldOtherObjects;
     BitVector m_isListed;
     Vector<FunctionID> m_functions;
     Vector<FunctionID> m_called;
@@ -8306,7 +8310,7 @@ void FinderOfProxies::follow(FunctionID function)
 
     ModuleID module = m_program.at(function).module;
     auto putInField = [&](PropertyKeyID key, ValueID value) {
-        if (module && value && held[value.index()])
+        if (module && value && held[value.index()] && !m_fieldsThatHoldOtherObjects.contains(ProxiesInSight::placeOf(module, key)))
             m_hasFoundMore |= m_found.putInField(module, key, held[value.index()]);
     };
     for (uint32_t place = 0; place < index.numberOfValues(); ++place) {
@@ -8361,7 +8365,73 @@ void FinderOfProxies::follow(FunctionID function)
     }
 }
 
+bool FinderOfProxies::makesOtherObject(FunctionID function, const BodyIndex& index, ValueID value)
+{
+    static constexpr OpcodeSet otherObjects { Opcode::NewObject, Opcode::NewArray, Opcode::NewClosure, Opcode::Data };
+    value = value ? valueBehindCastsAndChecks(index, value) : ValueID();
+    if (!value || index.isParameter(value))
+        return false;
+    Opcode opcode = index.opcodeOf(value);
+    if (opcode != Opcode::Construct)
+        return otherObjects.contains(opcode);
+    if (numberOfHandlerGivenTo(index, value))
+        return false;
+    FunctionID callee = m_inputs.linked.calleeAt(function, value);
+    return callee && !m_found.numberReturnedBy(callee);
+}
+
+// A field that holds a proxy in one place and an object of the program in another is expected to hold the object.
+bool FinderOfProxies::findFieldsThatHoldOtherObjects()
+{
+    if (m_found.fields().isEmpty())
+        return false;
+    auto look = [&](FunctionID function, const BodyIndex& index, PropertyKeyID key, ValueID value) {
+        uint64_t place = ProxiesInSight::placeOf(m_program.at(function).module, key);
+        if (m_found.fields().contains(place) && makesOtherObject(function, index, value))
+            m_fieldsThatHoldOtherObjects.add(place);
+    };
+    for (uint32_t number = 0; number < m_inputs.linked.functions.size(); ++number) {
+        FunctionID function(number);
+        const BodyIndex* found = m_program.at(function).module && !isLibraryCode(m_program, m_program.at(function)) ? m_inputs.bodies.find(function) : nullptr;
+        if (!found || !found->holdsAnyOf({ Opcode::PropSet, Opcode::PropDefine, Opcode::NewObject }))
+            continue;
+        const BodyIndex& index = *found;
+        for (uint32_t place = 0; place < index.numberOfValues(); ++place) {
+            ValueID id(place);
+            if (index.isParameter(id))
+                continue;
+            BodyValue value = index.value(id);
+            if (value.opcode() == Opcode::PropSet)
+                look(function, index, value.key(), value.valueOperand());
+            else if (value.opcode() == Opcode::PropDefine)
+                look(function, index, value.as<Opcode::PropDefine>().key(), value.as<Opcode::PropDefine>().valueOperand());
+            else if (value.opcode() == Opcode::NewObject) {
+                const Vector<Field>& listed = m_program.at(value.as<Opcode::NewObject>().layout()).fields;
+                auto fields = value.as<Opcode::NewObject>().fields();
+                std::span<const ValueID> values = value.variadicOperands();
+                for (size_t field = 0; field < fields.size() && field < values.size(); ++field) {
+                    if (fields[field] < listed.size())
+                        look(function, index, listed[fields[field]].key, values[field]);
+                }
+            }
+        }
+    }
+    return !m_fieldsThatHoldOtherObjects.isEmpty();
+}
+
 void FinderOfProxies::run()
+{
+    followAll();
+    if (!findFieldsThatHoldOtherObjects())
+        return;
+    m_found = { };
+    m_isListed.clearAll();
+    m_functions.clear();
+    m_called.clear();
+    followAll();
+}
+
+void FinderOfProxies::followAll()
 {
     for (uint32_t function = 0; function < m_inputs.linked.functions.size(); ++function) {
         if (m_inputs.linked.functions[function].makesProxies)
