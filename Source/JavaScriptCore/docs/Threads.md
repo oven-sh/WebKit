@@ -499,6 +499,7 @@ such a change (`AOTSharedFields.h`, `expectReshapingsForSharing()`). A wrong gue
   an error, a prototype or exports, or the field is used by `Atomics` or in arithmetic loops. Under a computed key, only a descriptor of flags alone counts.
 - A slot of a shared layout is held to a type that is proven or, [with a way out](#typed-slots), to one that is declared. A slot without a type is not narrow.
   The first store of another value to the field of a function declared in a `Container` stops the others.
+- A field of a shared layout that has left its slot does not go back, whatever is stored or defined there.
 - An object of a `ReadOnly` layout is changed only while one thread has it. So is a literal whose accessor replaces a field that it has spread.
 
 These still stop the others once for each object that may be shared: an unexpected redefinition of a field; an unexpected freeze or computed delete of an instance; a delete from a prototype,
@@ -923,6 +924,7 @@ compiled code or catch an exception call C++ to find the thread's.
 In a program that uses threads, compiled code does not start modules by itself. `AOT::Modules` does, under `ModuleLocker` and with a
 `ModuleClaim` for each module. A member of it that describes a call on the stack belongs in `Modules::OfThread`.
 A namespace object reads the plain exports of an evaluated module with that lock shared (`ModuleNamespace::SharedReader`).
+`LoadsWithoutCells` is not used, since threads share a load through its records.
 A deferred module, and what a module requires behind a top-level await, count as loaded at any time, so they may be seen half evaluated.
 
 ## Optimizing compiled code
@@ -983,7 +985,7 @@ operations are optimized as in a program without threads, and so are shared ones
   statements since the last store run as written, and the values that were read are dropped. A store is made where it stands.
 - **Views.** Their elements are as those of a `SharedArrayBuffer`, and loops over them are still vectorized. A loop whose exit tests one element reads it in
   each turn; any other wait needs `Atomics`. Vector and length are read at each access only if the program can detach or resize a shared buffer.
-  Variables that hold views of one buffer share a mirror only if they are `Confined`.
+  Variables that hold views of one buffer share a mirror only if they are `Confined`, and only such an element is carried from a turn's store to the next turn's read.
 - **Proof checks** do not read a shared place a second time, and in a program with threads they ask no guard of a class again. Any thread can end
   one, even by a store to an instance that only it has. Nor do they repeat the tests that an operation, a run of stores or a burst has made of a shared object,
   or ask for the shape of a shared array at an element or its length (`otherThreadsMayFailRepeatedTest()`). They ask for no shape in front of a burst,
@@ -1147,6 +1149,8 @@ A value of either world may be a method or a constant that all threads have. So 
 The analysis needs Link's facts, so a rule of the scan or of Link that rests on nothing else running between two operations cannot ask it. Such a rule does not test `usesThreads`. It ends its condition with `assumeNoRace(program, function, { operations })` or `assumeMainThreadOnly(program, function)` (`aot/facts/AOTRaceAssumptions.h`), which say yes and keep a record. If the analysis then calls a recorded operation `Shared`, `computeFacts` runs the scan, Link and the analysis again, and the answer is no for all that an earlier round called `Shared`. After three such rounds, or once the analysis gives up, it is no for everything. The statistics of those phases add up over the rounds. Whatever else a round leaves in the `Program` must be harmless to the next, or be undone there.
 
 This is not circular: up to the first race that breaks an assumption, Link's facts hold, so the analysis sees both sides of that race. So name an operation for every place that another thread would have to touch to break the rule, and keep `usesThreads` if there is none, or if the rule itself would hide one side from the analysis.
+
+An `import()` on another thread can find a module unfinished ("Modules"). So Link takes no constant of an ES module to be stored before its readers run if an `import()` leads to that module.
 
 Link follows what the function of a `Thread` returns to `join()` and `asyncJoin()`, so a result keeps its proven types and its small layout. `Thread.current` is a second way to the same object. If the program reads it, or unseen code can run, every `Thread` escapes with its result (`threadsMayFindThemselves()`). The program counts as reading it once it loses sight of the global object, of `Thread` or of its prototype, or may ask a `Thread` for its constructor. So it does once it writes on `Thread` or asks it for a name that is not its own, since that may run an accessor.
 

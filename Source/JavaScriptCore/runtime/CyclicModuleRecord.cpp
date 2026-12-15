@@ -607,6 +607,11 @@ void CyclicModuleRecord::link(JSGlobalObject* globalObject, RefPtr<ScriptFetcher
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
+#if ENABLE(AOT)
+    // A module that was loaded inside a larger load stays New until that load ends, see innerModuleLoading(), but require() does not wait for it.
+    if (status() == Status::New && AOT::compiledModule(vm, this))
+        setStatus(Status::Unlinked);
+#endif
     // Linking can call getters, and a second walk must not meet records that are half linked.
     std::optional<ModuleClaim> claim;
     if (threadsEnabled() && (status() == Status::Unlinked || status() == Status::Linking)) [[unlikely]] {

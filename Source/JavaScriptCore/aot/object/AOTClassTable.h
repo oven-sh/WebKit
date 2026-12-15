@@ -534,7 +534,7 @@ private:
     };
     static constexpr size_t numberOfStructuresWithBrandsOfHeirs = numberOfSubclassTemplates;
     static size_t indexOfStructureWithBrandOfHeirs(const JSCell* newTarget) { return subclassTemplateIndex(newTarget); }
-    Vector<Symbol*> m_brandsOfHeirs;
+    HashMap<uint32_t, Symbol*, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_brandsOfHeirs;
     RefPtr<PrivateSymbolImpl> m_classObjectOfHolderLeftOut;
     BitVector m_endedGuards;
     BitVector m_classesWhoseGuardsHaveBegun;
@@ -610,10 +610,10 @@ public:
         std::array<PlaceOfPrototypeProperty, numberOfPlacesOfPrototypeProperties> placesOfPrototypeProperties { };
         std::array<PrototypeOfClassObject, numberOfPrototypesOfClassObjects> prototypesOfClassObjects { };
         std::array<InstanceBelowObject, numberOfInstancesBelowObject> instancesBelowObject { };
-        std::array<ThisBesideCallee, size_t { 1 } << numberOfCalleesWithThisBesideLog2> thisBesideCallees { };
-        std::array<JSCell*, size_t { 1 } << numberOfCalleesWithThisBesideLog2> calleesConstructedOnce { };
+        const std::span<ThisBesideCallee, size_t { 1 } << numberOfCalleesWithThisBesideLog2> thisBesideCallees;
+        const std::span<JSCell*, size_t { 1 } << numberOfCalleesWithThisBesideLog2> calleesConstructedOnce;
         std::array<PrivateFieldPlace, numberOfPrivateFieldPlaces> privateFieldPlaces { };
-        std::array<LocationOfPrivateName, size_t { 1 } << numberOfLocationsOfPrivateNamesLog2> locationsOfPrivateNames { };
+        const std::span<LocationOfPrivateName, size_t { 1 } << numberOfLocationsOfPrivateNamesLog2> locationsOfPrivateNames;
         Vector<InstanceBelowPrototype> instancesBelowPrototypes;
         size_t numberOfInstancesBelowPrototypes { 0 };
         Vector<Vector<uint64_t>> wordsOfInstancesWithoutFields;

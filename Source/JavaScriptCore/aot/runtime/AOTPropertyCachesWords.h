@@ -196,6 +196,16 @@ struct NameOfText {
     UniquedStringImpl* uid;
 };
 
+struct NameOfLongText {
+    static constexpr unsigned numberOfPairs = 1024;
+    static constexpr unsigned pairShift = 64 - 10;
+    static constexpr uint32_t minLength = 8;
+    static constexpr uint32_t maxLength = 128;
+    static constexpr uint32_t minLengthOfWideText = minLength / sizeof(char16_t);
+
+    static constexpr bool isLength(uint32_t length, bool isWide) { return length >= (isWide ? minLengthOfWideText : minLength) && length <= maxLength; }
+};
+
 struct FirstElementTransition {
     static constexpr unsigned numberOfEntries = 64;
     static constexpr uint32_t maxIndex = 15;
@@ -234,6 +244,21 @@ struct KeyedValuePlace {
     static constexpr uint32_t notOwnBits = getterBit | absenceBit;
     static constexpr uint32_t getterAboveBits = getterBit | fieldBit;
     static constexpr uint32_t fieldInExtensionBits = getterBit | fieldBit | absenceBit;
+    static constexpr uint32_t minInheritedValueKind = 8;
+    static constexpr int32_t minInheritedWordIndex = -80;
+    static constexpr int32_t numberOfInheritedWordIndices = 120;
+    static_assert(minInheritedValueKind + numberOfInheritedWordIndices == 1u << structureIDPlaceShift);
+    struct InheritedValues {
+        int32_t minKind;
+        int32_t minWordIndex;
+        int32_t count;
+    };
+    // With threads, the first of those kinds are the forms of the stubs for shared objects.
+    static constexpr InheritedValues inheritedValues(bool usesThreads)
+    {
+        int32_t leftOut = usesThreads ? 8 : 0;
+        return { static_cast<int32_t>(minInheritedValueKind) + leftOut, minInheritedWordIndex + leftOut, numberOfInheritedWordIndices - leftOut };
+    }
     static constexpr uint32_t globalObjectBit = 1;
     static constexpr uint32_t additionBit = 4;
     static constexpr uint32_t fieldOfAnyValueBits = additionBit | absenceBit;
@@ -543,6 +568,7 @@ struct PropertyCacheWords {
     uint8_t missesOfEmptySites;
     uint8_t missesOfPlacesOfPairs;
     uint8_t hitsOfFurtherAnswers;
+    uint8_t storesBeforeNextRememberedKind;
     uint32_t firstWordOfWideAnswers;
     uint32_t wordOfCageThatHoldsUndefined;
     const CustomAccessorRecord* customAccessors;

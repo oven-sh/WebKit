@@ -24,6 +24,8 @@
 
 namespace JSC {
 
+enum class HandlerType : uint8_t;
+
 class CallFrame;
 class IdentifierArena;
 class JSGlobalObject;
@@ -170,6 +172,8 @@ public:
     bool hasCompiledCode { false };
     bool mayLockBuiltins { false };
     bool nativeTestChangesObjectsUnseen { false };
+    // The literal that a spread is copying into.
+    const void* spreadTarget { nullptr };
     bool didFinishCollection { false };
     bool hasObjectsBeingFilled { false };
     bool isAboutToReplaceMember { false };
@@ -204,6 +208,9 @@ public:
     InstanceOfRun instanceOfRecentRun;
     CallFrame* classCalledWithoutNew { nullptr };
     void* exceptionCatcherStackPointer { nullptr };
+    // Set by a native function that is about to throw, for the throw.
+    CallFrame* frameWithFoundHandler { nullptr };
+    HandlerType foundHandler { };
     const void* returnAddressOfCallThatCollected { nullptr };
     void* stackPointerOfImport { nullptr };
     CallFrame* importFrameInLoader { nullptr };

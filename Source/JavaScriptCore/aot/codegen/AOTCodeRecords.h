@@ -151,6 +151,7 @@ struct CodeRecords {
         , stubCalls(catalog, relocations, rememberedStubKeys)
         , totals(totals)
     {
+        relocations.setMentions(mentions);
     }
 
     RelocationRecorder& relocations;

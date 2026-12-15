@@ -56,7 +56,21 @@ export function from(items /* [ , mapfn [ , thisArg ] ] */)
             $throwTypeError("TypedArray.from requires that the property of the first argument, items[Symbol.iterator], when exists, be a function");
 
         // Where nobody sees the steps, native code lists the values.
-        var accumulator: any = $arrayFromFastWithoutMapFn($Array, items);
+        var accumulator: any;
+        if ($isTypedArrayView(items) && iteratorMethod === $typedArrayProtoValues && !$isTypedArrayOutOfBounds(items)) {
+            accumulator = [];
+            var length = $typedArrayLength(items);
+            for (var i = 0; i < length; ++i) {
+                var element = items[i];
+                // Another thread has detached or shrunk the buffer. The mapper is compiled for elements alone.
+                if (USES_THREADS && element === undefined) {
+                    accumulator = undefined;
+                    break;
+                }
+                $arrayPush(accumulator, element);
+            }
+        } else
+            accumulator = $arrayFromFastWithoutMapFn($Array, items);
         if (accumulator === undefined) {
             accumulator = [];
             var iterator = iteratorMethod.$call(items);

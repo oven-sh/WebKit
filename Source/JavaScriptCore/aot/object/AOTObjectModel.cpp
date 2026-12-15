@@ -235,31 +235,20 @@ RuntimeLayoutTable::~RuntimeLayoutTable()
     }
 }
 
-const FieldData* RuntimeLayoutTable::field(VM& vm, const LayoutData& layout, UniquedStringImpl* name)
+NEVER_INLINE const FieldData* RuntimeLayoutTable::fieldWithThreads(VM& vm, const LayoutData& layout, UniquedStringImpl* name)
 {
-    if (name->isSymbol() && !layout.hasFieldsWithSymbolKeys && !static_cast<SymbolImpl*>(name)->isPrivate())
-        return nullptr;
-    if (threadsEnabled()) [[unlikely]]
-        return m_state.ofCurrentThread().objects->layouts.fieldOnOwnThread(vm, layout, name);
-    return fieldOnOwnThread(vm, layout, name);
+    return m_state.ofCurrentThread().objects->layouts.fieldOnOwnThread(vm, layout, name);
 }
 
-const FieldData* RuntimeLayoutTable::fieldOnOwnThread(VM& vm, const LayoutData& layout, UniquedStringImpl* name)
+NEVER_INLINE const FieldData* RuntimeLayoutTable::findAndCacheField(VM& vm, const LayoutData& layout, UniquedStringImpl* name)
 {
     ASSERT(&m_state == &m_state.ofCurrentThread());
-    if (const CachedField& cached = placeOfCachedField(layout.shape, name); cached.shape == layout.shape && cached.name == name) [[likely]]
-        return cached.field;
-    return fieldSlow(vm, layout, name);
-}
-
-NEVER_INLINE const FieldData* RuntimeLayoutTable::fieldSlow(VM& vm, const LayoutData& layout, UniquedStringImpl* name)
-{
     if (!name->isSymbol() && !identifiersOf(m_state.instance).numberOf(name))
         return nullptr;
-    CachedField& cached = placeOfCachedField(layout.shape, name);
     const FieldData* found = findField(vm, layout, name);
     ASSERT(!found || !parseIndex(PropertyName(name)));
     name->ref();
+    CachedField& cached = placeOfCachedField(layout.shape, name);
     if (cached.name)
         cached.name->deref();
     cached = { layout.shape, name, found };
@@ -297,7 +286,7 @@ const FieldData* RuntimeLayoutTable::findField(VM& vm, const LayoutData& layout,
     return findFieldWithoutColumn(layout, *number);
 }
 
-static constexpr uint32_t emptySlot = UINT32_MAX;
+static constexpr uint16_t emptySlot = UINT16_MAX;
 
 static size_t firstSlotOfName(uint32_t identifierNumber, size_t numberOfSlots)
 {
@@ -305,9 +294,9 @@ static size_t firstSlotOfName(uint32_t identifierNumber, size_t numberOfSlots)
 }
 
 template<typename Record>
-Vector<uint32_t> RuntimeLayoutTable::indexByName(std::span<const Record> records)
+Vector<uint16_t> RuntimeLayoutTable::indexByName(std::span<const Record> records)
 {
-    Vector<uint32_t> slots;
+    Vector<uint16_t> slots;
     slots.fill(emptySlot, std::bit_ceil(records.size() * 2));
     size_t mask = slots.size() - 1;
     for (size_t index = 0; index < records.size(); ++index) {
@@ -317,7 +306,7 @@ Vector<uint32_t> RuntimeLayoutTable::indexByName(std::span<const Record> records
         while (slots[slot] != emptySlot && records[slots[slot]].name != records[index].name)
             slot = (slot + 1) & mask;
         if (slots[slot] == emptySlot)
-            slots[slot] = static_cast<uint32_t>(index);
+            slots[slot] = static_cast<uint16_t>(index);
     }
     return slots;
 }
@@ -329,7 +318,7 @@ const Record* RuntimeLayoutTable::findInIndex(std::span<const Record> records, u
     auto found = m_recordsByName.find(indexKey);
     if (found == m_recordsByName.end())
         found = m_recordsByName.add(indexKey, indexByName(records)).iterator;
-    const Vector<uint32_t>& slots = found->value;
+    const Vector<uint16_t>& slots = found->value;
     size_t mask = slots.size() - 1;
     for (size_t slot = firstSlotOfName(identifierNumber, slots.size()); slots[slot] != emptySlot; slot = (slot + 1) & mask) {
         const Record& record = records[slots[slot]];

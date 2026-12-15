@@ -39,6 +39,10 @@
 #include "WasmTypeDefinitionInlines.h"
 #include "WasmTypeSectionState.h"
 #include "Width.h"
+#include <array>
+#include <memory>
+#include <optional>
+#include <span>
 #include <type_traits>
 #include <wtf/LEBDecoder.h>
 #include <wtf/StdLibExtras.h>
@@ -56,25 +60,31 @@ namespace FailureHelper {
 // FIXME We should move this to makeString. It's in its own namespace to enable C++ Argument Dependent Lookup à la std::swap: user code can deblare its own "boxFailure" and the fail() helper will find it.
 template<typename T>
 inline String makeString(const T& failure) { return WTF::toString(failure); }
-}
 
-// There are hundreds of lists of argument types, so what is done for an argument is compiled once for each type.
-template<typename T>
-NEVER_INLINE void appendToFailureMessage(StringBuilder& message, const T& part)
-{
-    using namespace FailureHelper;
-    if constexpr (std::is_same_v<T, ASCIILiteral> || std::is_same_v<T, size_t>)
-        message.append(part);
-    else
-        message.append(makeString(part));
-}
+// So that a message is put together by the same code whatever its parts are.
+struct MessagePart {
+    const void* value;
+    String (*makeText)(const void* value, const void* context);
+};
 
-template<typename... Parts>
-ALWAYS_INLINE String makeFailureMessage(const Parts&... parts)
+template<typename T> String makeTextOfPart(const void* value, const void*)
 {
-    StringBuilder message;
-    (appendToFailureMessage(message, parts), ...);
-    return message.toString();
+    using FailureHelper::makeString;
+    using Wasm::makeString;
+    return makeString(*static_cast<const T*>(value));
+}
+template<typename T> MessagePart messagePart(const T& value) { return { std::addressof(value), makeTextOfPart<T> }; }
+
+NEVER_INLINE inline String makeMessage(ASCIILiteral prefix, std::optional<size_t> offset, std::span<const MessagePart> parts, const void* context = nullptr)
+{
+    StringBuilder builder;
+    builder.append(prefix);
+    if (offset)
+        builder.append(*offset, ": "_s);
+    for (const MessagePart& part : parts)
+        builder.append(part.makeText(part.value, context));
+    return builder.toString();
+}
 }
 
 class ParserBase {
@@ -119,7 +129,7 @@ protected:
     template <typename ...Args>
     [[nodiscard]] NEVER_INLINE UnexpectedResult fail(Args... args) const
     {
-        return UnexpectedResult(makeFailureMessage("WebAssembly.Module doesn't parse at byte "_s, m_offset, ": "_s, args...));
+        return UnexpectedResult(FailureHelper::makeMessage("WebAssembly.Module doesn't parse at byte "_s, m_offset, std::array<FailureHelper::MessagePart, sizeof...(args)> { FailureHelper::messagePart(args)... }));
     }
 #define WASM_PARSER_FAIL_IF(condition, ...) do { \
     if (condition) [[unlikely]]                     \

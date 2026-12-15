@@ -40,6 +40,7 @@
 #include "ObjectConstructorInlines.h"
 #include "ProxyObject.h"
 #include <algorithm>
+#include <wtf/SetForScope.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
@@ -538,6 +539,7 @@ static ALWAYS_INLINE void copyDataPropertiesAsBeforeOrByAnyWay(Instance* instanc
     if (!hasOwnPropertiesToCopy(JSValue::decode(source)))
         return;
     JSObject* object = cellArgument<JSObject>(target, Entry::operationAOTCopyDataProperties);
+    SetForScope spreadTargetScope(vm.aotState().spreadTarget, static_cast<const void*>(object));
     if (!count && isCompiledObject(object) && tryRepeatAssignment(vm, *instance->state, object, JSValue::decode(source), excludedRun) != RepeatedCopy::IsNotDone)
         return;
     ExcludedKeys excluded;

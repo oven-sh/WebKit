@@ -731,7 +731,10 @@ static void appendExportsToModuleLists(const TableInputs& inputs, const AnswersA
         case ModuleExportKind::Variable:
             entry.variable = numbers.slotOfVariable(moduleExport.variable);
             entry.isReplaceable = program.at(moduleExport.variable).flags.contains(Typed::VariableFlags::IsReplaceable);
-            entry.setIsStoredOnce(program.usesThreads && isStoredOnceForModuleLists(program, program.at(moduleExport.variable)));
+            if (program.usesThreads)
+                entry.setIsStoredOnce(isStoredOnceForModuleLists(program, program.at(moduleExport.variable)));
+            else
+                entry.isDeferred = !entry.isReplaceable && program.at(moduleExport.variable).module == id && program.at(moduleExport.variable).flags.contains(Typed::VariableFlags::IsImmutable);
             break;
         case ModuleExportKind::Namespace:
             entry.module = moduleExport.module.index();

@@ -77,8 +77,9 @@ WebAssemblyModuleRecord::WebAssemblyModuleRecord(VM& vm, Structure* structure, J
 {
 }
 
-void WebAssemblyModuleRecord::destroy(JSCell* cell)
+NEVER_INLINE void WebAssemblyModuleRecord::destroy(JSCell* cell)
 {
+    JSC_REMOVABLE_DEFINITION(WebAssembly, &WebAssemblyModuleRecord::destroy);
     WebAssemblyModuleRecord* thisObject = static_cast<WebAssemblyModuleRecord*>(cell);
     thisObject->WebAssemblyModuleRecord::~WebAssemblyModuleRecord();
 }
@@ -96,6 +97,7 @@ void WebAssemblyModuleRecord::finishCreation(JSGlobalObject* globalObject, VM& v
 template<typename Visitor>
 void WebAssemblyModuleRecord::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 {
+    JSC_REMOVABLE_DEFINITION(WebAssembly, static_cast<void (*)(JSCell*, Visitor&)>(&WebAssemblyModuleRecord::visitChildren));
     WebAssemblyModuleRecord* thisObject = uncheckedDowncast<WebAssemblyModuleRecord>(cell);
     ASSERT_GC_OBJECT_INHERITS(thisObject, info());
     Base::visitChildren(thisObject, visitor);

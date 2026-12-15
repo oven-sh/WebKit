@@ -1060,6 +1060,9 @@ threadsOp(op_enumerator_put_by_val, OpEnumeratorPutByVal, macro (size, get, disp
 end)
 
 # Like the thunks of LowLevelInterpreterAOT.asm.
+endSectionPart()
+section "trampolines"
+
 beginSigningLinkRegister
 global _llint_threads_array_push_thunk
 _llint_threads_array_push_thunk:
@@ -1133,6 +1136,9 @@ _llint_threads_typed_array_length_thunk:
 .threadsLengthHostFunction:
     jumpToHostFunction()
 endSigningLinkRegister
+
+endSectionPart()
+section "bytecode"
 
 entry(llint_threads, macro ()
     macro useHandler(origin, opcodeName)

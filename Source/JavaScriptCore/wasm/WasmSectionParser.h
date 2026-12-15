@@ -59,7 +59,7 @@ private:
         if (ASSERT_ENABLED && Options::crashOnFailedWasmValidate()) [[unlikely]]
             CRASH();
 
-        return UnexpectedResult(makeFailureMessage("WebAssembly.Module doesn't parse at byte "_s, m_offset + m_offsetInSource, ": "_s, args...));
+        return UnexpectedResult(FailureHelper::makeMessage("WebAssembly.Module doesn't parse at byte "_s, m_offset + m_offsetInSource, std::array<FailureHelper::MessagePart, sizeof...(args)> { FailureHelper::messagePart(args)... }));
     }
 
     [[nodiscard]] PartialResult parseGlobalType(GlobalInformation&);

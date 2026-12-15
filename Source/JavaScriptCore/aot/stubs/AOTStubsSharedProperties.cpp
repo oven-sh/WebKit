@@ -56,9 +56,9 @@ static StubSignature signatureFor(NamedBy namedBy, unsigned numberOfOperands, bo
     return signature;
 }
 
-// What is added to the StructureID in a KeyedValuePlace for reads. The ordinary stubs add less, so neither kind trusts the places of the other.
+// What is added to the StructureID in a KeyedValuePlace for reads. The ordinary stubs add less or more, so neither kind trusts the places of the other.
 enum class PlaceForm : uint8_t { WordInCell = 8, WordInCellOrUndefined, Absent, WordInStorage, ExtraProperty };
-static_assert(KeyedValuePlace::fieldInExtensionBits < static_cast<uint8_t>(PlaceForm::WordInCell) && static_cast<uint8_t>(PlaceForm::ExtraProperty) < MarkedBlock::atomSize);
+static_assert(KeyedValuePlace::fieldInExtensionBits < static_cast<uint8_t>(PlaceForm::WordInCell) && static_cast<uint8_t>(PlaceForm::ExtraProperty) < KeyedValuePlace::inheritedValues(true).minKind);
 
 class Access {
 public:

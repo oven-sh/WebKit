@@ -26,6 +26,7 @@
 #include "MicrotaskQueueInlines.h"
 #include "ObjectPropertyCondition.h"
 #include "PropertyDescriptor.h"
+#include "VMGroup.h"
 
 #include <wtf/OSAllocator.h>
 #include <wtf/PageBlock.h>
@@ -346,6 +347,24 @@ NoHelperThreadsScope::~NoHelperThreadsScope()
 bool isThreadInNoHelperThreadsScope()
 {
     return t_noHelperThreadsScopes;
+}
+
+static void forgetPrototypeTransitions(VM& vm)
+{
+    for (Instance* instance : vm.aotState().instances) {
+        if (State* state = instance->state; state && state->objects)
+            zeroSpan(std::span { instance->objects.prototypeTransitions, 2 * numberOfPrototypeTransitions });
+    }
+}
+
+void willInterceptIndexedAccesses(VM& vm)
+{
+    VMGroup* group = vm.group();
+    if (!group)
+        return forgetPrototypeTransitions(vm);
+    ASSERT(group->currentThreadHasStoppedOthers());
+    for (VM* each : group->vms())
+        forgetPrototypeTransitions(*each);
 }
 
 } // namespace JSC::AOT::RuntimeHooks

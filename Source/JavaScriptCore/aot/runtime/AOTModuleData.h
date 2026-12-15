@@ -365,10 +365,11 @@ struct ModuleExportData {
         isFromStarExport = bits >> 3;
     }
     ModuleExportKind kind() const { return static_cast<ModuleExportKind>(kindBits); }
-    // Only a namespace can be deferred, so a variable has that bit for this. It is set only in a program with threads.
+    // Only a namespace can be deferred, so a variable has that bit for this in a program with threads, and for isSetByOwnBodyAlone() in any other.
     bool isStoredOnce() const { return kind() == ModuleExportKind::Variable && isDeferred; }
     void setIsStoredOnce(bool value) { isDeferred = value; }
     ModuleID targetModule() const { return ModuleID(module); }
+    bool isSetByOwnBodyAlone() const { return kind() == ModuleExportKind::Variable && isDeferred; }
 };
 
 struct IndirectExportData {
@@ -570,6 +571,8 @@ struct ModuleStartStepData {
         FinishAndReturn,
         CallStartUnlessStopped,
         ResumeLoadOnThrow,
+        CallStartsOfRequests,
+        UpToRequest,
     };
 
     static constexpr unsigned numberOfOperationBits = 4;
@@ -592,7 +595,7 @@ struct ModuleStartStepData {
     uint32_t bits;
 };
 static_assert(sizeof(ModuleStartStepData) == 4 && isImageRecord<ModuleStartStepData>);
-static_assert(static_cast<uint32_t>(ModuleStartStepData::Operation::ResumeLoadOnThrow) <= ModuleStartStepData::operationMask && Number24::max <= ModuleStartStepData::maxOperand);
+static_assert(static_cast<uint32_t>(ModuleStartStepData::Operation::UpToRequest) <= ModuleStartStepData::operationMask && Number24::max <= ModuleStartStepData::maxOperand);
 static_assert(!ModuleStartStepData::create(ModuleStartStepData::Operation::Trap).bits);
 static_assert(ModuleStartStepData::create(ModuleStartStepData::Operation::Finish, 0xabcdef, true).operand() == 0xabcdef && ModuleStartStepData::create(ModuleStartStepData::Operation::Finish, 0xabcdef, true).hasFlag());
 static_assert(ModuleStartStepData::create(ModuleStartStepData::Operation::CallBody, ModuleStartStepData::maxOperand).operation() == ModuleStartStepData::Operation::CallBody && !ModuleStartStepData::create(ModuleStartStepData::Operation::CallBody, ModuleStartStepData::maxOperand).hasFlag());

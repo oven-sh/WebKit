@@ -229,9 +229,11 @@ protected:
         }
     }
 
-    NODELETE bool isValidFramePointer(void* callFrame)
+    NODELETE bool isValidFramePointer(CallFrame* callFrame) { return isReadable(callFrame, CallFrame::headerSizeInRegisters * sizeof(Register)); }
+
+    NODELETE bool isReadable(void* address, size_t size)
     {
-        uint8_t* fpCast = std::bit_cast<uint8_t*>(callFrame);
+        uint8_t* start = std::bit_cast<uint8_t*>(address);
         for (auto& thread : m_vm.heap.machineThreads().threads(m_machineThreadsLocker)) {
             StackBounds stack = readableStackBounds(thread.get(), m_machineStackPointer);
             uint8_t* stackBase = static_cast<uint8_t*>(stack.origin());
@@ -239,8 +241,8 @@ protected:
             RELEASE_ASSERT(stackBase);
             RELEASE_ASSERT(stackLimit);
             RELEASE_ASSERT(stackLimit <= stackBase);
-            if (fpCast < stackBase && fpCast >= stackLimit)
-                return true;
+            if (start < stackBase && start >= stackLimit)
+                return static_cast<size_t>(stackBase - start) >= size;
         }
         return false;
     }
@@ -324,7 +326,7 @@ private:
 
     void resetAtMachineFrame()
     {
-        if (!isValidFramePointer(m_machineFrame)) {
+        if (!isReadable(m_machineFrame, sizeof(CallerFrameAndPC))) {
             // Guard against pausing the process at weird program points.
             m_bailingOut = true;
             if (sReportStats)
@@ -511,7 +513,7 @@ private:
 
     void resetAtMachineFrame()
     {
-        if (!isValidFramePointer(m_machineFrame)) {
+        if (!isReadable(m_machineFrame, sizeof(CallerFrameAndPC))) {
             m_bailingOut = true;
             if (sReportStats)
                 sNumFailedWalks++;

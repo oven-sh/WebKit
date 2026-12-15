@@ -65,7 +65,7 @@ test(function() {
 test(function() {
     function foo(x = ()=>arguments) {
         var arguments = 25;
-        assert(x() === arguments);
+        assert(x().length === 1); // Bun: upstream expects x() === arguments. The variable of the body is another than the parameters' one.
     }
     foo(undefined);
 });

@@ -84,8 +84,18 @@ static JSCell*& prototypeCellOf(State& state, const LayoutData& classLayout)
     return state.instance.classes.classPrototypes[state.tables.rankOfClass(classLayout.index)];
 }
 
+// Pages of these that nothing is written to cost no memory.
+template<typename Span>
+static Span allocateZeroedTable(ZeroedTableArena& arena)
+{
+    return Span { arena.allocate<typename Span::element_type>(Span::extent), Span::extent };
+}
+
 ClassTable::Caches::Caches(State& state)
-    : instance(state.instance)
+    : thisBesideCallees(allocateZeroedTable<decltype(thisBesideCallees)>(state.tableArena))
+    , calleesConstructedOnce(allocateZeroedTable<decltype(calleesConstructedOnce)>(state.tableArena))
+    , locationsOfPrivateNames(allocateZeroedTable<decltype(locationsOfPrivateNames)>(state.tableArena))
+    , instance(state.instance)
 {
     instance.classes.placesOfPrototypeProperties = placesOfPrototypeProperties.data();
     instance.classes.prototypesOfClassObjects = prototypesOfClassObjects.data();
@@ -131,7 +141,6 @@ ClassTable::ClassTable(State& state)
     state.instance.classes.classPrototypes = state.tableArena.allocate<JSCell*>(m_tables.numberOfClasses());
     state.caches->add(CacheKind::WeakByKey, "class sides by holder"_s, *this);
     state.caches->add(CacheKind::StrongRoots, "prototype objects of class objects that are reached"_s, *this);
-    m_brandsOfHeirs.fill(nullptr, m_tables.numberOfClasses());
     // These are read without the lock.
     if (threadsEnabled()) [[unlikely]] {
         m_classesWhosePrototypeAwaitsFirstTouch.ensureSize(m_tables.numberOfClasses());
@@ -268,11 +277,11 @@ Symbol* ClassTable::brandOfHeirsFor(VM& vm, JSCell* parent, JSCell* newTarget)
         return nullptr;
     uint32_t rank = m_tables.rankOfClass(classLayout->index);
     TablesLocker tablesLocker { m_state };
-    if (Symbol* brand = m_brandsOfHeirs[rank])
+    if (Symbol* brand = m_brandsOfHeirs.get(rank))
         return brand;
     Symbol* brand = Symbol::create(vm, PrivateSymbolImpl::create(*StringImpl::empty()).get());
     m_state.immortalCells->add(brand);
-    m_brandsOfHeirs[rank] = brand;
+    m_brandsOfHeirs.add(rank, brand);
     return brand;
 }
 
@@ -594,7 +603,7 @@ bool ClassTable::structureTellsInstancesOf(const LayoutData& classLayout, JSCell
         return false;
     if (structure->isWatchingReplacement() || structure->mayBePrototype() || structure->mayHaveImmutableProperties() || isCopyOnWrite(structure->indexingMode()))
         return false;
-    Symbol* brand = m_brandsOfHeirs[m_tables.rankOfClass(classLayout.index)];
+    Symbol* brand = m_brandsOfHeirs.get(m_tables.rankOfClass(classLayout.index));
     if (!brand || !structure->isBrandedStructure() || !uncheckedDowncast<BrandedStructure>(structure)->checkBrand(brand))
         return false;
     const BuiltinTable& table = BuiltinTable::singleton();
@@ -642,9 +651,9 @@ bool ClassTable::structureTellsInstancesOf(const LayoutData& classLayout, JSCell
         }
         unsigned attributes = 0;
         std::optional<PropertyOffset> own = structure->getWithoutMaterializing(identifiers.uid(name), attributes);
-        if (!own || !isOutOfLineOffset(*own) || attributes & PropertyAttribute::ReadOnlyOrAccessorOrCustomAccessorOrValue || mayLieOutsideStructure(identifiers.uid(name)))
+        if (!own || !isValidOffset(*own) || (isInlineOffset(*own) && !isError) || attributes & PropertyAttribute::ReadOnlyOrAccessorOrCustomAccessorOrValue || mayLieOutsideStructure(identifiers.uid(name)))
             return false;
-        int32_t displacement = static_cast<int32_t>(offsetInButterfly(*own) * static_cast<intptr_t>(sizeof(EncodedJSValue)));
+        int32_t displacement = isInlineOffset(*own) ? static_cast<int32_t>(offsetRelativeToBase(*own)) : static_cast<int32_t>(offsetInButterfly(*own) * static_cast<intptr_t>(sizeof(EncodedJSValue)));
         int32_t learned = displacementsOfFields[displacementsInStructure.size()];
         if (learned && learned != displacement)
             return false;

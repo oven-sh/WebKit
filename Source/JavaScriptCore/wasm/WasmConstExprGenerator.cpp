@@ -509,7 +509,7 @@ protected:
     [[nodiscard]] NEVER_INLINE UnexpectedResult fail(Args... args) const
     {
         size_t offset = m_offsetInSource + m_parser->offset();
-        return UnexpectedResult(makeFailureMessage("WebAssembly.Module doesn't parse at byte "_s, offset, ": "_s, args...));
+        return UnexpectedResult(FailureHelper::makeMessage("WebAssembly.Module doesn't parse at byte "_s, offset, std::array<FailureHelper::MessagePart, sizeof...(args)> { FailureHelper::messagePart(args)... }));
     }
 #define WASM_COMPILE_FAIL_IF(condition, ...) do { \
         if (condition) [[unlikely]]                  \

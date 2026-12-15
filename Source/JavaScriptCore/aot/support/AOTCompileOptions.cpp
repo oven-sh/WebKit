@@ -159,6 +159,7 @@ private:
         options.replaysFinalLoopVisits = hasFlag(checks, CheckSet::ReplayFinalLoopVisits);
         options.repeatsFittingLoopVisits = hasFlag(checks, CheckSet::RepeatFittingLoopVisits);
         options.checksFlowMonotonicity = hasFlag(checks, CheckSet::FlowMonotonicity);
+        options.checksClaimsOfFlow = hasFlag(checks, CheckSet::ClaimsOfFlow);
     }
 
     void readThreadCount(CompileOptions& options)

@@ -497,6 +497,65 @@ void rememberGetterAboveOfKey(StubAssembler& jit, GPRReg key, GPRReg header, GPR
     liesOutsideCage.link(&jit);
 }
 
+static void rememberInheritedValueOfKeyAndReturn(StubAssembler& jit, const KeyedProbeRegisters& registers, const CachedSlot& slot)
+{
+    const GPRReg value = registers.uid;
+    const GPRReg wordIndex = registers.payload;
+    const GPRReg wordInCellCage = registers.header;
+    const GPRReg place = registers.entry;
+    RELEASE_ASSERT(slot.header() == registers.header && noOverlap(value, wordIndex, wordInCellCage, place, registers.base, registers.key, registers.structureID, instanceGPR, cellCageBaseGPR));
+    const GPRReg holder = value;
+    slot.loadHolder(jit, holder);
+    slot.loadInheritedWordIndex(jit, wordIndex);
+    jit.move(holder, wordInCellCage);
+    jit.sub64(cellCageBaseGPR, wordInCellCage);
+    jit.urshift64(TrustedImm32(3), wordInCellCage);
+    Jump isInCell = jit.branchTest64(CCallHelpers::PositiveOrZero, wordIndex);
+    jit.loadPtr(Address(holder, JSObject::butterflyOffset()), holder);
+    isInCell.link(&jit);
+    jit.load64(BaseIndex(holder, wordIndex, CCallHelpers::TimesEight), value);
+
+    JumpList isNotRemembered;
+    jit.urshift64(wordInCellCage, TrustedImm32(32), place);
+    isNotRemembered.append(jit.branchTest64(CCallHelpers::NonZero, place));
+    const auto inherited = KeyedValuePlace::inheritedValues(jit.options().usesThreads);
+    jit.sub32(TrustedImm32(inherited.minWordIndex), wordIndex);
+    isNotRemembered.append(jit.branch32(CCallHelpers::AboveOrEqual, wordIndex, TrustedImm32(inherited.count)));
+    locateKeyedValuePlace(jit, SlotAccess::Read, registers.key, registers.structureID, place);
+    jit.storePtr(registers.key, inKeyedValuePlace(place, SlotAccess::Read, OBJECT_OFFSETOF(KeyedValuePlace, key)));
+    jit.add32(wordIndex, registers.structureID);
+    jit.add32(TrustedImm32(inherited.minKind), registers.structureID);
+    jit.store32(registers.structureID, inKeyedValuePlace(place, SlotAccess::Read, OBJECT_OFFSETOF(KeyedValuePlace, structureID)));
+    jit.store32(wordInCellCage, inKeyedValuePlace(place, SlotAccess::Read, OBJECT_OFFSETOF(KeyedValuePlace, wordInCellCage)));
+    jit.store8(TrustedImm32(1), Address(instanceGPR, AOT_INSTANCE_OFFSET(propertyCaches.placesSayAbsence)));
+    isNotRemembered.link(&jit);
+    jit.move(value, registers.base);
+    jit.returnToCaller();
+}
+
+static Jump returnInheritedValueByPlace(StubAssembler& jit, const KeyedProbeRegisters& registers, GPRReg kind)
+{
+    const GPRReg wordIndex = registers.uid;
+    const GPRReg holder = kind;
+    RELEASE_ASSERT(noOverlap(wordIndex, kind, registers.entry, registers.structureID));
+    const auto inherited = KeyedValuePlace::inheritedValues(jit.options().usesThreads);
+    jit.sub32(kind, TrustedImm32(inherited.minKind), wordIndex);
+    Jump isOfOtherKind = jit.branch32(CCallHelpers::AboveOrEqual, wordIndex, TrustedImm32(inherited.count));
+    jit.load32(inKeyedValuePlace(registers.entry, SlotAccess::Read, OBJECT_OFFSETOF(KeyedValuePlace, wordInCellCage)), holder);
+    jit.add32(TrustedImm32(inherited.minWordIndex), wordIndex);
+    jit.signExtend32ToPtr(wordIndex, wordIndex);
+    Jump isInCell = jit.branchTest64(CCallHelpers::PositiveOrZero, wordIndex);
+    jit.loadPtr(BaseIndex(cellCageBaseGPR, holder, CCallHelpers::TimesEight, JSObject::butterflyOffset()), holder);
+    jit.load64(BaseIndex(holder, wordIndex, CCallHelpers::TimesEight), registers.base);
+    jit.returnToCaller();
+
+    isInCell.link(&jit);
+    jit.add64(wordIndex, holder);
+    jit.load64(BaseIndex(cellCageBaseGPR, holder, CCallHelpers::TimesEight), registers.base);
+    jit.returnToCaller();
+    return isOfOtherKind;
+}
+
 static void rememberKeyedValuePlace(StubAssembler& jit, SlotAccess access, const KeyedProbeRegisters& registers, GPRReg wordIndex)
 {
     RELEASE_ASSERT(noOverlap(wordIndex, registers.base, registers.key, registers.structureID, registers.entry));
@@ -1243,6 +1302,7 @@ static KeyedValueRead returnValueOfKey(StubAssembler& jit, const KeyedProbeRegis
     jit.returnToCaller();
 
     placeDoesNotSayAbsent.link(&jit);
+    returnInheritedValueByPlace(jit, registers, header).link(&jit);
     const GPRReg getterSetter = registers.uid;
     if (baseIsReceiver) {
         Jump placeIsOfNoGetterAbove = jit.branch32(CCallHelpers::NotEqual, header, TrustedImm32(KeyedValuePlace::getterAboveBits));
@@ -1295,8 +1355,7 @@ static KeyedValueRead returnValueOfKey(StubAssembler& jit, const KeyedProbeRegis
     jit.jump().linkTo(returnValueAtWordIndex, &jit);
 
     isInherited.link(&jit);
-    loadValueBySlot(jit, CachedSlot(slot.form, Slot::Kind::Value, slot.header, slot.payload), base, slot.payload, slot.header, base);
-    jit.returnToCaller();
+    rememberInheritedValueOfKeyAndReturn(jit, registers, CachedSlot(slot.form, Slot::Kind::Value, slot.header, slot.payload));
 
     isNotValue.link(&jit);
     return { slot, readFieldByPlace };
@@ -1853,7 +1912,7 @@ void generateGetSuperByVal(StubAssembler& jit)
     jit.callOperationAndReturn(Entry::operationAOTGetByValWithThis, { .secondArgumentIn = base, .thirdArgumentIn = receiver, .fourthArgumentIn = key });
 }
 
-static void returnPresenceOfElement(StubAssembler& jit, PresenceQuestion question, const KeyedProbeRegisters& registers, JumpList& isUnknown, JumpList* isProxy = nullptr)
+static void returnPresenceOfElement(StubAssembler& jit, PresenceQuestion question, const KeyedProbeRegisters& registers, JumpList& isUnknown, JumpList* isProxy = nullptr, JumpList* keyIsNoInt32 = nullptr)
 {
     const GPRReg base = registers.base;
     const GPRReg key = registers.key;
@@ -1898,7 +1957,7 @@ static void returnPresenceOfElement(StubAssembler& jit, PresenceQuestion questio
 
     JumpList isAbsentInOwnStorage;
     JumpList hasNoSuchStorage;
-    isUnknown.append(jit.branchIfNotInt32(key));
+    (keyIsNoInt32 ? *keyIsNoInt32 : isUnknown).append(jit.branchIfNotInt32(key));
     isUnknown.append(jit.branchIfNotCell(base));
     returnTrueForElementOf(base, true, isAbsentInOwnStorage, hasNoSuchStorage);
 
@@ -1986,9 +2045,10 @@ void generateInByValCached(StubAssembler& jit)
 
     Jump keyIsCell = jit.branchIfCell(key);
     Label asksForIndex = jit.label();
+    JumpList keyIsNoInt32;
     if (asksIn) {
         JumpList isProxy;
-        returnPresenceOfElement(jit, question, registers, needsOperation, &isProxy);
+        returnPresenceOfElement(jit, question, registers, needsOperation, &isProxy, &keyIsNoInt32);
 
         isProxy.link(&jit);
         checkStubOperands(throughProxy(TrapOfProxy::Has), { base, registers.payload, header });
@@ -1998,6 +2058,10 @@ void generateInByValCached(StubAssembler& jit)
     } else
         returnPresenceOfElement(jit, question, registers, needsOperation);
 
+    if (asksIn) {
+        keyIsNoInt32.link(&jit);
+        replaceImmediateKeyWithString(jit, key, registers.uid, needsOperation);
+    }
     keyIsCell.link(&jit);
     needsOperation.append(jit.branchIfNotCell(base));
     needsOperation.append(jit.branchIfNotObject(base));
@@ -2537,6 +2601,11 @@ void generateReflectSet(StubAssembler& jit)
     });
 
     asksOperation.link(&jit);
+    if (jit.key() == tryReflectSet()) {
+        jit.move(TrustedImm64(static_cast<int64_t>(ReflectSetResult::Refused)), base);
+        jit.returnToCaller();
+        return;
+    }
     jit.callAndReturnPreservingRegisters({ .callee = StubCallee::CompiledCode, .returnsValue = true, .checksException = true }, [&] {
         enum { Target, Property, Value, Receiver, NumberOfWords };
         auto kept = [&](unsigned word) {

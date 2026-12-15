@@ -1223,7 +1223,7 @@ CollectionIntrinsicEmitter::CollectionColumns CollectionIntrinsicEmitter::column
     CollectionColumns columns;
     columns.keysAreCells = key != KeyOfLookup::Number;
     columns.keyIsString = key == KeyOfLookup::String;
-    columns.keyMayBeNullish = mayBeNullish(value->keyOperand());
+    columns.keyMayBeNullish = columns.keysAreCells && mayBeNullish(value->keyOperand());
     columns.readsValues = readsValues;
     LValue tags = integerOf(value->tagsOperand()).value();
     if (!value->maskOperand()) {
@@ -1242,7 +1242,7 @@ CollectionIntrinsicEmitter::CollectionColumns CollectionIntrinsicEmitter::column
 void CollectionIntrinsicEmitter::getMapValue(const ValueContext& value, CollectionColumns columns)
 {
     auto& tables = emitter<HashTableBuiltinEmitter>();
-    Boxed key = tables.normalizedKey(value, value->keyOperand());
+    Boxed key = tables.normalizedKeyForInlineSearch(value, value->keyOperand());
     auto lookUpByHash = [&]() -> Operand { return tables.lookUpNormalizedKey(value, value->mapOperand(), value->keyOperand(), key, HashTableOwner::Map, LookupAnswer::Value); };
     if (LValue entry = entryOfTest(value->testOperand())) {
         Boxed found = valueAtTestedEntry(value, columns, entry, scopedLambda<Operand()>(lookUpByHash)).as<Boxed>();
@@ -1259,7 +1259,7 @@ void CollectionIntrinsicEmitter::getMapValue(const ValueContext& value, Collecti
 void CollectionIntrinsicEmitter::testForKey(const ValueContext& value, const CollectionColumns& columns)
 {
     auto& tables = emitter<HashTableBuiltinEmitter>();
-    Boxed key = tables.normalizedKey(value, value->keyOperand());
+    Boxed key = tables.normalizedKeyForInlineSearch(value, value->keyOperand());
     HashTableOwner owner = value->searchesSet() ? HashTableOwner::Set : HashTableOwner::Map;
     auto lookUpByHash = [&]() -> Operand { return tables.lookUpNormalizedKey(value, value->collectionOperand(), value->keyOperand(), key, owner, LookupAnswer::IsPresent); };
     CollectionColumns searched = columns;

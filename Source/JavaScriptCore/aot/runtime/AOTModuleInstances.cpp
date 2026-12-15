@@ -209,8 +209,7 @@ ModuleNamespace* Modules::mockNamespaceForLoad(ModuleID target)
     LoadedModule& held = ensureLoaded(file);
     bool isPending = isMockPending(file) && !(activeMock(file) && isMockLingering(file));
     JSObject* standing = isPending ? nullptr : activeMock(file);
-    Reference<JSObject*>& stored = isPending ? held.pendingMockWord : held.mockWord;
-    if (JSObject* word = stored)
+    if (JSObject* word = isPending ? held.pendingMockWord.get() : held.mockWord.get())
         return uncheckedDowncast<ModuleNamespace>(word);
     ModuleNamespace* word = nullptr;
     if (standing) {
@@ -228,7 +227,10 @@ ModuleNamespace* Modules::mockNamespaceForLoad(ModuleID target)
         ensureUninitializedMock();
     }
     word->setMockWord();
-    stored.set(*this, word);
+    if (isPending)
+        held.pendingMockWord.set(*this, word);
+    else
+        held.mockWord.set(*this, word);
     return word;
 }
 

@@ -123,7 +123,7 @@ static void forEachStringCache(VM& vm, NOESCAPE const auto& function)
 
 bool ThreadMemory::jsonCacheIsReleased(VM& vm)
 {
-    return bytesAreAllZero(bytesOfCache(vm.jsonCache()));
+    return bytesAreAllZero(bytesOfCache(*vm.m_jsonCache));
 }
 
 bool ThreadMemory::stringCachesAreReleased(VM& vm)
@@ -137,10 +137,10 @@ bool ThreadMemory::stringCachesAreReleased(VM& vm)
 
 static void releaseCachesOfIdleThread(VM& vm)
 {
-    if (JSONCache& cache = vm.jsonCache(); !cache.isParsing()) {
+    if (JSONCache* cache = vm.jsonCacheIfUsed(); cache && !cache->isParsing()) {
         if (!ThreadMemory::jsonCacheIsReleased(vm))
-            cache.clearStrings();
-        ThreadMemory::zeroAndReleasePages(bytesOfCache(cache));
+            cache->clearStrings();
+        ThreadMemory::zeroAndReleasePages(bytesOfCache(*cache));
     }
     forEachStringCache(vm, [](auto& cache) {
         if (!bytesAreAllZero(bytesOfCache(cache)))
@@ -201,7 +201,7 @@ ThreadMemory::ThreadMemory(VM& vm)
     , m_timer(vm.runLoop(), "ThreadMemory::Timer"_s, [this] { timerFired(); })
 {
     releasePagesOfZeros(bytesOfCache(vm.numericStrings));
-    releasePagesOfZeros(bytesOfCache(vm.jsonCache()));
+    releasePagesOfZeros(bytesOfCache(*vm.m_jsonCache));
     scheduleRelease();
 }
 

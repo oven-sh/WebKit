@@ -72,6 +72,7 @@ bool isReadInPlaceByOtherThreads(VM&, JSObject*);
 bool redefinitionStopsOtherThreads(VM&, JSObject*, const PropertyDescriptor& current, const PropertyDescriptor&);
 void willStartFirstThread(VM&);
 void willAddElementsToPrototype(VM&);
+void willInterceptIndexedAccesses(VM&);
 bool shouldUseDictionaryForAddition(VM&, JSObject*, Structure*, UniquedStringImpl*);
 void didCreateAdditionTransition(VM&, Structure* made);
 Structure* addBrandForSuperCall(VM&, JSFunction* newTarget, Structure*);

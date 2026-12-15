@@ -28,6 +28,7 @@
 
 #if ENABLE(WEBASSEMBLY)
 
+#include "AOTRemovableFeature.h"
 #include "ArrayBuffer.h"
 #include "DeferTermination.h"
 #include "JSArrayBuffer.h"
@@ -366,8 +367,9 @@ void JSWebAssemblyMemory::finishCreation(VM& vm)
     vm.heap.reportExtraMemoryAllocated(this, memory().size());
 }
 
-void JSWebAssemblyMemory::destroy(JSCell* cell)
+NEVER_INLINE void JSWebAssemblyMemory::destroy(JSCell* cell)
 {
+    JSC_REMOVABLE_DEFINITION(WebAssembly, &JSWebAssemblyMemory::destroy);
     auto memory = static_cast<JSWebAssemblyMemory*>(cell);
     memory->JSWebAssemblyMemory::~JSWebAssemblyMemory();
 }
@@ -375,6 +377,7 @@ void JSWebAssemblyMemory::destroy(JSCell* cell)
 template<typename Visitor>
 void JSWebAssemblyMemory::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 {
+    JSC_REMOVABLE_DEFINITION(WebAssembly, static_cast<void (*)(JSCell*, Visitor&)>(&JSWebAssemblyMemory::visitChildren));
     auto* thisObject = uncheckedDowncast<JSWebAssemblyMemory>(cell);
     ASSERT_GC_OBJECT_INHERITS(thisObject, info());
 

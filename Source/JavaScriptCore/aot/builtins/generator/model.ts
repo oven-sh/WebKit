@@ -167,7 +167,9 @@ export interface ModelName {
 }
 
 export type ModelOperand =
-  { operand: "Receiver" } | { operand: "Argument"; index: number } | { operand: "ArgumentsFrom"; index: number };
+  | { operand: "Receiver" }
+  | { operand: "Argument"; index: number }
+  | { operand: "ArgumentsFrom"; index: number };
 
 export interface ModelBound {
   value: number;
@@ -509,6 +511,7 @@ export interface ModelAttachments {
   boxedCallStub: BoxedStubName | null;
   nativeFunction: ModelNativeFunction | null;
   nativeSymbols: readonly string[];
+  symbolsInPropertyTables: readonly string[];
   creationSymbol: string | null;
   linkTimeConstant: string | null;
 }
