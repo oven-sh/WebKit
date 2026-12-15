@@ -386,9 +386,13 @@ std::optional<MatchResult> LinearMatcher::takeLastTurns(const Request& request, 
     return std::nullopt;
 }
 
-MatchResult LinearMatcher::matchAtAnyCost(const Request& request)
+MatchResult LinearMatcher::matchAtAnyCost(const Request& request, RegExpFallbackCounts& counts, const Backtrack& backtrack)
 {
-    return continueSearch(request, [&](Progress& progress) { return takeLastTurns(request, progress, ampleSteps).value_or(MatchResult::failed()); });
+    return continueSearch(request, [&](Progress& progress) {
+        auto result = takeLastTurns(request, progress, ampleSteps);
+        counts.answeredByLinearEngine += !!result;
+        return result ? *result : backtrack(unlimitedSteps);
+    });
 }
 
 bool LinearMatcher::wantsToGoFirst() const

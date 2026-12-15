@@ -1,4 +1,4 @@
-//@ runDefault("--forceRegExpLinearEngine=1", "--maxPerThreadStackUsage=67108864", "--maxRegExpStackSize=65536")
+//@ runDefault("--forceRegExpLinearEngine=1", "--maxPerThreadStackUsage=67108864", "--maxRegExpStackSize=65536", "--regExpLinearMemoryLimit=0")
 
 // Compiling for the non-backtracking engine takes more stack than compiling for the JIT, so the forced engine can fail to get a pattern
 // that it gets at another time.
@@ -9,10 +9,11 @@ function shouldBe(actual, expected) {
 }
 
 // Matches with less and less stack left, for as long as the non-backtracking engine finds the match.
-function matchUntilOutOfStack(match) {
+function matchUntilOutOfStack(match, prepare) {
     let result = true;
     function descend(depth) {
         if (!(depth % 100)) {
+            prepare?.();
             let before = $vm.regExpLinearEngineCounts().answeredByLinearEngine;
             result = match(depth);
             if (!result || $vm.regExpLinearEngineCounts().answeredByLinearEngine === before)
@@ -48,3 +49,12 @@ const nested = "(?:xyz".repeat(400) + ")".repeat(400);
     shouldBe(regExp.test(subject), true);
     shouldBe(regExp.lastIndex, 51);
 }
+
+// A match of another RegExp empties the matcher, so each match has to compile the pattern again.
+{
+    let regExp = new RegExp(`a+|${nested}`);
+    matchUntilOutOfStack(() => regExp.test("a"), () => /b+/.test("b"));
+}
+
+// With a backreference the engine has a stack of its own, which maxRegExpStackSize bounds.
+shouldBe(/(b).*\1/.exec("b" + "a".repeat(10000) + "b")?.[0].length, 10002);

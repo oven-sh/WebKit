@@ -300,7 +300,7 @@ Not upstream's: a sync neither brings nor changes them. Most are named `stress/b
 | `stress/regexp-greedy-group-in-tail-position.js` | a greedy `*` or `+` group that nothing can fail after runs without the state of its earlier iterations: `exec()`, `match()` and `replace()` give the listed results |
 | `stress/regexp-greedy-group-with-minimum-can-match-empty.js` | `YarrPattern` drops the minimum of a greedy group that has no maximum and whose body can match the empty string: the results are the same as with the minimum |
 | `stress/regexp-linear-engine-automata.js` | an automaton of the non-backtracking engine stays within `regExpLinearCacheSize`, pays for its states and moves, and needs few states for counted repetitions and optional groups |
-| `stress/regexp-linear-engine-out-of-stack.js` | with `--forceRegExpLinearEngine=1`, a pattern that the engine cannot compile for want of stack is matched by backtracking |
+| `stress/regexp-linear-engine-out-of-stack.js` | with `--forceRegExpLinearEngine=1`, what the engine cannot compile or match for want of stack is matched by backtracking |
 | `stress/regexp-linear-engine-matches-specification.js` | the non-backtracking engine gives what the specification's matcher gives on random patterns |
 | `stress/regexp-linear-engine-terms.js` | it gives what backtracking gives for modifiers, classes with strings, repeated groups in a lookbehind, and references in and to lookarounds |
 | `stress/regexp-linear-fallback.js`, `-from-inlined-test.js`, `-counts-runs.js`, `-split-pairs.js` | each way of backtracking without end is counted and handed to the non-backtracking engine, from the code of an image, a flat program and a `test()` that the DFG or FTL inlined too |

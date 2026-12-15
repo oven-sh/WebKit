@@ -714,8 +714,10 @@ NEVER_INLINE MatchResult RegExp::matchWithLinearCode(JSGlobalObject* nullOrGloba
         Yarr::LinearMatcher::Request request { s, string, startOffset, offsets };
         auto& counts = vm.regExpCache()->fallbackCounts();
         if (m_state == LinearCode) {
-            result = matcher.matchAtAnyCost(request);
-            ++counts.answeredByLinearEngine;
+            result = matcher.matchAtAnyCost(request, counts, [&](int64_t allowance) {
+                byteCodeCompileIfNecessary(&vm);
+                return m_state == ParseError ? MatchResult::failed() : matchByBacktracking(vm, s, startOffset, offsetVector, allowance);
+            });
         } else {
             setBeginsOnLinearEngine(false);
             result = matcher.tryToGoFirst(request, counts, [&](int64_t allowance) {

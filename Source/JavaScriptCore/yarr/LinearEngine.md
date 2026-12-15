@@ -140,7 +140,7 @@ By choice:
 | Option | Default | |
 |---|---|---|
 | `useRegExpLinearFallback` | true | |
-| `forceRegExpLinearEngine` | false | No backtracking for any supported pattern |
+| `forceRegExpLinearEngine` | false | No backtracking for any supported pattern, unless the engine runs out of memory or stack |
 | `useRegExpLinearAutomata` | true | Off, the table answers everything |
 | `verboseRegExpLinearEngine` | false | Logs the patterns that get here |
 | `regExpBacktrackingAllowance` | 256 | |

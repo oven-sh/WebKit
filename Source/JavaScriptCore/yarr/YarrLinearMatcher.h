@@ -68,9 +68,9 @@ public:
     bool wantsToGoFirst() const;
     std::optional<MatchResult> tryToGoFirst(const Request&, RegExpFallbackCounts&, const Backtrack&);
 
-    // For forceRegExpLinearEngine.
+    // For forceRegExpLinearEngine. It backtracks only where it has run out of memory or stack.
     bool compileAtAnyCost();
-    MatchResult matchAtAnyCost(const Request&);
+    MatchResult matchAtAnyCost(const Request&, RegExpFallbackCounts&, const Backtrack&);
 
     bool isCompiled() const { return !!m_pattern; }
     size_t estimatedSizeInBytes() const;
