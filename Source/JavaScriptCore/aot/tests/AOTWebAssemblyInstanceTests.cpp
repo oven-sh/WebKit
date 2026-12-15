@@ -23,8 +23,10 @@
 #include "AOTTemporaryFile.h"
 #include "AOTTestHarness.h"
 #include "AOTWasmInterface.h"
+#include "Options.h"
 #include <stdlib.h>
 #include <wtf/DataLog.h>
+#include <wtf/SetForScope.h>
 #include <wtf/text/MakeString.h>
 
 namespace JSC { namespace AOT {
@@ -48,6 +50,29 @@ constexpr uint8_t moduleWithGCTypes[] = {
     0x03, 0x02, 0x01, 0x01,
     0x07, 0x0d, 0x01, 0x09, 0x6d, 0x61, 0x6b, 0x65, 0x42, 0x79, 0x74, 0x65, 0x73, 0x00, 0x00,
     0x0a, 0x09, 0x01, 0x07, 0x00, 0x20, 0x00, 0xfb, 0x07, 0x00, 0x0b,
+};
+
+// A vector as a global, a field of a global, a parameter of an import, the result of a block and of a loop, and in code that is not reached.
+constexpr uint8_t moduleWithVectors[] = {
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    0x01, 0x0e, 0x03, 0x60, 0x00, 0x01, 0x7f, 0x60, 0x01, 0x7b, 0x01, 0x7b, 0x5f, 0x01, 0x7b, 0x00,
+    0x02, 0x07, 0x01, 0x01, 0x6d, 0x01, 0x66, 0x00, 0x01,
+    0x03, 0x03, 0x02, 0x00, 0x01,
+    0x06, 0x2f, 0x02,
+    0x7b, 0x00, 0xfd, 0x0c, 0x01, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x0b,
+    0x64, 0x02, 0x00, 0xfd, 0x0c, 0x01, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0xfb, 0x00, 0x02, 0x0b,
+    0x07, 0x05, 0x01, 0x01, 0x66, 0x00, 0x01,
+    0x0a, 0x1c, 0x02,
+    0x13, 0x00, 0x02, 0x7b, 0x03, 0x7b, 0x23, 0x00, 0x10, 0x02, 0x0b, 0x0b, 0xfd, 0x1b, 0x02, 0x0f, 0xfd, 0x4d, 0x1a, 0x0b,
+    0x06, 0x00, 0x20, 0x00, 0x10, 0x00, 0x0b,
+};
+
+constexpr uint8_t moduleWithSharedMemory[] = {
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
+    0x03, 0x02, 0x01, 0x00,
+    0x05, 0x04, 0x01, 0x03, 0x01, 0x01,
+    0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b,
 };
 
 // g and wg leave by a tail call of an import. h and wh add the imported global, k and wk add it to what g and wg return. Those with a w take ten arguments.
@@ -190,6 +215,24 @@ static void testTailCallsBetweenInstances()
     checkShellPrinted(runInShellWithTripwire(moduleWithTailCalls, makesTailCallsBetweenInstances), "10103 10101 103\n"_s);
 }
 
+static void checkImageIsTheSameWithout(bool& option, std::span<const uint8_t> module)
+{
+    std::unique_ptr<CompileOutput> expected = compileProgramWithModule(module);
+    SetForScope without(option, false);
+    std::unique_ptr<CompileOutput> output = compileProgramWithModule(module);
+    AOT_TEST_CHECK(equalSpans(output->section(Wire::ResultSection::Image), expected->section(Wire::ResultSection::Image)));
+}
+
+static void testVectorsCompileWhereTheyCannotRun()
+{
+    checkImageIsTheSameWithout(Options::useWasmSIMD(), moduleWithVectors);
+}
+
+static void testSharedMemoryCompilesWhereItCannotRun()
+{
+    checkImageIsTheSameWithout(Options::useWasmFaultSignalHandler(), moduleWithSharedMemory);
+}
+
 static void testImportedMemoryInShell()
 {
     std::unique_ptr<CompileOutput> output = compileProgramWithModule(importedMemoryModule);
@@ -217,6 +260,8 @@ std::span<const NativeTest> webAssemblyInstanceTests()
         { "webassembly-instance/tripwire-accepts-bytes-the-build-never-saw"_s, testTripwireAcceptsBytesTheBuildNeverSaw },
         { "webassembly-instance/module-of-program-runs-under-tripwire"_s, testModuleOfProgramRunsUnderTripwire },
         { "webassembly-instance/tail-calls-between-instances"_s, testTailCallsBetweenInstances },
+        { "webassembly-instance/vectors-compile-where-they-cannot-run"_s, testVectorsCompileWhereTheyCannotRun },
+        { "webassembly-instance/shared-memory-compiles-where-it-cannot-run"_s, testSharedMemoryCompilesWhereItCannotRun },
     };
     return tests;
 #else

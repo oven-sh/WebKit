@@ -242,7 +242,7 @@ public:
     // SIMD
 
     NODELETE bool usesSIMD() { return m_usesSIMD; }
-    NODELETE void notifyFunctionUsesSIMD() { ASSERT(Options::useWasmSIMD()); m_usesSIMD = true; }
+    NODELETE void notifyFunctionUsesSIMD() { ASSERT(m_info.allowsSIMD()); m_usesSIMD = true; }
     [[nodiscard]] PartialResult addSIMDLoad(ExpressionType, uint64_t, ExpressionType&, uint8_t);
     [[nodiscard]] PartialResult addSIMDStore(ExpressionType, ExpressionType, uint64_t, uint8_t);
     [[nodiscard]] PartialResult addSIMDSplat(SIMDLane, ExpressionType, ExpressionType&);

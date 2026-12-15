@@ -715,7 +715,7 @@ struct WasmFunctionTask {
 static std::expected<std::unique_ptr<PendingWasmModule>, Wasm::ImageDeclineReason> validateWasmModule(VM& vm, std::span<const uint8_t> source, const Wasm::WasmCallingConvention& conventionOfTarget)
 {
     TargetScope target(thisRuntimeAsTarget);
-    Ref<Wasm::IPIntPlan> plan = adoptRef(*new Wasm::IPIntPlan(vm, Vector<uint8_t>(source), Wasm::CompilerMode::Validation, Wasm::Plan::dontFinalize(), Wasm::IPIntPlan::UsesCodeInImage::No));
+    Ref<Wasm::IPIntPlan> plan = adoptRef(*new Wasm::IPIntPlan(vm, Vector<uint8_t>(source), Wasm::CompilerMode::Validation, Wasm::Plan::dontFinalize(), Wasm::IPIntPlan::IsForImage::Yes));
     plan->setConventionOfCallees(conventionOfTarget);
     Wasm::Module::completeSync(plan.get());
     if (plan->failed())

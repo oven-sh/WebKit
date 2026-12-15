@@ -40,9 +40,9 @@ class IPIntPlan final : public EntryPlan {
     using Base = EntryPlan;
 
 public:
-    // No: the function bodies are kept and validated even if an image of this process holds the module's code.
-    enum class UsesCodeInImage : bool { No, Yes };
-    JS_EXPORT_PRIVATE IPIntPlan(VM&, Vector<uint8_t>&&, CompilerMode, CompletionTask&&, UsesCodeInImage = UsesCodeInImage::Yes);
+    // Yes: the function bodies are kept and validated even if an image of this process holds the module's code. The module must not be instantiated.
+    enum class IsForImage : bool { No, Yes };
+    JS_EXPORT_PRIVATE IPIntPlan(VM&, Vector<uint8_t>&&, CompilerMode, CompletionTask&&, IsForImage = IsForImage::No);
     // The bytes are read only until the constructor returns.
     IPIntPlan(VM&, std::span<const uint8_t>, CompilerMode, CompletionTask&&);
     IPIntPlan(VM&, Ref<ModuleInformation>, Ref<IPIntCallees>, CompletionTask&&);
@@ -80,7 +80,7 @@ public:
     void didFailInStreaming(String&&);
 
 private:
-    void parseSource(VM&, std::span<const uint8_t>, UsesCodeInImage = UsesCodeInImage::Yes);
+    void parseSource(VM&, std::span<const uint8_t>, IsForImage = IsForImage::No);
     bool prepareImpl() final;
     void didCompleteCompilation() WTF_REQUIRES_LOCK(m_lock) final;
 

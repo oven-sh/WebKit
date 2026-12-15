@@ -1990,7 +1990,7 @@ ALWAYS_INLINE auto FunctionParser<Context>::parseNestedBlocksEagerly(bool& shoul
         if (peekInt7(kindByte) && isValidTypeKind(kindByte)) [[likely]] {
             TypeKind typeKind = static_cast<TypeKind>(kindByte);
             Type type = { typeKind, invalidTypeIndex };
-            if (!(type.isVoid() || isValueType(type))) [[unlikely]]
+            if (!(type.isVoid() || m_info.isValueType(type))) [[unlikely]]
                 return { };
             inlineSignature = BlockSignature { type };
             m_offset++;
@@ -2041,7 +2041,7 @@ ALWAYS_INLINE auto FunctionParser<Context>::parseBlockSignature(const ModuleInfo
             return parseReftypeSignature(info, result);
 
         Type type = { typeKind, invalidTypeIndex };
-        WASM_PARSER_FAIL_IF(!(isValueType(type) || type.isVoid()), "result type of block: "_s, makeString(type.kind()), " is not a value type or Void"_s);
+        WASM_PARSER_FAIL_IF(!(info.isValueType(type) || type.isVoid()), "result type of block: "_s, makeString(type.kind()), " is not a value type or Void"_s);
 
         result = BlockSignature { type };
         m_offset++;
@@ -3282,7 +3282,7 @@ FOR_EACH_WASM_MEMORY_STORE_OP(CREATE_CASE)
         uint32_t index;
         WASM_FAIL_IF_HELPER_FAILS(parseIndexForGlobal(index));
         Type resultType = m_info.globals[index].type;
-        ASSERT(isValueType(resultType));
+        ASSERT(m_info.isValueType(resultType));
 
         if (resultType.isV128())
             m_context.notifyFunctionUsesSIMD();
@@ -3303,7 +3303,7 @@ FOR_EACH_WASM_MEMORY_STORE_OP(CREATE_CASE)
         WASM_TRY_POP_EXPRESSION_STACK_INTO(value, "set_global value"_s);
 
         Type globalType = m_info.globals[index].type;
-        ASSERT(isValueType(globalType));
+        ASSERT(m_info.isValueType(globalType));
 
         WASM_VALIDATOR_FAIL_IF(!isSubtype(value.type(), globalType), "set_global "_s, index, " with type "_s, globalType.kind(), " with a variable of type "_s, value.type().kind());
 
@@ -3917,7 +3917,7 @@ FOR_EACH_WASM_MEMORY_STORE_OP(CREATE_CASE)
     }
 #if ENABLE(B3_JIT)
     case ExtSIMD: {
-        WASM_PARSER_FAIL_IF(!Options::useWasmSIMD(), "wasm-simd is not enabled"_s);
+        WASM_PARSER_FAIL_IF(!m_info.allowsSIMD(), "wasm-simd is not enabled"_s);
         m_context.notifyFunctionUsesSIMD();
         WASM_PARSER_FAIL_IF(!parseVarUInt32(m_currentExtOp), "can't parse wasm extended opcode"_s);
         m_context.willParseExtendedOpcode();
@@ -4559,7 +4559,7 @@ auto FunctionParser<Context>::parseUnreachableExpression() -> PartialResult
 
 #if ENABLE(B3_JIT)
     case ExtSIMD: {
-        WASM_PARSER_FAIL_IF(!Options::useWasmSIMD(), "wasm-simd is not enabled"_s);
+        WASM_PARSER_FAIL_IF(!m_info.allowsSIMD(), "wasm-simd is not enabled"_s);
         m_context.notifyFunctionUsesSIMD();
         WASM_PARSER_FAIL_IF(!parseVarUInt32(m_currentExtOp), "can't parse wasm extended opcode"_s);
         m_context.willParseExtendedOpcode();

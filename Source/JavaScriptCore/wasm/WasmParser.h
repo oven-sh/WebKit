@@ -349,7 +349,7 @@ ALWAYS_INLINE bool ParserBase::parseValueType(const ModuleInformation& info, Typ
     }
 
     Type type = { typeKind, typeIndex };
-    if (!isValueType(type))
+    if (!info.isValueType(type))
         return false;
     result = type;
     return true;

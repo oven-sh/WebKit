@@ -131,7 +131,7 @@ private:
 
     ArgumentLocation marshallLocation(CallRole role, Type valueType, size_t& gpArgumentCount, size_t& fpArgumentCount, size_t& stackOffset) const
     {
-        ASSERT(isValueType(valueType));
+        ASSERT(valueType.isV128() || isValueType(valueType));
         unsigned valueSize = bytesForWidth(valueType.width());
         switch (valueType.kind()) {
         case TypeKind::I32:
