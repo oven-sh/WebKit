@@ -870,6 +870,7 @@ static JSArray* createArrayFromSplitSpans(JSGlobalObject* globalObject, VM& vm, 
         if (JSArray* result = JSArray::tryCreate(vm, globalObject->originalArrayStructureForIndexingType(ArrayWithContiguous), resultLength)) [[likely]] {
             for (unsigned i = 0; i < resultLength; ++i)
                 result->butterfly()->contiguous().at(result, i).set(vm, result, pieceAt(i));
+            publicationFence();
             return result;
         }
     }
@@ -967,6 +968,7 @@ static JSArray* createArrayOfPieces(JSGlobalObject* globalObject, VM& vm, JSStri
     const unsigned* span = spans.span().data();
     for (unsigned i = 0; i < resultLength; ++i, span += 2)
         result->butterfly()->contiguous().at(result, i).set(vm, result, jsSubstringOfResolved(vm, inputString, span[0], span[1]));
+    publicationFence();
     return result;
 }
 
