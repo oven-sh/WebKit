@@ -17,6 +17,7 @@ right by default, and so that the places which do have to know can be found by a
   it is an uncaught exception of the root VM (`ThreadScheduler::threadDidFail()`), which waits for the root's event loop.
   Until then the monitor has the root look at it four times a second, also inside a wait (`lookAtFailuresIfAsked()`). If no Thread can run,
   the root prints a warning. That runs no JavaScript and reads only the name, the message and the stack.
+  It also does so for a Thread that has not ended five seconds after it failed, joined or not (`watchUnfinishedFailure()`).
   `new Thread` throws a `RangeError` if there can be no carrier at all.
 - **Waiting.** A blocking wait is `ThreadParker::park()`, and a termination interrupts it. An asynchronous one is a `ThreadWaiter`,
   in the mailbox or with a `DeferredWorkTimer` ticket of the thread that asked, so it keeps that thread alive and settles there.
