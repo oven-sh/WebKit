@@ -177,8 +177,10 @@ void emitSafepointAtEntry(CCallHelpers& jit, Machine::Procedure& proc, CodeRecor
             return;
         break;
     }
-    if (!records.frame.spillsArgumentRegisters)
+    if (!records.frame.spillsArgumentRegisters) {
         records.entries.append(RecordedEntry { primaryEntry, jit.label() });
+        jit.emitIndirectCallTarget();
+    }
     AllowMacroScratchRegisterUsage allowScratch(jit);
     state.testAtEntryFails = jit.branchPtr(CCallHelpers::Below, CCallHelpers::stackPointerRegister, wordOfStackLimit(StackLimit::TrapAwareSoft));
     state.behindTestAtEntry = jit.label();
