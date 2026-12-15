@@ -41,7 +41,6 @@
 
 namespace JSC { namespace AOT {
 
-using ModulePhase = AbstractModuleRecord::ModulePhase;
 using StarExportResolution = AbstractModuleRecord::Resolution;
 
 JSValue Modules::storedValue(JSGlobalObject* realm, JSObject* table, const Identifier& name)

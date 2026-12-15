@@ -397,10 +397,10 @@ static CyclicModuleRecord* findUnfinished(VM& vm, CyclicModuleRecord* start, NOE
             if (isAwaited)
                 work.append(imported);
         };
-        for (auto& request : module->requestedModules() | std::views::reverse) {
+        for (auto& request : module->requestedModulesToLink() | std::views::reverse) {
             auto iterator = module->loadedModules().find(ModuleMapKey { request.m_specifier.impl(), request.type() });
             if (iterator != module->loadedModules().end())
-                follow(iterator->value.m_module.get(), request.m_phase == AbstractModuleRecord::ModulePhase::Defer);
+                follow(iterator->value.m_module.get(), request.m_phase == ModulePhase::Defer);
         }
 #if ENABLE(AOT)
         if (auto* compiled = dynamicDowncast<AOT::ModuleRecord>(module)) {
@@ -565,9 +565,9 @@ static void whenSettledForFollower(JSGlobalObject* globalObject, JSPromise* prom
 class DirectLoad final : public ThreadSafeRefCounted<DirectLoad> {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(DirectLoad);
 public:
-    DirectLoad(JSModuleLoader* loader, const Identifier& key, const String& referrer, RefPtr<ScriptFetchParameters>&& parameters, RefPtr<ScriptFetcher>&& fetcher, AbstractModuleRecord* root)
+    DirectLoad(JSModuleLoader* loader, const Identifier& key, const String& referrer, RefPtr<ScriptFetchParameters>&& parameters, RefPtr<ScriptFetcher>&& fetcher, ModulePhase phase, AbstractModuleRecord* root)
         : m_loader(loader)
-        , m_request { key, WTF::move(parameters) }
+        , m_request { key, WTF::move(parameters), phase }
         , m_referrer(referrer)
         , m_fetcher(WTF::move(fetcher))
         , m_root(root)
@@ -579,6 +579,7 @@ public:
     AbstractModuleRecord* run(JSGlobalObject*, MarkedArgumentBuffer& unboundRecords, JSValue asyncContextOfRootFetch = { });
 
     JSModuleLoader* loader() const { return m_loader; }
+    ModulePhase phase() const { return m_request.m_phase; }
     AbstractModuleRecord* root() const { return m_root; }
     JSPromise* pending() const { return m_pending; }
 
@@ -764,6 +765,8 @@ AbstractModuleRecord* DirectLoad::run(JSGlobalObject* globalObject, [[maybe_unus
             return nullptr;
         m_root = root;
     }
+    if (phase() == ModulePhase::Source)
+        return root;
     EnsureStillAliveScope keepRootAlive(root);
 
     HashSet<CyclicModuleRecord*> visited;
@@ -852,6 +855,8 @@ AbstractModuleRecord* DirectLoad::run(JSGlobalObject* globalObject, [[maybe_unus
             if (!findImported())
                 module->setImportedModule(globalObject, request, imported);
         }
+        if (request.m_phase == ModulePhase::Source)
+            continue;
         if (findImported() != root && isCycleOfMainThread(vm, m_loader, findImported()->moduleKey()))
             return nullptr;
         enter(findImported());
@@ -900,8 +905,10 @@ static void continueDirectImportAfter(JSGlobalObject* globalObject, JSPromise* t
             return;
         }
         scope.release();
-        if (record)
-            load->loader()->continueDynamicImport(globalObject, payload, record, nullptr);
+        if (record && load->phase() == ModulePhase::Source)
+            payload->promise()->fulfill(vm, record);
+        else if (record)
+            load->loader()->continueDynamicImport(globalObject, payload, load->phase(), record, nullptr);
         else
             continueDirectImportAfter(globalObject, settleOnCurrentThread(globalObject, load->pending()), load.copyRef(), payload, unboundRecords);
     }, payload, loader, root, pending, kept);
@@ -1525,13 +1532,13 @@ bool loadsModulesDirectly(JSGlobalObject* globalObject, const Identifier& key)
     return globalObject->vm().isThreadVM() && canLoadModuleDirectly(globalObject, key);
 }
 
-void importModuleDirectly(JSGlobalObject* globalObject, JSModuleLoader* loader, JSPromise* result, const Identifier& key, const String& referrer, RefPtr<ScriptFetchParameters>&& parameters, RefPtr<ScriptFetcher>&& fetcher, bool deferred, int64_t referrerAsyncOrder, AbstractModuleRecord* root)
+void importModuleDirectly(JSGlobalObject* globalObject, JSModuleLoader* loader, JSPromise* result, const Identifier& key, const String& referrer, RefPtr<ScriptFetchParameters>&& parameters, RefPtr<ScriptFetcher>&& fetcher, ModulePhase phase, int64_t referrerAsyncOrder, AbstractModuleRecord* root)
 {
     using namespace ModuleThreadsInternal;
     VM& vm = globalObject->vm();
-    JSPromise* namespacePromise = JSPromise::create(vm, globalObject->promiseStructure());
-    namespacePromise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::ImportModuleNamespace, result, jsUndefined());
-    continueDirectImportAfter(globalObject, fulfilledPromise(globalObject), adoptRef(*new DirectLoad(loader, key, referrer, WTF::move(parameters), WTF::move(fetcher), root)), ModuleLoaderPayload::create(vm, namespacePromise, deferred, referrerAsyncOrder));
+    JSPromise* loaded = JSPromise::create(vm, globalObject->promiseStructure());
+    loaded->performPromiseThenWithInternalMicrotask(vm, phase == ModulePhase::Source ? InternalMicrotask::ImportModuleSource : InternalMicrotask::ImportModuleNamespace, result, jsUndefined());
+    continueDirectImportAfter(globalObject, fulfilledPromise(globalObject), adoptRef(*new DirectLoad(loader, key, referrer, WTF::move(parameters), WTF::move(fetcher), phase, root)), ModuleLoaderPayload::create(vm, loaded, phase == ModulePhase::Defer, referrerAsyncOrder));
 }
 
 void provideFetchDirectly(JSGlobalObject* globalObject, JSModuleLoader* loader, const Identifier& key, ScriptFetchParameters::Type type, JSValue moduleData)
@@ -1562,7 +1569,7 @@ AbstractModuleRecord* requireModuleDirectly(JSGlobalObject* globalObject, JSModu
     });
 
     MarkedArgumentBuffer unboundRecords;
-    AbstractModuleRecord* record = adoptRef(*new DirectLoad(loader, key, String(), nullptr, nullptr, root))->run(globalObject, unboundRecords);
+    AbstractModuleRecord* record = adoptRef(*new DirectLoad(loader, key, String(), nullptr, nullptr, ModulePhase::Evaluation, root))->run(globalObject, unboundRecords);
     RETURN_IF_EXCEPTION(scope, nullptr);
     if (!record)
         return nullptr;
