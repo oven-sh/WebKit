@@ -67,7 +67,12 @@ struct MessagePart {
     String (*makeText)(const void* value, const void* context);
 };
 
-template<typename T> String makeTextOfPart(const void* value, const void*) { return makeString(*static_cast<const T*>(value)); }
+template<typename T> String makeTextOfPart(const void* value, const void*)
+{
+    using FailureHelper::makeString;
+    using Wasm::makeString;
+    return makeString(*static_cast<const T*>(value));
+}
 template<typename T> MessagePart messagePart(const T& value) { return { std::addressof(value), makeTextOfPart<T> }; }
 
 NEVER_INLINE inline String makeMessage(ASCIILiteral prefix, std::optional<size_t> offset, std::span<const MessagePart> parts, const void* context = nullptr)
