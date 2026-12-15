@@ -420,6 +420,20 @@ bool BurstChecker::mayWaitOrLeave(const Operation& operation) const
     };
     if (operation.opcode == Opcode::PutSlot && std::ranges::any_of(membersOf(m_types, operation.receivers()), locksExtension))
         return true;
+    auto locksToTellAbsence = [&](LayoutID layout) {
+        std::optional<FieldIndex> field = m_plan.slots().findField(m_program, layout, operation.key());
+        const PlacedSlot* slot = field ? &m_plan.slots().slot(layout, *field) : nullptr;
+        return slot && (operation.holdsDeclaredType() ? isListedOnlyByKeyOrder(slot->representation) : slot->mayLookEmptyWhenFilled());
+    };
+    if (operation.opcode == Opcode::IsSlotFilled && std::ranges::any_of(membersOf(m_types, operation.receivers()), locksToTellAbsence))
+        return true;
+    // The stub leaves long ones to an operation, behind which it may throw for a termination.
+    auto mayBeBigIntCell = [&](ValueID id) {
+        const Operation& operand = m_code.at(id);
+        return (operand.representation == Representation::JSValue || operand.representation == Representation::Cell) && (m_types.at(operand.type).primitives & Primitive::BigInt);
+    };
+    if ((operation.opcode == Opcode::StrictEq || operation.opcode == Opcode::Eq) && mayBeBigIntCell(operation.leftOperand()) && mayBeBigIntCell(operation.rightOperand()))
+        return true;
     return operation.traits().mayCollect() || operation.traits().mayThrow();
 }
 

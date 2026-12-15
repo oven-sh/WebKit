@@ -1525,6 +1525,7 @@ private:
     BitVector m_headsOfLoopsWithSharedOperations;
     Vector<std::pair<ValueID, LValue>> m_loadsInFrontOfBursts; // Null for one that cannot be made again.
     Vector<Machine::PureFunction> m_cellsMadeInFrontOfBursts;
+    bool m_looksUpForBurst { false };
     struct ReadInFrontOfBurst {
         ValueID read;
         LValue holder;
