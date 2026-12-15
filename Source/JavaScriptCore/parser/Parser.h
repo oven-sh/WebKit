@@ -739,7 +739,8 @@ public:
         if (m_usesEval)
             setInnerArrowFunctionUsesEval();
         
-        if (usedVariablesContains(m_vm.propertyNames->arguments.impl()))
+        UniquedStringImpl* arguments = m_vm.propertyNames->arguments.impl();
+        if (usedVariablesContains(arguments) && !m_declaredVariables.contains(arguments) && !m_lexicalVariables.contains(arguments))
             setInnerArrowFunctionUsesArguments();
     }
 
@@ -1327,6 +1328,8 @@ private:
         return scope;
     }
 
+    bool declaresArgumentsVariable(Scope* scope) { return scope->declaredVariables().contains(m_vm.propertyNames->arguments.impl()); }
+
     // Walk to the closest scope that has its own `arguments` binding (or the top-level
     // scope). Arrow functions and lexical scopes are transparent for `arguments`.
     Scope* closestScopeOwningArguments()
@@ -1852,7 +1855,7 @@ private:
     template <class TreeBuilder> NEVER_INLINE TreeDestructuringPattern tryParseDestructuringPatternExpression(TreeBuilder&, AssignmentContext);
     template <class TreeBuilder> NEVER_INLINE TreeExpression parseDefaultValueForDestructuringPattern(TreeBuilder&);
     template <class TreeBuilder> TreeSourceElements parseModuleSourceElements(TreeBuilder&);
-    enum class ImportSpecifierType { NamespaceImport, NamedImport, DefaultImport };
+    enum class ImportSpecifierType { NamespaceImport, NamedImport, DefaultImport, SourceImport };
     template <class TreeBuilder> typename TreeBuilder::ImportSpecifier parseImportClauseItem(TreeBuilder&, ImportSpecifierType);
     template <class TreeBuilder> typename TreeBuilder::ModuleName parseModuleName(TreeBuilder&);
     template <class TreeBuilder> typename TreeBuilder::ImportAttributesList parseImportAttributes(TreeBuilder&);

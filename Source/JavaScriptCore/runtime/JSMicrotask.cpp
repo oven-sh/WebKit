@@ -32,6 +32,7 @@
 #include "AOTModuleMicrotasks.h"
 #include "AOTModuleRecord.h"
 #include "AOTReactionChain.h"
+#include "AOTRemovableFeature.h"
 #endif
 #include "AggregateError.h"
 #include "BuiltinNames.h"
@@ -240,8 +241,11 @@ static NEVER_INLINE JSValue callMicrotaskGeneric(JSGlobalObject* globalObject, J
     }
 
 #if ENABLE(WEBASSEMBLY)
-    if (callData.native.isWasm)
-        return JSValue::decode(vmEntryToWasm(uncheckedDowncast<WebAssemblyFunction>(functionObject)->jsToWasm(ArityCheckMode::MustCheckArity).taggedPtr(), &vm, &protoCallFrame));
+    if (callData.native.isWasm) {
+        return callRemovableBody<RemovableFeature::WebAssembly, RemovedFeatureStub::Abort, JSValue>(nullptr, [&] {
+            return JSValue::decode(vmEntryToWasm(uncheckedDowncast<WebAssemblyFunction>(functionObject)->jsToWasm(ArityCheckMode::MustCheckArity).taggedPtr(), &vm, &protoCallFrame));
+        });
+    }
 #endif
 
     return JSValue::decode(vmEntryToNative(nativeFunction.taggedPtr(), &vm, &protoCallFrame));
@@ -720,7 +724,7 @@ void reportErrorOfMicrotask(JSGlobalObject* globalObject, JSValue exceptionOrVal
 }
 
 // https://tc39.es/ecma262/#sec-asyncgeneratorresume (then AsyncGeneratorStart's completion handling).
-static void asyncGeneratorBodyCall(JSGlobalObject* globalObject, JSAsyncGenerator* generator, JSValue resumeValue, int32_t resumeMode, MicrotaskCallCache* microtaskCallCache)
+static NEVER_INLINE void callAsyncGeneratorBodyFunction(JSGlobalObject* globalObject, JSAsyncGenerator* generator, JSValue resumeValue, int32_t resumeMode, MicrotaskCallCache* microtaskCallCache)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -730,12 +734,6 @@ static void asyncGeneratorBodyCall(JSGlobalObject* globalObject, JSAsyncGenerato
 
     JSValue generatorFunction = generator->next();
     JSValue generatorThis = generator->thisValue();
-#if ENABLE(AOT)
-    AOT::AsyncGeneratorBodyEntry compiledEntry;
-    bool hasCompiledCode = vm.hasCompiledCode();
-    if (hasCompiledCode) [[unlikely]]
-        compiledEntry = AOT::willEnterAsyncGeneratorBody(generator, microtaskCallCache && microtaskCallCache->isOwnedByJobLoop());
-#endif
 
     JSValue value;
     JSValue error;
@@ -749,20 +747,19 @@ static void asyncGeneratorBodyCall(JSGlobalObject* globalObject, JSAsyncGenerato
             isTerminated = !catchScope.clearExceptionExceptTermination();
         }
     }
-#if ENABLE(AOT)
-    if (hasCompiledCode) [[unlikely]] {
-        generator = AOT::didReturnFromAsyncGeneratorBody(compiledEntry, generator, value, error, isTerminated);
-        if (!generator)
-            return;
-        // Code of this task runs further out, so a body that is called from here may not leave its work to the job loop.
-        if (compiledEntry.instance)
-            microtaskCallCache = &vm.syncResumeCallCache();
-    }
-#endif
     if (isTerminated) [[unlikely]]
         return;
 
     RELEASE_AND_RETURN(scope, finishAsyncGeneratorBodyCall(globalObject, generator, value, error, microtaskCallCache));
+}
+
+static void asyncGeneratorBodyCall(JSGlobalObject* globalObject, JSAsyncGenerator* generator, JSValue resumeValue, int32_t resumeMode, MicrotaskCallCache* microtaskCallCache)
+{
+#if ENABLE(AOT)
+    if (VM& vm = globalObject->vm(); vm.hasCompiledCode() && AOT::tryCallAsyncGeneratorBody(globalObject, vm, generator, resumeValue, resumeMode, microtaskCallCache))
+        return;
+#endif
+    callAsyncGeneratorBodyFunction(globalObject, generator, resumeValue, resumeMode, microtaskCallCache);
 }
 
 void finishAsyncGeneratorBodyCall(JSGlobalObject* globalObject, JSAsyncGenerator* generator, JSValue value, JSValue error, MicrotaskCallCache* microtaskCallCache)
@@ -1246,6 +1243,12 @@ static void runModuleRegistryFetchSettled(JSGlobalObject* globalObject, VM& vm, 
         }
         const bool mayBeMade = compiled && compiled->isFileYetToBeEvaluated();
 #endif
+#if USE(BUN_JSC_ADDITIONS)
+        bool hasFailed = entry->loader()->failLoadWithoutModuleSource(globalObject, entry, moduleData, modulePromise);
+        RETURN_IF_EXCEPTION(scope, void());
+        if (hasFailed)
+            return;
+#endif
         JSPromise* makeModulePromise = entry->loader()->makeModule(globalObject, entry->key(), moduleData);
         if (scope.exception()) {
             modulePromise->rejectWithCaughtException(vm, scope);
@@ -1328,6 +1331,7 @@ static void runModuleGraphLoadingError(JSGlobalObject* globalObject, VM& vm, Int
         }
 #if ENABLE(AOT)
         if (vm.hasCompiledCode()) {
+            state = AOT::ModuleRecord::stateOfFailedLoad(globalObject, *state);
             AOT::ModuleRecord::didFailToLoad(globalObject, *state);
             scope.assertNoExceptionExceptTermination();
         }
@@ -1350,7 +1354,7 @@ static void runModuleLoadStep(JSGlobalObject* globalObject, VM& vm, InternalMicr
 #if ENABLE(AOT)
     // hostLoadImportedModule() may have stored another promise in the entry, for modules that imported the entry point while its graph was loading. However this step ends the load, that promise settles with it.
     auto settleLoadPromiseInEntry = makeScopeExit([&] {
-        if (loadPromise->status() == JSPromise::Status::Pending || context->step() == ModuleLoadingContext::Step::Cached || !vm.hasCompiledCode())
+        if (loadPromise->status() == JSPromise::Status::Pending || context->step() == ModuleLoadingContext::Step::Finish || !vm.hasCompiledCode())
             return;
         JSPromise* promiseInEntry = context->entry()->loadPromise();
         if (promiseInEntry == loadPromise || promiseInEntry->status() != JSPromise::Status::Pending)
@@ -1450,8 +1454,8 @@ static void runModuleLoadStep(JSGlobalObject* globalObject, VM& vm, InternalMicr
         }
         return;
     }
-    case ModuleLoadingContext::Step::Cached: {
-        // Cached loadPromise settled: on fulfillment, call finishLoading
+    case ModuleLoadingContext::Step::Finish: {
+        // modulePromise or existing loadPromise settled: on fulfillment, call finishLoading
         if (status == JSPromise::Status::Fulfilled) {
             auto* module = downcast<AbstractModuleRecord>(argument1);
             context->loader()->finishLoadingImportedModule(globalObject, context->referrer(), context->moduleRequest(), context->payload(), module, context->scriptFetcher());
@@ -1492,6 +1496,10 @@ static void runModuleLoadTopSettled(JSGlobalObject* globalObject, VM& vm, Intern
         ScriptFetcher* scriptFetcher = context->scriptFetcher();
 
 #if USE(BUN_JSC_ADDITIONS)
+        // See ModuleRegistryEntry::isRequestedAtSourcePhaseOnly(). An entry that is there already was made for another request.
+        if (context->moduleRequest().m_phase == ModulePhase::Source && !context->loader()->getRegisteredMayBeNull(specifier, type))
+            context->loader()->ensureRegistered(globalObject, specifier, type)->setIsRequestedAtSourcePhaseOnly(true);
+
         // ModuleRegistryEntry::provideModule(): the entry already holds its record, nothing to provide.
 #if ENABLE(AOT)
         // No registry entry holds the record that the fetch hook returns for a compiled module yet. Without one the module would be fetched again.
@@ -1509,9 +1517,16 @@ static void runModuleLoadTopSettled(JSGlobalObject* globalObject, VM& vm, Intern
         }
 #endif
 
+        if (context->moduleRequest().m_phase == ModulePhase::Source) {
+            // A source phase import needs the module record only: do not load the dependencies, link or evaluate.
+            ModuleRegistryEntry* entry = context->loader()->ensureRegistered(globalObject, specifier, type);
+            intermediatePromise->pipeFrom(vm, entry->ensureModulePromise(globalObject));
+            return;
+        }
+
         JSPromise* statePromise = JSPromise::create(vm, globalObject->promiseStructure());
         statePromise->markAsHandled();
-        AbstractModuleRecord::ModuleRequest request { specifier, context->moduleRequest().m_attributes };
+        const auto& request = context->moduleRequest();
         // combinedCell is the host-defined payload AND the AND-join state for loadPromise+statePromise.
         // For dynamic import we wrap statePromise; for graph load we use the ModuleGraphLoadingState directly.
         JSCell* combinedCell;
@@ -1521,10 +1536,12 @@ static void runModuleLoadTopSettled(JSGlobalObject* globalObject, VM& vm, Intern
         if (context->useImportMap())
             innerLoadFlags.add(ModuleLoadFlag::UseImportMap);
         if (context->dynamic()) {
+            // The payload keeps whether the import is deferred: the AOT runtime queues the job of ContinueDynamicImport again from it.
+            bool deferred = request.m_phase == ModulePhase::Defer;
 #if USE(BUN_JSC_ADDITIONS)
-            combinedCell = ModuleLoaderPayload::create(vm, statePromise, context->deferred(), context->referrerAsyncOrder());
+            combinedCell = ModuleLoaderPayload::create(vm, statePromise, deferred, context->referrerAsyncOrder());
 #else
-            combinedCell = ModuleLoaderPayload::create(vm, statePromise, context->deferred());
+            combinedCell = ModuleLoaderPayload::create(vm, statePromise, deferred);
 #endif
             loadPromise = context->loader()->loadModule(globalObject, globalObject, request, combinedCell, scriptFetcher, innerLoadFlags);
         } else {
@@ -1780,7 +1797,7 @@ static void resolveDeferredImportNamespace(JSGlobalObject* globalObject, VM& vm,
     // ContinueDynamicImport, fulfilledClosure with phase = defer
     // https://tc39.es/proposal-defer-import-eval/#sec-ContinueDynamicImport
     // Let namespace be GetModuleNamespace(module, phase).
-    JSObject* moduleNamespace = module->moduleNamespaceObject(globalObject, AbstractModuleRecord::ModulePhase::Defer);
+    JSObject* moduleNamespace = module->moduleNamespaceObject(globalObject, ModulePhase::Defer);
     if (scope.exception()) [[unlikely]] {
         capabilityPromise->rejectWithCaughtException(vm, scope);
         return;
@@ -1985,6 +2002,35 @@ static void runImportModuleNamespace(JSGlobalObject* globalObject, VM& vm, Inter
         AOT::didSettleLoad(resultPromise);
 #endif
     return;
+}
+
+static void runImportModuleSource(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue, JSValue, MicrotaskCallCache*)
+{
+    // requestImportModule: module source getter
+    // https://tc39.es/proposal-source-phase-imports/#sec-ContinueDynamicImport
+    // argument0 = resultPromise
+    // argument1 = AbstractModuleRecord* or error
+    // argument2 = unused
+    auto* resultPromise = uncheckedDowncast<JSPromise>(argument0);
+    auto status = static_cast<JSPromise::Status>(payload);
+    if (status != JSPromise::Status::Fulfilled) {
+        resultPromise->reject(vm, argument1);
+        return;
+    }
+
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    auto* module = downcast<AbstractModuleRecord>(argument1);
+    JSObject* moduleSource = module->moduleSource(globalObject);
+    if (scope.exception()) [[unlikely]] {
+        resultPromise->rejectWithCaughtException(vm, scope);
+        return;
+    }
+    if (!moduleSource) {
+        resultPromise->reject(vm, createSyntaxError(globalObject, makeString("Module '"_s, StringView(module->moduleKey().impl()), "' does not have a source representation."_s)));
+        return;
+    }
+    scope.release();
+    resultPromise->resolve(globalObject, vm, moduleSource);
 }
 
 static NEVER_INLINE void promiseResolveWithoutHandlerJobSlow(JSGlobalObject* globalObject, VM& vm, JSValue capability, JSValue resolution, JSPromise::Status status)
@@ -2522,6 +2568,11 @@ static void runCompiledModuleImportStep(JSGlobalObject*, VM&, InternalMicrotask,
 {
     AOT::runCompiledModuleImportStep(argument0, argument1, argument2, payload);
 }
+
+static void runCompiledModuleLoadStep(JSGlobalObject* globalObject, VM&, InternalMicrotask, uint8_t, JSValue argument0, JSValue, JSValue, JSValue, MicrotaskCallCache*)
+{
+    AOT::runCompiledModuleLoadStep(globalObject, argument0);
+}
 #endif
 
 static void runAsyncFromSyncIteratorContinue(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue, JSValue argument1, JSValue argument2, JSValue argument3, MicrotaskCallCache* microtaskCallCache)
@@ -2604,8 +2655,7 @@ static void runBunPerformMicrotaskJob(JSGlobalObject* globalObject, VM& vm, Inte
         return;
 
 #if ENABLE(AOT)
-    if (vm.hasCompiledCode() && argument2.isEmpty() && argument3.isEmpty() && argument1.isUndefined() && AOT::canEnterJobFunction(globalObject, vm, job)
-        && (!vm.isAsyncContextTrackingEnabled() || AsyncContextSwapScope::current(vm, globalObject).isUndefined())) {
+    if (vm.hasCompiledCode() && argument2.isEmpty() && argument3.isEmpty() && AOT::canEnterJobFunction(globalObject, vm, job)) {
         scope.release();
         LEAVE_FOR_COMPILED_JOB(AOT::runFunctionJob(globalObject, vm, task, payload, job, argument1, argument2, argument3, microtaskCallCache));
     }

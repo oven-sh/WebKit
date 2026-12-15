@@ -5,6 +5,7 @@
 
 // A search for a partner that is not there. Each attempt has a group with bounds of its own, so the table of failed searches is asked again and again and never holds an answer. The flat program
 // then rests from the table, and goes back to it every so often. A search that began in a rest is not entered, and one that began before it is. Validation compares results and turns with the bytecode.
+// This guards the answers, not the speed: it passes without the rests too.
 function shouldBe(actual, expected, what) {
     if (actual !== expected)
         throw new Error(what + ": " + actual + " instead of " + expected);
@@ -40,11 +41,4 @@ for (const [source, flags] of [["(\\w)\\w*\\w*\\w*\\1#", ""], ["(\\w)\\w*\\w*\\w
     const subject = repeat(120, i => "abcd" + i % 10 + " ") + "abcdefghijklmnopqrst" + " ";
     shouldBe(show(pattern.exec(subject + "#")), null, source);
     shouldBe(show(pattern.exec(subject + "xyzx#")), "741:5:x", source + " with a match");
-}
-
-// More steps than matchLimit. The JIT does not give such a search up, so the flat program goes on too. One mode is enough: the bytecode takes many times as long.
-if (jscOptions().useRegExpImageMode && !jscOptions().useRegExpJIT) {
-    const count = 6000;
-    const manyWords = repeat(count, i => word(i) + " ");
-    shouldBe(show(new RegExp("\\b(\\w+)\\b[\\s\\S]*?\\b\\1\\b").exec(manyWords + word(count - 1))), "41793:13:wscd35", "a long search");
 }

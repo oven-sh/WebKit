@@ -55,6 +55,8 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC {
 
+class AbstractModuleSourceConstructor;
+class AbstractModuleSourcePrototype;
 class ArrayAllocationProfile;
 class ArrayConstructor;
 class ArrayIteratorPrototype;
@@ -133,6 +135,7 @@ enum class ErrorType : uint8_t;
 enum class LinkTimeConstant : int32_t;
 enum class FunctionConstructionMode : uint8_t;
 enum class JSPromiseRejectionOperation : unsigned;
+enum class ModulePhase : uint8_t;
 
 struct GlobalObjectMethodTable;
 
@@ -203,7 +206,7 @@ constexpr bool typeExposedByDefault = true;
     macro(WebAssemblyInstance,     webAssemblyInstance,     webAssemblyInstance,     JSWebAssemblyInstance,     Instance,     object, typeExposedByDefault) \
     macro(WebAssemblyLinkError,    webAssemblyLinkError,    webAssemblyLinkError,    ErrorInstance,             LinkError,    error,  typeExposedByDefault) \
     macro(WebAssemblyMemory,       webAssemblyMemory,       webAssemblyMemory,       JSWebAssemblyMemory,       Memory,       object, typeExposedByDefault) \
-    macro(WebAssemblyModule,       webAssemblyModule,       webAssemblyModule,       JSWebAssemblyModule,       Module,       object, typeExposedByDefault) \
+    macro(WebAssemblyModule,       webAssemblyModule,       webAssemblyModule,       JSWebAssemblyModule,       Module,       webAssemblyModuleBase, typeExposedByDefault) \
     macro(WebAssemblyRuntimeError, webAssemblyRuntimeError, webAssemblyRuntimeError, ErrorInstance,             RuntimeError, error,  typeExposedByDefault) \
     macro(WebAssemblySuspendError, webAssemblySuspendError, webAssemblySuspendError, ErrorInstance,             SuspendError, error,  typeExposedByDefault) \
     macro(WebAssemblySuspending,   webAssemblySuspending,   webAssemblySuspending,   JSWebAssemblySuspendingWrapper, Suspending, object, typeExposedByDefault) \
@@ -405,6 +408,8 @@ public:
 
     WriteBarrierStructureID m_objectStructureForObjectConstructor;
 
+    mutable WriteBarrierStructureID m_structureOfStackTraceLimit;
+    mutable PropertyOffset m_offsetOfStackTraceLimit { invalidOffset };
 #if USE(BUN_JSC_ADDITIONS)
     WriteBarrierStructureID m_internalFieldTupleStructure;
 #endif
@@ -515,6 +520,9 @@ public:
     WriteBarrier<GetterSetter> m_promiseSpeciesGetterSetter;
     WriteBarrier<JSObject> m_unhandledRejectionCallback;
 
+    LazyProperty<JSGlobalObject, AbstractModuleSourcePrototype> m_abstractModuleSourcePrototype;
+    LazyProperty<JSGlobalObject, AbstractModuleSourceConstructor> m_abstractModuleSourceConstructor;
+
     LazyProperty<JSGlobalObject, JSTypedArrayViewPrototype> m_typedArrayProto;
     LazyProperty<JSGlobalObject, JSTypedArrayViewConstructor> m_typedArraySuperConstructor;
     
@@ -548,7 +556,13 @@ public:
 
 #if ENABLE(REMOTE_INSPECTOR)
     // FIXME: <http://webkit.org/b/246237> Local inspection should be controlled by `inspectable` API.
-    std::unique_ptr<Inspector::JSGlobalObjectInspectorController> m_inspectorController;
+    // Null in an executable from which --trim removed the Inspector, like m_inspectorDebuggable.
+    struct InspectorControllerDeleter {
+        InspectorControllerDeleter() = default;
+        InspectorControllerDeleter(std::default_delete<Inspector::JSGlobalObjectInspectorController>) { }
+        JS_EXPORT_PRIVATE void operator()(Inspector::JSGlobalObjectInspectorController*) const;
+    };
+    std::unique_ptr<Inspector::JSGlobalObjectInspectorController, InspectorControllerDeleter> m_inspectorController;
     // Not const as upstream has it: Bun replaces the debuggable that init() makes with one of a class of its own (Bun__ensureDebugger()).
     RefPtr<JSGlobalObjectDebuggable> m_inspectorDebuggable;
 #endif
@@ -1108,7 +1122,14 @@ public:
     Structure* asyncDisposableStackStructure() const { return m_asyncDisposableStackStructure.get(this); }
     Structure* restParameterStructure() const { return arrayStructureForIndexingTypeDuringAllocation(ArrayWithContiguous); }
     Structure* originalRestParameterStructure() const { return originalArrayStructureForIndexingType(ArrayWithContiguous); }
+    JSObject* abstractModuleSourcePrototype() const;
+    JS_EXPORT_PRIVATE JSObject* abstractModuleSourceConstructor() const;
 #if ENABLE(WEBASSEMBLY)
+    JSObject* webAssemblyModuleBasePrototype() const;
+    // The parents of the WebAssembly constructors, by the prototypeBase of FOR_EACH_WEBASSEMBLY_CONSTRUCTOR_TYPE.
+    JSObject* objectConstructorBase() const;
+    JSObject* errorConstructorBase() const;
+    JSObject* webAssemblyModuleBaseConstructorBase() const;
     Structure* webAssemblyModuleRecordStructure() const { return m_webAssemblyModuleRecordStructure.get(this); }
     Structure* webAssemblyFunctionStructure() const { return m_webAssemblyFunctionStructure.get(this); }
     Structure* webAssemblyWrapperFunctionStructure() const { return m_webAssemblyWrapperFunctionStructure.get(this); }
@@ -1215,8 +1236,11 @@ public:
 
 #if ENABLE(REMOTE_INSPECTOR)
     // FIXME: <http://webkit.org/b/246237> Local inspection should be controlled by `inspectable` API.
+    bool hasInspectorController() const { return !!m_inspectorController; }
     NODELETE Inspector::JSGlobalObjectInspectorController& inspectorController() const;
     JSGlobalObjectDebuggable& inspectorDebuggable() { return *m_inspectorDebuggable; }
+    void createInspectorController();
+    void disconnectInspectorController();
 #endif
 
     void bumpGlobalLexicalBindingEpoch(VM&);
