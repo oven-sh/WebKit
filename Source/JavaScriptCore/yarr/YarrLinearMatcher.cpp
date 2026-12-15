@@ -313,7 +313,9 @@ bool LinearMatcher::isOfUse(const Search& search) const
 // While the table has a chance, it is the better choice: it can be the only one that makes all the matches linear together.
 bool LinearMatcher::mayPreferBacktracking(const Search& search) const
 {
-    return isCompiled() && !m_pattern->hasBackReferences && search.isOverBudget() && (search.trust < 0 || search.isOutOfMemory);
+    if (!isCompiled() || !search.isOverBudget())
+        return false;
+    return m_pattern->hasBackReferences ? !isOfUse(search) : search.trust < 0 || search.isOutOfMemory;
 }
 
 // Either engine can be the slower one by any factor, so they take turns. This one gets as many steps as
@@ -398,22 +400,26 @@ std::optional<MatchResult> LinearMatcher::tryToGoFirst(const Request& request, R
     Search& search = m_searches[index];
     std::optional<MatchResult> result;
     if (int64_t allowance = search.allowanceToGoFirst) {
-        ++counts.overBudget;
-        // The table may do better further on, and still gets its share.
-        search.wasteOfMatch = 0;
-        earn(search, allowance / growthOfPreferredBacktracking);
-        if (search.tableGoesFirst())
-            result = takeTurnOfTable(request, search);
-        counts.answeredByLinearEngine += !!result;
-        if (search.trust >= 0)
-            search.allowanceToGoFirst = 0;
+        // It has none where this engine is of no use.
+        bool hasBudget = allowance < ampleSteps;
+        if (hasBudget) {
+            // The table may do better further on, and still gets its share.
+            search.wasteOfMatch = 0;
+            earn(search, allowance / growthOfPreferredBacktracking);
+            if (search.tableGoesFirst())
+                result = takeTurnOfTable(request, search);
+            counts.answeredByLinearEngine += !!result;
+            if (search.trust >= 0)
+                search.allowanceToGoFirst = 0;
+        }
         if (!result) {
             result = backtrack(allowance);
             if (result->start == static_cast<size_t>(JSRegExpResult::ErrorHitLimit)) {
                 search.distrustBacktracking();
-                return std::nullopt;
+                return takeTurns(request, result->end, counts, backtrack);
             }
         }
+        counts.overBudget += hasBudget;
     } else {
         result = matchWithTable(request, search);
         counts.answeredByLinearEngine += !!result;

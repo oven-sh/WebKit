@@ -35,6 +35,7 @@ shouldBeWithin(nextMatches(lookingAheadThrough(20), `${"9".repeat(1000)}\n`.repe
     const subject = `bb${"a".repeat(14000)}b`.padEnd(17000, "-");
     nextMatches(regExp, subject, 4002);
     shouldBeWithin(nextMatches(regExp, subject, 10000).answeredByLinearEngine, 8, 1000, "table behind many losses");
+    shouldBeWithin(nextMatches(regExp, subject, 1).overBudget, 1, 1, "a match that needs more than those before");
 }
 
 // The automata lose many matches, and then only they can help: the table of this pattern and subject would take too long to fill.
@@ -48,3 +49,6 @@ if (!jscOptions().useRegExpImageMode) {
 
 // Each match reads a few hundred characters once, and no two paths through the table meet.
 shouldBeWithin(nextMatches(/a(?=(.{1,300}))/g, "a".repeat(8300), 8000).stepsOfLinearEngine, 1, 4e6, "windows");
+
+// The texts are many, so the subject is left to backtracking. No match has to be made twice from then on.
+shouldBeWithin(nextMatches(/\b(\w+)\b(?=.*\b\1\b)/g, Array.from({ length: 2000 }, (_, i) => "w" + i % 1000).join(" "), 1000).overBudget, 1, 700, "many texts");

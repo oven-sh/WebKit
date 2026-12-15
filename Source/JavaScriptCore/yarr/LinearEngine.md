@@ -68,6 +68,7 @@ for each attempt. Matching backreferences is NP-hard, so no engine is linear for
    finishes matches that are over budget, and gets less once hundreds of them have cost it more than backtracking.
 7. Where the table falls behind like that, each match reads far but hardly repeats itself, and backtracking is the fastest. The next
    matches then begin on it with the allowance that the last one needed (`Search::allowanceToGoFirst`). The table still gets its share.
+   Where backreferences have made this engine leave a subject to backtracking, they begin without a budget.
 8. When backtracking reaches `Yarr::matchLimit` or runs out of memory, with a budget or without, the linear engine goes on alone.
 
 Steps 3 and 5 have a price: `/foo(?=.*bar)/g` with a few matches in each long line takes up to three times as long. It can be
