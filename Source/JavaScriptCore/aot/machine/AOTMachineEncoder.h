@@ -197,9 +197,9 @@ public:
     const PatchOperation* m_callThatLeftFlags { nullptr };
     bool m_mayEndLoop { false };
     void encodeSteps(uint32_t begin, uint32_t end);
-    bool keepsFlagsUpToTerminator(const Step* call, const Step* end) const;
-    void joinTestOfResult(PatchOperation* call);
-    std::optional<MacroAssembler::RelationalCondition> conditionLeftInFlagsByCall(const Step&, const Operation* predicate) const;
+    bool keepsFlagsUpToTerminator(const Step* call) const;
+    NEVER_INLINE void joinTestOfResult(const Step&, PatchOperation* call);
+    NEVER_INLINE std::optional<MacroAssembler::RelationalCondition> conditionLeftInFlagsByCall(const Step&, const Operation* predicate) const;
     void encodeExecute(const Step&);
     ALWAYS_INLINE void encodeExecuteInline(const Step&);
     void storeToSpillIfSpilled(const Operation* value)

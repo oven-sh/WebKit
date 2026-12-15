@@ -8072,13 +8072,14 @@ void CodeGenerator::findBoxesOnlyTakenAsNumbers()
     auto isBoxed = [&](ValueID value) {
         return value && !code().isConstant(value) && representationOf(value) == Representation::JSValue;
     };
+    size_t numberOfBoxesLeft = boxes.size();
     BitVector takenOtherwise;
     Vector<ValueID, 32> pending;
     auto noteTakenOtherwise = [&](ValueID value) {
         if (isBoxed(value) && !takenOtherwise.set(value.index()))
             pending.append(value);
     };
-    Vector<std::pair<ValueID, ValueID>, 32> namesBehind;
+    Vector<std::pair<ValueID, ValueID>, 32> argumentsOfParameters;
     for (BlockID id : m_order) {
         const Block& block = code().at(id);
         block.terminator.forEachChild(noteTakenOtherwise);
@@ -8093,27 +8094,39 @@ void CodeGenerator::findBoxesOnlyTakenAsNumbers()
                 if (edgeID == handler || representationOf(parameters[index]) != Representation::JSValue)
                     noteTakenOtherwise(arguments[index]);
                 else
-                    namesBehind.append({ parameters[index], arguments[index] });
+                    argumentsOfParameters.append({ parameters[index], arguments[index] });
             }
         });
-        for (ValueID value : code().valuesOf(id)) {
+    }
+    std::ranges::sort(argumentsOfParameters);
+    auto followPending = [&] {
+        while (!pending.isEmpty()) {
+            ValueID taken = pending.takeLast();
+            const Operation& operation = code().at(taken);
+            if (operation.opcode == Opcode::Narrowed) {
+                operation.forEachOperand([&](ValueID operand, uint32_t operandIndex) {
+                    if (!operandIndex)
+                        noteTakenOtherwise(operand);
+                });
+            } else if (operation.opcode == Opcode::Box)
+                numberOfBoxesLeft -= boxes.contains(taken);
+            else {
+                for (auto [parameter, argument] : std::ranges::equal_range(argumentsOfParameters, taken, { }, &std::pair<ValueID, ValueID>::first))
+                    noteTakenOtherwise(argument);
+            }
+        }
+        return numberOfBoxesLeft;
+    };
+    for (size_t position = m_order.size(); position-- && followPending();) {
+        for (ValueID value : code().valuesOf(m_order[position])) {
             const Operation& operation = code().at(value);
             operation.forEachOperand([&](ValueID operand, uint32_t operandIndex) {
-                if (!isBoxed(operand))
-                    return;
                 if (takesOperandOtherwise(operation, operandIndex))
                     noteTakenOtherwise(operand);
-                else if (operation.opcode == Opcode::Narrowed)
-                    namesBehind.append({ value, operand });
             });
         }
     }
-    std::ranges::sort(namesBehind);
-    while (!pending.isEmpty()) {
-        ValueID taken = pending.takeLast();
-        for (auto [name, behind] : std::ranges::equal_range(namesBehind, taken, { }, &std::pair<ValueID, ValueID>::first))
-            noteTakenOtherwise(behind);
-    }
+    followPending();
     for (ValueID box : boxes) {
         if (!takenOtherwise.get(box.index()))
             m_boxesOnlyTakenAsNumbers.set(box.index());

@@ -1097,7 +1097,7 @@ StubCallResult RuntimeCallEmitter::emitCall(const OperationContext* context, con
     if (mayBeShared)
         m_out.recordPurePatch(patchpoint);
 
-    if (returns && isCallOfStub) {
+    if (returns && isCallOfStub && (shape->leavesTestOfResultInFlags || shape->calleeMayTestResult)) {
         patchpoint->setLeavesTestOfResultInFlags(shape->leavesTestOfResultInFlags);
         patchpoint->setCalleeMayTestResult(shape->calleeMayTestResult && !options.immediate && !options.emitterOfStubCall);
     }

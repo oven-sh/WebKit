@@ -1039,11 +1039,12 @@ static NEVER_INLINE PatchOperation* findCalleeThatDoesMoveOutOfResultItself(cons
     WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 }
 
-bool Encoder::keepsFlagsUpToTerminator(const Step* call, const Step* end) const
+bool Encoder::keepsFlagsUpToTerminator(const Step* call) const
 {
     const BlockSteps& stepsOfBlock = stepsOf(m_block);
     WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
-    if (end != m_steps + stepsOfBlock.end || stepsOfBlock.beginOfEdgeMoves < stepsOfBlock.endOfEdgeMoves)
+    const Step* const end = m_steps + stepsOfBlock.end;
+    if (call < m_steps + stepsOfBlock.begin || call >= end || stepsOfBlock.beginOfEdgeMoves < stepsOfBlock.endOfEdgeMoves)
         return false;
     for (const Step* step = call + 1; step < end; ++step) {
         switch (step->kind) {
@@ -1065,9 +1066,11 @@ bool Encoder::keepsFlagsUpToTerminator(const Step* call, const Step* end) const
     return true;
 }
 
-void Encoder::joinTestOfResult(PatchOperation* call)
+void Encoder::joinTestOfResult(const Step& step, PatchOperation* call)
 {
     Operation* terminator = m_block->last();
+    if ((terminator->opcode() != Patch && terminator->opcode() != Branch) || !keepsFlagsUpToTerminator(&step))
+        return;
     if (call->calleeMayTestResult() && terminator->opcode() == Patch) {
         auto* test = static_cast<PatchOperation*>(terminator);
         if (!test->branchesOnTruthOfOperand() || test->operands()[0] != call)
@@ -1082,7 +1085,7 @@ void Encoder::joinTestOfResult(PatchOperation* call)
 
 std::optional<MacroAssembler::RelationalCondition> Encoder::conditionLeftInFlagsByCall(const Step& step, const Operation* predicate) const
 {
-    if (!m_callThatLeftFlags || step.operation != m_block->last())
+    if (step.operation != m_block->last())
         return std::nullopt;
     MacroAssembler::RelationalCondition condition = MacroAssembler::NotEqual;
     if (isFused(predicate) && (predicate->opcode() == Equal || predicate->opcode() == NotEqual) && inlineChildWithoutCheck(predicate, 1)->isInt(0)) {
@@ -1140,11 +1143,6 @@ void Encoder::encodeSteps(uint32_t begin, uint32_t end)
                 continue;
             }
             ++m_numberOfOperationsEncoded;
-            if (opcode == Patch) {
-                auto* call = static_cast<PatchOperation*>(step.operation);
-                if ((call->calleeMayTestResult() || call->leavesTestOfResultInFlags()) && keepsFlagsUpToTerminator(current, endOfSteps))
-                    joinTestOfResult(call);
-            }
             encodeExecuteInline(step);
             storeToSpillIfSpilled(step.operation);
             continue;
@@ -1300,8 +1298,11 @@ ALWAYS_INLINE_INTO_OTHER_FILES void Encoder::encodeExecuteInline(const Step& ste
 
     case Patch: {
         PatchOperation* patch = operation->as<PatchOperation>();
-        if (!patch->onlyKeepsChildrenAlive)
+        if (!patch->onlyKeepsChildrenAlive) {
+            if (patch->calleeMayTestResult() || patch->leavesTestOfResultInFlags())
+                joinTestOfResult(step, patch);
             encodePatch(step, patch);
+        }
         return;
     }
 
