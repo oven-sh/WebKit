@@ -112,6 +112,10 @@ static ProgramTables makeHeaderOfProgramTables(const TableInputs& inputs, const 
         header.flags |= ProgramTables::endsThreadsBeforeFatalError;
     if (inputs.facts.sharing().mustHideNativeRoots())
         header.flags |= ProgramTables::hidesNativeRoots;
+    if (inputs.facts.sharing().mustRefuseAddons())
+        header.flags |= ProgramTables::refusesAddons;
+    if (inputs.facts.sharing().mustRefuseNativeLibraries())
+        header.flags |= ProgramTables::refusesNativeLibraries;
     header.instanceSizes = numbers.instanceSizes();
     header.numberOfShapes = shapes.numberOfShapes();
     header.firstEnvironmentShape = shapes.firstEnvironmentShape();

@@ -54,6 +54,8 @@ struct SharingTables {
     Vector<Sharing> kinds;
     std::optional<Vector<FunctionID>> onlyEntriesOfThreads;
     bool mustHideCurrentThread { false };
+    bool mustRefuseAddons { false };
+    bool mustRefuseNativeLibraries { false };
     BitVector membersToLock;
     bool mayChangeStorageOfSharedViews { true };
     Vector<Wire::SharingRemarkRecord> remarks;
@@ -2098,6 +2100,16 @@ BitVector SharingFacts::membersToLock() const
     return m_tables ? m_tables->membersToLock : BitVector();
 }
 
+bool SharingFacts::mustRefuseAddons() const
+{
+    return m_tables && m_tables->mustRefuseAddons;
+}
+
+bool SharingFacts::mustRefuseNativeLibraries() const
+{
+    return m_tables && m_tables->mustRefuseNativeLibraries;
+}
+
 bool SharingFacts::mustHideCurrentThread() const
 {
     return m_tables && m_tables->mustHideCurrentThread;
@@ -2410,18 +2422,62 @@ static void expectReshapingsForSharing(const Facts& facts, SharingTables& tables
     }
 }
 
-static bool spellsAddonForSharing(const Facts& facts, BuiltinID dlopen)
+struct LoadersSpelledForSharing {
+    bool ofAddons { false };
+    bool ofLibraries { false }; // Those of bun:ffi and SQLite.
+};
+
+// By name alone, on any receiver. One too many only costs the analysis, and one too few makes the executable refuse a load.
+static LoadersSpelledForSharing findLoadersSpelledForSharing(const Facts& facts)
 {
     const Program& program = facts.program();
-    StringID name = program.at(program.keyOf(program.builtins().at(dlopen).name)).text;
-    return someBodyNamesForSharing(facts, dlopen, BodiesForSharing::OutsideLibrary) || std::ranges::any_of(program.modules, [&](const Module& module) {
-        auto textOf = [&](StringID id) { return StringView(byteCast<Latin1Character>(program.string(id))); };
-        return textOf(module.displayPath).endsWith(".node"_s) || (textOf(module.path) == "node:process"_s && std::ranges::any_of(module.syntheticExports, [&](const SyntheticExport& entry) { return entry.name == name && entry.variable; }));
-    });
+    const BuiltinTable& builtins = program.builtins();
+    LoadersSpelledForSharing spelled;
+    auto textOf = [&](StringID id) { return id ? StringView(byteCast<Latin1Character>(program.string(id))) : StringView(); };
+    auto note = [&](StringID id) {
+        StringView name = textOf(id);
+        spelled.ofAddons |= name == "dlopen"_s;
+        spelled.ofLibraries |= name == "FFI"_s || name == "loadExtension"_s || name == "setCustomSQLite"_s;
+    };
+    for (const Module& module : program.modules) {
+        spelled.ofAddons |= textOf(module.displayPath).endsWith(".node"_s);
+        if (textOf(module.path) == "bun:ffi"_s) {
+            spelled.ofLibraries = true;
+            continue;
+        }
+        for (const SyntheticExport& entry : module.syntheticExports) {
+            if (entry.variable && module.kind != ModuleKind::Data)
+                note(entry.name);
+        }
+    }
+    for (uint32_t index = 0; index < program.functions.size(); ++index) {
+        const BodyIndex* body = isLibraryCode(program, program.functions[index]) ? nullptr : facts.bodies().find(FunctionID(index));
+        for (uint32_t i = 0; body && i < body->numberOfValues(); ++i) {
+            BodyValue value = body->value(ValueID(i));
+            if (value.opcode() == Opcode::String)
+                note(value.string());
+            else if ((value.opcode() == Opcode::PropGet || value.opcode() == Opcode::SuperGet) && value.key()) {
+                StringID name = program.at(value.key()).text;
+                note(name);
+                spelled.ofAddons |= textOf(name) == ".node"_s; // Of require.extensions.
+            }
+            for (BuiltinID id = value.opcode() == Opcode::Builtin ? value.builtin() : BuiltinID(); id && id != Builtins::GlobalThis; id = builtins.at(id).holder) {
+                if (BuiltinName name = builtins.at(id).name)
+                    note(program.at(program.keyOf(name)).text);
+            }
+        }
+    }
+    return spelled;
+}
+
+// Without the analysis there would be nothing to check.
+static bool assumesNoAddonForSharing(Wire::SharingSwitch switches)
+{
+    return hasFlag(switches, Wire::SharingSwitch::AssumeNoAddon) || hasFlag(switches, Wire::SharingSwitch::CheckSharingAtRunTime);
 }
 
 // Why the program is not analyzed, if that is known without trying.
-static std::optional<Wire::SharingRemarkRecord> findObstacleForSharing(const Facts& facts, Wire::SharingSwitch switches)
+static std::optional<Wire::SharingRemarkRecord> findObstacleForSharing(const Facts& facts, Wire::SharingSwitch switches, LoadersSpelledForSharing spelled)
 {
     using Kind = Wire::SharingRemarkKind;
     const Program& program = facts.program();
@@ -2461,12 +2517,11 @@ static std::optional<Wire::SharingRemarkRecord> findObstacleForSharing(const Fac
             return obstacle(Kind::ListsNativeRoots);
     }
 
-    // Without the analysis there would be nothing to check.
-    if (hasFlag(switches, Wire::SharingSwitch::AssumeNoAddon) || hasFlag(switches, Wire::SharingSwitch::CheckSharingAtRunTime))
+    if (assumesNoAddonForSharing(switches))
         return std::nullopt;
     for (const UnseenCodeRecord& load : facts.loadsOfMachineCode()) {
         // Nearly every large program loses sight of `process`.
-        bool isOnlyInReach = builtins.tokenOf(BuiltinID(load.builtin)) == "ProcessDlopen"_s && !spellsAddonForSharing(facts, BuiltinID(load.builtin));
+        bool isOnlyInReach = builtins.tokenOf(BuiltinID(load.builtin)) == "ProcessDlopen"_s && !spelled.ofAddons;
         if (SharingAnalysis::mayLoadAddon(builtins, load) && !isOnlyInReach)
             return obstacle(Kind::LoadsAddon, load.witness.location);
     }
@@ -2474,6 +2529,9 @@ static std::optional<Wire::SharingRemarkRecord> findObstacleForSharing(const Fac
         if (SharingAnalysis::loadsCodeFromDisk(record))
             return obstacle(Kind::LoadsCodeFromDisk, record.witness.location);
     }
+    // The executable could not tell the loads of the program from those of unseen code.
+    if (facts.unseenCodeCanRun() && (spelled.ofLibraries || spelled.ofAddons))
+        return obstacle(spelled.ofLibraries ? Kind::LoadsLibraryBesideUnseenCode : Kind::LoadsAddon);
     return std::nullopt;
 }
 
@@ -2484,9 +2542,12 @@ SharingFacts analyzeSharing(const Facts& facts, BuildContext& build)
     tables->injectedFaults = build.options().injectedFaults;
     bool explains = hasFlag(build.options().reports, Wire::ReportSet::Sharing);
     Wire::SharingSwitch switches = build.options().sharingSwitches;
-    auto obstacle = findObstacleForSharing(facts, switches);
+    LoadersSpelledForSharing spelled = findLoadersSpelledForSharing(facts);
+    auto obstacle = findObstacleForSharing(facts, switches, spelled);
     if (!obstacle && !SharingAnalysis::analyze(facts, switches, explains, *tables))
         obstacle.emplace().kind = Wire::SharingRemarkKind::IsTooComplex;
+    tables->mustRefuseAddons = !obstacle && !assumesNoAddonForSharing(switches);
+    tables->mustRefuseNativeLibraries = tables->mustRefuseAddons && facts.unseenCodeCanRun();
     expectReshapingsForSharing(facts, *tables);
     if (explains && obstacle)
         tables->remarks.append(*obstacle);

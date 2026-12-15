@@ -19,7 +19,7 @@ enum AllocationHeapCause { None NotTracked Escapes LiveAcrossSuspension Retained
 enum AllocationOutcome { Unknown Removed Heap }
 enum AllocationKind { Other Object Closure Environment Generator }
 enum SharingRemarkKind {
-    IsTurnedOff NamesNoThread LoadsAddon LoadsCodeFromDisk ListsNativeRoots ReplacesBuiltins AdmitsInspector ReplacesModules IsTooComplex
+    IsTurnedOff NamesNoThread LoadsAddon LoadsLibraryBesideUnseenCode LoadsCodeFromDisk ListsNativeRoots ReplacesBuiltins AdmitsInspector ReplacesModules IsTooComplex
     UnknownCodeStartsThreads ThreadRunsUnknownCode UnknownCodeSeesSharedValue ContinuesOnOtherThread SharedAccess AccessOfUnknownValue
 }
 enum ResultSection {

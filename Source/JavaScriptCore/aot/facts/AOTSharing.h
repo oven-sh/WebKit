@@ -130,6 +130,9 @@ public:
     BitVector membersToLock() const;
     // And the host not to list the objects that it keeps alive, which need not have escaped.
     bool mustHideNativeRoots() const { return m_tables && !sharesEverything(); }
+    // Nor to load an addon, nor any other native code if unseen code could ask for that.
+    bool mustRefuseAddons() const;
+    bool mustRefuseNativeLibraries() const;
 
     // Empty unless the build asks for ReportSet::Sharing.
     std::span<const Wire::SharingRemarkRecord> remarks() const;
