@@ -4068,7 +4068,7 @@ JSC_DEFINE_HOST_FUNCTION(functionSetSamplingProfilerThreadIsIdle, (JSGlobalObjec
     return JSValue::encode(jsUndefined());
 }
 
-// Returns { stackTraces: [{ timestamp, stopwatchTimestamp, frames: [name], urls: [url] }], withoutFrames: [{ state, first, last, count }] }, with times in milliseconds.
+// Returns { stackTraces: [{ timestamp, stopwatchTimestamp, frames: [name], urls: [url] }], withoutFrames: [{ state, first, last, count }], timestampOfDroppedSample }, with times in milliseconds.
 static EncodedJSValue releaseSamples(JSGlobalObject* globalObject, SamplingProfiler& samplingProfiler)
 {
     VM& vm = globalObject->vm();
@@ -4121,6 +4121,8 @@ static EncodedJSValue releaseSamples(JSGlobalObject* globalObject, SamplingProfi
     auto json = JSON::Object::create();
     json->setValue("stackTraces"_s, WTF::move(stackTraces));
     json->setValue("withoutFrames"_s, WTF::move(withoutFrames));
+    if (samples.timestampOfDroppedSample)
+        json->setDouble("timestampOfDroppedSample"_s, samples.timestampOfDroppedSample->secondsSinceEpoch().milliseconds());
     return JSValue::encode(JSONParse(globalObject, json->toJSONString()));
 }
 

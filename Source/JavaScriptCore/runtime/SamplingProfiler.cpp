@@ -836,7 +836,7 @@ void SamplingProfiler::Sampler::timerLoop()
 
         std::span<SamplingProfiler*> profilersToSample = std::ranges::partition(dueProfilers.mutableSpan(), [](SamplingProfiler* profiler) {
             assertIsHeld(profiler->m_lock);
-            return profiler->m_isWritingReport;
+            return profiler->m_isWritingReport || profiler->m_timestampOfDroppedSample;
         });
         Seconds stackTraceProcessingTime = 0_s;
         takeSample(profilersToSample, timingInterval, stackTraceProcessingTime);
@@ -1241,16 +1241,30 @@ IterationStatus SamplingProfiler::Sampler::takeStackTrace(std::span<SamplingProf
     return IterationStatus::Done;
 }
 
+template<typename T>
+bool SamplingProfiler::appendIfThereIsRoom(Vector<T>& vector, T&& item, MonotonicTime timestamp)
+{
+    static_assert(WTF::isValidCapacityForVector<T>(WTF::VectorBufferMalloc::nextCapacity(Samples::maximumSize)));
+    size_t maximumSize = Samples::maximumSize;
+    if (size_t size = Options::forceSamplingProfilerToBeFullAtSize()) [[unlikely]]
+        maximumSize = std::min(maximumSize, size);
+    if (m_stackTraces.size() + m_samplesWithoutFrames.size() < maximumSize && vector.tryAppend(WTF::move(item))) [[likely]]
+        return true;
+    m_timestampOfDroppedSample = timestamp;
+    return false;
+}
+
 void SamplingProfiler::appendStackTrace(MonotonicTime timestamp, SharedStackTrace& stackTrace)
 {
-    m_stackTraces.append({ timestamp, m_stopwatchTimestamp, { }, stackTrace });
+    appendIfThereIsRoom(m_stackTraces, { timestamp, m_stopwatchTimestamp, { }, stackTrace }, timestamp);
     m_canExtendLastSamplesWithoutFrames = false;
 }
 
 void SamplingProfiler::appendSampleWithoutFrames(MonotonicTime timestamp, ThreadState state)
 {
     if (!m_canExtendLastSamplesWithoutFrames || m_samplesWithoutFrames.last().state != state) {
-        m_samplesWithoutFrames.append({ state, timestamp, timestamp, 0 });
+        if (!appendIfThereIsRoom(m_samplesWithoutFrames, { state, timestamp, timestamp, 0 }, timestamp))
+            return;
         m_canExtendLastSamplesWithoutFrames = true;
     }
     m_samplesWithoutFrames.last().last = timestamp;
@@ -1721,6 +1735,7 @@ void SamplingProfiler::clearData()
     m_numberOfVerifiedStackTraces = 0;
     m_liveCellPointers.clear();
     m_samplesWithoutFrames.clear();
+    m_timestampOfDroppedSample = std::nullopt;
     m_canExtendLastSamplesWithoutFrames = false;
 }
 
@@ -1955,7 +1970,7 @@ auto SamplingProfiler::releaseSamples() -> Samples
         processUnverifiedStackTraces();
     }
 
-    Samples result { WTF::move(m_stackTraces), WTF::move(m_samplesWithoutFrames) };
+    Samples result { WTF::move(m_stackTraces), WTF::move(m_samplesWithoutFrames), m_timestampOfDroppedSample };
     clearData();
     return result;
 }
@@ -1981,6 +1996,7 @@ public:
         }
         m_stackTraces = profiler.m_stackTraces;
         m_timingInterval = profiler.m_timingInterval;
+        m_endsEarly = !!profiler.m_timestampOfDroppedSample;
     }
 
     ~Report()
@@ -1996,12 +2012,14 @@ public:
 
     std::span<StackTrace> stackTraces() LIFETIME_BOUND { return m_stackTraces.mutableSpan(); }
     Seconds timingInterval() const { return m_timingInterval; }
+    ASCIILiteral noteOnTotal() const { return m_endsEarly ? " (there was no room for more)"_s : ""_s; }
 
 private:
     SamplingProfiler& m_profiler;
     Vector<StackTrace> m_stackTraces;
     Seconds m_timingInterval;
     bool m_isYetToTakeFirstSample;
+    bool m_endsEarly;
 };
 
 static String descriptionForLocation(SamplingProfiler::StackFrame::CodeLocation location, std::optional<Wasm::CompilationMode> wasmCompilationMode, BytecodeIndex wasmOffset)
@@ -2313,7 +2331,7 @@ void SamplingProfiler::reportTopFunctions(PrintStream& out, Report& report)
     };
 
     if (Options::samplingProfilerTopFunctionsCount()) {
-        out.println("\n\nSampling rate: ", report.timingInterval().microseconds(), " microseconds. Total samples: ", totalSamples);
+        out.println("\n\nSampling rate: ", report.timingInterval().microseconds(), " microseconds. Total samples: ", totalSamples, report.noteOnTotal());
         out.println("Top functions as <numSamples  'functionName#hash:sourceID'>");
         for (size_t i = 0; i < Options::samplingProfilerTopFunctionsCount(); i++) {
             auto pair = takeMax();
@@ -2400,7 +2418,7 @@ void SamplingProfiler::reportTopBytecodes(PrintStream& out, Report& report)
     };
 
     if (Options::samplingProfilerTopBytecodesCount()) {
-        out.println("\n\nSampling rate: ", report.timingInterval().microseconds(), " microseconds. Total samples: ", totalSamples, "\n");
+        out.println("\n\nSampling rate: ", report.timingInterval().microseconds(), " microseconds. Total samples: ", totalSamples, report.noteOnTotal(), "\n");
 
         out.println("Tier breakdown:");
         out.println("-----------------------------------");

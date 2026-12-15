@@ -219,8 +219,13 @@ public:
 
     // Both are in the order of their timestamps. No stack trace was taken between the first and the last sample of a run.
     struct Samples {
+        // Of both together. A Vector has a limit, also one in which the embedder has an item for each.
+        static constexpr size_t maximumSize = 1 << 25;
+
         Vector<StackTrace> stackTraces;
         Vector<SamplesWithoutFrames> withoutFrames;
+        // Of the first for which there was no room. The profiler takes none from then on, until these are released.
+        std::optional<MonotonicTime> timestampOfDroppedSample;
     };
 
     SamplingProfiler(VM&, Ref<Stopwatch>&&);
@@ -243,8 +248,8 @@ public:
     // A deeper stack loses its outermost frames. A function that was inlined does not count.
     static constexpr size_t unlimitedStackDepth = std::numeric_limits<size_t>::max();
     JS_EXPORT_PRIVATE void setMaximumStackDepth(size_t) WTF_REQUIRES_LOCK(m_lock);
-    // With this, every tick of the timer leaves either a stack trace or a sample without frames, unless this profiler is writing a
-    // report. If JavaScript has returned by the time the thread is suspended, or its stack cannot be walked, the stack trace is cut
+    // With this, every tick of the timer leaves either a stack trace or a sample without frames, unless this profiler is full or is writing
+    // a report. If JavaScript has returned by the time the thread is suspended, or its stack cannot be walked, the stack trace is cut
     // down to its outermost frame. None is left if that one is hidden, or is no function's and the collector has stopped the world.
     void setRecordsSamplesWithoutFrames(bool records) WTF_REQUIRES_LOCK(m_lock)
     {
@@ -284,6 +289,7 @@ private:
     class Report;
     class Sampler;
 
+    template<typename T> bool appendIfThereIsRoom(Vector<T>&, T&&, MonotonicTime) WTF_REQUIRES_LOCK(m_lock);
     void appendStackTrace(MonotonicTime, SharedStackTrace&) WTF_REQUIRES_LOCK(m_lock);
     void appendSampleWithoutFrames(MonotonicTime, ThreadState) WTF_REQUIRES_LOCK(m_lock);
     void reportTopFunctions(PrintStream&, Report&);
@@ -304,6 +310,7 @@ private:
     Vector<StackTrace> m_stackTraces WTF_GUARDED_BY_LOCK(m_lock);
     size_t m_numberOfVerifiedStackTraces WTF_GUARDED_BY_LOCK(m_lock) { 0 };
     Vector<SamplesWithoutFrames> m_samplesWithoutFrames WTF_GUARDED_BY_LOCK(m_lock);
+    std::optional<MonotonicTime> m_timestampOfDroppedSample WTF_GUARDED_BY_LOCK(m_lock);
     Seconds m_timingInterval WTF_GUARDED_BY_LOCK(m_lock);
     MonotonicTime m_nextSampleTime WTF_GUARDED_BY_LOCK(m_lock);
     Seconds m_stopwatchTimestamp WTF_GUARDED_BY_LOCK(m_lock); // Of the sample that is being taken.
