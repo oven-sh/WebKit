@@ -724,7 +724,7 @@ auto MatcherCompiler::compile() -> Outcome
 
 std::unique_ptr<RegExpCode> compileRegExpMatcher(const RegExpMatchPlan& plan, bool recordsMatches, const AssemblerPolicy& policy, BuildContext* context)
 {
-    if (plan.isPrefix || plan.countsSteps)
+    if (plan.isPrefix)
         return nullptr;
     for (bool keepsStart : { false, true }) {
         if (recordsMatches && !keepsStart)

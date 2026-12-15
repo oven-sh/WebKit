@@ -22,16 +22,6 @@ function shouldThrowSyntaxError(source, flags) {
 
 let filler = "x".repeat(80);
 
-// So are most short patterns with a * or a +.
-shouldBe(new RegExp("(a+)(b)*|(c)").exec("aab").join(), "aab,aa,b,", "short pattern");
-shouldBe(new RegExp("(?<name>a+)").exec("aab").groups.name, "aa", "short pattern with a name");
-shouldBe("a+b".replace(new RegExp("\\+(?=c)*"), "-"), "a-b", "short pattern that is an atom after all");
-shouldThrowSyntaxError("a+(", "");
-shouldThrowSyntaxError("a+\\2", "u");
-shouldThrowSyntaxError("[^\\q{ab}]+", "v");
-shouldThrowSyntaxError("a+b{4294967294}c{4294967294}", "");
-shouldThrowSyntaxError("a+\\\\{4294967294}\\\\{4294967294}", "");
-
 // Capture count comes from the syntax-only pass and must agree with the later compile.
 {
     let re = new RegExp("(a)(?:b)(c)(" + filler + ")?|(d)");

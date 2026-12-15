@@ -1,9 +1,6 @@
 //@ runDefault("--useRegExpJIT=0", "--validateRegExpFlatProgram=1")
 //@ runDefault("--useRegExpJIT=0")
 //@ runDefault
-//@ runRegExpBacktrackingOnly("--useRegExpJIT=0", "--validateRegExpFlatProgram=1")
-//@ runRegExpBacktrackingOnly("--useRegExpJIT=0")
-//@ runRegExpBacktrackingOnly
 
 // `(?:R)|$` finds what R finds, and the end of the subject where R finds nothing.
 

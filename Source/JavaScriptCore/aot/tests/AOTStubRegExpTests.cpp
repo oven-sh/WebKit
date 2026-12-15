@@ -29,7 +29,6 @@
 #include "RegExpObject.h"
 #include "YarrFlags.h"
 #include "YarrJIT.h"
-#include "YarrMatchingContextHolder.h"
 #include <array>
 #include <bit>
 #include <memory>
@@ -84,11 +83,8 @@ struct MatchingCodeScript {
 
 MatchingCodeScript* scriptOfMatchingCode;
 
-UGPRPair SYSV_ABI runMatchingCodeScript(const void*, uint64_t start, uint64_t length, int* output, Yarr::MatchingContextHolder* context)
+UGPRPair SYSV_ABI runMatchingCodeScript(const void*, uint64_t start, uint64_t length, int* output, void*)
 {
-    // What a poll takes from the context.
-    AOT_TEST_CHECK(context->isOfStub() && context->vm() && context->takeIsFirstPoll() && context->start() == start);
-    AOT_TEST_CHECK(std::bit_cast<const FakeSubject*>(context->string())->type == StringType);
     MatchingCodeScript& script = *scriptOfMatchingCode;
     ++script.numberOfCalls;
     script.start = start;

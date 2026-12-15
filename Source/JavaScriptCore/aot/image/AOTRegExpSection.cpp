@@ -248,12 +248,6 @@ private:
 
     const RegExpUnit& routineUnit(uint32_t symbol) const { return m_routines[*m_symbolStates[symbol].routine].unit; }
 
-    void addRoutine(uint32_t symbol)
-    {
-        SymbolState& state = m_symbolStates[symbol];
-        state.target = UnitTarget { addUnit(Kind::Routine, regExpRoutineAlignment, routineUnit(symbol).code->body, state.firstUser) };
-    }
-
     void addTablesAndRoutines()
     {
         for (Yarr::SharedTableID id : Yarr::allSharedTableIDs) {
@@ -277,12 +271,8 @@ private:
                 [&](const PlainData& data) { addTable(data.bytes.span()); },
                 [&](const Latin1BitPlane&) { bitPlanes.append(symbol); },
                 [&](const Yarr::ClassTable&) { classTables.append(symbol); },
-                [&](const Yarr::SharedRoutine& routine) {
-                    if (routine.kind() == Yarr::SharedRoutine::Kind::Poll) {
-                        m_pollRoutines.append(symbol);
-                        return;
-                    }
-                    addRoutine(symbol);
+                [&](const Yarr::SharedRoutine&) {
+                    state.target = UnitTarget { addUnit(Kind::Routine, regExpRoutineAlignment, routineUnit(symbol).code->body, state.firstUser) };
                     routines.append(symbol);
                 },
                 [&](const Literal64& literal) { addTable(ownBytes(Vector<uint8_t>(asByteSpan(literal.value)))); });
@@ -301,15 +291,12 @@ private:
             body.number = numbering.numberOf(body.unit);
             if (body.number < m_unitOfBody.size())
                 continue;
-            m_unitOfBody.append(addUnit(Kind::Body, regExpBodyAlignment, body.unit.code->body, body.regExp));
+            uint32_t unit = addUnit(Kind::Body, regExpBodyAlignment, body.unit.code->body, body.regExp);
+            m_unitInfos[unit].targets = targetsOf(body.unit);
+            m_unitOfBody.append(unit);
             if (body.charSizeIndex)
                 m_sizeOf16BitBodies += body.unit.code->body.bytes.size();
         }
-        // These seldom run, so they stay out of the way of what does.
-        for (uint32_t symbol : m_pollRoutines)
-            addRoutine(symbol);
-        for (const Body& body : m_bodies)
-            m_unitInfos[m_unitOfBody[body.number]].targets = targetsOf(body.unit);
     }
 
     void addMatchers()
@@ -445,7 +432,6 @@ private:
     Vector<Body> m_bodies;
     Vector<Matcher> m_matchers;
     Vector<uint32_t> m_unitOfBody;
-    Vector<uint32_t> m_pollRoutines;
     uint64_t m_sizeOf16BitBodies { 0 };
     uint64_t m_sizeOfMatchers { 0 };
 

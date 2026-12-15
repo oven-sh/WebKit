@@ -13,8 +13,6 @@
 #include "AOTRegExpTestSupport.h"
 #include "AOTVector.h"
 #include "JSLock.h"
-#include "RegExp.h"
-#include "RegExpCache.h"
 #include "VM.h"
 #include "YarrInterpreter.h"
 #include "YarrJIT.h"
@@ -34,7 +32,6 @@
 #include <wtf/NeverDestroyed.h>
 #include <wtf/OSAllocator.h>
 #include <wtf/PageBlock.h>
-#include <wtf/SetForScope.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/StringBuilder.h>
 
@@ -69,10 +66,7 @@ public:
         m_lock.reset();
     }
 
-    const RegExpFallbackCounts& counts() const { return m_vm->regExpCache()->fallbackCounts(); }
-
-    // Only the non-backtracking engine needs the pattern. Without it the answer is that of the code, whose polls only tell it to go on.
-    MatchResult match(Yarr::YarrCodeBlock&, std::span<int> output, StringView subject, const String& pattern = emptyString());
+    MatchResult match(Yarr::YarrCodeBlock&, std::span<int> output, StringView subject);
     Vector<int> execute(Yarr::YarrCodeBlock&, unsigned outputSize, StringView subject);
     void checkAnswers(const LaidOutRegExps& laidOut, const ImageTests::ExecutableCopy& code, std::span<const String> subjects) { checkAnswers(laidOut, code.start(), subjects); }
     void checkAnswers(const LaidOutRegExps&, const uint8_t* code, std::span<const String> subjects);
@@ -234,10 +228,9 @@ private:
     std::unique_ptr<Yarr::BytecodePattern> m_bytecode;
 };
 
-MatchResult Matcher::match(Yarr::YarrCodeBlock& codeBlock, std::span<int> output, StringView subject, const String& pattern)
+MatchResult Matcher::match(Yarr::YarrCodeBlock& codeBlock, std::span<int> output, StringView subject)
 {
-    SetForScope usesLinearEngine(Options::useRegExpLinearFallback(), !pattern.isEmpty());
-    Yarr::MatchingContextHolder context(*m_vm, RegExp::create(*m_vm, pattern, { }), Yarr::MatchFrom::VMThread);
+    Yarr::MatchingContextHolder context(*m_vm, nullptr, Yarr::MatchFrom::CompilerThread);
     return subject.is8Bit() ? codeBlock.execute(subject.span8(), 0, output.data(), &context) : codeBlock.execute(subject.span16(), 0, output.data(), &context);
 }
 
@@ -718,35 +711,6 @@ static void testLongSubjectAllowsMatchLimitTurns()
     OSAllocator::releaseDecommitted(reserved, reservedSize, 0);
 }
 
-static void testCodePollsAndGoesOn()
-{
-    constexpr auto pattern = "(?:xx|y)x*[cd]"_s;
-    Matcher matcher;
-    SetForScope withoutClock(Options::useRegExpLinearEngineClock(), false);
-    constexpr size_t numberOfX = 1000;
-    auto startWith = [&](ASCIILiteral end, double share) {
-        LaidOutRegExps laidOut = layOut({ Source { pattern, { } } });
-        ImageTests::ExecutableCopy code = load(laidOut.section);
-        Yarr::YarrCodeBlock codeBlock(nullptr);
-        codeBlock.setCodeFromImage(code.start() + laidOut.section.entries[0][0], code.start() + laidOut.section.entries[0][1]);
-
-        SetForScope withShare(Options::regExpLinearEngineTimeShare(), share);
-        Vector<Latin1Character> subject(FillWith { }, numberOfX, 'x');
-        subject.append(end.span8());
-        std::array<int, 2> output { };
-        MatchResult result = matcher.match(codeBlock, output, StringView(subject.span()), pattern);
-        AOT_TEST_CHECK(result.end == subject.size() && output[0] == static_cast<int>(result.start) && output[1] == static_cast<int>(result.end));
-        return result.start;
-    };
-    AOT_TEST_CHECK(!startWith("c"_s, 0) && !matcher.counts().overBudget);
-    AOT_TEST_CHECK(startWith("yc"_s, 0) == numberOfX && matcher.counts().overBudget == 1 && !matcher.counts().answeredByLinearEngine);
-    AOT_TEST_CHECK(startWith("yc"_s, 100) == numberOfX && matcher.counts().answeredByLinearEngine == 1);
-
-    // The code is built without the fallback, and runs with it.
-    SetForScope withoutCounting(Options::useRegExpLinearFallback(), false);
-    AOT_TEST_CHECK(startWith("yc"_s, 100) == numberOfX && matcher.counts().overBudget == 2);
-}
-
 template<typename Emit>
 static std::expected<std::unique_ptr<RegExpCode>, Yarr::JITFailureReason> emitForImage(const Emit& emit)
 {
@@ -815,7 +779,6 @@ std::span<const NativeTest> regExpImageTests()
         { "regexp-image/users-far-apart-share-unit"_s, testUsersFarApartShareUnit },
         { "regexp-image/routine-is-called-across-large-body"_s, testRoutineCallAcrossLargeBody },
         { "regexp-image/long-subject-allows-match-limit-turns"_s, testLongSubjectAllowsMatchLimitTurns },
-        { "regexp-image/code-polls-and-goes-on"_s, testCodePollsAndGoesOn },
         { "regexp-image/equal-tables-are-one-symbol"_s, testEqualTablesAreOneSymbol },
         { "regexp-image/pointer-immediate-declines"_s, testPointerImmediateDeclines },
     };

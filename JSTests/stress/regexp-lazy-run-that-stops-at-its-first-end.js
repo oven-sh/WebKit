@@ -1,9 +1,6 @@
 //@ runDefault("--useRegExpImageMode=1")
 //@ runDefault("--useRegExpJIT=0", "--validateRegExpFlatProgram=1")
 //@ runDefault
-//@ runRegExpBacktrackingOnly("--useRegExpImageMode=1")
-//@ runRegExpBacktrackingOnly("--useRegExpJIT=0", "--validateRegExpFlatProgram=1")
-//@ runRegExpBacktrackingOnly
 
 // Where a pattern is analyzed, .*?\] becomes [^\]]*\] if what stands behind the ] cannot fail there and match behind a later ]: nothing stands behind it, or another run that takes
 // all that the first one takes. A run with an upper bound is left as it is written, so the same pattern with {0,9999}? for *? says what each pattern has to find.

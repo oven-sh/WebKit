@@ -30,11 +30,9 @@
 #include "AOTRemovableFeature.h"
 #include "ConcurrentJSLock.h"
 #include "Options.h"
-#include "SourceCharacters.h"
 #include "SuperSampler.h"
 #include "Yarr.h"
 #include "YarrCanonicalize.h"
-#include "YarrLinearFallback.h"
 #include <numeric>
 #include <wtf/BitVector.h>
 #include <wtf/BumpPointerAllocator.h>
@@ -125,7 +123,7 @@ public:
             return roundedSize;
         }
 
-        unsigned term { 0 }; // Where the disjunction has matched, to backtrack from.
+        int term { 0 };
         unsigned matchBegin;
         unsigned matchEnd;
 #if ASSERT_ENABLED
@@ -365,14 +363,6 @@ public:
             return result;
         }
 
-        NODELETE bool hasSurrogatePairChecked(unsigned negativePositionOffset, char16_t lead, char16_t trail)
-        {
-            RELEASE_ASSERT(pos >= negativePositionOffset);
-            unsigned p = pos - negativePositionOffset;
-            ASSERT(p < length);
-            return sizeof(CharType) > 1 && p + 1 < length && input[p] == lead && input[p + 1] == trail;
-        }
-
         NODELETE char32_t readSurrogatePairChecked(unsigned negativePositionOffset)
         {
             RELEASE_ASSERT(pos >= negativePositionOffset);
@@ -426,16 +416,6 @@ public:
         NODELETE bool atEnd()
         {
             return pos == length;
-        }
-
-        NODELETE unsigned distanceFrom(unsigned position)
-        {
-            return std::abs(static_cast<int>(pos - position));
-        }
-
-        NODELETE bool isInsideSurrogatePair()
-        {
-            return pos < length && U16_IS_TRAIL(input[pos]) && pos && U16_IS_LEAD(input[pos - 1]);
         }
 
         NODELETE unsigned end()
@@ -615,7 +595,7 @@ public:
         return false;
     }
 
-    NODELETE ALWAYS_INLINE bool checkCharacter(ByteTerm& term, unsigned negativeInputOffset)
+    NODELETE bool checkCharacter(ByteTerm& term, unsigned negativeInputOffset)
     {
         ASSERT(term.isCharacterType());
         if (term.matchDirection() == Forward)
@@ -627,33 +607,17 @@ public:
     NODELETE bool checkSurrogatePair(ByteTerm& term, unsigned negativeInputOffset)
     {
         ASSERT(term.isCharacterType());
-        return input.hasSurrogatePairChecked(negativeInputOffset, U16_LEAD(term.atom.patternCharacter), U16_TRAIL(term.atom.patternCharacter));
+        return term.atom.patternCharacter == static_cast<char32_t>(input.readSurrogatePairChecked(negativeInputOffset));
     }
 
-    NODELETE ALWAYS_INLINE bool checkCasedCharacter(ByteTerm& term, unsigned negativeInputOffset)
+    NODELETE bool checkCasedCharacter(ByteTerm& term, unsigned negativeInputOffset)
     {
         ASSERT(term.isCasedCharacterType());
         char32_t ch = term.matchDirection() == Forward ? input.readChecked(negativeInputOffset) : input.tryReadBackward(negativeInputOffset);
-        ASSERT(isASCIILower(term.atom.casedCharacter.lo) && term.atom.casedCharacter.hi == toASCIIUpper(term.atom.casedCharacter.lo));
-        return term.atom.casedCharacter.lo == toASCIILowerUnchecked(ch);
+        return (term.atom.casedCharacter.lo == ch) || (term.atom.casedCharacter.hi == ch);
     }
 
-    // For a fixed count or a backreference that need not mind surrogate pairs.
-    ALWAYS_INLINE bool checkCodeUnits(uint64_t negativeInputOffset, unsigned count, NOESCAPE const auto& matches)
-    {
-        if (negativeInputOffset > input.getPos())
-            return false;
-
-        RELEASE_ASSERT(count <= negativeInputOffset);
-        const CharType* units = input.span().data() + (input.getPos() - negativeInputOffset);
-        for (unsigned i = 0; i < count; ++i) {
-            if (!matches(units[i]))
-                return failAfter(i);
-        }
-        return true;
-    }
-
-    ALWAYS_INLINE bool checkCharacterClass(ByteTerm& term, unsigned negativeInputOffset)
+    bool checkCharacterClass(ByteTerm& term, unsigned negativeInputOffset)
     {
         ASSERT(term.isCharacterClass());
 
@@ -681,26 +645,13 @@ public:
         return testCharacterClass(characterClass, static_cast<char32_t>(readCharacter));
     }
 
-    NODELETE ALWAYS_INLINE bool tryConsumeBackReference(int matchBegin, int matchEnd, ByteTerm& term)
+    NODELETE bool tryConsumeBackReference(int matchBegin, int matchEnd, ByteTerm& term)
     {
         unsigned matchSize = (unsigned)(matchEnd - matchBegin);
 
         if (term.matchDirection() == Forward) {
             if (!input.checkInput(matchSize))
                 return false;
-        }
-
-        if constexpr (sizeof(CharType) == 1) {
-            const CharType* captured = input.span().data() + matchBegin;
-            bool matches = checkCodeUnits(static_cast<uint64_t>(term.inputPosition) + matchSize, matchSize, [&](char32_t ch) {
-                char32_t oldCh = *captured++;
-                return oldCh == ch || (term.ignoreCase() && latin1CanonicalizationTable[oldCh] == latin1CanonicalizationTable[ch]);
-            });
-            if (matches)
-                m_stepsUntilPoll -= matchSize;
-            if (term.matchDirection() == (matches ? Backward : Forward))
-                input.uncheckInput(matchSize);
-            return matches;
         }
 
         unsigned savedPos = input.getPos();
@@ -741,13 +692,12 @@ public:
             else
                 input.setPos(savedPos);
 
-            return failAfter(i);
+            return false;
         }
 
         if (term.matchDirection() == Backward)
             input.uncheckInput(matchSize);
 
-        m_stepsUntilPoll -= matchSize;
         return true;
     }
 
@@ -781,7 +731,7 @@ public:
         return term.invert() ? !wordBoundary : wordBoundary;
     }
 
-    ALWAYS_INLINE bool LEGACY_NODELETE backtrackPatternCharacter(ByteTerm& term, DisjunctionContext* context)
+    bool LEGACY_NODELETE backtrackPatternCharacter(ByteTerm& term, DisjunctionContext* context)
     {
         BackTrackInfoPatternCharacter* backTrack = reinterpret_cast<BackTrackInfoPatternCharacter*>(context->frame + term.frameLocation);
 
@@ -831,7 +781,7 @@ public:
         return false;
     }
 
-    ALWAYS_INLINE bool LEGACY_NODELETE backtrackPatternCasedCharacter(ByteTerm& term, DisjunctionContext* context)
+    bool LEGACY_NODELETE backtrackPatternCasedCharacter(ByteTerm& term, DisjunctionContext* context)
     {
         BackTrackInfoPatternCharacter* backTrack = reinterpret_cast<BackTrackInfoPatternCharacter*>(context->frame + term.frameLocation);
 
@@ -895,13 +845,13 @@ public:
                         if (term.invert()) {
                             if (!checkCharacterClass(term, term.inputPosition - matchAmount)) {
                                 input.setPos(backTrack->begin);
-                                return failAfter(matchAmount);
+                                return false;
                             }
                         } else {
                             unsigned matchOffset = matchAmount * (term.atom.characterClass->hasOnlyNonBMPCharacters() ? 2 : 1);
                             if (!checkCharacterClassDontAdvanceInputForNonBMP(term, term.inputPosition - matchOffset)) {
                                 input.setPos(backTrack->begin);
-                                return failAfter(matchAmount);
+                                return false;
                             }
                         }
                     }
@@ -909,9 +859,11 @@ public:
                     return true;
                 }
 
-                return checkCodeUnits(term.inputPosition, term.atom.quantityMaxCount, [&](char32_t unit) {
-                    return testCharacterClass(term.atom.characterClass, unit) != term.invert();
-                });
+                for (unsigned matchAmount = 0; matchAmount < term.atom.quantityMaxCount; ++matchAmount) {
+                    if (!checkCharacterClass(term, term.inputPosition - matchAmount))
+                        return false;
+                }
+                return true;
             }
 
             // matchDirection is Backward
@@ -923,11 +875,11 @@ public:
                     if (pairsOnly) {
                         if (!checkCharacterClassDontAdvanceInputForNonBMP(term, term.inputPosition - 2 * matchOffset)) {
                             input.setPos(backTrack->begin);
-                            return failAfter(matchAmount);
+                            return false;
                         }
                     } else if (!checkCharacterClass(term, term.inputPosition - matchOffset)) {
                         input.setPos(backTrack->begin);
-                        return failAfter(matchAmount);
+                        return false;
                     }
                 }
 
@@ -939,7 +891,7 @@ public:
 
             for (unsigned matchAmount = 0; matchAmount < term.atom.quantityMaxCount; ++matchAmount) {
                 if (!checkCharacterClass(term, term.inputPosition - term.atom.quantityMaxCount + matchAmount + 1))
-                    return failAfter(matchAmount);
+                    return false;
             }
             return true;
         }
@@ -987,7 +939,7 @@ public:
         return false;
     }
 
-    ALWAYS_INLINE bool backtrackCharacterClass(ByteTerm& term, DisjunctionContext* context)
+    bool backtrackCharacterClass(ByteTerm& term, DisjunctionContext* context)
     {
         ASSERT(term.type == ByteTerm::Type::CharacterClass);
         BackTrackInfoCharacterClass* backTrack = reinterpret_cast<BackTrackInfoCharacterClass*>(context->frame + term.frameLocation);
@@ -996,7 +948,7 @@ public:
         case QuantifierType::FixedCount:
             if (isEitherUnicodeCompilation())
                 input.setPos(backTrack->begin);
-            return failAfter(term.atom.quantityMaxCount);
+            break;
 
         case QuantifierType::Greedy:
             if (backTrack->matchAmount) {
@@ -1236,7 +1188,7 @@ public:
         return JSRegExpResult::NoMatch;
     }
 
-    NODELETE ALWAYS_INLINE bool matchParenthesesOnceBegin(ByteTerm& term, DisjunctionContext* context, size_t& termIndex)
+    NODELETE bool matchParenthesesOnceBegin(ByteTerm& term, DisjunctionContext* context)
     {
         ASSERT(term.type == ByteTerm::Type::ParenthesesSubpatternOnceBegin);
         ASSERT(term.atom.quantityMaxCount == 1);
@@ -1251,7 +1203,7 @@ public:
         }
         case QuantifierType::NonGreedy: {
             backTrack->begin = notFound;
-            termIndex += term.atom.parenthesesWidth;
+            context->term += term.atom.parenthesesWidth;
             return true;
         }
         case QuantifierType::FixedCount:
@@ -1290,7 +1242,7 @@ public:
         return backTrack->begin != input.getPos();
     }
 
-    ALWAYS_INLINE bool backtrackParenthesesOnceBegin(ByteTerm& term, DisjunctionContext* context, size_t& termIndex)
+    bool backtrackParenthesesOnceBegin(ByteTerm& term, DisjunctionContext* context)
     {
         ASSERT(term.type == ByteTerm::Type::ParenthesesSubpatternOnceBegin);
         ASSERT(term.atom.quantityMaxCount == 1);
@@ -1313,7 +1265,7 @@ public:
             // if we backtrack to this point, there is another chance - try matching nothing.
             ASSERT(backTrack->begin != notFound);
             backTrack->begin = notFound;
-            termIndex += term.atom.parenthesesWidth;
+            context->term += term.atom.parenthesesWidth;
             return true;
         case QuantifierType::NonGreedy:
             ASSERT(backTrack->begin != notFound);
@@ -1325,7 +1277,7 @@ public:
         return false;
     }
 
-    ALWAYS_INLINE bool backtrackParenthesesOnceEnd(ByteTerm& term, DisjunctionContext* context, size_t& termIndex)
+    bool backtrackParenthesesOnceEnd(ByteTerm& term, DisjunctionContext* context)
     {
         ASSERT(term.type == ByteTerm::Type::ParenthesesSubpatternOnceEnd);
         ASSERT(term.atom.quantityMaxCount == 1);
@@ -1335,7 +1287,7 @@ public:
         switch (term.atom.quantityType) {
         case QuantifierType::Greedy:
             if (backTrack->begin == notFound) {
-                termIndex -= term.atom.parenthesesWidth;
+                context->term -= term.atom.parenthesesWidth;
                 return false;
             }
             [[fallthrough]];
@@ -1352,7 +1304,7 @@ public:
                     // For Backward matches, the captured indexes are recorded end then start.
                     output[(subpatternId << 1) + term.matchDirection()] = input.getPos() - term.inputPosition;
                 }
-                termIndex -= term.atom.parenthesesWidth;
+                context->term -= term.atom.parenthesesWidth;
                 return true;
             }
             [[fallthrough]];
@@ -1377,7 +1329,7 @@ public:
         return true;
     }
 
-    NODELETE ALWAYS_INLINE bool matchParenthesesTerminalEnd(ByteTerm& term, DisjunctionContext* context, size_t& termIndex)
+    NODELETE bool matchParenthesesTerminalEnd(ByteTerm& term, DisjunctionContext* context)
     {
         ASSERT(term.type == ByteTerm::Type::ParenthesesSubpatternTerminalEnd);
         ASSERT(!term.atom.quantityMinCount || term.atom.quantityMinCount == 1);
@@ -1398,11 +1350,11 @@ public:
         // Successful match! Okay, what's next? - loop around and try to match more!
         // Loop back to the body's first term rather than to ParenthesesSubpatternTerminalBegin,
         // whose stores initialize the whole group and must not run again per iteration.
-        termIndex -= term.atom.parenthesesWidth;
+        context->term -= term.atom.parenthesesWidth;
         return true;
     }
 
-    NODELETE ALWAYS_INLINE bool backtrackParenthesesTerminalBegin(ByteTerm& term, DisjunctionContext* context, size_t& termIndex)
+    NODELETE bool backtrackParenthesesTerminalBegin(ByteTerm& term, DisjunctionContext* context)
     {
         ASSERT(term.type == ByteTerm::Type::ParenthesesSubpatternTerminalBegin);
         ASSERT(term.atom.quantityType == QuantifierType::Greedy);
@@ -1419,7 +1371,7 @@ public:
                 return false;
         }
 
-        termIndex += term.atom.parenthesesWidth;
+        context->term += term.atom.parenthesesWidth;
         return true;
     }
 
@@ -1443,7 +1395,7 @@ public:
         return true;
     }
 
-    NODELETE ALWAYS_INLINE bool matchParentheticalAssertionEnd(ByteTerm& term, DisjunctionContext* context, size_t& termIndex)
+    NODELETE bool matchParentheticalAssertionEnd(ByteTerm& term, DisjunctionContext* context)
     {
         ASSERT(term.type == ByteTerm::Type::ParentheticalAssertionEnd);
         ASSERT(term.atom.quantityMaxCount == 1);
@@ -1460,14 +1412,14 @@ public:
                     output[(subpattern << 1) + 1] = offsetNoMatch;
                 }
             }
-            termIndex -= term.atom.parenthesesWidth;
+            context->term -= term.atom.parenthesesWidth;
             return false;
         }
 
         return true;
     }
 
-    NODELETE ALWAYS_INLINE bool backtrackParentheticalAssertionBegin(ByteTerm& term, DisjunctionContext* context, size_t& termIndex)
+    NODELETE bool backtrackParentheticalAssertionBegin(ByteTerm& term, DisjunctionContext* context)
     {
         ASSERT(term.type == ByteTerm::Type::ParentheticalAssertionBegin);
         ASSERT(term.atom.quantityMaxCount == 1);
@@ -1479,14 +1431,14 @@ public:
 
         // We've failed to match parens; if they are inverted, this is win!
         if (term.invert()) {
-            termIndex += term.atom.parenthesesWidth;
+            context->term += term.atom.parenthesesWidth;
             return true;
         }
 
         return false;
     }
 
-    NODELETE ALWAYS_INLINE bool backtrackParentheticalAssertionEnd(ByteTerm& term, DisjunctionContext* context, size_t& termIndex)
+    NODELETE bool backtrackParentheticalAssertionEnd(ByteTerm& term, DisjunctionContext* context)
     {
         ASSERT(term.type == ByteTerm::Type::ParentheticalAssertionEnd);
         ASSERT(term.atom.quantityMaxCount == 1);
@@ -1502,7 +1454,7 @@ public:
             }
         }
 
-        termIndex -= term.atom.parenthesesWidth;
+        context->term -= term.atom.parenthesesWidth;
         return false;
     }
 
@@ -1819,7 +1771,7 @@ public:
     bool matchDotStarEnclosure(ByteTerm& term, DisjunctionContext* context)
     {
         auto isNewline = [&](unsigned position) {
-            return isLineTerminator(input.span()[position]);
+            return testCharacterClass(pattern->newlineCharacterClass, input.reread(position));
         };
         // A leading ^ holds at position 0, or under /m just past a line terminator.
         auto isLineStart = [&](unsigned position) {
@@ -1839,10 +1791,6 @@ public:
             return false;
         };
         unsigned expressionBegin = context->matchBegin;
-
-        // An empty match can be found inside a surrogate pair, and once it is widened nothing tells that it has to be dropped.
-        if (isEitherUnicodeCompilation() && input.isInsideSurrogatePair()) [[unlikely]]
-            return false;
 
         if (term.dotAll()) {
             // Under /s the leading .* reaches back to where matching began and the trailing
@@ -1898,23 +1846,21 @@ public:
         for (; (matchEnd != input.end()) && !isNewline(matchEnd); matchEnd++) { }
 
         if (term.anchors.m_eol && matchEnd != input.end() && !term.multiline())
-            return failAfter(matchEnd - matchBegin);
+            return false;
 
         context->matchBegin = matchBegin;
         context->matchEnd = matchEnd;
         return true;
     }
 
-#define MATCH_NEXT() { if (verbose) { dataLog(" - Match\n"); if (btrack) { dataLog("  Matching\n"); btrack = false; } } goto matchAgain; }
-#define BACKTRACK() { if (verbose) { dataLog(" - Backtrack\n"); if (!btrack) { dataLog("  Backtracking\n"); btrack = true; } } goto backtrack; }
-#define BACKTRACK_AFTER(characters) { failAfter(characters); BACKTRACK(); }
-#define CHARGE(steps) { if ((m_stepsUntilPoll -= (steps)) < 0) [[unlikely]] { if (!poll()) return JSRegExpResult::ErrorHitLimit; } }
-#define currentTerm() (terms[termIndex])
+#define MATCH_NEXT() { if (verbose) { dataLog(" - Match\n"); if (btrack) { dataLog("  Matching\n"); btrack = false; } }  ++context->term; goto matchAgain; }
+#define BACKTRACK() { if (verbose) { dataLog(" - Backtrack\n"); if (!btrack) { dataLog("  Backtracking\n"); btrack = true; } } --context->term; goto backtrack; }
+#define currentTerm() (disjunction->terms[context->term])
 
 #define DUMP_TERM() \
 { \
     if (verbose) { \
-        termDumper.dumpTerm(termIndex, currentTerm()); \
+        termDumper.dumpTerm(context->term, currentTerm()); \
         dataLog(" pos:", input.getPos()); \
     } \
 }
@@ -1961,19 +1907,14 @@ public:
 
         ByteTermDumper termDumper(compileMode);
 
-        auto terms = disjunction->terms.mutableSpan();
-        size_t termIndex = context->term;
-
         if (btrack)
             BACKTRACK();
 
         context->matchBegin = input.getPos();
-        termIndex = 0; // The first term only matters to backtracking.
-        CHARGE(stepsPerTurn + disjunction->m_numSubpatterns);
+        context->term = 0;
 
     matchAgain:
-        ++termIndex; // Not in MATCH_NEXT(), where it can become a select that makes the dispatch wait for the subject.
-        RELEASE_ASSERT(termIndex < terms.size());
+        ASSERT(context->term < static_cast<int>(disjunction->terms.size()));
 
         DUMP_TERM();
 
@@ -1983,7 +1924,6 @@ public:
             MATCH_NEXT();
         case ByteTerm::Type::SubpatternEnd:
             DUMP_EXTRA_IF(currentTerm().capture(), "id:", currentTerm().subpatternId(), " - Return Match\n");
-            context->term = termIndex;
             context->matchEnd = input.getPos();
             return JSRegExpResult::Match;
 
@@ -2002,7 +1942,7 @@ public:
             int offset = currentTerm().alternative.end;
             BackTrackInfoAlternative* backTrack = reinterpret_cast<BackTrackInfoAlternative*>(context->frame + currentTerm().frameLocation);
             backTrack->offset = offset;
-            termIndex += offset;
+            context->term += offset;
             MATCH_NEXT();
         }
 
@@ -2020,15 +1960,6 @@ public:
             BACKTRACK();
 
         case ByteTerm::Type::PatternCharacterOnce:
-            if (U_IS_BMP(currentTerm().atom.patternCharacter)) {
-                DUMP_CURR_CHAR();
-                unsigned position = input.getPos(); // May need to back out reading a surrogate pair.
-                if (checkCharacter(currentTerm(), currentTerm().inputPosition))
-                    MATCH_NEXT();
-                input.setPos(position);
-                BACKTRACK();
-            }
-            [[fallthrough]];
         case ByteTerm::Type::PatternCharacterFixed: {
             DUMP_CURR_CHAR();
             if (currentTerm().matchDirection() == Forward) {
@@ -2036,16 +1967,10 @@ public:
                     if (!U_IS_BMP(currentTerm().atom.patternCharacter)) {
                         for (unsigned matchAmount = 0; matchAmount < currentTerm().atom.quantityMaxCount; ++matchAmount) {
                             if (!checkSurrogatePair(currentTerm(), currentTerm().inputPosition - 2 * matchAmount))
-                                BACKTRACK_AFTER(matchAmount);
+                                BACKTRACK();
                         }
                         MATCH_NEXT();
                     }
-                }
-
-                if (char32_t character = currentTerm().atom.patternCharacter; sizeof(CharType) == 1 || !U_IS_SURROGATE(character)) {
-                    if (checkCodeUnits(currentTerm().inputPosition, currentTerm().atom.quantityMaxCount, [&](char32_t unit) { return unit == character; }))
-                        MATCH_NEXT();
-                    BACKTRACK();
                 }
 
                 unsigned position = input.getPos(); // May need to back out reading a surrogate pair.
@@ -2053,7 +1978,7 @@ public:
                 for (unsigned matchAmount = 0; matchAmount < currentTerm().atom.quantityMaxCount; ++matchAmount) {
                     if (!checkCharacter(currentTerm(), currentTerm().inputPosition - matchAmount)) {
                         input.setPos(position);
-                        BACKTRACK_AFTER(matchAmount);
+                        BACKTRACK();
                     }
                 }
             } else {
@@ -2066,7 +1991,7 @@ public:
                             if (input.getPos() < inputPosition)
                                 BACKTRACK();
                             if (!checkSurrogatePair(term, inputPosition))
-                                BACKTRACK_AFTER(matchAmount);
+                                BACKTRACK();
                         }
                         MATCH_NEXT();
                     }
@@ -2077,12 +2002,10 @@ public:
 
                 unsigned position = input.getPos(); // May need to back out reading a surrogate pair.
 
-                ASSERT(term.inputPosition >= term.atom.quantityMaxCount);
-                unsigned firstOffset = term.inputPosition + 1 - term.atom.quantityMaxCount;
-                for (unsigned offset = firstOffset; offset <= term.inputPosition; ++offset) {
-                    if (!checkCharacter(term, offset)) {
+                for (unsigned matchAmount = 0; matchAmount < term.atom.quantityMaxCount; ++matchAmount) {
+                    if (!checkCharacter(term, term.inputPosition + matchAmount + 1 - term.atom.quantityMaxCount)) {
                         input.setPos(position);
-                        BACKTRACK_AFTER(offset - firstOffset);
+                        BACKTRACK();
                     }
                 }
             }
@@ -2133,14 +2056,7 @@ public:
             MATCH_NEXT();
         }
 
-        case ByteTerm::Type::PatternCasedCharacterOnce: {
-            DUMP_CURR_CHAR();
-            unsigned position = input.getPos(); // May need to back out reading a surrogate pair.
-            if (checkCasedCharacter(currentTerm(), currentTerm().inputPosition))
-                MATCH_NEXT();
-            input.setPos(position);
-            BACKTRACK();
-        }
+        case ByteTerm::Type::PatternCasedCharacterOnce:
         case ByteTerm::Type::PatternCasedCharacterFixed: {
             DUMP_CURR_CHAR();
             if (isEitherUnicodeCompilation()) {
@@ -2172,9 +2088,11 @@ public:
                 MATCH_NEXT();
             }
 
-            if (checkCodeUnits(currentTerm().inputPosition, currentTerm().atom.quantityMaxCount, [&](char32_t unit) { return toASCIILowerUnchecked(unit) == currentTerm().atom.casedCharacter.lo; }))
-                MATCH_NEXT();
-            BACKTRACK();
+            for (unsigned matchAmount = 0; matchAmount < currentTerm().atom.quantityMaxCount; ++matchAmount) {
+                if (!checkCasedCharacter(currentTerm(), currentTerm().inputPosition - matchAmount))
+                    BACKTRACK();
+            }
+            MATCH_NEXT();
         }
         case ByteTerm::Type::PatternCasedCharacterGreedy: {
             DUMP_CURR_CHAR();
@@ -2241,7 +2159,7 @@ public:
             BACKTRACK();
         }
         case ByteTerm::Type::ParenthesesSubpatternOnceBegin:
-            if (matchParenthesesOnceBegin(currentTerm(), context, termIndex))
+            if (matchParenthesesOnceBegin(currentTerm(), context))
                 MATCH_NEXT();
             BACKTRACK();
         case ByteTerm::Type::ParenthesesSubpatternOnceEnd:
@@ -2253,7 +2171,7 @@ public:
                 MATCH_NEXT();
             BACKTRACK();
         case ByteTerm::Type::ParenthesesSubpatternTerminalEnd:
-            if (matchParenthesesTerminalEnd(currentTerm(), context, termIndex))
+            if (matchParenthesesTerminalEnd(currentTerm(), context))
                 MATCH_NEXT();
             BACKTRACK();
         case ByteTerm::Type::ParentheticalAssertionBegin:
@@ -2261,8 +2179,7 @@ public:
                 MATCH_NEXT();
             BACKTRACK();
         case ByteTerm::Type::ParentheticalAssertionEnd:
-            CHARGE(input.distanceFrom(reinterpret_cast<BackTrackInfoParentheticalAssertion*>(context->frame + currentTerm().frameLocation)->begin));
-            if (matchParentheticalAssertionEnd(currentTerm(), context, termIndex))
+            if (matchParentheticalAssertionEnd(currentTerm(), context))
                 MATCH_NEXT();
             BACKTRACK();
 
@@ -2295,10 +2212,7 @@ public:
         RELEASE_ASSERT_NOT_REACHED();
 
     backtrack:
-        CHARGE(stepsPerTerm);
-    backtrackWithoutCharge:
-        --termIndex;
-        RELEASE_ASSERT(termIndex < terms.size());
+        ASSERT(context->term < static_cast<int>(disjunction->terms.size()));
 
         DUMP_TERM();
 
@@ -2312,7 +2226,7 @@ public:
         case ByteTerm::Type::BodyAlternativeBegin:
         case ByteTerm::Type::BodyAlternativeDisjunction: {
             int offset = currentTerm().alternative.next;
-            termIndex += offset;
+            context->term += offset;
             if (offset > 0)
                 MATCH_NEXT();
 
@@ -2335,7 +2249,7 @@ public:
                     DUMP_EXTRA("- Return NoMatch\n");
                     return JSRegExpResult::NoMatch;
                 }
-                termIndex += next;
+                context->term += next;
             }
 
             MATCH_NEXT();
@@ -2346,7 +2260,7 @@ public:
         case ByteTerm::Type::AlternativeBegin:
         case ByteTerm::Type::AlternativeDisjunction: {
             int offset = currentTerm().alternative.next;
-            termIndex += offset;
+            context->term += offset;
             if (offset > 0)
                 MATCH_NEXT();
             BACKTRACK();
@@ -2355,25 +2269,24 @@ public:
             // We should never backtrack back into an alternative of the main body of the regex.
             BackTrackInfoAlternative* backTrack = reinterpret_cast<BackTrackInfoAlternative*>(context->frame + currentTerm().frameLocation);
             unsigned offset = backTrack->offset;
-            termIndex -= offset;
+            context->term -= offset;
             BACKTRACK();
         }
 
         case ByteTerm::Type::AssertionBOL:
         case ByteTerm::Type::AssertionEOL:
         case ByteTerm::Type::AssertionWordBoundary:
-        case ByteTerm::Type::PatternCharacterOnce:
-        case ByteTerm::Type::PatternCasedCharacterOnce:
             BACKTRACK();
 
+        case ByteTerm::Type::PatternCharacterOnce:
         case ByteTerm::Type::PatternCharacterFixed:
-        case ByteTerm::Type::PatternCasedCharacterFixed:
-            BACKTRACK_AFTER(currentTerm().atom.quantityMaxCount);
         case ByteTerm::Type::PatternCharacterGreedy:
         case ByteTerm::Type::PatternCharacterNonGreedy:
             if (backtrackPatternCharacter(currentTerm(), context))
                 MATCH_NEXT();
             BACKTRACK();
+        case ByteTerm::Type::PatternCasedCharacterOnce:
+        case ByteTerm::Type::PatternCasedCharacterFixed:
         case ByteTerm::Type::PatternCasedCharacterGreedy:
         case ByteTerm::Type::PatternCasedCharacterNonGreedy:
             if (backtrackPatternCasedCharacter(currentTerm(), context))
@@ -2398,15 +2311,15 @@ public:
             BACKTRACK();
         }
         case ByteTerm::Type::ParenthesesSubpatternOnceBegin:
-            if (backtrackParenthesesOnceBegin(currentTerm(), context, termIndex))
+            if (backtrackParenthesesOnceBegin(currentTerm(), context))
                 MATCH_NEXT();
             BACKTRACK();
         case ByteTerm::Type::ParenthesesSubpatternOnceEnd:
-            if (backtrackParenthesesOnceEnd(currentTerm(), context, termIndex))
+            if (backtrackParenthesesOnceEnd(currentTerm(), context))
                 MATCH_NEXT();
             BACKTRACK();
         case ByteTerm::Type::ParenthesesSubpatternTerminalBegin:
-            if (backtrackParenthesesTerminalBegin(currentTerm(), context, termIndex))
+            if (backtrackParenthesesTerminalBegin(currentTerm(), context))
                 MATCH_NEXT();
             BACKTRACK();
         case ByteTerm::Type::ParenthesesSubpatternTerminalEnd:
@@ -2414,18 +2327,18 @@ public:
                 MATCH_NEXT();
             BACKTRACK();
         case ByteTerm::Type::ParentheticalAssertionBegin:
-            if (backtrackParentheticalAssertionBegin(currentTerm(), context, termIndex))
+            if (backtrackParentheticalAssertionBegin(currentTerm(), context))
                 MATCH_NEXT();
             BACKTRACK();
         case ByteTerm::Type::ParentheticalAssertionEnd:
-            if (backtrackParentheticalAssertionEnd(currentTerm(), context, termIndex))
+            if (backtrackParentheticalAssertionEnd(currentTerm(), context))
                 MATCH_NEXT();
             BACKTRACK();
 
         case ByteTerm::Type::CheckInput:
             DUMP_EXTRA("count:", currentTerm().checkInputCount);
             input.uncheckInput(currentTerm().checkInputCount);
-            goto backtrackWithoutCharge; // An alternative that fails at once pays only once.
+            BACKTRACK();
 
         case ByteTerm::Type::UncheckInput:
             DUMP_EXTRA("count:", currentTerm().checkInputCount);
@@ -2461,7 +2374,7 @@ public:
     }
 
     // WTF_IGNORES_THREAD_SAFETY_ANALYSIS because this function does conditional locking.
-    ALWAYS_INLINE unsigned interpret() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
+    unsigned interpret() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
     {
         // FIXME: https://bugs.webkit.org/show_bug.cgi?id=195970
         // [Yarr Interpreter] The interpreter doesn't have checks for stack overflow due to deep recursion
@@ -2476,8 +2389,7 @@ public:
 
         ConcurrentJSLocker locker(pattern->m_lock);
 
-        ByteDisjunction* body = pattern->m_body.get();
-        for (unsigned i = 0, count = body->m_numSubpatterns + 1; i < count; ++i)
+        for (unsigned i = 0; i < pattern->m_body->m_numSubpatterns + 1; ++i)
             output[i << 1] = offsetNoMatch;
 
         for (unsigned i = pattern->m_offsetVectorBaseForNamedCaptures; i < pattern->m_offsetsSize; ++i)
@@ -2486,15 +2398,15 @@ public:
         allocatorPool = pattern->m_allocator->startAllocator(Options::maxRegExpStackSize());
         RELEASE_ASSERT(allocatorPool);
 
-        DisjunctionContext* context = allocDisjunctionContext(body);
+        DisjunctionContext* context = allocDisjunctionContext(pattern->m_body.get());
         if (!context) [[unlikely]] {
             m_result = JSRegExpResult::ErrorNoMemory;
-            return answerOfLinearFallback();
+            return offsetNoMatch;
         }
 
         dataLogLnIf(verbose, "  Interpret input: ", input, "\n  Matching");
 
-        JSRegExpResult result = matchDisjunction(body, context, /* btrack= */ false);
+        JSRegExpResult result = matchDisjunction(pattern->m_body.get(), context, /* btrack= */ false);
         m_result = result;
         if (result == JSRegExpResult::Match) {
             // Every consumer of a match takes these two as a span of the subject and reads
@@ -2515,16 +2427,13 @@ public:
 
         ASSERT((result == JSRegExpResult::Match) == (output[0] != offsetNoMatch));
 
-        if (result < JSRegExpResult::NoMatch) [[unlikely]]
-            return answerOfLinearFallback();
-
         return output[0];
     }
 
     JSRegExpResult result() const { return m_result; }
     unsigned remainingTurns() const { return remainingMatchCount; }
 
-    Interpreter(BytecodePattern* pattern, unsigned* output, std::span<const CharType> input, unsigned start, MatchingContextHolder* matchingContext, bool triesEveryPlace = false)
+    Interpreter(BytecodePattern* pattern, unsigned* output, std::span<const CharType> input, unsigned start, bool triesEveryPlace = false)
         : pattern(pattern)
         , compileMode(pattern->compileMode())
         , output(output)
@@ -2533,7 +2442,6 @@ public:
         , noNewlineBefore(start)
         , remainingMatchCount(matchLimit)
         , m_usesRequiredTexts(!triesEveryPlace && !pattern->m_requiredTexts.isEmpty())
-        , m_matchingContext(matchingContext)
     {
     }
 
@@ -2544,43 +2452,6 @@ private:
     NODELETE inline bool isEitherUnicodeCompilation() const { return isUnicodeCompilation() || isUnicodeSetsCompilation(); }
 
     inline bool isSafeToRecurse() { return m_stackCheck.isSafeToRecurse(); }
-
-    // See LinearEngine.md. A term, or a character of a run, is paid for when backtracking goes back over it. Fixed counts, assertions,
-    // backreferences and the enclosure give back many characters at once, and pay a step for each.
-    static constexpr unsigned stepsPerTerm = 3;
-    static constexpr unsigned stepsPerTurn = 16;
-
-    static int64_t stepsPerSlice()
-    {
-        unsigned steps = Options::regExpStepsPerSliceForTesting();
-        return steps ? steps : 2048;
-    }
-
-    NODELETE ALWAYS_INLINE bool failAfter(unsigned characters)
-    {
-        m_stepsUntilPoll -= characters;
-        return false;
-    }
-
-    // False: the match is over, and the fallback has its answer.
-    NEVER_INLINE bool poll()
-    {
-        unsigned slices = LinearFallback::maxSlicesBetweenPolls;
-        if (m_matchingContext)
-            slices = LinearFallback::poll(*m_matchingContext, input.span(), clampTo<unsigned>(-m_stepsUntilPoll / stepsPerSlice()));
-        m_stepsUntilPoll = slices * stepsPerSlice();
-        m_linearFallbackHasAnswer = !slices;
-        return slices;
-    }
-
-    NEVER_INLINE unsigned answerOfLinearFallback()
-    {
-        if (!m_matchingContext)
-            return offsetNoMatch;
-        if (!m_linearFallbackHasAnswer)
-            LinearFallback::giveUp(*m_matchingContext, input.span());
-        return LinearFallback::takeAnswer(*m_matchingContext, reinterpret_cast<int*>(output)).start;
-    }
 
     // False: no match can begin here or farther on.
     ALWAYS_INLINE bool moveToStartWithRequiredTexts()
@@ -2615,9 +2486,6 @@ private:
     JSRegExpResult m_result { JSRegExpResult::NoMatch };
     RequiredTextPlaces m_requiredTextPlaces { };
     bool m_usesRequiredTexts;
-    bool m_linearFallbackHasAnswer { false };
-    MatchingContextHolder* m_matchingContext;
-    int64_t m_stepsUntilPoll { stepsPerSlice() };
 };
 
 class ByteCompiler {
@@ -3633,16 +3501,16 @@ NEVER_INLINE std::unique_ptr<BytecodePattern> byteCompile(YarrPattern& pattern, 
     return bytecode;
 }
 
-static unsigned interpretBytecode(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, JSRegExpResult& result, unsigned& remainingTurns, bool triesEveryPlace = false, MatchingContextHolder* context = nullptr)
+static unsigned interpretBytecode(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, JSRegExpResult& result, unsigned& remainingTurns, bool triesEveryPlace = false)
 {
     if (input.is8Bit()) {
-        Interpreter<Latin1Character> interpreter(bytecode, output, input.span8(), start, context, triesEveryPlace);
+        Interpreter<Latin1Character> interpreter(bytecode, output, input.span8(), start, triesEveryPlace);
         unsigned matchStart = interpreter.interpret();
         result = interpreter.result();
         remainingTurns = interpreter.remainingTurns();
         return matchStart;
     }
-    Interpreter<char16_t> interpreter(bytecode, output, input.span16(), start, context, triesEveryPlace);
+    Interpreter<char16_t> interpreter(bytecode, output, input.span16(), start, triesEveryPlace);
     unsigned matchStart = interpreter.interpret();
     result = interpreter.result();
     remainingTurns = interpreter.remainingTurns();
@@ -3650,18 +3518,18 @@ static unsigned interpretBytecode(BytecodePattern* bytecode, StringView input, u
 }
 
 // Not for where time matters: there the second match is made in interpretBehindFlatProgram().
-static JSRegExpResult matchFlatProgramWithSurrogates(const FlatProgram& program, StringView input, unsigned start, unsigned* output, MatchingContextHolder* context = nullptr)
+static JSRegExpResult matchFlatProgramWithSurrogates(const FlatProgram& program, StringView input, unsigned start, unsigned* output, FlatMatchPolicy policy = FlatMatchPolicy::HandsOverEarly)
 {
     unsigned remainingTurns = program.remainingTurns;
-    JSRegExpResult result = matchFlatProgram(program, input, start, output, context);
+    JSRegExpResult result = matchFlatProgram(program, input, start, output, policy);
     if (result != JSRegExpResult::JITCodeFailure)
         return result;
     program.remainingTurns = remainingTurns;
-    return matchFlatProgramBehindSurrogate(program, input, start, output, context);
+    return matchFlatProgramBehindSurrogate(program, input, start, output, policy);
 }
 
 // Answers nothing where the pattern has no such program, or the program has given up before the turns ran out.
-static std::optional<JSRegExpResult> matchCountingTurns(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, unsigned& remainingTurns, MatchingContextHolder* context = nullptr)
+static std::optional<JSRegExpResult> matchCountingTurns(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, unsigned& remainingTurns)
 {
     ConcurrentJSLocker locker(bytecode->m_lock);
     if (!bytecode->m_hasAskedForFlatProgramThatCountsTurns) {
@@ -3684,7 +3552,7 @@ static std::optional<JSRegExpResult> matchCountingTurns(BytecodePattern* bytecod
     if (!program)
         return std::nullopt;
     program->remainingTurns = matchLimit;
-    JSRegExpResult result = matchFlatProgramWithSurrogates(*program, input, start, output, context);
+    JSRegExpResult result = matchFlatProgramWithSurrogates(*program, input, start, output);
     remainingTurns = program->remainingTurns;
     if (result == JSRegExpResult::ErrorNoMemory || result == JSRegExpResult::JITCodeFailure || (result == JSRegExpResult::ErrorHitLimit && remainingTurns))
         return std::nullopt;
@@ -3694,7 +3562,7 @@ static std::optional<JSRegExpResult> matchCountingTurns(BytecodePattern* bytecod
 static bool hasGivenUp(JSRegExpResult);
 
 // Answers nothing where the pattern has no such program, or it has given up too.
-static std::optional<JSRegExpResult> matchDroppingFrames(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, MatchingContextHolder* context = nullptr)
+static std::optional<JSRegExpResult> matchDroppingFrames(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output)
 {
     FlatProgram* program { nullptr };
     {
@@ -3714,7 +3582,7 @@ static std::optional<JSRegExpResult> matchDroppingFrames(BytecodePattern* byteco
     }
     if (!program)
         return std::nullopt;
-    JSRegExpResult result = matchFlatProgramWithSurrogates(*program, input, start, output, context);
+    JSRegExpResult result = matchFlatProgramWithSurrogates(*program, input, start, output);
     if (hasGivenUp(result))
         return std::nullopt;
     return result;
@@ -3729,12 +3597,12 @@ static void validateFlatProgram(BytecodePattern* bytecode, const FlatProgram& pr
     validateFlatProgramResult(program, input, start, { flatResult, output }, { bytecodeResult, bytecodeOutput.span().data() });
     if (flatResult == JSRegExpResult::JITCodeFailure) {
         Vector<unsigned, 32> secondOutput(FillWith { }, bytecode->m_offsetsSize, offsetNoMatch);
-        JSRegExpResult secondResult = matchFlatProgramBehindSurrogate(program, input, start, secondOutput.mutableSpan().data(), nullptr);
+        JSRegExpResult secondResult = matchFlatProgramBehindSurrogate(program, input, start, secondOutput.mutableSpan().data());
         validateFlatProgramResult(program, input, start, { secondResult, secondOutput.span().data() }, { bytecodeResult, bytecodeOutput.span().data() });
     }
 
     Vector<unsigned, 32> memoOutput(FillWith { }, bytecode->m_offsetsSize, offsetNoMatch);
-    JSRegExpResult memoResult = matchFlatProgramRememberingFromStart(program, input, start, memoOutput.mutableSpan().data());
+    JSRegExpResult memoResult = matchFlatProgramWithSurrogates(program, input, start, memoOutput.mutableSpan().data(), FlatMatchPolicy::RemembersFromStart);
     validateFlatProgramResult(program, input, start, { memoResult, memoOutput.span().data() }, { bytecodeResult, bytecodeOutput.span().data() });
 
     Vector<unsigned, 32> droppingOutput(FillWith { }, bytecode->m_offsetsSize, offsetNoMatch);
@@ -3742,9 +3610,9 @@ static void validateFlatProgram(BytecodePattern* bytecode, const FlatProgram& pr
         validateFlatProgramResult(program, input, start, { *droppingResult, droppingOutput.span().data() }, { bytecodeResult, bytecodeOutput.span().data() });
 
     if (const FlatProgram* second = program.programThatFindsEndsOfRuns.get()) {
-        for (bool remembersFromStart : { false, true }) {
+        for (FlatMatchPolicy policy : { FlatMatchPolicy::HandsOverEarly, FlatMatchPolicy::RemembersFromStart }) {
             Vector<unsigned, 32> secondOutput(FillWith { }, bytecode->m_offsetsSize, offsetNoMatch);
-            JSRegExpResult secondResult = remembersFromStart ? matchFlatProgramRememberingFromStart(*second, input, start, secondOutput.mutableSpan().data()) : matchFlatProgramWithSurrogates(*second, input, start, secondOutput.mutableSpan().data());
+            JSRegExpResult secondResult = matchFlatProgramWithSurrogates(*second, input, start, secondOutput.mutableSpan().data(), policy);
             validateFlatProgramResult(*second, input, start, { secondResult, secondOutput.span().data() }, { bytecodeResult, bytecodeOutput.span().data() });
         }
     }
@@ -3770,29 +3638,21 @@ static bool hasGivenUp(JSRegExpResult flatResult)
     return flatResult == JSRegExpResult::ErrorNoMemory || flatResult == JSRegExpResult::ErrorHitLimit || flatResult == JSRegExpResult::JITCodeFailure;
 }
 
-static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecode, const FlatProgram& program, StringView input, unsigned start, unsigned* output, MatchingContextHolder* context, JSRegExpResult flatResult)
+static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecode, const FlatProgram& program, StringView input, unsigned start, unsigned* output, JSRegExpResult flatResult)
 {
-    auto answer = [&](JSRegExpResult result) -> unsigned {
-        if (result == JSRegExpResult::Match)
-            return output[0];
-        if (result == JSRegExpResult::NoMatch || !context)
-            return offsetNoMatch;
-        if (result == JSRegExpResult::ErrorHitLimit)
-            LinearFallback::giveUp(*context, input);
-        return LinearFallback::takeAnswer(*context, reinterpret_cast<int*>(output)).start;
-    };
-    if (flatResult == JSRegExpResult::JITCodeFailure)
-        flatResult = matchFlatProgramBehindSurrogate(program, input, start, output, context);
-    if (!hasGivenUp(flatResult))
-        return answer(flatResult);
+    if (flatResult == JSRegExpResult::JITCodeFailure) {
+        flatResult = matchFlatProgramBehindSurrogate(program, input, start, output);
+        if (!hasGivenUp(flatResult))
+            return flatResult == JSRegExpResult::Match ? output[0] : offsetNoMatch;
+    }
     if (flatResult == JSRegExpResult::ErrorHitLimit) {
         unsigned remainingTurns { 0 };
-        if (auto result = matchCountingTurns(bytecode, input, start, output, remainingTurns, context))
-            return answer(*result);
+        if (auto result = matchCountingTurns(bytecode, input, start, output, remainingTurns))
+            return *result == JSRegExpResult::Match ? output[0] : offsetNoMatch;
     }
     if (flatResult == JSRegExpResult::ErrorNoMemory) {
-        if (auto result = matchDroppingFrames(bytecode, input, start, output, context))
-            return answer(*result);
+        if (auto result = matchDroppingFrames(bytecode, input, start, output))
+            return *result == JSRegExpResult::Match ? output[0] : offsetNoMatch;
     }
     if (!bytecode->m_body) {
         if (!bytecode->m_bytecodeBehindFlatProgram) {
@@ -3811,18 +3671,18 @@ static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecod
     }
     JSRegExpResult result { JSRegExpResult::NoMatch };
     unsigned remainingTurns { 0 };
-    return interpretBytecode(bytecode, input, start, output, result, remainingTurns, program.jitCountsTurns, context);
+    return interpretBytecode(bytecode, input, start, output, result, remainingTurns, program.jitCountsTurns);
 }
 
-static NEVER_INLINE unsigned interpretFlatProgram(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, MatchingContextHolder* context)
+static NEVER_INLINE unsigned interpretFlatProgram(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output)
 {
-    JSRegExpResult flatResult = matchFlatProgram(*bytecode->m_flatProgram, input, start, output, context);
+    JSRegExpResult flatResult = matchFlatProgram(*bytecode->m_flatProgram, input, start, output);
     if (bytecode->m_body) [[unlikely]]
         validateFlatProgram(bytecode, *bytecode->m_flatProgram, input, start, flatResult, output);
     if (flatResult == JSRegExpResult::Match)
         return output[0];
-    if (flatResult != JSRegExpResult::NoMatch) [[unlikely]]
-        return interpretBehindFlatProgram(bytecode, *bytecode->m_flatProgram, input, start, output, context, flatResult);
+    if (hasGivenUp(flatResult)) [[unlikely]]
+        return interpretBehindFlatProgram(bytecode, *bytecode->m_flatProgram, input, start, output, flatResult);
     return offsetNoMatch;
 }
 
@@ -3861,24 +3721,17 @@ bool collectMatchesOfOneSetOrRun(BytecodePattern* bytecode, StringView input, Ve
     return program && program->isOneSetOrRun && !bytecode->m_body && collectMatchesOfOneSetOrRun(*program, input, matches);
 }
 
-// Out of line like interpretFlatProgram(), so that neither pays for the other's frame.
-template<typename CharType>
-static NEVER_INLINE unsigned runInterpreter(BytecodePattern* bytecode, std::span<const CharType> input, unsigned start, unsigned* output, MatchingContextHolder* context)
-{
-    return Interpreter<CharType>(bytecode, output, input, start, context).interpret();
-}
-
-NEVER_INLINE unsigned interpret(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output, MatchingContextHolder* context)
+NEVER_INLINE unsigned interpret(BytecodePattern* bytecode, StringView input, unsigned start, unsigned* output)
 {
     JSC_REMOVABLE_DEFINITION(RegExp, interpret);
     SuperSamplerScope superSamplerScope(false);
     if (Options::validateRegExpFlatProgram()) [[unlikely]]
         validateRequiredTexts(bytecode, input, start);
     if (bytecode->m_flatProgram) [[unlikely]]
-        return interpretFlatProgram(bytecode, input, start, output, context);
+        return interpretFlatProgram(bytecode, input, start, output);
     if (input.is8Bit())
-        return runInterpreter(bytecode, input.span8(), start, output, context);
-    return runInterpreter(bytecode, input.span16(), start, output, context);
+        return Interpreter<Latin1Character>(bytecode, output, input.span8(), start).interpret();
+    return Interpreter<char16_t>(bytecode, output, input.span16(), start).interpret();
 }
 
 // These should be the same for both char16_t & Latin1Character.

@@ -1,6 +1,4 @@
 //@ runDefault
-// Bun: upstream lacks the run without the non-backtracking engine, which would hide that this one is slow or out of memory (A14).
-//@ runRegExpBacktrackingOnly
 
 function shouldBe(actual, expected, message) {
     if (JSON.stringify(actual) !== JSON.stringify(expected))

@@ -109,7 +109,6 @@ enum class PatternAnalysis : uint8_t {
     Skipped,
     CharacterClassForms,
     Performed,
-    ParseOnly, // The terms as written, without optimizations or offsets. The backtracking engines cannot run it.
 };
 
 struct BytecodePattern;

@@ -94,12 +94,8 @@ enum class PositionUnits : uint8_t { One, IgnoreCase, Two };
 
 #if CPU(X86_64)
 inline constexpr GPRReg classTableRegister = MacroAssembler::s_scratchRegister;
-// Code that counts its steps in regT3, where the context is passed, keeps the context here.
-inline constexpr FPRReg spareContextRegister = X86Registers::xmm13;
-inline constexpr GPRReg scratchRegisterOfSearch = MacroAssembler::s_scratchRegister;
 #elif CPU(ARM64)
 inline constexpr GPRReg classTableRegister = MacroAssembler::dataTempRegister;
-inline constexpr GPRReg scratchRegisterOfSearch = YarrJITDefaultRegisters::regT3;
 #endif
 
 struct SharedRoutine {
@@ -114,7 +110,6 @@ struct SharedRoutine {
         FindFirstPairOfUnits,
         FindEitherPrefix,
         CanonicalEquivalence,
-        Poll,
     };
 
     struct MatchSet {
@@ -183,16 +178,7 @@ struct SharedRoutine {
         friend bool operator==(const CanonicalEquivalence&, const CanonicalEquivalence&) = default;
     };
 
-    // See emitPoll().
-    struct Poll {
-        CharSize charSize;
-        bool handsLongSearchesOver;
-        bool countsInT3;
-
-        friend bool operator==(const Poll&, const Poll&) = default;
-    };
-
-    using Payload = Variant<MatchSet, ReadCodePoint, SlowCodePointRead, MatchCodePointAgainstClassTable, ClearCaptures, FindFirstOfClass, FindFirstOfTwoUnits, FindFirstPairOfUnits, FindEitherPrefix, CanonicalEquivalence, Poll>;
+    using Payload = Variant<MatchSet, ReadCodePoint, SlowCodePointRead, MatchCodePointAgainstClassTable, ClearCaptures, FindFirstOfClass, FindFirstOfTwoUnits, FindFirstPairOfUnits, FindEitherPrefix, CanonicalEquivalence>;
 
     Kind kind() const;
 

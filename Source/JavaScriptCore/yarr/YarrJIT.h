@@ -59,7 +59,6 @@ class ImageAssembler;
 namespace Yarr {
 
 class CodeAddressing;
-class LinearMatcher;
 class MatchingContextHolder;
 class YarrCodeBlock;
 struct CodeGenerationPolicy;
@@ -302,11 +301,9 @@ public:
     using YarrJITCodeMatchOnly8 = UGPRPair SYSV_ABI (*)(const Latin1Character* input, UCPURegister start, UCPURegister length, void*, MatchingContextHolder*) YARR_CALL;
     using YarrJITCodeMatchOnly16 = UGPRPair SYSV_ABI (*)(const char16_t* input, UCPURegister start, UCPURegister length, void*, MatchingContextHolder*) YARR_CALL;
 
-    JS_EXPORT_PRIVATE YarrCodeBlock(RegExp*);
-    JS_EXPORT_PRIVATE ~YarrCodeBlock();
-
-    // A RegExp has no room for it, and compiled programs take slow paths for one that has RareData.
-    std::unique_ptr<LinearMatcher>& linearMatcher() LIFETIME_BOUND { return m_linearMatcher; }
+    YarrCodeBlock(RegExp* regExp)
+        : m_regExp(regExp)
+    { }
 
     void setFallBackWithFailureReason(JITFailureReason failureReason) { m_failureReason = failureReason; }
     std::optional<JITFailureReason> failureReason() { return m_failureReason; }
@@ -502,7 +499,6 @@ private:
     InlineStats m_matchOnly16Stats;
     Vector<UniqueRef<CharacterClassBitTable>> m_characterClassBitTables;
     RegExp* m_regExp { nullptr };
-    std::unique_ptr<LinearMatcher> m_linearMatcher;
 
     std::optional<JITFailureReason> m_failureReason;
 };
@@ -549,8 +545,7 @@ JS_EXPORT_PRIVATE std::expected<GeneratedCode, JITFailureReason> generateCode(co
 
 class YarrJITRegisters;
 
-// Steps are counted in remainingMatchCount, which may be returnRegister2.
-void jitCompileInlinedTest(StackCheck*, RegExp*, StringView, OptionSet<Yarr::Flags>, CharSize, VM*, YarrBoyerMooreData&, CCallHelpers&, YarrJITRegisters&, unsigned reservedFrameSizeInBytes);
+void jitCompileInlinedTest(StackCheck*, StringView, OptionSet<Yarr::Flags>, CharSize, VM*, YarrBoyerMooreData&, CCallHelpers&, YarrJITRegisters&, unsigned reservedFrameSizeInBytes);
 #endif
 
 } } // namespace JSC::Yarr

@@ -62,7 +62,7 @@ ALWAYS_INLINE MatchResult RegExpGlobalData::performMatch(JSGlobalObject* owner, 
     ASSERT(owner);
     VM& vm = owner->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
-    int position = regExp->match(owner, input, startOffset, regExp->ovectorSpan(), string);
+    int position = regExp->match(owner, input, startOffset, regExp->ovectorSpan());
     RETURN_IF_EXCEPTION(scope, MatchResult::failed());
 
     if (ovector)
@@ -87,7 +87,7 @@ ALWAYS_INLINE MatchResult RegExpGlobalData::performMatch(JSGlobalObject* owner, 
     ASSERT(owner);
     VM& vm = owner->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
-    MatchResult result = regExp->match(owner, input, startOffset, string);
+    MatchResult result = regExp->match(owner, input, startOffset);
     RETURN_IF_EXCEPTION(scope, MatchResult::failed());
     if (result)
         m_cachedResult.record(vm, owner, regExp, string, result, /* oneCharacterMatch */ false);

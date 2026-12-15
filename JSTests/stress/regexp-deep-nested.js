@@ -1,6 +1,4 @@
 //@ runDefault
-// Bun: upstream lacks the run without the non-backtracking engine, which would hide that this one is slow or out of memory (A14).
-//@ runRegExpBacktrackingOnly
 
 function tryCompileAndRun(label, buildPattern, testInput) {
     let pattern;

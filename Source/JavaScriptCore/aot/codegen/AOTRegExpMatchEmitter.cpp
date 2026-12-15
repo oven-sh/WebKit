@@ -10,7 +10,6 @@
 
 #include "AOTLatin1Test.h"
 #include "AOTStringEmitter.h"
-#include "AOTStubsRegExp.h"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -78,11 +77,9 @@ void RegExpMatchEmitter::collectSetsOfTable(std::span<const Node> nodes)
     }
 }
 
-RegExpMatchEmitter::RegExpMatchEmitter(CodeGenerator& generator, const RegExpMatchPlan& plan, StringID pattern, OptionSet<Yarr::Flags> flags, Pointer characters, Word32 length, Groups groups)
-    : OperationEmitter(generator)
+RegExpMatchEmitter::RegExpMatchEmitter(CodeGenerator& generator, const RegExpMatchPlan& plan, Pointer characters, Word32 length, Groups groups)
+    : PrimitiveEmitter(generator)
     , m_plan(plan)
-    , m_pattern(pattern)
-    , m_flags(flags)
     , m_keepsGroups(groups == Groups::Kept)
     , m_start(characters.value())
     , m_end(m_out.add(characters.value(), zeroExtended(length).value()))
@@ -158,12 +155,11 @@ Condition RegExpMatchEmitter::isInTable(LValue character, const Latin1Set& set)
     return hasBits(planes, 1u << (index % planesOfTable));
 }
 
-void RegExpMatchEmitter::branchOnCharacter(LValue character, const Latin1Set& set, LBasicBlock isIn, LBasicBlock isOut, Machine::EdgeClass classOfOut)
+void RegExpMatchEmitter::branchOnCharacter(LValue character, const Latin1Set& set, LBasicBlock isIn, LBasicBlock isOut)
 {
-    auto edgeTo = [&](LBasicBlock block) { return block == isOut ? BlockEdge(block, classOfOut) : normalEdge(block); };
     Latin1Test test = Latin1Test::of(set);
     if (test.usesTable) {
-        m_out.branch(isInTable(character, set).value(), normalEdge(isIn), edgeTo(isOut));
+        m_out.branch(isInTable(character, set).value(), normalEdge(isIn), normalEdge(isOut));
         return;
     }
     LBasicBlock isInRanges = test.isInverted ? isOut : isIn;
@@ -186,7 +182,7 @@ void RegExpMatchEmitter::branchOnCharacter(LValue character, const Latin1Set& se
             : m_out.belowOrEqual(m_out.sub(character, first), last - first);
         bool isLast = index + 1 == test.ranges.size();
         LBasicBlock next = isLast ? isOutOfRanges : newBlock();
-        m_out.branch(isInRange, edgeTo(isInRanges), edgeTo(next));
+        m_out.branch(isInRange, normalEdge(isInRanges), normalEdge(next));
         if (!isLast)
             m_out.appendTo(next);
     }
@@ -276,68 +272,44 @@ void RegExpMatchEmitter::emitFixedCharacters(const Node& node, State& state, LBa
     state.previous = node.characters;
 }
 
-TypedPointer RegExpMatchEmitter::fieldOfStepCount(ptrdiff_t offset)
+void RegExpMatchEmitter::emitRun(const Node& node, std::span<const Node> rest, unsigned minimumLengthAfter, State&& state, LBasicBlock fails, const Continuation& next)
 {
-    return m_out.address(m_heaps.entire(AbstractHeap::RegExpState), m_stepCount, offset);
-}
+    LValue first = addressOf(state);
+    LValue limit = m_end;
+    if (node.maximum != Node::unbounded)
+        limit = m_out.select(m_out.below(m_out.sub(m_end, first), static_cast<int64_t>(node.maximum)), m_end, m_out.add(first, static_cast<int64_t>(node.maximum)));
 
-SetForScope<bool> RegExpMatchEmitter::beginCountIf(bool begins)
-{
-    begins &= m_plan.countsSteps;
-    if (begins && !m_isCounting) {
-        static_assert(sizeof(RegExpStepCount) == sizeof(int64_t) && !OBJECT_OFFSETOF(RegExpStepCount, steps));
-        m_out.store64(m_out.constInt64(RegExpStepCount::stepsPerSlice()), fieldOfStepCount(0));
-        if (m_first != m_start)
-            m_out.store32(indexOf(m_first).value(), fieldOfStepCount(OBJECT_OFFSETOF(RegExpStepCount, start)));
+    State behind = WTF::move(state);
+    behind.offset = 0;
+    behind.available = 0;
+    behind.next = std::nullopt;
+    behind.previous = std::nullopt;
+
+    if (!node.isGreedy) {
+        LBasicBlock test = newBlock();
+        LBasicBlock retries = newBlock();
+        LBasicBlock hasMore = newBlock();
+        LBasicBlock isIn = newBlock();
+        ValueFromBlock begin = m_out.anchor(first);
+        m_out.jump(test);
+
+        m_out.appendTo(test);
+        LValue position = m_out.phi(Machine::Int64, begin);
+        behind.base = position;
+        emitSequence(rest, minimumLengthAfter, WTF::move(behind), retries, next);
+        if (!retries->numberOfIncomingEdges())
+            return;
+
+        m_out.appendTo(retries);
+        m_out.branch(m_out.equal(position, limit), normalEdge(fails), normalEdge(hasMore));
+        m_out.appendTo(hasMore);
+        branchOnCharacter(loadCharacterAt(position), node.characters, isIn, fails);
+        m_out.appendTo(isIn);
+        m_out.addIncomingToPhi(position, m_out.anchor(m_out.add(position, 1)));
+        m_out.jump(test);
+        return;
     }
-    return { m_isCounting, m_isCounting || begins };
-}
 
-void RegExpMatchEmitter::countSteps(LValue steps)
-{
-    LBasicBlock hasSteps = newBlock();
-    LBasicBlock polls = newBlock();
-    LBasicBlock continuation = newBlock();
-    TypedPointer field = fieldOfStepCount(OBJECT_OFFSETOF(RegExpStepCount, steps));
-    steps = m_out.castToInt32(steps);
-    LValue left = m_out.sub(m_out.load32(field), steps);
-    m_out.branch(m_out.lessThan(left, 0), rareEdge(polls), normalEdge(hasSteps));
-
-    m_out.appendTo(hasSteps);
-    m_out.store32(left, field);
-    m_out.jump(continuation);
-
-    m_out.appendTo(polls);
-    m_out.store32(steps, field);
-    Word32 record = numberOf(m_mentions.regExp(m_pattern, m_flags));
-    Condition isAnswered = callWithoutSite<Condition>(RuntimeOperation::PollInRegExpMatch, { record, Pointer(m_start), Pointer(m_end), Pointer(m_stepCount), word32(numberOfBounds()) }, { .isOnRarePath = true });
-    branch(isAnswered, { rareEdge(m_isAnsweredByPoll), normalEdge(continuation) });
-
-    m_out.appendTo(continuation);
-}
-
-void RegExpMatchEmitter::countStepsIfMoreThan(unsigned steps, LValue first, LValue end)
-{
-    LBasicBlock counts = newBlock();
-    LBasicBlock continuation = newBlock();
-    m_out.branch(m_out.above(end, m_out.add(first, steps)), unlikelyEdge(counts), normalEdge(continuation));
-
-    m_out.appendTo(counts);
-    countSteps(m_out.sub(end, first));
-    m_out.jump(continuation);
-
-    m_out.appendTo(continuation);
-}
-
-LValue RegExpMatchEmitter::limitOfRun(const Node& node, LValue first)
-{
-    if (node.maximum == Node::unbounded)
-        return m_end;
-    return m_out.select(m_out.below(m_out.sub(m_end, first), static_cast<int64_t>(node.maximum)), m_end, m_out.add(first, static_cast<int64_t>(node.maximum)));
-}
-
-LValue RegExpMatchEmitter::emitGreedyRun(const Node& node, LValue first, LValue limit)
-{
     LBasicBlock loop = newBlock();
     LBasicBlock hasMore = newBlock();
     LBasicBlock isIn = newBlock();
@@ -355,122 +327,10 @@ LValue RegExpMatchEmitter::emitGreedyRun(const Node& node, LValue first, LValue 
     m_out.jump(loop);
 
     m_out.appendTo(isBehind);
-    return position;
-}
-
-// A run of a few characters counts nothing. A longer one has paid for its count by reading those with one test of the limit.
-LValue RegExpMatchEmitter::emitCountedRun(const Node& node, LValue base, LValue first, bool failsAtEndOfSubject, LBasicBlock fails)
-{
-    Typed::Join<Pointer> ends(m_out);
-    auto take = [&](unsigned offset) {
-        LBasicBlock isIn = newBlock();
-        LBasicBlock isOut = newBlock();
-        if (!offset)
-            continueIf(m_out.notEqual(first, m_end), failsAtEndOfSubject ? fails : isOut);
-        const bool isLikelyIn = offset || node.characters.count() > node.characters.size() / 2;
-        branchOnCharacter(loadCharacterAt(first, offset), node.characters, isIn, node.isFollowedByEndOfSubject ? fails : isOut, isLikelyIn ? Machine::EdgeClass::Unlikely : Machine::EdgeClass::Normal);
-        if (isOut->numberOfIncomingEdges()) {
-            m_out.appendTo(isOut);
-            ends.add(Pointer(m_out.add(first, offset)));
-        }
-        m_out.appendTo(isIn);
-    };
-    auto endAt = [&](LValue end) {
-        if (failsAtEndOfSubject)
-            continueIf(m_out.notEqual(end, m_end), fails);
-        ends.add(Pointer(end));
-    };
-
-    take(0);
-    if (node.countsFewSteps && m_isCounting)
-        countSteps(m_out.constInt64(Node::fewSteps));
-    LValue limit = limitOfRun(node, first);
-    if (node.maximum > Node::fewSteps) {
-        LBasicBlock isNearLimit = newBlock();
-        continueIf(m_out.below(m_out.add(first, Node::fewSteps), limit), isNearLimit);
-        for (unsigned offset = 1; offset <= Node::fewSteps; ++offset)
-            take(offset);
-        LValue end = emitGreedyRun(node, m_out.add(first, Node::fewSteps + 1), limit);
-        countSteps(m_out.sub(end, base));
-        endAt(end);
-        m_out.appendTo(isNearLimit);
-    }
-    LValue second = m_out.add(first, 1);
-    endAt(node.maximum == 1 ? second : emitGreedyRun(node, second, limit));
-    return ends.finish().value();
-}
-
-void RegExpMatchEmitter::emitRun(const Node& node, std::span<const Node> rest, unsigned minimumLengthAfter, State&& state, LBasicBlock fails, const Continuation& next)
-{
-    const bool counts = node.countsSteps && m_isCounting;
-    const bool isUnrolled = node.isGreedy && (counts || (m_plan.countsSteps && node.maximum == 1));
-    auto count = beginCountIf(node.beginsCount);
-    // Steps are counted from here, since a run in front of this one mostly holds it in a register anyway.
-    LValue base = state.base;
-    const unsigned offset = state.offset;
-    LValue first = addressOf(state);
-    LValue limit = isUnrolled ? nullptr : limitOfRun(node, first);
-
-    // To pay for counting, a retry does not test both the limit of the run and the room for the rest.
-    const unsigned lengthOfRest = m_plan.countsSteps && node.isFollowedByFixedCharacter ? minimumLengthOf(rest) + minimumLengthAfter : 0;
-    auto hasRoomForRest = [&](LValue position) { return m_out.aboveOrEqual(m_out.sub(m_end, position), lengthOfRest); };
-
-    State behind = WTF::move(state);
-    behind.offset = 0;
-    behind.available = lengthOfRest;
-    behind.next = std::nullopt;
-    behind.previous = std::nullopt;
-
-    if (!node.isGreedy) {
-        LBasicBlock test = newBlock();
-        LBasicBlock retries = newBlock();
-        LBasicBlock hasMore = newBlock();
-        LBasicBlock isIn = newBlock();
-        ValueFromBlock begin = m_out.anchor(first);
-        m_out.jump(test);
-
-        m_out.appendTo(test);
-        LValue position = m_out.phi(Machine::Int64, begin);
-        behind.base = position;
-        LBasicBlock ends = counts ? newBlock() : fails;
-        if (lengthOfRest)
-            continueIf(hasRoomForRest(position), ends);
-        SetForScope baseOfCountedLazyRun(m_baseOfCountedLazyRun, counts && !m_baseOfCountedLazyRun ? base : m_baseOfCountedLazyRun);
-        emitSequence(rest, minimumLengthAfter, WTF::move(behind), retries, next);
-
-        if (retries->numberOfIncomingEdges()) {
-            m_out.appendTo(retries);
-            if (!lengthOfRest || limit != m_end) {
-                m_out.branch(m_out.equal(position, limit), normalEdge(ends), normalEdge(hasMore));
-                m_out.appendTo(hasMore);
-            }
-            branchOnCharacter(loadCharacterAt(position), node.characters, isIn, ends);
-            m_out.appendTo(isIn);
-            m_out.addIncomingToPhi(position, m_out.anchor(m_out.add(position, 1)));
-            m_out.jump(test);
-        }
-        if (counts && ends->numberOfIncomingEdges()) {
-            m_out.appendTo(ends);
-            countStepsIfMoreThan(offset + (node.countsFewSteps ? 0 : Node::fewSteps), base, position);
-            m_out.jump(fails);
-        }
-        return;
-    }
-
-    const bool failsAtEndOfSubject = isUnrolled && lengthOfRest && !node.givesBack;
-    LValue position = isUnrolled ? emitCountedRun(node, base, first, failsAtEndOfSubject, fails) : emitGreedyRun(node, first, limit);
     behind.base = position;
     if (!node.givesBack) {
-        behind.available = failsAtEndOfSubject && lengthOfRest == 1;
         emitSequence(rest, minimumLengthAfter, WTF::move(behind), fails, next);
         return;
-    }
-
-    if (lengthOfRest) {
-        position = selectByBranch<Pointer>(Condition(hasRoomForRest(position)), [&] { return Pointer(position); }, [&] {
-            continueIf(hasRoomForRest(first), fails);
-            return Pointer(m_out.sub(m_end, lengthOfRest));
-        }).value();
     }
 
     LBasicBlock test = newBlock();
@@ -682,8 +542,6 @@ void RegExpMatchEmitter::emitGroup(const Node& node, std::span<const Node> rest,
 
 void RegExpMatchEmitter::emitGroupLoop(const Node& node, std::span<const Node> rest, unsigned minimumLengthAfter, State&& state, LBasicBlock fails, const Continuation& next)
 {
-    const bool counts = node.countsSteps && m_isCounting;
-    auto count = beginCountIf(node.beginsCount);
     LBasicBlock loop = newBlock();
     LBasicBlock ends = newBlock();
     resetInnerGroups(node, state.bounds);
@@ -728,8 +586,6 @@ void RegExpMatchEmitter::emitGroupLoop(const Node& node, std::span<const Node> r
     m_out.appendTo(ends);
     if (node.minimum)
         continueIf(m_out.notEqual(position, first), fails);
-    if (counts)
-        countStepsIfMoreThan(Node::fewSteps, first, position);
     emitSequence(rest, minimumLengthAfter, WTF::move(behind), fails, next);
 }
 
@@ -737,11 +593,7 @@ void RegExpMatchEmitter::emitLookahead(const Node& node, State& state, LBasicBlo
 {
     LBasicBlock continuation = newBlock();
     const bool isNegative = node.kind == Node::Kind::NegativeLookahead;
-    SetForScope baseOfCountedLazyRun(m_baseOfCountedLazyRun, nullptr);
-    auto matches = [&](State& inner, LBasicBlock) {
-        // A lazy run counts when it fails, which it no longer can.
-        if (m_baseOfCountedLazyRun)
-            countStepsIfMoreThan(Node::fewSteps, m_baseOfCountedLazyRun, inner.base);
+    auto matches = [&](State&, LBasicBlock) {
         m_out.jump(isNegative ? fails : continuation);
     };
     State beginning = state;
@@ -891,16 +743,8 @@ RegExpMatchEmitter::Bounds RegExpMatchEmitter::match(LBasicBlock misses, Begin w
     if (where == Begin::AtStart)
         first = m_start;
     State state { .base = first };
-    for (unsigned bound = 0; bound < numberOfBounds(); ++bound)
+    for (unsigned bound = 0; bound < 2 * ((m_keepsGroups ? m_plan.numberOfGroups : 0) + 1); ++bound)
         state.bounds.append(nullptr);
-
-    if (m_plan.countsSteps) {
-        m_first = first;
-        m_stepCount = m_out.lockedStackSlot(sizeof(RegExpStepCount) + numberOfBounds() * sizeof(void*));
-        m_stepCount->slot()->setIsDeadAtSuspensions(true);
-        m_isAnsweredByPoll = newBlock();
-    }
-    auto count = beginCountIf(isSearched(where));
 
     LBasicBlock fails = misses;
     LBasicBlock loop { nullptr };
@@ -939,12 +783,6 @@ RegExpMatchEmitter::Bounds RegExpMatchEmitter::match(LBasicBlock misses, Begin w
     }
 
     Join found = createJoin(1, m_plan.numberOfGroups);
-    state.bounds[0] = begin;
-    if (m_plan.countsSteps && isSearched(where)) {
-        // The answer of a poll may begin further on.
-        found.firstChangedBound = 0;
-        found.endOfChangedBounds = numberOfBounds();
-    }
     auto matches = [&](State& inner, LBasicBlock) {
         addTo(found, inner);
     };
@@ -958,25 +796,9 @@ RegExpMatchEmitter::Bounds RegExpMatchEmitter::match(LBasicBlock misses, Begin w
         m_out.addIncomingToPhi(begin, m_out.anchor(m_out.add(begin, 1)));
         m_out.jump(loop);
     }
-    if (m_plan.countsSteps && m_isAnsweredByPoll->numberOfIncomingEdges()) {
-        m_out.appendTo(m_isAnsweredByPoll);
-        State answer;
-        for (unsigned index = 0; index < numberOfBounds(); ++index)
-            answer.bounds.append(m_out.loadPtr(fieldOfStepCount(sizeof(RegExpStepCount) + index * sizeof(void*))));
-        answer.base = answer.bounds[1];
-        continueIf(m_out.notZero64(answer.base), misses);
-        addTo(found, answer);
-    }
-
     State end = finish(found, state.bounds);
+    end.bounds[0] = begin;
     end.bounds[1] = end.base;
-    if (m_plan.countsSteps && m_keepsGroups && m_plan.alternatives.size() == 1) {
-        // Not to test these for null pays for beginning the count.
-        for (const Node& node : m_plan.alternatives[0]) {
-            if (node.group && node.minimum)
-                m_presentBounds.append(end.bounds.subspan(2 * node.group, 2));
-        }
-    }
     return WTF::move(end.bounds);
 }
 
@@ -989,7 +811,7 @@ Word32 RegExpMatchEmitter::indexOfGroupBound(LValue boundOrNull)
 {
     if (!boundOrNull)
         return word32(-1);
-    if (boundOrNull->opcode() != Machine::Phi || m_presentBounds.contains(boundOrNull))
+    if (boundOrNull->opcode() != Machine::Phi)
         return indexOf(boundOrNull);
     return Word32(m_out.select(m_out.isZero64(boundOrNull), m_out.constInt32(-1), indexOf(boundOrNull).value()));
 }

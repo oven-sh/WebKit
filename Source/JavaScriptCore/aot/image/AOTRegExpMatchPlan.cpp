@@ -8,7 +8,6 @@
 
 #if ENABLE(AOT)
 
-#include "Options.h"
 #include "YarrPattern.h"
 #include <algorithm>
 #include <wtf/ASCIICType.h>
@@ -25,7 +24,6 @@ static constexpr unsigned maxCopiesOfGroup = 6;
 static constexpr unsigned maxFixedCharacters = 64;
 static constexpr unsigned minAlternativesChosen = 4;
 static constexpr unsigned maxAlternativesChosen = 64;
-static constexpr unsigned maxArrivalsWithoutCount = 1024;
 
 static unsigned addLengths(unsigned a, unsigned b)
 {
@@ -73,7 +71,7 @@ unsigned minimumLengthOf(std::span<const RegExpMatchNode> nodes)
     return length;
 }
 
-static unsigned maximumLengthOf(std::span<const Node> sequence)
+static unsigned maximumLengthOf(const Sequence& sequence)
 {
     unsigned length = 0;
     for (const Node& node : sequence) {
@@ -108,36 +106,15 @@ struct Beginning {
     Latin1Set characters { };
     bool takesAnyCharacter { false };
     bool cannotFail { false };
-    bool isFixedCharacter { false };
 };
 
 static constexpr Beginning endOfPattern() { return { .characters = { }, .takesAnyCharacter = true, .cannotFail = true }; }
-
-// What the code has matched on one of its ways to a node. A group that does not give back is one piece.
-struct Way {
-    struct Piece {
-        Node* node;
-        Latin1Set characters;
-        unsigned minimum;
-        unsigned maximum;
-        // What follows it may be tried at each of its positions.
-        bool isRetried;
-        bool isEnclosingLoop { false };
-    };
-
-    unsigned extend(Node&, unsigned maxLengthOfRun);
-
-    Vector<Piece> pieces;
-    // How often it can arrive at one position, at most.
-    unsigned arrivals { 1 };
-};
 
 class Planner {
 public:
     Planner(const Yarr::YarrPattern& pattern, bool isSticky)
         : m_pattern(pattern)
         , m_maxNodes(isSticky ? maxNodesOfStickyPlan : maxNodesOfPlan)
-        , m_isSticky(isSticky)
     {
     }
 
@@ -166,16 +143,8 @@ private:
 
     unsigned costOf(std::span<const Node>, unsigned costOfRest) const;
 
-    Vector<Way> placeCounts(Vector<Sequence>&, const Vector<Way>&, const Beginning& rest);
-    void placeCountsInside(Node&, Vector<Way>, const Beginning& rest);
-    void placeCounts(Node&, Vector<Way>&, const Beginning& rest);
-    void placeCounts(RegExpMatchPlan&);
-
     const Yarr::YarrPattern& m_pattern;
     const unsigned m_maxNodes;
-    const bool m_isSticky;
-    unsigned m_maxLengthOfRun { 0 };
-    bool m_countsSteps { false };
     unsigned m_numberOfNodes { 0 };
     bool m_isRefused { false };
 };
@@ -328,19 +297,13 @@ bool Planner::addAlternatives(const Yarr::PatternDisjunction& disjunction, Vecto
     return true;
 }
 
-static bool isPlain(const Node& group)
-{
-    return group.alternatives.size() == 1 && group.minimum == group.maximum;
-}
-
 Beginning Planner::beginningOf(const Node& node, const Beginning& rest) const
 {
     switch (node.kind) {
     case Node::Kind::Characters: {
         if (node.minimum)
-            return { .characters = node.characters, .isFixedCharacter = true };
+            return { .characters = node.characters };
         Beginning beginning = rest;
-        beginning.isFixedCharacter = false;
         beginning.characters.merge(node.characters);
         return beginning;
     }
@@ -353,7 +316,6 @@ Beginning Planner::beginningOf(const Node& node, const Beginning& rest) const
             beginning.characters.merge(inner.characters);
             beginning.takesAnyCharacter |= inner.takesAnyCharacter;
             beginning.cannotFail |= inner.cannotFail;
-            beginning.isFixedCharacter = inner.isFixedCharacter && isPlain(node);
         }
         return beginning;
     }
@@ -479,8 +441,6 @@ bool Planner::analyze(Node& node, const Beginning& rest)
         if (!node.isRun())
             return true;
         node.givesBack = node.isGreedy ? !rest.cannotFail && !rejects(rest, node.characters) : !rest.cannotFail;
-        node.isFollowedByFixedCharacter = rest.isFixedCharacter;
-        node.isFollowedByEndOfSubject = !rest.takesAnyCharacter && rest.characters.isEmpty();
         return !node.givesBack;
     case Node::Kind::Group:
         return analyzeGroup(node, rest);
@@ -528,141 +488,6 @@ unsigned Planner::costOf(std::span<const Node> nodes, unsigned costOfRest) const
     return cost;
 }
 
-static Latin1Set charactersMatchedBy(const Node& node)
-{
-    Latin1Set characters = node.characters;
-    if (node.kind == Node::Kind::Group) {
-        for (const Sequence& alternative : node.alternatives) {
-            for (const Node& inner : alternative)
-                characters.merge(charactersMatchedBy(inner));
-        }
-    }
-    return characters;
-}
-
-// Returns by how much the node can multiply the arrivals.
-unsigned Way::extend(Node& node, unsigned maxLengthOfRun)
-{
-    pieces.append({ &node, charactersMatchedBy(node), minimumLengthOf(node), maximumLengthOf(singleElementSpan(node)), node.givesBack });
-
-    // The lengths that a piece can have, if its neighbors on one side have to match the characters that it leaves.
-    auto choicesOf = [&](size_t index, int side) {
-        const Piece& piece = pieces[index];
-        unsigned overlap = 0;
-        for (size_t other = index + side; other < pieces.size(); other += side) {
-            if (!areDisjoint(piece.characters, pieces[other].characters))
-                overlap = addLengths(overlap, pieces[other].maximum);
-            else if (pieces[other].minimum)
-                break;
-        }
-        return std::min({ overlap, piece.maximum - piece.minimum, maxLengthOfRun }) + 1;
-    };
-    // Two arrivals at one position have parted at a piece that is retried, and have met again at this piece or before it.
-    unsigned partings = 1;
-    for (size_t index = 0; index < pieces.size(); ++index) {
-        if (pieces[index].isRetried)
-            partings = multiplyLengths(partings, choicesOf(index, 1));
-    }
-    const unsigned meetings = std::min(partings, choicesOf(pieces.size() - 1, -1));
-    arrivals = std::min(partings, multiplyLengths(arrivals, meetings));
-    return meetings;
-}
-
-Vector<Way> Planner::placeCounts(Vector<Sequence>& alternatives, const Vector<Way>& waysIn, const Beginning& rest)
-{
-    Vector<Way> waysOut;
-    for (Sequence& alternative : alternatives) {
-        Vector<Way> ways = waysIn;
-        for (size_t index = 0; index < alternative.size(); ++index)
-            placeCounts(alternative[index], ways, beginningOf(alternative.subspan(index + 1), rest));
-        waysOut.appendVector(WTF::move(ways));
-    }
-    return waysOut;
-}
-
-// For a lookahead, or a group that does not give back.
-void Planner::placeCountsInside(Node& node, Vector<Way> ways, const Beginning& rest)
-{
-    // A loop goes on through what it has read for a lookahead, or in vain for a choice that the first character does not decide.
-    auto retryLoops = [&] {
-        for (Way& way : ways) {
-            for (Way::Piece& piece : way.pieces)
-                piece.isRetried |= piece.isEnclosingLoop;
-        }
-    };
-    const bool isGroup = node.kind == Node::Kind::Group;
-    const Latin1Set firstCharacters = beginningOf(node, { }).characters;
-    Beginning restOfAlternatives = isGroup ? rest : Beginning { };
-    if (!isGroup || (node.minimum != node.maximum && !areDisjoint(firstCharacters, rest.characters)))
-        retryLoops();
-    if (node.maximum == Node::unbounded) {
-        restOfAlternatives.characters.merge(firstCharacters);
-        for (Way& way : ways) {
-            way.extend(node, m_maxLengthOfRun);
-            way.pieces.last().minimum = 0;
-            way.pieces.last().isEnclosingLoop = true;
-        }
-    }
-    if (!areExclusive(node.alternatives, restOfAlternatives))
-        retryLoops();
-    placeCounts(node.alternatives, ways, restOfAlternatives);
-}
-
-void Planner::placeCounts(Node& node, Vector<Way>& ways, const Beginning& rest)
-{
-    const bool isGroup = node.kind == Node::Kind::Group;
-    if (isGroup && (!node.commits || isPlain(node))) {
-        Vector<Way> waysIn = std::exchange(ways, placeCounts(node.alternatives, ways, rest));
-        if (!node.minimum)
-            ways.appendVector(WTF::move(waysIn));
-        return;
-    }
-    if (!node.alternatives.isEmpty())
-        placeCountsInside(node, ways, rest);
-
-    const bool staysEmpty = node.kind == Node::Kind::Characters ? node.isRun() && !node.isGreedy && !node.givesBack : !isGroup;
-    for (Way& way : ways) {
-        for (Way::Piece& piece : way.pieces)
-            piece.isRetried &= !rest.cannotFail;
-        if (staysEmpty)
-            continue;
-        const unsigned meetings = way.extend(node, m_maxLengthOfRun);
-        if (!node.isRun() && node.maximum != Node::unbounded)
-            continue;
-
-        const bool isSlow = way.arrivals > maxArrivalsWithoutCount;
-        m_countsSteps |= isSlow;
-        if (isSlow && m_maxLengthOfRun == Node::fewSteps)
-            node.countsFewSteps = node.givesBack;
-        else if (meetings <= Node::fewSteps + 1)
-            continue;
-        node.countsSteps = true;
-        if (Node* first = std::ranges::find_if(way.pieces, [](auto& piece) { return piece.isRetried || piece.isEnclosingLoop; })->node)
-            first->beginsCount = true;
-    }
-}
-
-void Planner::placeCounts(RegExpMatchPlan& plan)
-{
-    const bool isSearched = plan.isSearched && !m_isSticky;
-    Vector<Way> ways(1);
-    if (isSearched) {
-        Latin1Set all;
-        all.setAll();
-        ways[0].pieces.append({ nullptr, all, 0, Node::unbounded, true });
-    }
-
-    // What is slow although every run is short is exponential in the size of the pattern.
-    m_maxLengthOfRun = Node::fewSteps;
-    placeCounts(plan.alternatives, ways, endOfPattern());
-    if (!m_countsSteps && !Options::useRegExpLinearFallbackForPolynomialTime())
-        return;
-    // Only 64 characters are searched in place. On those, up to three runs that overlap are not worth a count in the search's loop.
-    m_maxLengthOfRun = isSearched ? 7 : maxArrivalsWithoutCount;
-    placeCounts(plan.alternatives, ways, endOfPattern());
-    plan.countsSteps = m_countsSteps;
-}
-
 std::unique_ptr<const RegExpMatchPlan> Planner::plan()
 {
     if (m_pattern.m_containsBackreferences || m_pattern.m_containsLookbehinds || m_pattern.m_numDuplicateNamedCaptureGroups || m_pattern.containsUnsignedLengthPattern())
@@ -701,8 +526,6 @@ std::unique_ptr<const RegExpMatchPlan> Planner::plan()
         plan->maximumLengthToEnd = maximumLengthToEnd;
     if (plan->minimumLength)
         plan->firstCharacters = beginning.characters;
-    if (Options::useRegExpLinearFallback())
-        placeCounts(*plan);
     return plan;
 }
 

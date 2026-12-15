@@ -23,15 +23,6 @@ constexpr uint32_t noRegExpRecord = UINT32_MAX;
 constexpr int64_t matchIsInFrame = 1;
 constexpr unsigned maxFrameMatchParts = 16;
 
-// In the frame of code that matches in place and counts its steps. A poll that has the answer leaves the bounds behind it, as addresses or null.
-struct RegExpStepCount {
-    static constexpr uint32_t hasPolledBit = 1u << 31;
-    static int32_t stepsPerSlice();
-
-    int32_t steps; // Those that are left. For a poll, those that did not fit.
-    uint32_t start; // With hasPolledBit.
-};
-
 constexpr StubKey regExpMatch(RegExpMatchResult result) { return StubKey(StubFamily::RegExpMatch).withForm(static_cast<uint8_t>(result)); }
 constexpr bool takesStringInFrontOfRegExp(RegExpMatchResult result) { return result == RegExpMatchResult::ArrayForStringMatch || result == RegExpMatchResult::IndexForStringSearch; }
 constexpr StubKey finishRegExpExec(FinishRegExpExecForm form) { return StubKey(StubFamily::FinishRegExpExec).withForm(static_cast<uint8_t>(form)); }

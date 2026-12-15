@@ -1380,7 +1380,6 @@ wasm/debugger/WasmModuleDebugInfo.cpp
 
 yarr/RegularExpression.cpp
 yarr/YarrBacktrackingAnalysis.cpp @no-unify
-yarr/YarrBacktrackingBudget.cpp @no-unify
 yarr/YarrCanonicalizeUCS2.cpp
 yarr/YarrCharacterSetBits.cpp @no-unify
 yarr/YarrClassTable.cpp @no-unify
@@ -1394,12 +1393,6 @@ yarr/YarrFlatProgramLogRemoval.cpp @no-unify
 yarr/YarrFlatProgramMatcher.cpp @no-unify
 yarr/YarrInterpreter.cpp
 yarr/YarrJIT.cpp
-yarr/YarrLinearAutomaton.cpp @no-unify
-yarr/YarrLinearBacktracker.cpp @no-unify
-yarr/YarrLinearFallback.cpp @no-unify
-yarr/YarrLinearMatcher.cpp @no-unify
-yarr/YarrLinearPattern.cpp @no-unify
-yarr/YarrLinearTable.cpp @no-unify
 yarr/YarrPattern.cpp
 yarr/YarrRequiredText.cpp @no-unify
 yarr/YarrSharedRoutines.cpp @no-unify

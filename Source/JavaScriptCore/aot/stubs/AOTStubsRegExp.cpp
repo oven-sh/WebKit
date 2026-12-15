@@ -54,7 +54,7 @@ struct MatchOperands {
     GPRReg regExpObject;
     GPRReg string;
 
-    std::array<GPRReg, 2> all() const { return { string, regExpObject }; }
+    std::array<GPRReg, 2> all() const { return { regExpObject, string }; }
 };
 
 struct MatchAnswers {
@@ -188,22 +188,24 @@ static void loadMatchingCode(StubAssembler& jit, const MatchRegisters& registers
     Jump is8Bit = jit.branchTest32(CCallHelpers::NonZero, Address(impl, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIs8Bit()));
     isWideUnderUnicode.append(jit.branchTest32(CCallHelpers::NonZero, flags, TrustedImm32(unicodeFlags)));
     jit.loadPtr(Address(scratch, Yarr::YarrCodeBlock::offsetOf16BitCode()), scratch);
-    Jump is16Bit = jit.branchTestPtr(CCallHelpers::NonZero, scratch);
+    Jump is16Bit;
     if (misses) {
+        is16Bit = jit.branchTestPtr(CCallHelpers::NonZero, scratch);
         narrowSubject(jit, registers, keptToNarrow, *misses, slowCases);
         jit.loadPtr(Address(regExp, RegExp::offsetOfRegExpJITCode()), scratch);
     } else
-        slowCases.append(jit.jump());
+        is16Bit = jit.jump();
     is8Bit.link(&jit);
     jit.loadPtr(Address(scratch, Yarr::YarrCodeBlock::offsetOf8BitCode()), scratch);
     is16Bit.link(&jit);
+    slowCases.append(jit.branchTestPtr(CCallHelpers::Zero, scratch));
 }
 
 static void callMatchingCode(StubAssembler& jit, const MatchRegisters& registers, std::span<const GPRReg> savedOperands, std::optional<GPRReg> start)
 {
     ASSERT(registers.characters == gprOf(StubRegister::A0));
-    callMatchingCodeInFrame(jit, ContextKind::StubWithObject, savedOperands, registers.subjectLength, start, registers.scratch, [&](GPRReg vm, GPRReg output) {
-        loadMatchOutput(jit, vm, output);
+    callMatchingCodeInFrame(jit, savedOperands, registers.subjectLength, start, registers.scratch, [&](GPRReg output) {
+        loadMatchOutput(jit, output);
     }, [&] {
         jit.call(registers.scratch, Yarr8BitPtrTag);
     });
@@ -396,12 +398,12 @@ static void matchOnFlatProgram(StubAssembler& jit, const MatchRegisters& registe
     const GPRReg charactersArgument = jit.reuseScratch(StubRegister::A1);
     const GPRReg lengthArgument = jit.reuseScratch(StubRegister::A2);
     const GPRReg output = jit.reuseScratch(StubRegister::A3);
-    const GPRReg contextArgument = jit.reuseScratch(StubRegister::A4);
+    const GPRReg instanceArgument = jit.reuseScratch(StubRegister::A4);
     static_assert(leafArgumentGPR(0) == gprOf(StubRegister::A0) && leafArgumentGPR(1) == gprOf(StubRegister::A1) && leafArgumentGPR(2) == gprOf(StubRegister::A2) && leafArgumentGPR(3) == gprOf(StubRegister::A3) && leafArgumentGPR(4) == gprOf(StubRegister::A4));
     static_assert(sizeof(std::unique_ptr<Yarr::BytecodePattern>) == sizeof(void*) && sizeof(std::unique_ptr<Yarr::FlatProgram>) == sizeof(void*));
     ASSERT(characters == programArgument);
     RELEASE_ASSERT(noOverlap(impl, programArgument, charactersArgument, lengthArgument, output));
-    RELEASE_ASSERT(noOverlap(programArgument, charactersArgument, lengthArgument, output, contextArgument, instanceGPR));
+    RELEASE_ASSERT(noOverlap(programArgument, charactersArgument, lengthArgument, output, instanceArgument, instanceGPR));
 
     slowCases.append(jit.branch8(CCallHelpers::NotEqual, Address(regExp, RegExp::offsetOfState()), TrustedImm32(RegExp::stateWithBytecode())));
     slowCases.append(jit.branch32(CCallHelpers::Above, Address(regExp, RegExp::offsetOfNumSubpatterns()), TrustedImm32(VMState::maxGroupsInRegExpMatchOutput)));
@@ -415,15 +417,14 @@ static void matchOnFlatProgram(StubAssembler& jit, const MatchRegisters& registe
     pushMatchFrame(jit, operands.all());
     jit.move(subjectLength, lengthArgument);
     jit.move(characters, charactersArgument);
-    storeMatchingContext(jit, ContextKind::StubWithObject, std::nullopt, output, std::nullopt);
-    loadMatchOutput(jit, output, output);
+    loadMatchOutput(jit, output);
     jit.move(program, programArgument);
     Jump is16Bit = jit.branchTest32(CCallHelpers::Zero, Address(impl, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIs8Bit()));
-    jit.move(CCallHelpers::stackPointerRegister, contextArgument);
+    jit.move(instanceGPR, instanceArgument);
     jit.callLeaf(Entry::operationAOTRegExpMatchFlatProgram8, bytesPushedInMatchFrame);
     Jump isSearched = jit.jump();
     is16Bit.link(&jit);
-    jit.move(CCallHelpers::stackPointerRegister, contextArgument);
+    jit.move(instanceGPR, instanceArgument);
     jit.callLeaf(Entry::operationAOTRegExpMatchFlatProgram16, bytesPushedInMatchFrame);
     isSearched.link(&jit);
     popMatchFrame(jit, scratch, operands.all());
@@ -807,10 +808,10 @@ static void generateRecordOfMatch(StubAssembler& jit)
 static void matchIntoFrame(StubAssembler& jit, const MatchRegisters& registers, const MatchOperands& operands, GPRReg frame, const MatchAnswers& answers, JumpList& misses, JumpList& slowCases)
 {
     const auto [scratch, impl, regExp, characters, subjectLength, length] = registers;
-    const std::array saved { operands.string, operands.regExpObject, frame };
+    const std::array saved { operands.regExpObject, operands.string, frame };
     slowCases.append(jit.branchTestPtr(CCallHelpers::NonZero, Address(regExp, RegExp::offsetOfRareData())));
     slowCases.append(jit.branch32(CCallHelpers::AboveOrEqual, Address(regExp, RegExp::offsetOfNumSubpatterns()), TrustedImm32(maxFrameMatchParts)));
-    callMatchingCodeInFrame(jit, ContextKind::StubWithObject, saved, subjectLength, std::nullopt, scratch, [&](GPRReg, GPRReg output) {
+    callMatchingCodeInFrame(jit, saved, subjectLength, std::nullopt, scratch, [&](GPRReg output) {
         ASSERT_UNUSED(output, output == frame);
         jit.addPtr(TrustedImm32(sizeof(uint64_t)), frame);
     }, [&] {

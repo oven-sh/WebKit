@@ -2,8 +2,7 @@
 // A flat program and the code of an image make that match within --maxRegExpStackSize, so nothing throws.
 //@ $skipModes << "regexp-flat-program".to_sym
 //@ $skipModes << "regexp-image-mode".to_sym
-// Bun: upstream has only the first option. The non-backtracking engine would finish that match.
-//@ requireOptions("--maxRegExpStackSize=65536", "--useRegExpLinearFallback=0")
+//@ requireOptions("--maxRegExpStackSize=65536")
 
 function shouldBe(actual, expected) {
     if (actual !== expected)

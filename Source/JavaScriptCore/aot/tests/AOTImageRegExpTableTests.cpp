@@ -750,23 +750,6 @@ static void testWideSubjectsOfLiteralWith8BitCodeAlone()
     AOT_TEST_CHECK(matchWithCodeOfImage(regExps, regExp, wideString(u"\U0001f600ab"), 1).isEmpty());
 }
 
-static void testLiteralOverBudgetIsMatchedWithoutBacktracking()
-{
-    String pattern = "^(?:(?:a+)+b|(a*)!)$"_s;
-    RegExpImage regExps({ { pattern } }, { }, { }, CodeOfRegExpImage::Compiled);
-    const ImageRegExp& record = checkFoundLiteral(regExps, pattern);
-    AOT_TEST_CHECK(record.hasCodeFor8BitSubjectsAlone);
-
-    // The shorter wide subject is narrowed, and the longer one goes to a flat program.
-    for (int count : { 100, 2000 }) {
-        std::u16string subject = std::u16string(count, u'a') + u'!';
-        RegExp* regExp = RegExp::createFromImage(regExps.vm(), pattern, { }, record);
-        const Vector<int> whole { 0, count + 1, 0, count };
-        AOT_TEST_CHECK(matchWithCodeOfImage(regExps, regExp, wideString(subject)) == whole);
-        AOT_TEST_CHECK(matchWithCodeOfImage(regExps, regExp, narrowString(subject)) == whole);
-    }
-}
-
 std::span<const NativeTest> regExpTableTests()
 {
     static constexpr NativeTest tests[] = {
@@ -791,7 +774,6 @@ std::span<const NativeTest> regExpTableTests()
         { "image/regexps/anchored-8-bit-literal-has-one-body"_s, testAnchored8BitLiteralHasOneBody },
         { "image/regexps/bytes-of-section-are-counted"_s, testBytesOfSectionAreCounted },
         { "image/regexps/wide-subjects-of-literal-with-8-bit-code-alone"_s, whenExecutable<testWideSubjectsOfLiteralWith8BitCodeAlone> },
-        { "image/regexps/literal-over-budget-is-matched-without-backtracking"_s, whenExecutable<testLiteralOverBudgetIsMatchedWithoutBacktracking> },
     };
     return tests;
 }

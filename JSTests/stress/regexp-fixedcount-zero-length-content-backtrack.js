@@ -1,6 +1,3 @@
-//@ requireOptions("--useRegExpLinearFallback=0")
-// Bun: upstream has no option here. The first pattern does match: the test expects backtracking to give up at Yarr::matchLimit.
-
 // Test that FixedCount patterns with empty alternatives and content backtracking work correctly.
 // Regression test for zero-length match detection in FixedCount content backtracking.
 

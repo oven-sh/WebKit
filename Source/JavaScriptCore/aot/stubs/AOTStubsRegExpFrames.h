@@ -31,12 +31,11 @@
 namespace JSC { namespace AOT {
 
 static_assert(sizeof(std::unique_ptr<Yarr::YarrCodeBlock>) == sizeof(void*));
-static_assert(sizeof(Yarr::MatchingContextHolder) == Yarr::MatchingContextHolder::offsetOfString() + sizeof(void*));
+static_assert(sizeof(Yarr::MatchingContextHolder) == 4 * sizeof(void*));
 static_assert(sizeof(String) == sizeof(void*));
 
-// The first is the string, which ends the context. The second is the RegExpObject or else the number of the record: see regExpOfStub().
 inline constexpr unsigned maxSavedOperandsOfMatch = 3;
-inline constexpr unsigned offsetOfSavedOperandsOfMatch = Yarr::MatchingContextHolder::offsetOfString();
+inline constexpr unsigned offsetOfSavedOperandsOfMatch = roundUpToMultipleOf<sizeof(void*)>(sizeof(Yarr::MatchingContextHolder));
 inline constexpr unsigned sizeOfMatchFrame = roundUpToMultipleOf<stackAlignmentBytes()>(offsetOfSavedOperandsOfMatch + maxSavedOperandsOfMatch * sizeof(void*));
 inline constexpr unsigned bytesPushedInMatchFrame = sizeOfMatchFrame + (isX86_64() ? 1 : 2) * sizeof(CPURegister);
 
@@ -88,55 +87,33 @@ inline void pushMatchFrame(StubAssembler& jit, std::span<const GPRReg> savedOper
     RELEASE_ASSERT(savedOperands.size() <= maxSavedOperandsOfMatch);
     jit.emitFunctionPrologue();
     jit.subPtr(TrustedImm32(sizeOfMatchFrame), CCallHelpers::stackPointerRegister);
-    jit.storePair64(savedOperands[0], savedOperands[1], savedOperandOfMatch(0));
-    for (size_t index = 2; index < savedOperands.size(); ++index)
+    for (size_t index = 0; index < savedOperands.size(); ++index)
         jit.storePtr(savedOperands[index], savedOperandOfMatch(index));
 }
 
 inline void popMatchFrame(StubAssembler& jit, GPRReg answer, std::span<const GPRReg> savedOperands)
 {
     jit.move(GPRInfo::returnValueGPR, answer);
-    jit.loadPair64(savedOperandOfMatch(0), savedOperands[0], savedOperands[1]);
-    for (size_t index = 2; index < savedOperands.size(); ++index)
+    for (size_t index = 0; index < savedOperands.size(); ++index)
         jit.loadPtr(savedOperandOfMatch(index), savedOperands[index]);
-#if CPU(X86_64)
-    jit.m_assembler.leave();
-#else
     jit.emitFunctionEpilogue();
-#endif
 }
 
-using ContextKind = Yarr::MatchingContextHolder::Kind;
-
-// Leaves the VM in its register. Without a register for the stack limit, the context has none.
-inline void storeMatchingContext(StubAssembler& jit, ContextKind kind, std::optional<GPRReg> start, GPRReg vm, std::optional<GPRReg> stackLimit)
+inline void storeMatchingContext(StubAssembler& jit, GPRReg scratch)
 {
-    static_assert(Yarr::MatchingContextHolder::offsetOfStackLimit() == Yarr::MatchingContextHolder::offsetOfVM() + sizeof(void*));
-    static_assert(Yarr::MatchingContextHolder::offsetOfStart() == Yarr::MatchingContextHolder::offsetOfKind() + sizeof(uint32_t));
     constexpr GPRReg sp = CCallHelpers::stackPointerRegister;
-    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), vm);
-    if (stackLimit) {
-        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(stackMirror) + StackManager::Mirror::offsetOfSoftStackLimit()), *stackLimit);
-        jit.storePair64(vm, *stackLimit, Address(sp, Yarr::MatchingContextHolder::offsetOfVM()));
-    } else
-        jit.storePtr(vm, Address(sp, Yarr::MatchingContextHolder::offsetOfVM()));
-    jit.store64(TrustedImm32(static_cast<int32_t>(kind)), Address(sp, Yarr::MatchingContextHolder::offsetOfKind()));
-    if (start)
-        jit.store32(*start, Address(sp, Yarr::MatchingContextHolder::offsetOfStart()));
-}
-
-inline void loadMatchOutput(StubAssembler& jit, GPRReg vm, GPRReg output)
-{
-    jit.loadPtr(Address(vm, VM::offsetOfAOTState() + VMState::offsetOfRegExpMatchOutput()), output);
+    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(stackMirror) + StackManager::Mirror::offsetOfSoftStackLimit()), scratch);
+    jit.storePtr(scratch, Address(sp, Yarr::MatchingContextHolder::offsetOfStackLimit()));
+    jit.store64(TrustedImm32(0), Address(sp, Yarr::MatchingContextHolder::offsetOfFreeList()));
 }
 
 inline void loadMatchOutput(StubAssembler& jit, GPRReg output)
 {
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), output);
-    loadMatchOutput(jit, output, output);
+    jit.loadPtr(Address(output, VM::offsetOfAOTState() + VMState::offsetOfRegExpMatchOutput()), output);
 }
 
-inline void callMatchingCodeInFrame(StubAssembler& jit, ContextKind kind, std::span<const GPRReg> savedOperands, GPRReg subjectLength, std::optional<GPRReg> start, GPRReg answer, const auto& loadOutput, const auto& call)
+inline void callMatchingCodeInFrame(StubAssembler& jit, std::span<const GPRReg> savedOperands, GPRReg subjectLength, std::optional<GPRReg> start, GPRReg answer, const auto& loadOutput, const auto& call)
 {
     const GPRReg startArgument = jit.reuseScratch(StubRegister::A1);
     const GPRReg lengthArgument = jit.reuseScratch(StubRegister::A2);
@@ -148,9 +125,8 @@ inline void callMatchingCodeInFrame(StubAssembler& jit, ContextKind kind, std::s
         jit.move(*start, startArgument);
     else
         jit.move(TrustedImm32(0), startArgument);
-    const GPRReg vm = context;
-    storeMatchingContext(jit, kind, start, vm, subjectLength);
-    loadOutput(vm, output);
+    loadOutput(output);
+    storeMatchingContext(jit, context);
     jit.move(CCallHelpers::stackPointerRegister, context);
     call();
     popMatchFrame(jit, answer, savedOperands);

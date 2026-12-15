@@ -2020,23 +2020,23 @@ public:
         ASSERT(m_pattern.m_namedGroupToParenIndices.find(subpatternName) != m_pattern.m_namedGroupToParenIndices.end());
         auto parenIndices = m_pattern.m_namedGroupToParenIndices.get(subpatternName);
 
-        // Inside a group of its name a reference is empty: any other group of that name is in another alternative, and is not set.
-        unsigned subpatternId = parenIndices.last();
+        if (parenIndices.size() == 2) {
+            // If this isn't a duplicate group, we need to go through the same analysis as a non-named backreferece to determine if
+            // this backreference appears in the capture itself. A duplicate could be satisfied by a prior capture and therefore doesn't
+            // need this analysis.
+            unsigned subpatternId = parenIndices.last();
 
-        PatternAlternative* currentAlternative = m_alternative;
-        ASSERT(currentAlternative);
+            PatternAlternative* currentAlternative = m_alternative;
+            ASSERT(currentAlternative);
 
-        while ((currentAlternative = currentAlternative->m_parent->m_parent)) {
-            PatternTerm& term = currentAlternative->lastTerm();
-            ASSERT((term.type == PatternTerm::Type::ParenthesesSubpattern) || (term.type == PatternTerm::Type::ParentheticalAssertion));
+            while ((currentAlternative = currentAlternative->m_parent->m_parent)) {
+                PatternTerm& term = currentAlternative->lastTerm();
+                ASSERT((term.type == PatternTerm::Type::ParenthesesSubpattern) || (term.type == PatternTerm::Type::ParentheticalAssertion));
 
-            if ((term.type == PatternTerm::Type::ParenthesesSubpattern) && term.capture() && (subpatternId == term.parentheses.subpatternId)) {
-                // For a duplicate it stays a reference, to one of those, so that the search for the pattern is planned as for any other.
-                if (parenIndices.size() > 2)
-                    atomBackReference(parenIndices[1]);
-                else
+                if ((term.type == PatternTerm::Type::ParenthesesSubpattern) && term.capture() && (subpatternId == term.parentheses.subpatternId)) {
                     m_alternative->m_terms.append(PatternTerm::NamedForwardReference(m_flags));
-                return;
+                    return;
+                }
             }
         }
 
@@ -2228,7 +2228,6 @@ public:
             return;
         }
 
-        m_hasRepeatedGroupWithMinimum |= min && term.type == PatternTerm::Type::ParenthesesSubpattern;
         if (min == max)
             term.quantify(min, max, QuantifierType::FixedCount);
         else if (!min
@@ -2702,17 +2701,9 @@ public:
         return characterClass.m_matches8.size() + characterClass.m_ranges8.size() + characterClass.m_matches32.size() + characterClass.m_ranges32.size();
     }
 
-    bool hasDisjunctionOfAtLeast(size_t alternatives) const
-    {
-        return std::ranges::any_of(m_pattern.m_disjunctions, [&](auto& disjunction) {
-            return disjunction->m_alternatives.size() >= alternatives;
-        });
-    }
-
     void mergeSingleCharacterAlternatives()
     {
-        if (hasDisjunctionOfAtLeast(2))
-            mergeSingleCharacterAlternatives(*m_pattern.m_body);
+        mergeSingleCharacterAlternatives(*m_pattern.m_body);
     }
 
     void mergeSingleCharacterAlternatives(PatternDisjunction& disjunction)
@@ -3310,8 +3301,7 @@ public:
     // the whole match to the interpreter: see m_abortExecution.
     void dropMinimumOfGroupsThatCanAlwaysMatchEmpty()
     {
-        if (m_hasRepeatedGroupWithMinimum)
-            dropMinimumOfGroupsThatCanAlwaysMatchEmpty(*m_pattern.m_body);
+        dropMinimumOfGroupsThatCanAlwaysMatchEmpty(*m_pattern.m_body);
     }
 
     void recomputeStartsWithBOL()
@@ -3556,7 +3546,7 @@ public:
         auto& alternatives = disjunction.m_alternatives;
         if (!chargeFactoringBudget(alternatives.size()))
             return;
-        decltype(disjunction.m_alternatives) result;
+        Vector<std::unique_ptr<PatternAlternative>> result;
         result.reserveInitialCapacity(alternatives.size());
 
         size_t i = 0;
@@ -3656,7 +3646,7 @@ public:
     // this) lays out the group like any hand-written one.
     void factorAndWrapAlternatives()
     {
-        if (!Options::useRegExpAlternationFactoring() || !hasDisjunctionOfAtLeast(alternationFactoringMinRun))
+        if (!Options::useRegExpAlternationFactoring())
             return;
         m_factoringBudget = factoringBudgetBase;
         for (auto& alternative : m_pattern.m_body->m_alternatives)
@@ -3864,7 +3854,7 @@ public:
     // beginning and the end of the match.
     void optimizeDotStarWrappedExpressions()
     {
-        auto& alternatives = m_pattern.m_body->m_alternatives;
+        Vector<std::unique_ptr<PatternAlternative>>& alternatives = m_pattern.m_body->m_alternatives;
         if (alternatives.size() != 1)
             return;
 
@@ -4491,7 +4481,7 @@ private:
         }
 
     private:
-        Vector<SavedContext, 8> m_backingStack;
+        Vector<SavedContext, 0> m_backingStack;
         unsigned m_stackDepth { 0 };
         bool m_isModifier { false };
         bool m_invert { false };
@@ -4588,7 +4578,6 @@ private:
     StackCheck m_stackCheck;
     ErrorCode m_error { ErrorCode::NoError };
     bool m_invertCharacterClass;
-    bool m_hasRepeatedGroupWithMinimum { false };
     ParenthesisContext m_parenthesisContext;
 
     OptionSet<Flags> m_initialFlags;
@@ -4599,7 +4588,6 @@ static_assert(YarrSyntaxCheckable<YarrPatternConstructor>);
 ErrorCode YarrPattern::compile(StringView patternString)
 {
     YarrPatternConstructor constructor(*this, m_flags);
-    m_body->m_alternatives[0]->m_terms.reserveInitialCapacity(std::min(patternString.length(), 64U));
 
     {
         ErrorCode error = parse(constructor, patternString, compileMode());
@@ -4608,11 +4596,6 @@ ErrorCode YarrPattern::compile(StringView patternString)
 
         if (hasError(error))
             return error;
-    }
-
-    if (m_analysis == PatternAnalysis::ParseOnly) {
-        constructor.setupNamedCaptures();
-        return ErrorCode::NoError;
     }
 
     constructor.dropMinimumOfGroupsThatCanAlwaysMatchEmpty();

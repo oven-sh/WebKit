@@ -100,7 +100,6 @@
 #include "PreventCollectionScope.h"
 #include "ProgramExecutable.h"
 #include "ProxyObject.h"
-#include "RegExpCache.h"
 #include "SamplingProfiler.h"
 #include "ShadowChicken.h"
 #include "SimpleMarkingConstraint.h"
@@ -2446,8 +2445,6 @@ void Heap::sweepAndClearCachesInEpilogue()
     vm().nonLatin1SingleCharacterStringCache.clear();
     if (auto* cache = vm().stringSplitCache())
         cache->clear();
-    if (auto* cache = vm().regExpCache())
-        cache->didCollectGarbage(m_lastCollectionScope.value_or(CollectionScope::Eden));
     vm().jsonCache().clearJSStrings();
 
     // Drop the old buffers of strings no stack refers to. No GCOwnedDataScope can be reading them, and a

@@ -28,7 +28,6 @@
 
 #pragma once
 
-#include "CollectionScope.h"
 #include "RegExp.h"
 #include "RegExpKey.h"
 #include "Strong.h"
@@ -40,23 +39,8 @@
 namespace JSC {
 
 namespace Yarr {
-class LinearFallback;
 enum class Flags : uint16_t;
 }
-
-// Matches of a VM that the non-backtracking engine (yarr/LinearEngine.md) was needed for. An embedder can report them at any time, from the
-// thread of the VM: they are always counted, and only on slow paths.
-struct RegExpFallbackCounts {
-    // Matches that have polled.
-    uint64_t overBudget { 0 };
-    // The work of backtracking in those, in slices.
-    uint64_t slicesOfBacktracking { 0 };
-    uint64_t answeredByLinearEngine { 0 };
-    // With "no match", right or not.
-    uint64_t givenUp { 0 };
-    uint64_t stepsOfLinearEngine { 0 };
-    Seconds timeOfLinearEngine;
-};
 
 class RegExpCache final : private WeakHandleOwner {
     WTF_MAKE_TZONE_ALLOCATED(RegExpCache);
@@ -65,8 +49,7 @@ class RegExpCache final : private WeakHandleOwner {
     typedef MemoryCompactRobinHoodHashMap<RegExpKey, Weak<RegExp>> RegExpCacheMap;
 
 public:
-    RegExpCache();
-    ~RegExpCache() final;
+    RegExpCache() = default;
     void deleteAllCode();
     void deleteCodeNotUsedInCurrentFullCollectionCycle(VM&);
 
@@ -78,16 +61,6 @@ public:
     }
 
     DECLARE_VISIT_AGGREGATE;
-
-    const RegExpFallbackCounts& fallbackCounts() const LIFETIME_BOUND { return m_fallbackCounts; }
-    RegExpFallbackCounts& fallbackCounts() LIFETIME_BOUND { return m_fallbackCounts; }
-    Yarr::LinearFallback* linearFallback() const { return m_linearFallback.get(); }
-    Yarr::LinearFallback& ensureLinearFallback();
-    void didCollectGarbage(CollectionScope);
-#if ENABLE(YARR_JIT)
-    // For the code of an image, which cannot hold the address of Yarr::operationPollLinearFallback().
-    static constexpr ptrdiff_t offsetOfPollOperation() { return OBJECT_OFFSETOF(RegExpCache, m_pollOperation); }
-#endif
 
     RegExp* lookup(VM&, const WTF::String& patternString, OptionSet<Yarr::Flags>);
     RegExp* lookup(VM&, StringImpl* patternString, OptionSet<Yarr::Flags>);
@@ -125,12 +98,7 @@ private:
     Lock m_lock;
     RegExpCacheMap m_weakCache WTF_GUARDED_BY_LOCK(m_lock); // Holds all regular expressions currently live.
     std::array<RegExp*, maxStrongCacheableEntries> m_strongCache { }; // Holds a select few regular expressions that have compiled and executed
-    std::unique_ptr<Yarr::LinearFallback> m_linearFallback;
-    RegExpFallbackCounts m_fallbackCounts;
     RegExp* m_emptyRegExp { nullptr };
-#if ENABLE(YARR_JIT)
-    void* const m_pollOperation;
-#endif
 };
 
 } // namespace JSC
