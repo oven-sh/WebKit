@@ -359,6 +359,7 @@ public:
     Vector<Step> callersOfUnknownCode; // As they were found, so causes come before their consequences.
     Vector<Step> uncaught;
     Vector<NodeAtStep> failuresOfThreads;
+    Vector<NodeAtStep> changesOfErrorsOfEngine; // Of those of the thread side. Also reads of what is added to them when they are printed.
     Vector<NodeAtStep> timers;
     Vector<NodeAtStep> changesOfHostState;
     Vector<NodeAtStep> changesOfStorage;
@@ -702,7 +703,6 @@ private:
     Node m_climbsFromUnknown;
     Node m_leaksWayToThreads;
     Node m_hooksStackTraces;
-    Node m_threadsChangeErrorsOfEngine; // Or read what is added to them when they are printed.
     Node m_mayFindThreadUnseen;
     Node m_showsCurrentThread;
     MapOfWords<Node> m_membersThatMayStayOpen; // By index.

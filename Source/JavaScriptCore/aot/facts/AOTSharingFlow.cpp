@@ -34,7 +34,7 @@ Flow::Flow(const Facts& facts, const Limits& limits)
     m_primitives = newConstant({ numberObject, stringObject, symbolObject });
     m_unknown = newConstant({ unknownObject });
     m_localValue = newConstant({ localObject });
-    for (Node* node : { &m_escaped, &m_exposed, &m_threads, &m_errors, &m_climbsFromUnknown, &m_takesAnyNameFromUnknown, &m_leaksWayToThreads, &m_hooksStackTraces, &m_threadsChangeErrorsOfEngine, &m_mayFindThreadUnseen, &m_showsCurrentThread, &m_threadsRunAnywhere })
+    for (Node* node : { &m_escaped, &m_exposed, &m_threads, &m_errors, &m_climbsFromUnknown, &m_takesAnyNameFromUnknown, &m_leaksWayToThreads, &m_hooksStackTraces, &m_mayFindThreadUnseen, &m_showsCurrentThread, &m_threadsRunAnywhere })
         *node = newUnboundedNode();
     for (Object* object : { &m_writesToUnknown, &m_writesToPrototypes, &m_writesOfLibrary, &m_takenFromUnknown, &m_deletedFrom, &m_aboveUnknown, &m_maybeAboveUnknown })
         *object = newObject(ObjectKind::Plain);
@@ -1362,8 +1362,8 @@ void Flow::access(const AccessData& data)
             // Unknown code may have set a hook under a name that the program does not spell.
             if (!m_limits.assumesNothingAdded && !isPrinted && (!key || isAddedLate()))
                 escape(step, nodeOf(object));
-            if (sideOf(step) == Side::Thread && nodeOf(object) == errorOfEngine(step) && (kind != AccessKind::Read || isAddedLate()))
-                add(m_threadsChangeErrorsOfEngine, unknownObject);
+            if (nodeOf(object) == m_errorsOfEngine[static_cast<size_t>(Side::Thread)] && (kind != AccessKind::Read || isAddedLate()))
+                changesOfErrorsOfEngine.append({ step, nodeOf(object) });
         }
     });
 }

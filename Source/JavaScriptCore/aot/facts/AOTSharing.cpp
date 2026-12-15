@@ -1072,6 +1072,10 @@ bool Classifier::findWhatIsPublished()
                 return false;
             findWhetherLocalCodeIsShared();
         }
+        for (auto [step, error] : m_flow.changesOfErrorsOfEngine) {
+            if (mayRunOnThread(step) && !m_flow.failuresOfThreads.isEmpty())
+                publish(m_flow.objectsOf(error)[0], endOfThread, m_flow.failuresOfThreads[0].step);
+        }
         if (m_flow.listOfHost && (at(m_flow.listOfHost).isUsedByThreads || threadsRunLocalCode()))
             publish(m_flow.listOfHost, allEvents, { });
         for (Object variable : m_flow.variables) {
