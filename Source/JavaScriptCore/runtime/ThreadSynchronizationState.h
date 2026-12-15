@@ -19,6 +19,8 @@ struct CompiledHold {
 
 struct ThreadSynchronizationState {
     static constexpr uint64_t lockHolderFor(uint64_t threadID) { return threadID * 2 + 2; }
+    // 0 if it is no Thread's.
+    static constexpr uint64_t threadIDOf(uint64_t lockHolder) { return lockHolder % 2 ? 0 : lockHolder / 2 - 1; }
     void setThreadID(uint64_t id) { lockHolder = lockHolderFor(id); }
 
     // These two belong to the Thread that is running.

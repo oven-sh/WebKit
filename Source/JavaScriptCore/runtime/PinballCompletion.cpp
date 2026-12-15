@@ -38,6 +38,7 @@
 #include "JSPromise.h"
 #include "PinballHandlerContext.h"
 #include "StackAlignment.h"
+#include "StrongInlines.h"
 #include "TopExceptionScope.h"
 #include "WasmThreads.h"
 
@@ -133,6 +134,14 @@ static EncodedJSValue resumeOnOwnThread(JSGlobalObject* globalObject, CallFrame*
     auto scope = DECLARE_THROW_SCOPE(vm);
     auto* pinball = uncheckedDowncast<PinballCompletion>(uncheckedDowncast<JSFunctionWithFields>(callFrame->jsCallee())->getField(JSFunctionWithFields::Field::PromiseHandlerPinballCompletion));
     if (Wasm::belongsToAnotherThread(vm, pinball)) {
+        // This handler is called again there. As a reaction it keeps the async context.
+        auto* arrival = JSPromise::create(vm, globalObject->promiseStructure());
+        arrival->performPromiseThen(vm, globalObject, callFrame->jsCallee(), jsUndefined(), jsUndefined());
+        bool didPost = ThreadScheduler::tryPostToOwner(pinball->owningVM(), pinball->ownerThread(), [arrival = Strong<JSPromise>(vm, arrival), result = Strong<Unknown>(vm, callFrame->argument(0))] {
+            arrival.get()->fulfill(arrival->vm(), result.get());
+        });
+        if (didPost)
+            return JSValue::encode(jsUndefined());
         Wasm::throwBelongsToAnotherThread(globalObject, scope);
         pinball->resultPromise()->rejectWithCaughtException(vm, scope);
         return JSValue::encode(jsUndefined());
@@ -155,7 +164,7 @@ JSC_DEFINE_HOST_FUNCTION(pinballHandlerRejectWithThreads, (JSGlobalObject* globa
 
 static NEVER_INLINE JSFunctionWithFields* createFulfillHandlerWithThreads(VM& vm, JSGlobalObject* globalObject, PinballCompletion* pinballCompletion)
 {
-    pinballCompletion->setOwnerThread(ThreadScheduler::becomeOwner(vm));
+    pinballCompletion->setOwnerThread(ThreadScheduler::becomeOwnerThatTakesTasks(vm));
     return createHandler(vm, globalObject, pinballCompletion, pinballHandlerFulfillWithThreads, "<pinball fulfill handler>"_s);
 }
 

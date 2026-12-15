@@ -4281,6 +4281,7 @@ private:
 
     // The rest is for threadsEnabled() only. The first may throw termination.
     std::unique_ptr<ModuleClaim> claimEvaluation(ModuleID);
+    void refuseAddonOnSpawnedThread(ModuleID);
     Identifier nameOfClaim(ModuleID) const;
     const void* keyOfCycle(ModuleID) const;
     bool wouldWaitForOtherThreads(ModuleID) const;

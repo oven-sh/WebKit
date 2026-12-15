@@ -381,6 +381,21 @@ bool ThreadScheduler::actsForOwner(VM& vm, uint64_t owner)
     return mayRunCallbacksOfOthers || owner == currentOwnerOfVM(vm);
 }
 
+uint64_t ThreadScheduler::becomeOwnerThatTakesTasks(VM& vm)
+{
+    if (vm.isThreadVM())
+        vm.group()->scheduler().client().willTakeTasks(vm);
+    return becomeOwner(vm);
+}
+
+bool ThreadScheduler::tryPostToOwner(VM& vm, uint64_t owner, Function<void()>&& task)
+{
+    uint64_t id = vm.isThreadVM() ? ThreadSynchronizationState::threadIDOf(owner) : 0;
+    if (vm.isThreadVM() && !id)
+        return false;
+    return vm.group()->scheduler().client().tryPostToOwner(vm, id, WTF::move(task));
+}
+
 bool ThreadScheduler::mayLetOtherThreadsRunHere(VM& vm)
 {
     return hasOtherThreads(vm) && ThreadCarrier::of(vm).mayBeInterruptedHere();
