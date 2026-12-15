@@ -514,8 +514,15 @@ JSPromise* JSThread::asyncJoin(JSGlobalObject* globalObject)
     }
 
     auto settle = [this](JSGlobalObject* globalObject, JSPromise* promise) {
-        if (JSValue thrown = thrownValue(globalObject, globalObject->vm()))
-            promise->reject(globalObject->vm(), thrown);
+        VM& vm = globalObject->vm();
+        JSValue thrown = thrownValue(globalObject, vm);
+        if (!promise->isHandled() && !vm.isThreadVM()) {
+            auto* returned = thrown ? nullptr : dynamicDowncast<JSPromise>(result().get());
+            if (thrown || (returned && returned->status() != JSPromise::Status::Fulfilled)) [[unlikely]]
+                vm.group()->scheduler().client().didJoinRejectedPromise(vm, promise);
+        }
+        if (thrown)
+            promise->reject(vm, thrown);
         else
             resolveOnCurrentThread(globalObject, promise, result().get(), this);
     };
