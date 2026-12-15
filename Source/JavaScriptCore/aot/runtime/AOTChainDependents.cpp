@@ -389,12 +389,14 @@ static void didChangeClassHolder(VM& vm, State& state, JSObject* changed, Unique
     classes.holdLinkToProof(vm, *layout, side, changed);
     if (change == ChangeOfChainObject::SetsPrototype && side == ClassSide::Prototype)
         classes.forgetStructuresOfHeirs();
-    if (changed->isFrozen(vm)) {
+    // Code behind a guard finds a member without asking the holder, which has to check the thread.
+    bool isRestricted = isRestrictedToThread(changed);
+    if (!isRestricted && changed->isFrozen(vm)) {
         classes.didLayWhatSeesAccesses(vm, *layout, side);
         classes.didFreezeHolder(vm, *layout, side, changed);
         return;
     }
-    if (change != ChangeOfChainObject::SetsPrototype || isCompiledObject(changed))
+    if (change != ChangeOfChainObject::SetsPrototype || isCompiledObject(changed) || isRestricted)
         classes.didChangeEveryMember(*layout, side);
     classes.didChangePrototypeLink(*layout, side);
 }

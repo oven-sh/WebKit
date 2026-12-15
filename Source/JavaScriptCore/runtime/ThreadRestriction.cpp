@@ -6,6 +6,7 @@
 #include "config.h"
 #include "ThreadRestriction.h"
 
+#include "AOTClassPrototype.h"
 #include "AOTObject.h"
 #include "DateInstance.h"
 #include "ErrorInstance.h"
@@ -180,6 +181,7 @@ void JSObject::restrictToCurrentThread(JSGlobalObject* globalObject)
 #if ENABLE(AOT)
     if (AOT::Object* compiled = AOT::compiledObjectOrNull(this))
         return compiled->restrictToCurrentThread(globalObject);
+    AOT::ClassPrototype::ensureMembers(this);
 #endif
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
