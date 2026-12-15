@@ -173,6 +173,7 @@ void LinearTable::computeBlock(StringView subject, Part& part, unsigned block, s
 
     const uint64_t boundaries = m_boundaries;
     uint64_t steps = leastStepsPerBlock(1, words.size());
+    unsigned highestPC = 0;
     for (size_t i = 0; i < size; ++steps) {
         if (!pending[i]) {
             ++i;
@@ -226,9 +227,15 @@ void LinearTable::computeBlock(StringView subject, Part& part, unsigned block, s
         }
 
         steps += stepsPerWord - 1;
-        if (std::exchange(words[pc], live) == live)
+        highestPC = std::max(highestPC, pc);
+        uint64_t wasLive = std::exchange(words[pc], live);
+        if (wasLive == live)
             continue;
-        for (unsigned predecessor : part.program.predecessorsOf(pc)) {
+        auto predecessors = part.program.predecessorsOf(pc);
+        // A loop can change for each position, and each copy of a counted repetition can lead into it. Those are still pending from the first time.
+        if (predecessors.size() > 16 && wasLive) [[unlikely]]
+            predecessors = predecessors.subspan(std::ranges::lower_bound(predecessors, highestPC, std::greater { }) - predecessors.begin());
+        for (unsigned predecessor : predecessors) {
             pending[predecessor / 64] |= 1ULL << (predecessor % 64);
             i = std::min<size_t>(i, predecessor / 64);
         }

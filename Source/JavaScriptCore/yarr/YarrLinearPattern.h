@@ -99,6 +99,7 @@ struct LinearInstruction {
 struct LinearProgram {
     static constexpr unsigned matchPC = 0;
 
+    // From the highest to the lowest.
     std::span<const unsigned> predecessorsOf(unsigned pc) const { return predecessors.subspan(firstPredecessor[pc], firstPredecessor[pc + 1] - firstPredecessor[pc]); }
 
     Vector<LinearInstruction> instructions;

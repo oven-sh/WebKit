@@ -51,6 +51,10 @@ check(/(a)(?=\1b|b)./, "aab", ["aa", "a"]);
 // What has failed with one text can match with another, also where only a lookaround reads it.
 check(/(a|b).*?(?=\1!)/, "abxb!", ["bx", "b"]);
 
+// Each copy of a counted repetition leads into a loop. With another loop around both, the table has to come back to all of them.
+check(/^\d{1,20}(?:ab|c)*$/, "12abcab", ["12abcab"]);
+check(/^(?:\d{1,20}(?:ab|c)*-)*$/, "12abc-3cab-456ab-", ["12abc-3cab-456ab-"]);
+
 // One alternative that can be empty is enough to match inside a surrogate pair.
 check(/^.*(?:x|\B).*$/u, "a\u{1f600}b", null);
 
