@@ -75,6 +75,10 @@ Structure* ProxyObject::structureForTarget(JSGlobalObject* globalObject, JSValue
     return target.isCallable() ? globalObject->callableProxyObjectStructure() : globalObject->proxyObjectStructure();
 }
 
+#if ENABLE(AOT)
+static bool isExtensibleCompiledObjectWithConfigurablePropertiesOnly(JSObject* target);
+#endif
+
 void ProxyObject::finishCreation(VM& vm, JSGlobalObject* globalObject, JSValue target, JSValue handler)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -99,6 +103,11 @@ void ProxyObject::finishCreation(VM& vm, JSGlobalObject* globalObject, JSValue t
 
     internalField(Field::Target).set(vm, this, targetAsObject);
     internalField(Field::Handler).set(vm, this, handler);
+
+#if ENABLE(AOT)
+    // Notes it in the structure of the target, where compiled code looks for it.
+    isExtensibleCompiledObjectWithConfigurablePropertiesOnly(targetAsObject);
+#endif
 }
 
 // Returns null if there is no trap, and throws if it is not callable.
