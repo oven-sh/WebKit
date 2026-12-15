@@ -1096,6 +1096,9 @@ private:
     static Identifier moduleLoaderResolve(JSGlobalObject*, JSModuleLoader*, JSValue, JSValue, RefPtr<ScriptFetcher>, bool useImportMap);
     static JSPromise* moduleLoaderFetch(JSGlobalObject*, JSModuleLoader*, JSValue, const String&, RefPtr<ScriptFetchParameters>, RefPtr<ScriptFetcher>);
     static JSObject* moduleLoaderCreateImportMetaProperties(JSGlobalObject*, JSModuleLoader*, JSValue, JSModuleRecord*, RefPtr<ScriptFetcher>);
+#if USE(BUN_JSC_ADDITIONS)
+    static JSObject* moduleLoaderModuleSource(JSGlobalObject*, JSModuleLoader*, const Identifier&, AbstractModuleRecord*);
+#endif
 
 #if ENABLE(FUZZILLI)
     static void promiseRejectionTracker(JSGlobalObject*, JSPromise*, JSPromiseRejectionOperation);
@@ -1140,7 +1143,10 @@ const GlobalObjectMethodTable GlobalObject::s_globalObjectMethodTable = {
     nullptr, // nativeBinding
 #if ENABLE(AOT)
     &AOT::Shell::moduleHost,
+#else
+    nullptr, // moduleHost
 #endif
+    &moduleLoaderModuleSource,
 #endif
 };
 
@@ -1298,6 +1304,63 @@ JSPromise* GlobalObject::moduleLoaderImportModule(JSGlobalObject* globalObject, 
 static constexpr auto test262ModuleSourceSpecifier = "<module source>"_s;
 #endif
 
+#if USE(BUN_JSC_ADDITIONS)
+// With useDollarVM, a test is the host of the synthetic modules "host:...". Those named "host:source/..." have a module source.
+// It defines globalThis.moduleHost, with fetch(removeEntry), whose result is awaited, evaluate(), for the default export, and source().
+static bool isModuleOfTestHost(const String& key)
+{
+    return Options::useDollarVM() && key.startsWith("host:"_s);
+}
+
+static JSValue callTestHost(JSGlobalObject* globalObject, ASCIILiteral name, const ArgList& arguments = { })
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    JSValue host = globalObject->get(globalObject, Identifier::fromString(vm, "moduleHost"_s));
+    RETURN_IF_EXCEPTION(scope, { });
+    JSValue function = host.get(globalObject, Identifier::fromString(vm, name));
+    RETURN_IF_EXCEPTION(scope, { });
+    RELEASE_AND_RETURN(scope, call(globalObject, function, host, arguments, "moduleHost lacks a function"_s));
+}
+
+static void fetchModuleOfTestHost(JSGlobalObject* globalObject, JSModuleLoader* loader, const String& key, JSPromise* promise)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    Ref provider = SyntheticSourceProvider::create([](JSGlobalObject* globalObject, Identifier, Vector<Identifier, 4>& names, MarkedArgumentBuffer& values) {
+        names.append(globalObject->vm().propertyNames->defaultKeyword);
+        values.append(callTestHost(globalObject, "evaluate"_s));
+    }, SourceOrigin { }, key);
+    if (key.startsWith("host:source/"_s))
+        provider->setModuleHasHostSource();
+    if (threadsEnabled())
+        provider->setServesOneEntry();
+    auto* sourceCode = JSSourceCode::create(vm, SourceCode(WTF::move(provider)));
+
+    MarkedArgumentBuffer arguments;
+    arguments.append(JSNativeStdFunction::create(vm, globalObject, 0, emptyString(), [loader, key](JSGlobalObject* globalObject, CallFrame*) {
+        return JSValue::encode(jsBoolean(loader->removeEntry(Identifier::fromString(globalObject->vm(), key))));
+    }, loader));
+    ASSERT(!arguments.hasOverflowed());
+    JSValue result = callTestHost(globalObject, "fetch"_s, arguments);
+    RETURN_IF_EXCEPTION(scope, void());
+    if (auto* awaited = dynamicDowncast<JSPromise>(result))
+        awaited->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::ModuleLoadReturnRecord, promise, sourceCode);
+    else
+        promise->fulfill(vm, sourceCode);
+}
+
+JSObject* GlobalObject::moduleLoaderModuleSource(JSGlobalObject* globalObject, JSModuleLoader*, const Identifier& key, AbstractModuleRecord*)
+{
+    if (!isModuleOfTestHost(key.string()))
+        return nullptr;
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    JSValue source = callTestHost(globalObject, "source"_s);
+    RETURN_IF_EXCEPTION(scope, nullptr);
+    return source.getObject();
+}
+#endif
+
 Identifier GlobalObject::moduleLoaderResolve(JSGlobalObject* globalObject, JSModuleLoader*, JSValue keyValue, JSValue referrerValue, RefPtr<ScriptFetcher>, bool)
 {
     VM& vm = globalObject->vm();
@@ -1312,6 +1375,11 @@ Identifier GlobalObject::moduleLoaderResolve(JSGlobalObject* globalObject, JSMod
 
 #if ENABLE(WEBASSEMBLY)
     if (Options::useSourcePhaseImports() && key == test262ModuleSourceSpecifier)
+        return key;
+#endif
+
+#if USE(BUN_JSC_ADDITIONS)
+    if (isModuleOfTestHost(key.string()))
         return key;
 #endif
 
@@ -1669,7 +1737,7 @@ static bool fetchModuleFromLocalFileSystem(const URL& fileURL, Vector& buffer)
     return result;
 }
 
-JSPromise* GlobalObject::moduleLoaderFetch(JSGlobalObject* globalObject, JSModuleLoader*, JSValue key, const String&, RefPtr<ScriptFetchParameters> attributes, RefPtr<ScriptFetcher>)
+JSPromise* GlobalObject::moduleLoaderFetch(JSGlobalObject* globalObject, [[maybe_unused]] JSModuleLoader* loader, JSValue key, const String&, RefPtr<ScriptFetchParameters> attributes, RefPtr<ScriptFetcher>)
 {
     VM& vm = globalObject->vm();
     JSPromise* promise = JSPromise::create(vm, globalObject->promiseStructure());
@@ -1691,6 +1759,14 @@ JSPromise* GlobalObject::moduleLoaderFetch(JSGlobalObject* globalObject, JSModul
         auto* sourceCode = JSSourceCode::create(vm, WTF::move(source));
         scope.release();
         promise->resolve(globalObject, vm, sourceCode);
+        return promise;
+    }
+#endif
+
+#if USE(BUN_JSC_ADDITIONS)
+    if (isModuleOfTestHost(moduleKey)) {
+        fetchModuleOfTestHost(globalObject, loader, moduleKey, promise);
+        RETURN_IF_EXCEPTION(scope, promise->rejectWithCaughtException(vm, scope));
         return promise;
     }
 #endif
