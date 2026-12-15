@@ -1715,7 +1715,7 @@ bool Flow::callThreadBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& cal
         // Without one the main thread prints it, while those jobs may run.
         Node promise = select(job, result, [](auto& data) { return data.is(BuiltinClasses::Promise); });
         Node failure = join(job, { at(job).thrown, load(job, promise, Slot::Reason, AccessKind::Hold) });
-        // One object stands for all errors of the engine, in every catch block. It is left out if it can be, or all of those would be shared.
+        // One object stands for all errors of the engine, in every catch block. It is left out unless a thread changes it, or all of those would be shared.
         Node ofEngine = m_errorsOfEngine[static_cast<size_t>(Side::Thread)];
         // So is the Local object, for the errors of the library. What callbacks throw comes back in its place, as do errors that it was given.
         // ThreadScheduler::willPrintFatalError() protects whatever else it leads to.
@@ -1731,7 +1731,6 @@ bool Flow::callThreadBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& cal
             else if (object != objectsOf(ofEngine)[0] && object != localObject)
                 add(ofProgram, object);
         });
-        whenFilled(m_threadsChangeErrorsOfEngine, [=, this] { flow(ofEngine, ofProgram); });
         failuresOfThreads.append({ job, ofProgram });
         mayPrintLater(unknownStep, failure);
         return answer(thread);

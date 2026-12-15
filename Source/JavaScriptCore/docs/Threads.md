@@ -17,6 +17,7 @@ right by default, and so that the places which do have to know can be found by a
   it is an uncaught exception of the root VM (`ThreadScheduler::threadDidFail()`), which waits for the root's event loop.
   Until then the monitor has the root look at it four times a second, also inside a wait (`lookAtFailuresIfAsked()`). If no Thread can run,
   the root prints a warning. That runs no JavaScript and reads only the name, the message and the stack.
+  It also does so for a Thread that has not ended five seconds after it failed, joined or not (`watchUnfinishedFailure()`).
   `new Thread` throws a `RangeError` if there can be no carrier at all.
 - **Waiting.** A blocking wait is `ThreadParker::park()`, and a termination interrupts it. An asynchronous one is a `ThreadWaiter`,
   in the mailbox or with a `DeferredWorkTimer` ticket of the thread that asked, so it keeps that thread alive and settles there.
@@ -894,7 +895,7 @@ A thread's first blocks of each size come from slabs of the allocator that it sh
 
 Half a second after it last allocated much or was left garbage, a thread that is waiting gives back what it can (`ThreadMemory`): it
 empties the caches of its `VM`, and releases their pages, the unused pages of its blocks, of its stack and of the allocator, and
-the empty pages of the tables of compiled code. It does that itself, where it could also have called JavaScript. A collection must
+the empty pages of the tables of compiled code. A `HashedSlotTable` has hardly an empty page, so on Linux one of more than 512 KB starts again. The thread does that itself, where it could also have called JavaScript. A collection must
 not write to a cache that is all zeros, which would bring the pages back.
 
 ## The instance of compiled code
@@ -1058,7 +1059,7 @@ To compile any program with the bit, pass `admit=Threads` to `testaot` or `--aot
 
 `Classifier` then asks three things of each access. It can race only if all three allow it.
 
-- **Where does it run?** Off the main thread if `new Thread` leads to it, or if it follows a reaction to a promise that another thread may settle. Unknown code is one function for this purpose: once a thread runs any of it, all that has escaped is `Shared`. By default that includes the library: see the next section.
+- **Where does it run?** Off the main thread if `new Thread` leads to it, or if it follows a reaction to a promise that another thread may settle. Unknown code is one function for this purpose: once a thread runs any of it, all that has escaped is `Shared`. By default that includes the library: see the next section. The `Side` of an activation does not answer this: threads run callbacks, reactions, generators and modules that were followed for the main thread.
 - **When?** What runs before the first thread can start races with nothing. Nothing is known about when a thread ends, but for its result.
 - **Is the object published yet?** Each step that hands objects to another thread is an event, an object has the events that can publish it, and a reference has the events that may have happened since its object was made. So the code that fills an object and then publishes it stays as it is.
 

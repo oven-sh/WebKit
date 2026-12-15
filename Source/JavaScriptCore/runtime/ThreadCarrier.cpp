@@ -2151,14 +2151,21 @@ NEVER_INLINE void ThreadCarrier::preemptAtNextPoll()
 
 void ThreadCarrier::failUnstarted()
 {
+    // The monitor may have asked long ago.
+    bool hasNoCarrier = isRoot() && m_pool.m_cannotGrow && !m_pool.survey(*this, MonotonicTime::now()).numberOfOpen;
+    bool didFail = false;
     for (ThreadCarrier* carrier : m_pool.carriers()) {
         while (carrier->m_unstarted.size()) {
+            // A Thread is not failed for what was missing before it was made.
+            bool isRefused = hasNoCarrier && carrier->m_unstartedToRefuse && m_pool.m_cannotGrow;
+            if (!isRefused && !m_pool.isTerminating())
+                break;
             JSThread* thread = steal(*carrier, Share::Oldest);
             if (!thread)
                 break;
             // With a thread in hand, no termination ends.
             bool isTerminating = m_pool.isTerminating();
-            if (!isTerminating && !(isRoot() && m_pool.m_cannotGrow)) {
+            if (!isTerminating && !isRefused) {
                 m_unstarted.add(thread, m_index);
                 return m_pool.ensureLookout();
             }
@@ -2167,12 +2174,18 @@ void ThreadCarrier::failUnstarted()
             if (!isTerminating)
                 m_pool.m_scheduler.leaveFailureToRoot(thread, false);
             thread->didFinish(*m_vm, isTerminating ? JSThread::Ending::Terminated : JSThread::Ending::NeverStarted);
+            if (isRefused) {
+                Locker locker { m_pool.m_lock };
+                if (carrier->m_unstartedAtLastTryToGrow)
+                    --carrier->m_unstartedAtLastTryToGrow;
+                if (carrier->m_unstartedToRefuse)
+                    --carrier->m_unstartedToRefuse;
+                didFail = true;
+            }
         }
     }
-    if (isRoot()) {
-        m_pool.m_mayTryAgainAtOnce.store(true);
+    if (didFail)
         m_pool.m_cannotGrow = false;
-    }
 }
 
 ALWAYS_INLINE void ThreadCarrier::finish(JSThread* thread)

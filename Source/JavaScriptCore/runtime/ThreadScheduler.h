@@ -263,6 +263,8 @@ public:
 
     // The failure is an uncaught exception, unless the thread has been joined when its starter's event loop comes to it.
     void threadDidFail(JSThread*);
+    // A joiner only hears of it when the thread ends, which one with a server never does.
+    void watchUnfinishedFailure(JSThread*);
     void checkFailure(VM&, JSThread*);
     void leaveFailureToRoot(JSThread*, bool isUncaught);
     // On the root VM's thread. False if there was none.
@@ -272,7 +274,7 @@ public:
     // For Client::reportUncaughtException(), if nothing handles the failure. May throw termination.
     JS_EXPORT_PRIVATE void willPrintFatalError(VM&);
     // For the monitor. Returns when to call it again.
-    MonotonicTime askRootToLookAtFailures(MonotonicTime now);
+    MonotonicTime askRootToLookAtFailures(MonotonicTime now, bool threadsKeepRootAlive);
     // On the root VM's thread, also in the middle of a wait. Warns of those that a blocked thread keeps from being reported.
     void lookAtFailuresIfAsked(VM&, bool rootWaitsWithoutEnd);
 
@@ -315,6 +317,12 @@ private:
     bool forgetHandledFailures() WTF_REQUIRES_LOCK(m_lock);
     void replaceWatchedFailure(JSThread*, const WatchedFailure&) WTF_REQUIRES_LOCK(m_lock);
 
+    struct UnfinishedFailure {
+        JSThread* thread;
+        MonotonicTime timeToWarn;
+    };
+    bool forgetFinishedFailures(JSThread* reported = nullptr) WTF_REQUIRES_LOCK(m_lock);
+
     VMGroup& m_group;
     std::unique_ptr<Client> m_client;
     const std::unique_ptr<ThreadCarrierPool> m_pool;
@@ -327,6 +335,7 @@ private:
 
     // Those that no event loop has come to, as far as there is room.
     std::array<WatchedFailure, 16> m_watchedFailures WTF_GUARDED_BY_LOCK(m_lock) { };
+    std::array<UnfinishedFailure, 16> m_unfinishedFailures WTF_GUARDED_BY_LOCK(m_lock) { };
     // Zero while none is watched.
     std::atomic<MonotonicTime> m_timeToLookAtFailures { };
     std::atomic<bool> m_isAskedToLookAtFailures { false };
