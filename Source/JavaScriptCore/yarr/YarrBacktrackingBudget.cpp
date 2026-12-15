@@ -114,7 +114,9 @@ bool needsBacktrackingBudget(const YarrPattern& pattern, const SearchStrategy& s
         return !terms.isEmpty() && terms[0].type == PatternTerm::Type::AssertionBOL && !terms[0].multiline();
     };
     return !std::ranges::all_of(alternatives, [&](auto& alternative) {
-        return CostEstimator(strategy.runReadOnce).isLinear(*alternative, isTriedOnce(*alternative));
+        // The ends of a run that is read once stand for the starts that it skips. With one start there are none to skip.
+        bool hasOneStart = isTriedOnce(*alternative);
+        return CostEstimator(hasOneStart ? nullptr : strategy.runReadOnce).isLinear(*alternative, hasOneStart);
     });
 }
 

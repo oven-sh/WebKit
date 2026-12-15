@@ -17,6 +17,9 @@ function shouldBe(actual, expected) {
 shouldBe(countsOf(() => /^(a+)+$/.test("a".repeat(1000))), [0, 0, 0]);
 shouldBe(countsOf(() => /^(a+)+$/.test("a".repeat(1000) + "!")), [1, 1, 0]);
 
+// With a modifier the code of an image reads the first run once, as in a pattern without ^. The second is still read from each of its ends.
+shouldBe(countsOf(() => /^\w*(?i:a)\w*x/.test("a".repeat(1000) + "!x")), [1, 1, 0]);
+
 // Only the first matches of a search go over budget.
 const regExp = /a*b|a/g;
 const [overBudget, answered, givenUp] = countsOf(() => shouldBe("a".repeat(10000).match(regExp).length, 10000));
