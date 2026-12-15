@@ -117,7 +117,8 @@ struct ByteTerm {
         HaveCheckedInput,
         DotStarEnclosure,
     };
-    Type type;
+    static constexpr Type trap { 0xff };
+    TrappableOpcode<Type> type;
     OptionSet<Flags> m_flags;
     bool m_capture : 1;
     bool m_invert : 1;
@@ -480,6 +481,8 @@ public:
     unsigned m_frameSize;
     // Of a repeated group: jitCountsTurnsOf().
     bool m_jitCountsTurns { false };
+    // See Interpreter::matchBehindTrap().
+    bool m_isMatchedBehindTrap { false };
 };
 
 struct BytecodePattern {
@@ -544,6 +547,14 @@ public:
         return size;
     }
 
+    void forEachDisjunction(NOESCAPE const Invocable<void(const ByteDisjunction&)> auto& functor) const
+    {
+        if (m_body)
+            functor(*m_body);
+        for (auto& disjunction : m_allParenthesesInfo)
+            functor(*disjunction);
+    }
+
     bool hasDuplicateNamedCaptureGroups() const { return !!m_numDuplicateNamedCaptureGroups; }
     bool hasEndAnchoredFixedSize() const { return m_endAnchoredFixedSize != YarrPattern::endAnchoredFixedSizeNotSet; }
 
@@ -606,6 +617,8 @@ public:
     bool m_triedFrameDroppingProgram { false };
     // Where no JIT stands in front of the bytecode: a match is given up where the JIT gives it up, not earlier. See Interpreter::countsTowardMatchLimit().
     bool m_countsWhatJITCounts { false };
+    // See setInterpreterTraps().
+    uint16_t m_requestsUntilTraps { 0 };
 
 private:
     Vector<std::unique_ptr<ByteDisjunction>> m_allParenthesesInfo;
@@ -615,5 +628,9 @@ private:
 JS_EXPORT_PRIVATE std::unique_ptr<BytecodePattern> byteCompile(YarrPattern&, BumpPointerAllocator*, ErrorCode&, ConcurrentJSLock* = nullptr, const String& source = { });
 JS_EXPORT_PRIVATE unsigned interpret(BytecodePattern*, StringView input, unsigned start, unsigned* output);
 bool collectMatchesOfOneSetOrRun(BytecodePattern*, StringView input, Vector<unsigned, 128>& matches);
+
+// Whoever interprets the pattern, now or next, soon calls shouldStopAtTrap(). If that says so, interpret() returns at once, with any result, and may
+// ask again on the way. It is safe in a signal handler, wherever interpret() has got to. A large pattern has to be asked several times.
+void setInterpreterTraps(BytecodePattern&);
 
 } // namespace JSC::Yarr

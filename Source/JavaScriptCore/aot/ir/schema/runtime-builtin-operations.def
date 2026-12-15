@@ -144,8 +144,9 @@ runtime TryResolveRope : size_t (JSCell* string) ; reads(all) writes(StringStora
 effects RuntimeMatchesRegExp = reads(all) writes(RegExpState, StringStorage, AllocatorState, RuntimeState) throws collects
 runtime RegExpExec : EncodedJSValue (JSCell* regExp, JSCell* string) ; unknownCode
 runtime RegExpTest : size_t (JSCell* regExp, JSCell* string) ; unknownCode
-runtime RegExpMatchFlatProgram8 : int64_t (void* program, const Latin1Character* characters, uint32_t length, uint32_t* output, void* instance) ; none ; leaf
-runtime RegExpMatchFlatProgram16 : int64_t (void* program, const char16_t* characters, uint32_t length, uint32_t* output, void* instance) ; none ; leaf
+runtime RegExpMatchFlatProgram8 : int32_t (void* program, const Latin1Character* characters, uint32_t length, void* vm) ; none ; leaf
+runtime RegExpMatchFlatProgram16 : int32_t (void* program, const char16_t* characters, uint32_t length, void* vm) ; none ; leaf
+runtime RegExpFinishFlatProgram : int32_t (int32_t result, void* vm) ; none ; leaf
 runtime RegExpTestBoxed : EncodedJSValue (JSCell* regExp, JSCell* string) ; unknownCode
 runtime RegExpTestOfObject : EncodedJSValue (JSCell* regExp, JSCell* operand) ; unknownCode
 runtime RegExpMatchLiteral : EncodedJSValue (JSCell* regExp, JSCell* string, uint32_t regExpRecord, uint32_t form) ; RuntimeMatchesRegExp
@@ -158,6 +159,8 @@ runtime SharedRegExpLiteral : JSCell* (uint32_t staticsOffset, uint32_t regExpRe
 runtime CopyOfSharedRegExpLiteral : JSCell* (JSCell* shared) ; reads(all) writes(AllocatorState, RuntimeState) throws collects
 runtime NewRegExp : JSCell* (JSCell* pattern, uint32_t flags) ; RuntimeCreatesString
 runtime RegExpFlags, RegExpSource : JSCell* (JSCell* regExp) ; reads(all) writes(AllocatorState, RuntimeState) throws collects
+runtime FinishRegExpCode : int64_t (uint32_t savedOperands, uint32_t unused, int32_t result, uint32_t* output, void* frameOfStub) ; none ; leaf
+runtime PollInRegExpMatch : void* (uint32_t regExpRecord, JSCell* owner, const Latin1Character* charactersUnlessAll, const Latin1Character* end, uint32_t start) ; reads(all) writes(RegExpState, RuntimeState)
 runtime SymbolDescription, SymbolToString : EncodedJSValue (JSCell* symbol) ; reads(all) writes(AllocatorState, RuntimeState) throws collects
 runtime StringReplaceString, StringReplaceAllString : JSCell* (JSCell* string, JSCell* search, JSCell* replacement) ; RuntimeCreatesString
 runtime StringReplaceRegExp, StringReplaceAllRegExp : JSCell* (JSCell* string, JSCell* regExp, EncodedJSValue replacement) ; unknownCode

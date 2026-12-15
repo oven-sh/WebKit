@@ -27,6 +27,7 @@
 #include "MachineStackMarker.h"
 #include "SamplingProfiler.h"
 #include "VMTrapsInlines.h"
+#include "YarrLinearFallback.h"
 #include <wtf/SpinBackoff.h>
 #include <wtf/StackPointer.h>
 #include <wtf/Threading.h>
@@ -145,7 +146,11 @@ void JSLock::didAcquireLock()
             if (isKernTCSMAvailable())
                 enableKernTCSM();
         }
+        if (auto* client = m_vm->linearFallbackClient())
+            client->didChangeThread();
     }
+    if (auto* client = m_vm->linearFallbackClient())
+        client->didLock();
 
     // Note: everything below must come after addCurrentThread().
     m_vm->traps().notifyGrabAllLocks();
@@ -319,6 +324,8 @@ void JSLock::willReleaseLock()
 
             protectedVM->heap.releaseDelayedReleasedObjects();
             protectedVM->setStackPointerAtVMEntry(nullptr);
+            if (auto* client = protectedVM->linearFallbackClient())
+                client->willUnlock();
 
             if (m_shouldReleaseHeapAccess)
                 protectedVM->heap.releaseAccess();

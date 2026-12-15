@@ -14,6 +14,7 @@
 #include <array>
 #include <bit>
 #include <wtf/ASCIICType.h>
+#include <wtf/SetForScope.h>
 
 namespace JSC { namespace AOT { namespace Typed {
 
@@ -272,12 +273,155 @@ void RegExpMatchEmitter::emitFixedCharacters(const Node& node, State& state, LBa
     state.previous = node.characters;
 }
 
+LValue RegExpMatchEmitter::limitOfRun(const Node& node, LValue first, LValue end)
+{
+    if (node.maximum == Node::unbounded)
+        return end;
+    return m_out.select(m_out.below(m_out.sub(end, first), static_cast<int64_t>(node.maximum)), end, m_out.add(first, static_cast<int64_t>(node.maximum)));
+}
+
+// Code in place cannot be ended from outside, since nothing says what is in its registers. So it asks after each sample.
+void RegExpMatchEmitter::pollIn(const Node& node)
+{
+    if (!m_plan.pollsInPlace || !node.polls)
+        return;
+    LBasicBlock polls = newBlock();
+    LBasicBlock isAnswered = newBlock();
+    LBasicBlock continuation = newBlock();
+    LValue mustPoll = m_out.load8ZeroExt32(instanceField(m_heaps.entire(AbstractHeap::RegExpState), AOT_INSTANCE_OFFSET(regExpMatchMustPoll)));
+    m_out.branch(m_out.notZero32(mustPoll), rareEdge(polls), normalEdge(continuation));
+
+    m_out.appendTo(polls);
+    LValue answer = (*m_poll)(Pointer(m_end)).value();
+    m_out.branch(m_out.notZero64(answer), rareEdge(isAnswered), normalEdge(continuation));
+    m_out.appendTo(isAnswered);
+    if (!m_isAnsweredByPoll)
+        m_isAnsweredByPoll = newBlock();
+    m_answersOfPolls.append(m_out.anchor(answer));
+    m_out.jump(m_isAnsweredByPoll);
+    m_out.appendTo(continuation);
+}
+
+void RegExpMatchEmitter::emitAnswerOfPoll(Join& found, size_t numberOfBounds, LBasicBlock misses)
+{
+    m_out.appendTo(m_isAnsweredByPoll);
+    LValue bounds = m_out.phi(Machine::Int64);
+    for (const ValueFromBlock& answer : m_answersOfPolls)
+        m_out.addIncomingToPhi(bounds, answer);
+    State answer;
+    for (size_t index = 0; index < numberOfBounds; ++index) {
+        answer.bounds.append(m_out.load64(m_out.address(m_heaps.entire(AbstractHeap::RegExpState), bounds, index * sizeof(void*))));
+        if (!index)
+            continueIf(m_out.notZero64(answer.bounds[0]), misses);
+    }
+    answer.base = answer.bounds[1];
+    addTo(found, answer);
+}
+
+// On most subjects this saves more than the polls cost. The run leaves room for the rest, and for one character at least, so the
+// rest does not test for the end of the subject again. A rest that can be empty has a copy for the end, which has no runs.
+void RegExpMatchEmitter::emitRunOfPollingPlan(const Node& node, std::span<const Node> rest, unsigned minimumLengthAfter, State&& state, LBasicBlock fails, const Continuation& next)
+{
+    const unsigned lengthOfRest = minimumLengthOf(rest) + minimumLengthAfter;
+    const unsigned room = std::max(lengthOfRest, 1u);
+    auto endOfRoom = [&] { return m_out.sub(m_end, room - 1); };
+    auto requireCharacterAt = [&](LValue position, LBasicBlock isOut) {
+        LBasicBlock isIn = newBlock();
+        branchOnCharacter(loadCharacterAt(position), node.characters, isIn, isOut);
+        m_out.appendTo(isIn);
+    };
+    auto beginLoop = [&](LBasicBlock loop, LValue first) {
+        ValueFromBlock begin = m_out.anchor(first);
+        m_out.jump(loop);
+        m_out.appendTo(loop);
+        return m_out.phi(Machine::Int64, begin);
+    };
+    LBasicBlock isTooFar = node.isGreedy && node.givesBack ? newBlock() : fails;
+    LBasicBlock hasNoRoom = lengthOfRest ? isTooFar : newBlock();
+    auto emitRestAtEnd = [&] {
+        if (lengthOfRest || !hasNoRoom->numberOfIncomingEdges())
+            return;
+        m_out.appendTo(hasNoRoom);
+        emitSequence(rest, minimumLengthAfter, State { .base = m_end, .isAtEnd = true, .bounds = state.bounds }, isTooFar, next);
+    };
+
+    if (state.available < lengthOfRest)
+        continueIf(m_out.aboveOrEqual(m_out.sub(m_end, state.base), static_cast<int64_t>(state.offset) + room), fails);
+    LValue first = addressOf(state);
+    const bool mayBeginAtEnd = !state.available && !lengthOfRest;
+    if (mayBeginAtEnd)
+        continueIf(m_out.notEqual(first, m_end), hasNoRoom);
+
+    LValue position = first;
+    if (node.isGreedy) {
+        Typed::Join<Pointer> longest(m_out);
+        LBasicBlock isOut = newBlock();
+        LBasicBlock loop = node.maximum > 1 ? newBlock() : nullptr;
+        LValue limit = loop ? limitOfRun(node, first, endOfRoom()) : nullptr;
+        if (loop)
+            position = beginLoop(loop, first);
+        requireCharacterAt(position, isOut);
+        LValue taken = m_out.add(position, 1);
+        if (loop) {
+            m_out.addIncomingToPhi(position, m_out.anchor(taken));
+            continueIf(m_out.equal(taken, limit), loop);
+        }
+        if (node.maximum == Node::unbounded && isOut->numberOfIncomingEdges())
+            m_out.jump(hasNoRoom);
+        else {
+            continueIf(m_out.notEqual(taken, endOfRoom()), hasNoRoom);
+            longest.add(Pointer(taken));
+        }
+        if (isOut->numberOfIncomingEdges()) {
+            m_out.appendTo(isOut);
+            longest.add(Pointer(position));
+        }
+        emitRestAtEnd();
+        if (node.givesBack && isTooFar->numberOfIncomingEdges()) {
+            m_out.appendTo(isTooFar);
+            if (mayBeginAtEnd)
+                continueIf(m_out.notEqual(first, m_end), fails);
+            longest.add(Pointer(m_out.sub(m_end, room)));
+        }
+        position = longest.finish().value();
+    }
+
+    LBasicBlock test = newBlock();
+    LBasicBlock retries = node.givesBack ? newBlock() : fails;
+    LValue last = node.isGreedy ? first : node.maximum != Node::unbounded ? m_out.add(first, node.maximum) : nullptr;
+    LValue limitOfLazyRun = node.isGreedy ? nullptr : endOfRoom();
+    position = beginLoop(test, position);
+    SetForScope innermost(m_retries, node.givesBack && node.polls ? Retries { retries, newBlock() } : Retries { });
+    emitSequence(rest, minimumLengthAfter, State { .base = position, .available = room, .bounds = state.bounds }, retries, next);
+    const bool hasShortTries = retries->numberOfIncomingEdges();
+    if (m_retries.afterLongTry && m_retries.afterLongTry->numberOfIncomingEdges()) {
+        m_out.appendTo(m_retries.afterLongTry);
+        if (hasShortTries)
+            pollIn(node);
+        m_out.jump(retries);
+    }
+    if (node.givesBack && retries->numberOfIncomingEdges()) {
+        m_out.appendTo(retries);
+        if (last)
+            continueIf(m_out.notEqual(position, last), fails);
+        if (!node.isGreedy)
+            requireCharacterAt(position, fails);
+        if (!hasShortTries)
+            pollIn(node);
+        LValue other = m_out.add(position, node.isGreedy ? -1 : 1);
+        if (!node.isGreedy)
+            continueIf(m_out.notEqual(other, limitOfLazyRun), hasNoRoom);
+        m_out.addIncomingToPhi(position, m_out.anchor(other));
+        m_out.jump(test);
+    }
+    if (!node.isGreedy)
+        emitRestAtEnd();
+}
+
 void RegExpMatchEmitter::emitRun(const Node& node, std::span<const Node> rest, unsigned minimumLengthAfter, State&& state, LBasicBlock fails, const Continuation& next)
 {
     LValue first = addressOf(state);
-    LValue limit = m_end;
-    if (node.maximum != Node::unbounded)
-        limit = m_out.select(m_out.below(m_out.sub(m_end, first), static_cast<int64_t>(node.maximum)), m_end, m_out.add(first, static_cast<int64_t>(node.maximum)));
+    LValue limit = limitOfRun(node, first, m_end);
 
     State behind = WTF::move(state);
     behind.offset = 0;
@@ -526,7 +670,9 @@ void RegExpMatchEmitter::emitGroup(const Node& node, std::span<const Node> rest,
             addTo(join, inner);
         };
         emitAlternatives(node.alternatives.span(), node.beginnings.span(), mayBeLeftOut, minimumLengthAfterGroup, state, fails, matches, isLeftOut);
-        emitSequence(rest, minimumLengthAfter, finish(join, state.bounds), fails, next);
+        State joined = finish(join, state.bounds);
+        joined.isAtEnd = state.isAtEnd;
+        emitSequence(rest, minimumLengthAfter, WTF::move(joined), fails, next);
         return;
     }
 
@@ -571,6 +717,7 @@ void RegExpMatchEmitter::emitGroupLoop(const Node& node, std::span<const Node> r
     State iteration = behind;
     resetInnerGroups(node, iteration.bounds);
     auto matches = [&](State& inner, LBasicBlock) {
+        pollIn(node);
         LValue end = addressOf(inner);
         if (node.group && m_keepsGroups) {
             inner.bounds[2 * node.group] = position;
@@ -647,15 +794,36 @@ void RegExpMatchEmitter::emitWordBoundary(const Node& node, std::span<const Node
     m_out.appendTo(continuation);
 }
 
+static bool hasRunOrLoop(const RegExpMatchNode& node)
+{
+    return node.isRun() || node.maximum == RegExpMatchNode::unbounded || node.alternatives.containsIf([](auto& sequence) { return sequence.containsIf(hasRunOrLoop); });
+}
+
+static bool makesTryLong(const RegExpMatchNode& node)
+{
+    if (node.kind != RegExpMatchNode::Kind::Group)
+        return hasRunOrLoop(node);
+    // The nodes of a plain group are asked in their turn. One that does not commit has the rest in each of its alternatives.
+    const bool isPlain = node.alternatives.size() == 1 && node.minimum == node.maximum;
+    return !isPlain && (!node.commits || hasRunOrLoop(node));
+}
+
 void RegExpMatchEmitter::emitSequence(std::span<const Node> nodes, unsigned minimumLengthAfter, State&& state, LBasicBlock fails, const Continuation& next)
 {
     for (size_t index = 0; index < nodes.size(); ++index) {
         const Node& node = nodes[index];
         std::span<const Node> rest = nodes.subspan(index + 1);
+        if (fails == m_retries.afterShortTry && makesTryLong(node))
+            fails = m_retries.afterLongTry;
         switch (node.kind) {
         case Node::Kind::Characters: {
             if (node.isRun()) {
-                emitRun(node, rest, minimumLengthAfter, WTF::move(state), fails, next);
+                if (state.isAtEnd)
+                    break;
+                if (m_plan.pollsInPlace)
+                    emitRunOfPollingPlan(node, rest, minimumLengthAfter, WTF::move(state), fails, next);
+                else
+                    emitRun(node, rest, minimumLengthAfter, WTF::move(state), fails, next);
                 return;
             }
             requireCharacters(nodes.subspan(index), minimumLengthAfter, state, fails);
@@ -694,7 +862,7 @@ void RegExpMatchEmitter::emitSequence(std::span<const Node> nodes, unsigned mini
             break;
         }
         case Node::Kind::EndOfSubject:
-            continueIf(m_out.equal(addressOf(state), m_end), fails);
+            continueIf(m_plan.pollsInPlace && state.available ? m_out.int32Zero : m_out.equal(addressOf(state), m_end), fails);
             break;
         case Node::Kind::EndOfLine: {
             LBasicBlock isAtEnd = newBlock();
@@ -738,10 +906,11 @@ LValue RegExpMatchEmitter::addressAt(Word32 index)
     return m_out.add(m_start, zeroExtended(index).value());
 }
 
-RegExpMatchEmitter::Bounds RegExpMatchEmitter::match(LBasicBlock misses, Begin where, LValue first)
+RegExpMatchEmitter::Bounds RegExpMatchEmitter::match(LBasicBlock misses, Begin where, LValue first, const Poll& poll)
 {
     if (where == Begin::AtStart)
         first = m_start;
+    m_poll = &poll;
     State state { .base = first };
     for (unsigned bound = 0; bound < 2 * ((m_keepsGroups ? m_plan.numberOfGroups : 0) + 1); ++bound)
         state.bounds.append(nullptr);
@@ -783,6 +952,11 @@ RegExpMatchEmitter::Bounds RegExpMatchEmitter::match(LBasicBlock misses, Begin w
     }
 
     Join found = createJoin(1, m_plan.numberOfGroups);
+    state.bounds[0] = begin;
+    if (m_plan.pollsInPlace && isSearched(where)) {
+        found.firstChangedBound = 0;
+        found.endOfChangedBounds = state.bounds.size();
+    }
     auto matches = [&](State& inner, LBasicBlock) {
         addTo(found, inner);
     };
@@ -796,8 +970,9 @@ RegExpMatchEmitter::Bounds RegExpMatchEmitter::match(LBasicBlock misses, Begin w
         m_out.addIncomingToPhi(begin, m_out.anchor(m_out.add(begin, 1)));
         m_out.jump(loop);
     }
+    if (m_isAnsweredByPoll)
+        emitAnswerOfPoll(found, state.bounds.size(), misses);
     State end = finish(found, state.bounds);
-    end.bounds[0] = begin;
     end.bounds[1] = end.base;
     return WTF::move(end.bounds);
 }

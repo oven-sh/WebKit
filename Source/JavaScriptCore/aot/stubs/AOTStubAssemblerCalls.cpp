@@ -16,6 +16,14 @@
 
 namespace JSC { namespace AOT {
 
+void StubAssembler::loadLeaf(Entry entry, GPRReg result)
+{
+    RELEASE_ASSERT(isLeaf(runtimeOperationOf(entry).value()));
+    recordCall(entry);
+    recordClobbers(registersClobberedByOperations());
+    loadEntry(entry, result);
+}
+
 void StubAssembler::callLeaf(Entry entry, unsigned bytesPushed)
 {
     std::optional<RuntimeOperation> operation = runtimeOperationOf(entry);

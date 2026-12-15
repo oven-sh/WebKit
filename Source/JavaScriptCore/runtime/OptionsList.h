@@ -119,6 +119,24 @@ bool hasCapacityToUseLargeGigacage();
     v(Bool, useRegExpJIT, jitEnabledByDefault(), Normal, "allows the RegExp JIT to be used if true"_s) \
     v(Bool, validateRegExpFlatProgram, false, Normal, "runs both the flat program and the bytecode interpreter and crashes if they differ"_s) \
     v(Bool, useDOMJIT, jitEnabledByDefault(), Normal, "allows the DOMJIT to be used if true"_s) \
+    v(Bool, useRegExpLinearFallback, true, Normal, "lets the non-backtracking RegExp engine race a match that takes long"_s) \
+    v(Bool, forceRegExpLinearEngine, false, Normal, "runs every pattern that the non-backtracking RegExp engine supports on it alone"_s) \
+    v(Bool, useRegExpLinearAutomata, true, Normal, "lets the non-backtracking RegExp engine try its automata before it makes a table of the subject"_s) \
+    v(Bool, verboseRegExpLinearEngine, false, Normal, "logs what the non-backtracking RegExp engine compiles and declines"_s) \
+    v(Double, regExpSampleInterval, 20, Normal, "milliseconds of its CPU time after which a thread is looked at for a RegExp match that takes long"_s) \
+    v(Bool, useRegExpSampleTimer, true, Normal, "if false, threads are suspended for that, as on a system without real-time signals"_s) \
+    v(Bool, refuseRegExpSampleTimerForTesting, false, Normal, "if true, a thread sends the signals of that timer, as if the system had refused it"_s) \
+    v(Bool, useRegExpRacerThread, true, Normal, "if false, the non-backtracking RegExp engine runs as if the system had refused its thread"_s) \
+    v(Double, regExpLinearEngineTimeShare, 0.005, Normal, "the CPU time that the non-backtracking engine may add to a slow RegExp match, as a part of that match's"_s) \
+    v(Bool, useRegExpSpareProcessor, true, Normal, "lets it take more while half of the machine is idle"_s) \
+    v(Double, regExpHeadStart, 0.1, Normal, "milliseconds for which the non-backtracking RegExp engine goes first when it has won several races in a row"_s) \
+    v(Bool, useRegExpLastTurn, true, Normal, "if true, a RegExp match that backtracking gives up waits for the real answer"_s) \
+    v(Unsigned, regExpStepsOfLastTurn, 1 << 26, Normal, "steps of the non-backtracking RegExp engine after which it stops waiting, besides some for each character"_s) \
+    v(Unsigned, regExpStepsOfEarlyLastTurn, 1 << 21, Normal, "the same where a flat program gives up, which can take only microseconds"_s) \
+    v(Unsigned, regExpStepsPerSliceForTesting, 0, Normal, "if not 0, the non-backtracking RegExp engine is stopped and resumed after so many steps"_s) \
+    v(Unsigned, regExpLinearCacheSize, 2 * MB, Normal, "bytes of states after which an automaton of the non-backtracking RegExp engine forgets them"_s) \
+    v(Unsigned, regExpLinearMemoryLimit, 32 * MB, Normal, "bytes that the non-backtracking RegExp engine keeps for all the RegExps of a thread"_s) \
+    v(Unsigned, regExpLinearUnrollingLimit, 1 << 14, Normal, "instructions that the non-backtracking RegExp engine adds to a pattern by unrolling counted repetition"_s) \
     v(Bool, useRegExpLookbehindJIT, true, Normal, "allows patterns containing lookbehind assertions to use the RegExp JIT"_s) \
     v(Bool, useRegExpAlternationFactoring, true, Normal, "factors shared prefixes out of wide alternations and folds wide top-level alternations into a group"_s) \
     v(Bool, useRegExpAlternationDispatch, true, Normal, "lets the RegExp JIT dispatch a group's alternatives on their first character and compare short literal alternatives inline"_s) \

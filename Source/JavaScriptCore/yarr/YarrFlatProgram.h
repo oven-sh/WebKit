@@ -42,6 +42,23 @@
 
 namespace JSC { namespace Yarr {
 
+// What an interpreter switches on. Going forward it reads a copy, which can be replaced at any moment: see setInterpreterTraps().
+template<typename Enum>
+class TrappableOpcode {
+public:
+    TrappableOpcode() = default;
+    explicit TrappableOpcode(Enum value) { *this = value; }
+    void operator=(Enum value) { m_valueToRun = m_value = value; }
+    operator Enum() const { return m_value; }
+
+    Enum toRun() const { return static_cast<volatile Enum&>(m_valueToRun); }
+    void runAs(Enum value) const { static_cast<volatile Enum&>(m_valueToRun) = value; }
+
+private:
+    Enum m_value;
+    mutable Enum m_valueToRun;
+};
+
 #define FOR_EACH_FLAT_OP_PUSHING_FRAME(macro) \
     macro(Choice) \
     macro(ChoiceByFirst) \
@@ -118,14 +135,34 @@ struct FlatOp {
         FOR_EACH_FLAT_OP(FLAT_OP_ENUMERATOR)
 #undef FLAT_OP_ENUMERATOR
     };
-    Kind kind;
+
+    FlatOp(Kind kind, uint32_t argument, uint32_t target)
+        : kind(kind)
+        , laterFirstSet((argument >> 16) ^ 0x8000)
+        , argument(argument)
+        , target(target)
+    {
+    }
+
+    // Of LoggedClearCaptures, which takes a frame for each group. Any other op that is run as one asks for more frames than there can be, and that is
+    // how it traps. A kind of its own would make the compiler lay out every machine anew.
+    uint32_t lastGroup() const { return registerIndex | static_cast<uint32_t>(laterFirstSet) << 16; }
+    uint32_t numberOfGroups() const { return lastGroup() - argument + 1; }
+    static constexpr uint32_t tooManyGroups = 1 << 28;
+    void setLastGroup(uint32_t group)
+    {
+        registerIndex = group;
+        laterFirstSet = group >> 16;
+    }
+
+    TrappableOpcode<Kind> kind;
     uint16_t set { 0 }; // Index into FlatProgram::characterSets.
     uint16_t firstSet { 0 }; // Index into FlatProgram::firstSets. ChoiceByFirst: what this alternative can begin with. *BeforeKnownCharacters: what follows the run.
-    uint16_t laterFirstSet { 0 }; // Index into FlatProgram::firstSets. ChoiceByFirst: what any later alternative can begin with. *RunBeforeReference: 0 if the group ended before the run, else one more than the units between the run and the end of the group.
-    uint16_t registerIndex { 0 }; // DotStarEnclosure: a FlatStepBackward.
     uint16_t memoRow { 0 }; // One more than this op's first row of the table of failed searches. 0: the search from here on depends on more than the position, or makes no choice.
-    uint32_t argument { 0 }; // Lookahead ops: the register that holds the frame depth at the lookahead's begin. ChoiceByTable: where this alternative's row of FlatProgram::dispatchEntries begins. LoopBackUnlessEmpty: whether a turn that took nothing ends the loop instead of failing.
-    uint32_t target { 0 }; // *RunBeforeReference: the units between the run and the reference, and from bit 16 up the register that holds the least end of a greedy run.
+    uint16_t registerIndex { 0 }; // DotStarEnclosure: a FlatStepBackward.
+    uint16_t laterFirstSet; // Index into FlatProgram::firstSets. ChoiceByFirst: what any later alternative can begin with. *RunBeforeReference: 0 if the group ended before the run, else one more than the units between the run and the end of the group. Unused, it makes numberOfGroups() too many.
+    uint32_t argument; // Lookahead ops: the register that holds the frame depth at the lookahead's begin. ChoiceByTable: where this alternative's row of FlatProgram::dispatchEntries begins. LoopBackUnlessEmpty: whether a turn that took nothing ends the loop instead of failing. RecordFailure, the last op: its index.
+    uint32_t target; // *RunBeforeReference: the units between the run and the reference, and from bit 16 up the register that holds the least end of a greedy run.
     uint32_t needed { 0 }; // ChoiceByTable: where its table's part of FlatProgram::dispatchClasses begins. FlatStepBackward::BackReference: whether it ignores case. GreedyRunBeforeReference: the least length of the run.
 };
 
@@ -478,6 +515,8 @@ JS_EXPORT_PRIVATE JSRegExpResult matchFlatProgram(const FlatProgram&, std::span<
 bool collectMatchesOfOneSetOrRun(const FlatProgram&, StringView input, Vector<unsigned, 128>& matches);
 // For a match that matchFlatProgram() has given up with JSRegExpResult::JITCodeFailure: see FlatProgram::decodesSurrogatePairs.
 JSRegExpResult matchFlatProgramBehindSurrogate(const FlatProgram&, StringView input, unsigned start, unsigned* output, FlatMatchPolicy = FlatMatchPolicy::HandsOverEarly);
+// See setInterpreterTraps(). A match that stops at one ends with JSRegExpResult::ErrorNoMemory.
+void setTraps(std::span<const FlatOp>);
 void validateFlatProgramResult(const FlatProgram&, StringView input, unsigned start, RegExpMatchOutcome flatProgramOutcome, RegExpMatchOutcome interpreterOutcome);
 ASCIILiteral description(FlatProgramDecline);
 

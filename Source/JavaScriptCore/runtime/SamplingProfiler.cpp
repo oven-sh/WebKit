@@ -658,7 +658,7 @@ void SamplingProfiler::takeSample(Seconds& stackTraceProcessingTime)
             // FIXME: Lets have a way of detecting when we're parsing code.
             // https://bugs.webkit.org/show_bug.cgi?id=152761
             if (Options::useJIT() && ExecutableAllocator::singleton().isValidExecutableMemory(*executableAllocatorLocker, machinePC)) {
-                regExp = m_vm.m_executingRegExp;
+                regExp = m_vm.m_runningMatch.regExp();
                 if (regExp)
                     callFrame = m_vm.topCallFrame; // We need to do this or else we'd fail our backtrace validation b/c this isn't a JS frame.
             } else if (LLInt::isLLIntPC(machinePC)) {
@@ -671,7 +671,7 @@ void SamplingProfiler::takeSample(Seconds& stackTraceProcessingTime)
 #endif
             } else {
                 // RegExp evaluation is leaf. So if RegExp evaluation exists, we can say it is RegExp evaluation is the top user-visible frame.
-                regExp = m_vm.m_executingRegExp;
+                regExp = m_vm.m_runningMatch.regExp();
                 // We resort to topCallFrame to see if we can get anything
                 // useful. We usually get here when we're executing C code.
                 callFrame = m_vm.topCallFrame;

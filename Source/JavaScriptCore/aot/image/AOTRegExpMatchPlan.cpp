@@ -25,6 +25,12 @@ static constexpr unsigned maxFixedCharacters = 64;
 static constexpr unsigned minAlternativesChosen = 4;
 static constexpr unsigned maxAlternativesChosen = 64;
 
+// A few milliseconds: a match that ends sooner is not noticed anyway.
+static constexpr unsigned stepsOfLongMatch = 1 << 22;
+// The lengths at which that is more than linear, and more than the fourth power.
+static constexpr unsigned lengthOfLongSubjectOfPlan = 1 << 14;
+static constexpr unsigned lengthOfShortSubjectOfPlan = 24;
+
 static unsigned addLengths(unsigned a, unsigned b)
 {
     return a > Node::unbounded - b ? Node::unbounded : a + b;
@@ -108,6 +114,15 @@ struct Beginning {
     bool cannotFail { false };
 };
 
+// How many steps the rest of a plan may take on a subject of some length, for each character that comes next, and at its end.
+struct StepsOfRest {
+    unsigned most() const { return std::ranges::max(byCharacter); }
+
+    unsigned length;
+    unsigned attempts;
+    std::array<unsigned, 257> byCharacter { };
+};
+
 static constexpr Beginning endOfPattern() { return { .characters = { }, .takesAnyCharacter = true, .cannotFail = true }; }
 
 class Planner {
@@ -115,6 +130,7 @@ public:
     Planner(const Yarr::YarrPattern& pattern, bool isSticky)
         : m_pattern(pattern)
         , m_maxNodes(isSticky ? maxNodesOfStickyPlan : maxNodesOfPlan)
+        , m_isSticky(isSticky)
     {
     }
 
@@ -142,9 +158,13 @@ private:
     bool analyzeGroup(Node&, const Beginning& rest);
 
     unsigned costOf(std::span<const Node>, unsigned costOfRest) const;
+    void addSteps(Node&, StepsOfRest&) const;
+    void addSteps(Vector<Sequence>&, bool commits, bool mayBeLeftOut, StepsOfRest&) const;
+    bool mayTakeLong(RegExpMatchPlan&, unsigned length) const;
 
     const Yarr::YarrPattern& m_pattern;
     const unsigned m_maxNodes;
+    const bool m_isSticky;
     unsigned m_numberOfNodes { 0 };
     bool m_isRefused { false };
 };
@@ -488,6 +508,72 @@ unsigned Planner::costOf(std::span<const Node> nodes, unsigned costOfRest) const
     return cost;
 }
 
+static bool hasChoiceOrLookahead(const Sequence& sequence)
+{
+    return sequence.containsIf([](const Node& node) {
+        if (node.kind == Node::Kind::Group && node.alternatives.size() == 1 && node.minimum == node.maximum)
+            return hasChoiceOrLookahead(node.alternatives[0]);
+        return !node.alternatives.isEmpty();
+    });
+}
+
+void Planner::addSteps(Node& node, StepsOfRest& rest) const
+{
+    if (node.kind == Node::Kind::Group && node.maximum != Node::unbounded) {
+        addSteps(node.alternatives, node.commits, !node.minimum, rest);
+        return;
+    }
+
+    StepsOfRest inner { rest.length, rest.attempts };
+    if (!node.alternatives.isEmpty())
+        addSteps(node.alternatives, true, false, inner);
+    if (node.kind != Node::Kind::Characters && node.kind != Node::Kind::Group) {
+        std::ranges::transform(rest.byCharacter, inner.byCharacter, rest.byCharacter.begin(), addLengths);
+        return;
+    }
+
+    // A run tries the rest in front of each of its own characters. A loop reads nothing twice unless it has another way to go on.
+    const Latin1Set first = beginningOf(node, { }).characters;
+    unsigned stepsOfTurn = 1;
+    if (node.givesBack)
+        first.forEachSetBit([&](size_t character) { stepsOfTurn = std::max(stepsOfTurn, rest.byCharacter[character]); });
+    else if (!areExclusive(node.alternatives, { }) || node.alternatives.containsIf(hasChoiceOrLookahead))
+        stepsOfTurn = inner.most();
+    const unsigned own = multiplyLengths(std::min(node.maximum, rest.length), stepsOfTurn);
+    node.polls |= multiplyLengths(own, rest.attempts) > stepsOfLongMatch;
+
+    const unsigned steps = addLengths(own, rest.most());
+    if (node.minimum)
+        rest.byCharacter.fill(1);
+    for (size_t next = 0; next < rest.byCharacter.size(); ++next)
+        rest.byCharacter[next] = next < first.size() && first.get(next) ? steps : addLengths(rest.byCharacter[next], inner.byCharacter[next]);
+}
+
+void Planner::addSteps(Vector<Sequence>& alternatives, bool commits, bool mayBeLeftOut, StepsOfRest& rest) const
+{
+    const StepsOfRest behind = rest;
+    if (!mayBeLeftOut)
+        rest.byCharacter.fill(0);
+    for (Sequence& alternative : alternatives) {
+        StepsOfRest steps = behind;
+        for (size_t index = alternative.size(); index--;)
+            addSteps(alternative[index], steps);
+        std::ranges::transform(rest.byCharacter, steps.byCharacter, rest.byCharacter.begin(), [&](unsigned a, unsigned b) {
+            return commits ? std::max(a, b) : addLengths(a, b);
+        });
+    }
+}
+
+bool Planner::mayTakeLong(RegExpMatchPlan& plan, unsigned length) const
+{
+    StepsOfRest steps { length, 1 };
+    // The attempts and the runs of a search share its few characters.
+    if (plan.isSearched && !m_isSticky)
+        steps.length = steps.attempts = maxLengthSearchedByPlan * 3 / 8;
+    addSteps(plan.alternatives, true, false, steps);
+    return multiplyLengths(steps.most(), steps.attempts) > stepsOfLongMatch;
+}
+
 std::unique_ptr<const RegExpMatchPlan> Planner::plan()
 {
     if (m_pattern.m_containsBackreferences || m_pattern.m_containsLookbehinds || m_pattern.m_numDuplicateNamedCaptureGroups || m_pattern.containsUnsignedLengthPattern())
@@ -521,6 +607,8 @@ std::unique_ptr<const RegExpMatchPlan> Planner::plan()
     }
     if (m_isRefused || plan->cost > m_maxNodes || plan->minimumLength > maxFixedCharacters)
         return nullptr;
+    plan->mayTakeLong = mayTakeLong(*plan, lengthOfLongSubjectOfPlan);
+    plan->pollsInPlace = plan->mayTakeLong && mayTakeLong(*plan, lengthOfShortSubjectOfPlan);
     plan->beginnings = beginningsOf(plan->alternatives);
     if (maximumLengthToEnd != Node::unbounded)
         plan->maximumLengthToEnd = maximumLengthToEnd;

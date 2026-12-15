@@ -180,7 +180,7 @@ static std::optional<GPRReg> loadStartOfLiteralMatch(StubAssembler& jit, const L
     return start;
 }
 
-static void matchLiteral(StubAssembler& jit, const LiteralMatchRegisters& registers, std::optional<GPRReg> start)
+static CallOfMatchingCode matchLiteral(StubAssembler& jit, const LiteralMatchRegisters& registers, std::optional<GPRReg> start)
 {
     Vector<GPRReg, maxSavedOperandsOfMatch> savedOperands;
     if (registers.regExpObject)
@@ -188,10 +188,9 @@ static void matchLiteral(StubAssembler& jit, const LiteralMatchRegisters& regist
     savedOperands.append(registers.string);
     savedOperands.append(registers.recordNumber);
     RELEASE_ASSERT(registers.characters == gprOf(StubRegister::A0));
-    callMatchingCodeInFrame(jit, savedOperands.span(), registers.subjectLength, start, registers.scratch, [&](GPRReg output) {
+    const auto kind = !registers.regExpObject ? SavedRegExpOperands::StringAndRecord : start ? SavedRegExpOperands::ObjectAndStringFromLastIndex : SavedRegExpOperands::ObjectAndString;
+    return callMatchingCodeInFrame(jit, kind, savedOperands.span(), registers.subjectLength, start, registers.scratch, [&](GPRReg output) {
         loadMatchOutput(jit, output);
-    }, [&] {
-        jit.call(registers.scratch, Yarr8BitPtrTag);
     });
 }
 
@@ -318,10 +317,11 @@ void generateRegExpMatchLiteral(StubAssembler& jit)
     loadMatchingCodeOfLiteral(jit, impl, scratch, is16Bit, outOfLine);
     Label hasCode = jit.label();
     jit.add64(Address(instanceGPR, AOT_INSTANCE_OFFSET(image.regExpCode)), scratch);
-    matchLiteral(jit, registers, start);
+    CallOfMatchingCode call = matchLiteral(jit, registers, start);
     Label isSearched = jit.label();
     miss.append(jit.branch64(CCallHelpers::Equal, scratch, TrustedImm32(static_cast<int32_t>(noMatch))));
-    outOfLine.append(jit.branch64(CCallHelpers::LessThan, scratch, TrustedImm32(0)));
+    CallsWithoutAnswer withoutAnswer;
+    withoutAnswer.append(call, jit.branch64(CCallHelpers::LessThan, scratch, TrustedImm32(0)));
     if (!traitsOfMatchForm(form).createsCell)
         finishLiteralMatchWithoutCellAndReturn(jit, form, registers, (form == RegExpMatchForm::Test || form == RegExpMatchForm::Parts) && usesLastIndex, recordsMatchOfLiteral(jit.key()));
     else if (takesObject)
@@ -371,7 +371,9 @@ void generateRegExpMatchLiteral(StubAssembler& jit)
     }
 
     outOfLine.link(&jit);
+    Label slowCase = jit.label();
     matchLiteralOutOfLineAndReturn(jit, form, regExpObject, string);
+    withoutAnswer.emit(jit, slowCase);
 }
 
 StubSignature signatureOfRegExpTest(StubKey key)
@@ -392,7 +394,7 @@ void generateRegExpTest(StubAssembler& jit)
     const GPRReg matcher = jit.clobberOperand(takesRegExp ? 2 : 1);
     const GPRReg characters = jit.allocateScratch(registerOfMatcherCharacters);
     const GPRReg impl = jit.allocateScratch(StubRegister::T10);
-    const GPRReg length = jit.allocateScratch(StubRegister::T11);
+    const GPRReg length = jit.allocateScratch(registerOfMatcherLength);
     JumpList outOfLine;
 
     if (checksRegExpOfTest(jit.key())) {

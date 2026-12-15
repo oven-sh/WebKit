@@ -43,6 +43,9 @@ constexpr StubRegister registerOfMatcherCharacters = StubRegister::A0;
 constexpr StubRegister registerOfMatcherEnd = StubRegister::A2;
 constexpr StubRegister registerOfMatcherString = StubRegister::T13;
 constexpr StubRegister registerOfMatcherRecorder = StubRegister::A5;
+constexpr StubRegister registerOfMatcherLength = isX86_64() ? StubRegister::T11 : StubRegister::T12;
+constexpr StubRegister registerOfMatchedStart = StubRegister::A3;
+constexpr StubRegister registerOfMatchedEnd = StubRegister::A4;
 
 enum class RegExpTestForm : uint8_t { Literal, Object, LiteralRecorded, ObjectRecorded };
 constexpr StubKey regExpTest(bool isChecked, bool recordsMatch) { return StubKey(StubFamily::RegExpTest).withForm(static_cast<uint8_t>((recordsMatch ? 2 : 0) + (isChecked ? 1 : 0))); }

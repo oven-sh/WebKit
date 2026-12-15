@@ -68,6 +68,7 @@ struct RegExpCode {
 
     RelocatableCode body;
     Vector<RegExpSymbol> symbols;
+    Vector<ImageRegExpCodePart> parts;
     PCRelativeReach reach { PCRelativeReach::Near };
     unsigned analysisLimitHits { 0 };
     bool hasElidedFrame { false };
@@ -95,6 +96,8 @@ public:
     Yarr::ReturnAddressSite storeReturnAddress(MacroAssembler::Address slot) final;
     void linkReturnAddresses(WTF::Vector<Yarr::ReturnAddressRecord>&&) final;
     void emitLocalRoutines() final { }
+    void setStackState(Yarr::StackState) final;
+    void setState(RegExpCodeState);
 
     RegExpCodeOrFailureReason takeCode();
 
@@ -109,6 +112,7 @@ private:
     Vector<RegExpSymbol> m_symbols;
     HashMap<uint32_t, Vector<uint32_t, 1>, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_symbolsByHash;
     std::shared_ptr<bool> m_returnAddressesAreInReach;
+    Vector<std::pair<AssemblerBuffer::PlaceToDescribe, RegExpCodeState>, 8> m_states;
 };
 
 RegExpCodeOrFailureReason compileSharedRoutine(const Yarr::SharedRoutine&, const AssemblerPolicy&, BuildContext*);
@@ -174,6 +178,7 @@ struct RegExpSection {
     Vector<std::array<uint32_t, 2>> entries;
     Vector<std::optional<uint32_t>> matchers;
     Vector<RegExpSectionItem> items;
+    Vector<ImageRegExpCodePart> parts;
 };
 
 JS_EXPORT_PRIVATE std::optional<RegExpSection> layOutRegExpSection(std::span<const CompiledRegExp>, const AssemblerPolicy&, const CodeTemplates&, BuildContext*);

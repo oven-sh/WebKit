@@ -869,6 +869,38 @@ inline void* llintInstructionPointer(const mcontext_t& machineContext)
 #endif // HAVE(MACHINE_CONTEXT)
 #endif // !ENABLE(C_LOOP)
 
+#if (CPU(X86_64) || (CPU(ARM64) && !CPU(ARM64E))) && (OS(DARWIN) || OS(WINDOWS) || OS(FREEBSD) || OS(LINUX))
+inline uintptr_t& gpr(PlatformRegisters& regs, GPRReg reg)
+{
+    unsigned number = static_cast<unsigned>(reg);
+#if CPU(X86_64) && OS(DARWIN)
+    auto& value = *std::array { &regs.__rax, &regs.__rcx, &regs.__rdx, &regs.__rbx, &regs.__rsp, &regs.__rbp, &regs.__rsi, &regs.__rdi,
+        &regs.__r8, &regs.__r9, &regs.__r10, &regs.__r11, &regs.__r12, &regs.__r13, &regs.__r14, &regs.__r15 }[number];
+#elif CPU(X86_64) && OS(WINDOWS)
+    auto& value = *std::array { &regs.Rax, &regs.Rcx, &regs.Rdx, &regs.Rbx, &regs.Rsp, &regs.Rbp, &regs.Rsi, &regs.Rdi,
+        &regs.R8, &regs.R9, &regs.R10, &regs.R11, &regs.R12, &regs.R13, &regs.R14, &regs.R15 }[number];
+#elif CPU(X86_64) && OS(FREEBSD)
+    auto& all = regs.machineContext;
+    auto& value = *std::array { &all.mc_rax, &all.mc_rcx, &all.mc_rdx, &all.mc_rbx, &all.mc_rsp, &all.mc_rbp, &all.mc_rsi, &all.mc_rdi,
+        &all.mc_r8, &all.mc_r9, &all.mc_r10, &all.mc_r11, &all.mc_r12, &all.mc_r13, &all.mc_r14, &all.mc_r15 }[number];
+#elif CPU(X86_64)
+    static constexpr std::array<uint8_t, 16> places { REG_RAX, REG_RCX, REG_RDX, REG_RBX, REG_RSP, REG_RBP, REG_RSI, REG_RDI,
+        REG_R8, REG_R9, REG_R10, REG_R11, REG_R12, REG_R13, REG_R14, REG_R15 };
+    auto& value = regs.machineContext.gregs[places[number]];
+#elif OS(DARWIN)
+    auto& value = reg == ARM64Registers::sp ? regs.__sp : reg == ARM64Registers::lr ? regs.__lr : reg == ARM64Registers::fp ? regs.__fp : regs.__x[number];
+#elif OS(WINDOWS)
+    auto& value = reg == ARM64Registers::sp ? regs.Sp : regs.X[number];
+#elif OS(FREEBSD)
+    auto& all = regs.machineContext.mc_gpregs;
+    auto& value = reg == ARM64Registers::sp ? all.gp_sp : reg == ARM64Registers::lr ? all.gp_lr : all.gp_x[number];
+#else
+    auto& value = reg == ARM64Registers::sp ? regs.machineContext.sp : regs.machineContext.regs[number];
+#endif
+    return reinterpret_cast<uintptr_t&>(value);
+}
+#endif
+
 }
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END

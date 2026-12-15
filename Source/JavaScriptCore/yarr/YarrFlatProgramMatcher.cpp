@@ -122,6 +122,20 @@ static ALWAYS_INLINE bool casedTextMatches(const CharType* input, const Latin1Ch
     return true;
 }
 
+static NEVER_INLINE bool goesOnBehindTrap(const FlatOp* last)
+{
+    while (last->kind != FlatOp::Kind::RecordFailure)
+        ++last;
+    std::span ops { last - last->argument, last + 1 };
+    for (auto& op : ops)
+        op.kind.runAs(op.kind);
+    if (!shouldStopAtTrap())
+        return true;
+    // The full machine is next if this one has met a surrogate.
+    setTraps(ops);
+    return false;
+}
+
 // Separate from Machine so that a Machine's address never escapes and the compiler can keep its members in registers.
 struct FrameStorage {
     WTF_MAKE_NONCOPYABLE(FrameStorage);
@@ -142,6 +156,8 @@ struct FrameStorage {
         overflow = WTF::move(larger);
         return true;
     }
+
+    NEVER_INLINE bool growUnlessTrapped(size_t used, size_t needed, const FlatOp* op) { return needed < FlatOp::tooManyGroups ? grow(used, needed) : goesOnBehindTrap(op); }
 
     std::span<FlatFrame> frames() { return overflow.isEmpty() ? std::span<FlatFrame> { inlineStorage } : overflow.mutableSpan(); }
 
@@ -1454,7 +1470,7 @@ struct Machine {
     ALWAYS_INLINE bool growFrames(FrameStorage& frameStorage)
     {
         size_t used = top - storage;
-        if (!frameStorage.grow(used, framesNeeded))
+        if (!frameStorage.growUnlessTrapped(used, framesNeeded, op))
             return false;
         setFrames(frameStorage.frames(), used);
         return true;
@@ -2235,9 +2251,9 @@ struct Machine {
 
     ALWAYS_INLINE Step runLoggedClearCaptures()
     {
-        if (!tryReserveFrames(op->target - op->argument + 1))
+        if (!tryReserveFrames(op->numberOfGroups()))
             return Step::NeedsFrames;
-        for (unsigned i = op->argument; i <= op->target; ++i) {
+        for (unsigned i = op->argument; i <= op->lastGroup(); ++i) {
             if (output[i << 1] == offsetNoMatch && output[(i << 1) + 1] == offsetNoMatch)
                 continue;
             if (top != bottom)
@@ -2621,7 +2637,7 @@ struct Machine {
 
     ALWAYS_INLINE Step runOp()
     {
-        switch (op->kind) {
+        switch (op->kind.toRun()) {
 #define FLAT_OP_CASE(name) case Kind::name: return run##name();
         FOR_EACH_FLAT_OP(FLAT_OP_CASE)
 #undef FLAT_OP_CASE
@@ -3007,6 +3023,16 @@ bool collectMatchesOfOneSetOrRun(const FlatProgram& program, StringView input, V
 JSRegExpResult matchFlatProgramBehindSurrogate(const FlatProgram& program, StringView input, unsigned start, unsigned* output, FlatMatchPolicy policy)
 {
     return matchByPolicy<char16_t, true>(program, input.span16(), start, output, policy);
+}
+
+void setTraps(std::span<const FlatOp> ops)
+{
+    static_assert(static_cast<uint64_t>(FlatOp::tooManyGroups) * sizeof(FlatFrame) > std::numeric_limits<std::remove_cvref_t<decltype(Options::maxRegExpStackSize())>>::max());
+    for (auto& op : ops) {
+        // See FlatProgramBuilder::needsTrap().
+        if (op.numberOfGroups() >= FlatOp::tooManyGroups)
+            op.kind.runAs(FlatOp::Kind::LoggedClearCaptures);
+    }
 }
 
 void validateFlatProgramResult(const FlatProgram& program, StringView input, unsigned start, RegExpMatchOutcome flat, RegExpMatchOutcome interpreter)

@@ -1,8 +1,9 @@
-//@ runDefault("--useRegExpImageMode=1")
-//@ runDefault
+//@ runDefault("--useRegExpImageMode=1", "--useRegExpLinearFallback=0")
+//@ runDefault("--useRegExpLinearFallback=0")
 
 // The code of a pattern in an image stops after a number of turns of its groups that an ordinary search does not come near. The match is then made again as for a pattern made at run time:
 // with a table of the searches that have failed, which finds the match, or gives it up at the turn at which the JIT gives it up, in a time in proportion to the length of the subject.
+// Neither gives up while the non-backtracking engine can take over: see regexp-linear-fallback.js.
 function shouldBe(actual, expected, what) {
     if (actual !== expected)
         throw new Error(what + ": " + actual + " instead of " + expected);

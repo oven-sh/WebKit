@@ -27,7 +27,7 @@
 #include "Yarr.h"
 #include "YarrInterpreter.h"
 #include "YarrJIT.h"
-#include "YarrMatchingContextHolder.h"
+#include "YarrMatchingContext.h"
 
 #define REGEXP_FUNC_TEST_DATA_GEN 0
 
@@ -81,23 +81,18 @@ inline Structure* RegExp::createStructure(VM& vm, JSGlobalObject* globalObject, 
     return Structure::create(vm, globalObject, prototype, TypeInfo(CellType, StructureFlags), info());
 }
 
+template<Yarr::MatchFrom matchFrom>
 ALWAYS_INLINE bool RegExp::hasCodeFor(Yarr::CharSize charSize)
 {
-    if (hasCode()) {
 #if ENABLE(YARR_JIT)
-        if (m_state != JITCode)
-            return true;
+    if (stateFor<matchFrom>() == JITCode) {
         ASSERT(m_regExpJITCode);
-        if ((charSize == Yarr::CharSize::Char8) && (m_regExpJITCode->has8BitCode()))
-            return true;
-        if ((charSize == Yarr::CharSize::Char16) && (m_regExpJITCode->has16BitCode()))
-            return true;
-#else
-        UNUSED_PARAM(charSize);
-        return true;
-#endif
+        return charSize == Yarr::CharSize::Char8 ? m_regExpJITCode->has8BitCode() : m_regExpJITCode->has16BitCode();
     }
-    return false;
+#else
+    UNUSED_PARAM(charSize);
+#endif
+    return hasCode(stateFor<matchFrom>());
 }
 
 // The low bits of the heap's marking version: one per full collection.
@@ -126,32 +121,34 @@ ALWAYS_INLINE void RegExp::compileIfNecessary(VM& vm, Yarr::CharSize charSize, s
 }
 
 template<Yarr::MatchFrom matchFrom>
-NEVER_INLINE int RegExp::matchInlineAtCodePointBoundaries(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, std::span<int> ovector)
+NEVER_INLINE int RegExp::matchInlineAtCodePointBoundaries(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, int* offsetVector, JSString* string)
 {
     if (splitsSurrogatePair(s, startOffset))
         --startOffset;
-    int result = matchInlineOnce<matchFrom>(nullOrGlobalObject, vm, s, startOffset, ovector);
+    int result = matchInlineOnce<matchFrom>(nullOrGlobalObject, vm, s, startOffset, offsetVector, string);
     while (result > static_cast<int>(startOffset) && splitsSurrogatePair(s, result)) {
         startOffset = result + 1;
-        result = matchInlineOnce<matchFrom>(nullOrGlobalObject, vm, s, startOffset, ovector);
+        result = matchInlineOnce<matchFrom>(nullOrGlobalObject, vm, s, startOffset, offsetVector, string);
     }
     return result;
 }
 
 template<Yarr::MatchFrom matchFrom>
-ALWAYS_INLINE int RegExp::matchInline(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, std::span<int> ovector)
+ALWAYS_INLINE int RegExp::matchInline(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, std::span<int> ovector, JSString* string)
 {
+    ASSERT(ovector.size() >= static_cast<size_t>(offsetVectorSize()));
+
     // Two separate predictable branches keep the common paths to a flag test plus a
     // tail call; only a unicode pattern on a 16-bit subject needs the boundary fixup.
     if (!eitherUnicode()) [[likely]]
-        return matchInlineOnce<matchFrom>(nullOrGlobalObject, vm, s, startOffset, ovector);
+        return matchInlineOnce<matchFrom>(nullOrGlobalObject, vm, s, startOffset, ovector.data(), string);
     if (s.is8Bit()) [[likely]]
-        return matchInlineOnce<matchFrom>(nullOrGlobalObject, vm, s, startOffset, ovector);
-    return matchInlineAtCodePointBoundaries<matchFrom>(nullOrGlobalObject, vm, s, startOffset, ovector);
+        return matchInlineOnce<matchFrom>(nullOrGlobalObject, vm, s, startOffset, ovector.data(), string);
+    return matchInlineAtCodePointBoundaries<matchFrom>(nullOrGlobalObject, vm, s, startOffset, ovector.data(), string);
 }
 
 template<Yarr::MatchFrom matchFrom>
-ALWAYS_INLINE int RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, std::span<int> ovector)
+ALWAYS_INLINE int RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, int* offsetVector, JSString* string)
 {
 #if ENABLE(REGEXP_TRACING)
     m_rtMatchCallCount++;
@@ -162,29 +159,10 @@ ALWAYS_INLINE int RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalObject, VM
         return -1;
 
     noteUse<matchFrom>(vm);
-    compileIfNecessary(vm, s.is8Bit() ? Yarr::CharSize::Char8 : Yarr::CharSize::Char16, s);
-
-    auto throwError = [&] {
-        if (matchFrom == Yarr::MatchFrom::CompilerThread)
-            return -1;
-        if (nullOrGlobalObject) {
-            auto throwScope = DECLARE_THROW_SCOPE(vm);
-            throwScope.throwException(nullOrGlobalObject, errorToThrow(nullOrGlobalObject));
-        }
-        if (!hasHardError(m_constructionErrorCode))
-            reset();
-        return -1;
-    };
-
-    if (m_state == ParseError)
-        return throwError();
-
-    ASSERT(ovector.size() >= static_cast<size_t>(offsetVectorSize()));
-    int* offsetVector = ovector.data();
 
     if constexpr (matchFrom == Yarr::MatchFrom::VMThread) {
-        if (hasValidAtom()) {
-            size_t found = s.find(vm.adaptiveStringSearcherTables(), atom(), startOffset);
+        if (hasValidAtom() && hasCodeFor(s.is8Bit() ? Yarr::CharSize::Char8 : Yarr::CharSize::Char16)) {
+            size_t found = StringView(s).find(vm.adaptiveStringSearcherTables(), atom(), startOffset);
             if (found == notFound)
                 return -1;
             offsetVector[0] = found;
@@ -193,60 +171,50 @@ ALWAYS_INLINE int RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalObject, VM
         }
     }
 
+    constexpr auto goal = Yarr::RunningMatch::Goal::Captures;
+    auto& match = matchFrom == Yarr::MatchFrom::VMThread ? vm.m_runningMatch : Yarr::RunningMatch::outsideVM();
+    match.setString(string);
+    RegExpState state = stateFor<matchFrom>();
     int result;
 #if ENABLE(YARR_JIT)
-    if (m_state == JITCode) {
-        {
-            ASSERT(m_regExpJITCode);
-            Yarr::MatchingContextHolder regExpContext(vm, this, matchFrom);
-
-            if (s.is8Bit())
-                result = m_regExpJITCode->execute(s.span8(), startOffset, offsetVector, &regExpContext).start;
-            else
-                result = m_regExpJITCode->execute(s.span16(), startOffset, offsetVector, &regExpContext).start;
-        }
-
-        if (result == static_cast<int>(Yarr::JSRegExpResult::JITCodeFailure)) {
-            // Punt to the bytecode interpreter. Only the mutator may compile bytecode; the compiler
-            // thread must use the bytecode that already exists, and bails out if there is no
-            // bytecode.
-            if constexpr (matchFrom == Yarr::MatchFrom::VMThread) {
-                byteCodeCompileIfNecessary(&vm);
-                if (m_state == ParseError)
-                    return throwError();
-            }
-            if (!m_regExpBytecode) {
-                ASSERT(matchFrom == Yarr::MatchFrom::CompilerThread);
-                return result;
-            }
-            {
-                Yarr::MatchingContextHolder regExpContext(vm, this, matchFrom);
-                result = Yarr::interpret(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector));
-            }
-        }
+    if (state == JITCode) {
+        ASSERT(m_regExpJITCode);
+        auto execute = [&, code = m_regExpJITCode.get()](auto subject) ALWAYS_INLINE_LAMBDA {
+            match.beginInMachineCode(this, subject, startOffset, goal);
+            return code->execute(subject, startOffset, offsetVector, &match);
+        };
+        if (s.is8Bit() ? !m_regExpJITCode->has8BitCode() : !m_regExpJITCode->has16BitCode()) [[unlikely]]
+            return matchSlow(nullOrGlobalObject, s, startOffset, offsetVector).start;
+        result = (s.is8Bit() ? execute(s.span8()) : execute(s.span16())).start;
+        if (match.end(result)) [[unlikely]]
+            return finishMatch(nullOrGlobalObject, match, offsetVector, MatchResult(result, 0)).start;
 
 #if ENABLE(YARR_JIT_DEBUG)
         if (m_state == JITCode) {
             byteCodeCompileIfNecessary(&vm);
             if (m_state == ParseError)
-                return throwError();
+                return throwConstructionError(nullOrGlobalObject).start;
             matchCompareWithInterpreter(s, startOffset, offsetVector, result);
         }
 #endif
     } else
 #endif
 #if ENABLE(AOT)
-    if (m_state == ImageCode) [[unlikely]]
+    if (state == ImageCode) [[unlikely]]
         result = matchWithImageCode(nullOrGlobalObject, vm, s, startOffset, offsetVector);
     else
 #endif
     {
+        if (state != ByteCode) [[unlikely]]
+            return matchSlow(nullOrGlobalObject, s, startOffset, offsetVector).start;
 #if ENABLE(AOT)
         if (vm.hasCompiledCode()) [[unlikely]]
             countInterpretedMatch(vm);
 #endif
-        Yarr::MatchingContextHolder regExpContext(vm, this, matchFrom);
+        match.beginInInterpreter(this, s, startOffset, goal);
         result = Yarr::interpret(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector));
+        if (match.end()) [[unlikely]]
+            return finishMatch(nullptr, match, offsetVector, MatchResult(result, 0)).start;
     }
 
     ASSERT(result >= -1);
@@ -263,62 +231,45 @@ ALWAYS_INLINE int RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalObject, VM
     return result;
 }
 
+template<Yarr::MatchFrom matchFrom>
 ALWAYS_INLINE bool RegExp::hasMatchOnlyCodeFor(Yarr::CharSize charSize)
 {
-    if (hasCode()) {
 #if ENABLE(YARR_JIT)
-        if (m_state != JITCode)
-            return true;
+    if (stateFor<matchFrom>() == JITCode) {
         ASSERT(m_regExpJITCode);
-        if ((charSize == Yarr::CharSize::Char8) && (m_regExpJITCode->has8BitCodeMatchOnly()))
-            return true;
-        if ((charSize == Yarr::CharSize::Char16) && (m_regExpJITCode->has16BitCodeMatchOnly()))
-            return true;
-#else
-        UNUSED_PARAM(charSize);
-        return true;
-#endif
+        return charSize == Yarr::CharSize::Char8 ? m_regExpJITCode->has8BitCodeMatchOnly() : m_regExpJITCode->has16BitCodeMatchOnly();
     }
-
-    return false;
-}
-
-ALWAYS_INLINE void RegExp::compileIfNecessaryMatchOnly(VM& vm, Yarr::CharSize charSize, std::optional<StringView> sampleString)
-{
-    if (hasMatchOnlyCodeFor(charSize))
-        return;
-
-    if (m_state == ParseError)
-        return;
-
-    compileMatchOnly(&vm, charSize, sampleString);
+#else
+    UNUSED_PARAM(charSize);
+#endif
+    return hasCode(stateFor<matchFrom>());
 }
 
 template<Yarr::MatchFrom matchFrom>
-NEVER_INLINE MatchResult RegExp::matchInlineAtCodePointBoundaries(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset)
+NEVER_INLINE MatchResult RegExp::matchInlineAtCodePointBoundaries(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, JSString* string)
 {
     if (splitsSurrogatePair(s, startOffset))
         --startOffset;
-    MatchResult result = matchInlineOnce<matchFrom>(nullOrGlobalObject, vm, s, startOffset);
+    MatchResult result = matchInlineOnce<matchFrom>(nullOrGlobalObject, vm, s, startOffset, string);
     while (result && result.start > startOffset && splitsSurrogatePair(s, result.start)) {
         startOffset = result.start + 1;
-        result = matchInlineOnce<matchFrom>(nullOrGlobalObject, vm, s, startOffset);
+        result = matchInlineOnce<matchFrom>(nullOrGlobalObject, vm, s, startOffset, string);
     }
     return result;
 }
 
 template<Yarr::MatchFrom matchFrom>
-ALWAYS_INLINE MatchResult RegExp::matchInline(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset)
+ALWAYS_INLINE MatchResult RegExp::matchInline(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, JSString* string)
 {
     if (!eitherUnicode()) [[likely]]
-        return matchInlineOnce<matchFrom>(nullOrGlobalObject, vm, s, startOffset);
+        return matchInlineOnce<matchFrom>(nullOrGlobalObject, vm, s, startOffset, string);
     if (s.is8Bit()) [[likely]]
-        return matchInlineOnce<matchFrom>(nullOrGlobalObject, vm, s, startOffset);
-    return matchInlineAtCodePointBoundaries<matchFrom>(nullOrGlobalObject, vm, s, startOffset);
+        return matchInlineOnce<matchFrom>(nullOrGlobalObject, vm, s, startOffset, string);
+    return matchInlineAtCodePointBoundaries<matchFrom>(nullOrGlobalObject, vm, s, startOffset, string);
 }
 
 template<Yarr::MatchFrom matchFrom>
-ALWAYS_INLINE MatchResult RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset)
+ALWAYS_INLINE MatchResult RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, JSString* string)
 {
 #if ENABLE(REGEXP_TRACING)
     m_rtMatchOnlyCallCount++;
@@ -329,25 +280,9 @@ ALWAYS_INLINE MatchResult RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalOb
         return MatchResult::failed();
 
     noteUse<matchFrom>(vm);
-    compileIfNecessaryMatchOnly(vm, s.is8Bit() ? Yarr::CharSize::Char8 : Yarr::CharSize::Char16, s);
-
-    auto throwError = [&] {
-        if (matchFrom == Yarr::MatchFrom::CompilerThread)
-            return MatchResult::failed();
-        if (nullOrGlobalObject) {
-            auto throwScope = DECLARE_THROW_SCOPE(vm);
-            throwScope.throwException(nullOrGlobalObject, errorToThrow(nullOrGlobalObject));
-        }
-        if (!hasHardError(m_constructionErrorCode))
-            reset();
-        return MatchResult::failed();
-    };
-
-    if (m_state == ParseError)
-        return throwError();
 
     if constexpr (matchFrom == Yarr::MatchFrom::VMThread) {
-        if (hasValidAtom()) {
+        if (hasValidAtom() && hasMatchOnlyCodeFor(s.is8Bit() ? Yarr::CharSize::Char8 : Yarr::CharSize::Char16)) {
             size_t found = StringView(s).find(vm.adaptiveStringSearcherTables(), atom(), startOffset);
             if (found == notFound)
                 return MatchResult::failed();
@@ -355,46 +290,44 @@ ALWAYS_INLINE MatchResult RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalOb
         }
     }
 
+    constexpr auto goal = Yarr::RunningMatch::Goal::Bounds;
+    auto& match = matchFrom == Yarr::MatchFrom::VMThread ? vm.m_runningMatch : Yarr::RunningMatch::outsideVM();
+    match.setString(string);
+    RegExpState state = stateFor<matchFrom>();
 #if ENABLE(YARR_JIT)
-    if (m_state == JITCode) {
-        MatchResult result;
-        {
-            ASSERT(m_regExpJITCode);
-            Yarr::MatchingContextHolder regExpContext(vm, this, matchFrom);
-
-            if (s.is8Bit())
-                result = m_regExpJITCode->execute(s.span8(), startOffset, &regExpContext);
-            else
-                result = m_regExpJITCode->execute(s.span16(), startOffset, &regExpContext);
-        }
+    if (state == JITCode) {
+        ASSERT(m_regExpJITCode);
+        auto execute = [&, code = m_regExpJITCode.get()](auto subject) ALWAYS_INLINE_LAMBDA {
+            match.beginInMachineCode(this, subject, startOffset, goal);
+            return code->execute(subject, startOffset, &match);
+        };
+        if (s.is8Bit() ? !m_regExpJITCode->has8BitCodeMatchOnly() : !m_regExpJITCode->has16BitCodeMatchOnly()) [[unlikely]]
+            return matchSlow(nullOrGlobalObject, s, startOffset, nullptr);
+        MatchResult result = s.is8Bit() ? execute(s.span8()) : execute(s.span16());
 
 #if ENABLE(REGEXP_TRACING)
         if (!result)
             m_rtMatchOnlyFoundCount++;
 #endif
-        if (result.start != static_cast<size_t>(Yarr::JSRegExpResult::JITCodeFailure))
-            return result;
-
-        // Punt to the bytecode interpreter. Only the mutator may compile bytecode; the compiler
-        // thread must use the bytecode that already exists, and bails out if there is no
-        // bytecode.
-        if constexpr (matchFrom == Yarr::MatchFrom::VMThread) {
-            byteCodeCompileIfNecessary(&vm);
-            if (m_state == ParseError)
-                return throwError();
-        }
-        if (!m_regExpBytecode) {
-            ASSERT(matchFrom == Yarr::MatchFrom::CompilerThread);
-            return result;
-        }
+        if (match.end(result.start)) [[unlikely]]
+            return finishMatch(nullOrGlobalObject, match, nullptr, result);
+        return result;
     }
 #endif
 
-    int* offsetVector;
+    if (!hasCode(state)) [[unlikely]]
+        return matchSlow(nullOrGlobalObject, s, startOffset, nullptr);
+
+    // A Vector would take as many stores as announcing the match, and the shortest matches notice those.
+    // Inner loops store to it, and some take almost twice as long if it is not aligned.
+    alignas(16) std::array<int, 32> smallOvector;
+    std::unique_ptr<int, WTF::FastFree<int>> largeOvector;
+    int* offsetVector = smallOvector.data();
+    if (m_ovector.size() > smallOvector.size()) [[unlikely]] {
+        offsetVector = static_cast<int*>(fastMalloc(m_ovector.byteSize()));
+        largeOvector.reset(offsetVector);
+    }
     int result;
-    Vector<int, 32> nonReturnedOvector;
-    nonReturnedOvector.grow(offsetVectorSize());
-    offsetVector = nonReturnedOvector.mutableSpan().data();
 #if ENABLE(AOT)
     if (m_state == ImageCode) [[unlikely]]
         result = matchWithImageCode(nullOrGlobalObject, vm, s, startOffset, offsetVector);
@@ -405,8 +338,10 @@ ALWAYS_INLINE MatchResult RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalOb
         if (vm.hasCompiledCode()) [[unlikely]]
             countInterpretedMatch(vm);
 #endif
-        Yarr::MatchingContextHolder regExpContext(vm, this, matchFrom);
+        match.beginInInterpreter(this, s, startOffset, goal);
         result = Yarr::interpret(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector));
+        if (match.end()) [[unlikely]]
+            return finishMatch(nullptr, match, nullptr, result >= 0 ? MatchResult(result, offsetVector[1]) : MatchResult::failed());
     }
 #if REGEXP_FUNC_TEST_DATA_GEN
     RegExpFunctionalTestCollector::get()->outputOneTest(this, s, startOffset, offsetVector, result);

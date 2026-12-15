@@ -142,7 +142,9 @@ public:
     Bag<RepatchingPropertyInlineCache> m_repatchingPropertyInlineCaches;
     Bag<OptimizingCallLinkInfo> m_callLinkInfos;
     Bag<DirectCallLinkInfo> m_directCallLinkInfos;
-    Yarr::YarrBoyerMooreData m_boyerMooreData;
+#if ENABLE(YARR_JIT_REGEXP_TEST_INLINE)
+    Yarr::InlinedTestData m_inlinedTestData;
+#endif
 
     ScratchBuffer* catchOSREntryBuffer;
     RefPtr<Profiler::Compilation> compilation;

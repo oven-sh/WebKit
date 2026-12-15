@@ -1,5 +1,7 @@
 //@ runDefault("--useRegExpJIT=0", "--validateRegExpFlatProgram=1")
 //@ runDefault
+//@ runRegExpBacktrackingOnly("--useRegExpJIT=0", "--validateRegExpFlatProgram=1")
+//@ runRegExpBacktrackingOnly
 
 // A flat program reads a lookbehind's groups, runs and references backward, keeps its table of failed searches where the pattern has references, and in unicode mode takes a surrogate pair as one
 // character. The validation runs it beside the bytecode on every match, with and without the table, and stops where the results differ.

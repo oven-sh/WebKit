@@ -63,6 +63,14 @@ struct CodeGenerationPolicy {
     bool compilesLookbehinds { true };
 };
 
+// What a thread that is interrupted in some code has on its stack. With a Frame or with NoFrame it can be sent to any Return.
+enum class StackState : uint8_t {
+    Unknown,
+    Frame,
+    NoFrame,
+    Return,
+};
+
 // Each CodeAddressing sets the member it links and leaves the other unset.
 struct ReturnAddressSite {
     MacroAssembler::DataLabelPtr patchedPointer;
@@ -92,6 +100,8 @@ public:
     virtual ReturnAddressSite storeReturnAddress(MacroAssembler::Address slot) = 0;
     virtual void linkReturnAddresses(Vector<ReturnAddressRecord>&&) = 0;
     virtual void emitLocalRoutines() = 0;
+    // For the code from here on. It emits nothing.
+    virtual void setStackState(StackState) = 0;
 
     std::optional<JITFailureReason> failureReason() const { return m_failureReason; }
 

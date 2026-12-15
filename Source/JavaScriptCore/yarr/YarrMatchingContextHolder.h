@@ -28,6 +28,7 @@
 #include "VM.h"
 #include "Yarr.h"
 #include "YarrJIT.h"
+#include "YarrMatchingContext.h"
 
 namespace JSC {
 
@@ -37,42 +38,14 @@ class RegExp;
 
 namespace Yarr {
 
-class MatchingContextHolder {
+// For a match that nobody looks at. See RunningMatch.
+class MatchingContextHolder final : public MatchingContext {
     WTF_FORBID_HEAP_ALLOCATION;
 public:
-    MatchingContextHolder(VM&, RegExp*, MatchFrom);
-    ~MatchingContextHolder();
-
-    static constexpr ptrdiff_t offsetOfStackLimit() { return OBJECT_OFFSETOF(MatchingContextHolder, m_stackLimit); }
-    static constexpr ptrdiff_t offsetOfFreeList() { return OBJECT_OFFSETOF(MatchingContextHolder, m_freeList); }
-
-    void* stackLimit() const { return m_stackLimit; }
-    void* freeList() const { return m_freeList; }
-
-private:
-    VM& m_vm;
-    void* m_stackLimit;
-    void* m_freeList { nullptr };
-    MatchFrom m_matchFrom;
-};
-
-inline MatchingContextHolder::MatchingContextHolder(VM& vm, RegExp* regExp, MatchFrom matchFrom)
-    : m_vm(vm)
-    , m_matchFrom(matchFrom)
-{
-    if (matchFrom == MatchFrom::VMThread) {
-        m_stackLimit = vm.softStackLimit();
-        vm.m_executingRegExp = regExp;
-    } else {
-        StackBounds stack = Thread::currentSingleton().stack();
-        m_stackLimit = stack.recursionLimit(Options::reservedZoneSize());
+    MatchingContextHolder(VM& vm, RegExp*, MatchFrom matchFrom)
+    {
+        setStackLimit(matchFrom == MatchFrom::VMThread ? vm.softStackLimit() : Thread::currentSingleton().stack().recursionLimit(Options::reservedZoneSize()));
     }
-}
-
-inline MatchingContextHolder::~MatchingContextHolder()
-{
-    if (m_matchFrom == MatchFrom::VMThread)
-        m_vm.m_executingRegExp = nullptr;
-}
+};
 
 } } // namespace JSC::Yarr

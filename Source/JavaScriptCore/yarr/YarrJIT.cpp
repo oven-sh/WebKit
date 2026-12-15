@@ -48,6 +48,7 @@
 #if defined(YARR_FOR_IMAGE)
 #include "YarrFlatProgram.h"
 #endif
+#include "YarrInlinedTest.h"
 #include "YarrJITRegisters.h"
 #include "YarrMatchingContextHolder.h"
 #if defined(YARR_FOR_IMAGE)
@@ -1076,9 +1077,9 @@ class YarrGenerator final : public YarrJITInfo {
             m_jit.move(m_regs.freelistRegister, result);
             m_jit.loadPtr(MacroAssembler::Address(m_regs.freelistRegister, ParenContext::nextOffset()), m_regs.freelistRegister);
         } else {
-            m_jit.loadPtr(MacroAssembler::Address(m_regs.matchingContext, MatchingContextHolder::offsetOfFreeList()), result);
+            m_jit.loadPtr(MacroAssembler::Address(m_regs.matchingContext, MatchingContext::offsetOfFreeList()), result);
             allocateFromStack = m_jit.branchTestPtr(MacroAssembler::Zero, result);
-            m_jit.transferPtr(MacroAssembler::Address(result, ParenContext::nextOffset()), MacroAssembler::Address(m_regs.matchingContext, MatchingContextHolder::offsetOfFreeList()));
+            m_jit.transferPtr(MacroAssembler::Address(result, ParenContext::nextOffset()), MacroAssembler::Address(m_regs.matchingContext, MatchingContext::offsetOfFreeList()));
         }
         auto done = m_jit.jump();
 
@@ -1087,7 +1088,7 @@ class YarrGenerator final : public YarrJITInfo {
         size_t parenContextSize = WTF::roundUpToMultipleOf<stackAlignmentBytes()>(ParenContext::sizeFor(m_parenContextSizes));
         m_jit.subPtr(MacroAssembler::stackPointerRegister, MacroAssembler::TrustedImm32(static_cast<int32_t>(parenContextSize)), result);
 
-        m_abortExecution.append(m_jit.branchPtr(MacroAssembler::Above, MacroAssembler::Address(m_regs.matchingContext, MatchingContextHolder::offsetOfStackLimit()), result));
+        m_abortExecution.append(m_jit.branchPtr(MacroAssembler::Above, MacroAssembler::Address(m_regs.matchingContext, MatchingContext::offsetOfStackLimit()), result));
         m_jit.move(result, MacroAssembler::stackPointerRegister);
 
         done.link(&m_jit);
@@ -1099,8 +1100,8 @@ class YarrGenerator final : public YarrJITInfo {
             m_jit.storePtr(m_regs.freelistRegister, MacroAssembler::Address(headPtrRegister, ParenContext::nextOffset()));
             m_jit.move(headPtrRegister, m_regs.freelistRegister);
         } else {
-            m_jit.transferPtr(MacroAssembler::Address(m_regs.matchingContext, MatchingContextHolder::offsetOfFreeList()), MacroAssembler::Address(headPtrRegister, ParenContext::nextOffset()));
-            m_jit.storePtr(headPtrRegister, MacroAssembler::Address(m_regs.matchingContext, MatchingContextHolder::offsetOfFreeList()));
+            m_jit.transferPtr(MacroAssembler::Address(m_regs.matchingContext, MatchingContext::offsetOfFreeList()), MacroAssembler::Address(headPtrRegister, ParenContext::nextOffset()));
+            m_jit.storePtr(headPtrRegister, MacroAssembler::Address(m_regs.matchingContext, MatchingContext::offsetOfFreeList()));
         }
     }
 
@@ -1121,7 +1122,7 @@ class YarrGenerator final : public YarrJITInfo {
         if (m_regs.freelistRegister != InvalidGPRReg)
             m_jit.move(MacroAssembler::TrustedImmPtr(nullptr), m_regs.freelistRegister);
         else
-            m_jit.storePtr(MacroAssembler::TrustedImmPtr(nullptr), MacroAssembler::Address(m_regs.matchingContext, MatchingContextHolder::offsetOfFreeList()));
+            m_jit.storePtr(MacroAssembler::TrustedImmPtr(nullptr), MacroAssembler::Address(m_regs.matchingContext, MatchingContext::offsetOfFreeList()));
     }
 
     void storeBeginAndMatchAmountToParenContext(MacroAssembler::RegisterID beginGPR, MacroAssembler::RegisterID matchAmountGPR, MacroAssembler::RegisterID parenContextGPR)
@@ -2799,13 +2800,17 @@ class YarrGenerator final : public YarrJITInfo {
         SharedRoutine routine { WTF::move(payload) };
 #if CPU(ARM64)
         bool savesLinkRegister = !hasPrologue();
-        if (savesLinkRegister)
+        if (savesLinkRegister) {
+            m_addressing.setStackState(StackState::Unknown);
             m_jit.pushPair(MacroAssembler::framePointerRegister, MacroAssembler::linkRegister);
+        }
 #endif
         m_addressing.callRoutine(routine);
 #if CPU(ARM64)
-        if (savesLinkRegister)
+        if (savesLinkRegister) {
             m_jit.popPair(MacroAssembler::framePointerRegister, MacroAssembler::linkRegister);
+            m_addressing.setStackState(StackState::NoFrame);
+        }
         (void)m_jit.getCachedDataTempRegisterIDAndInvalidate();
         (void)m_jit.getCachedMemoryTempRegisterIDAndInvalidate();
 #endif
@@ -2967,9 +2972,9 @@ class YarrGenerator final : public YarrJITInfo {
         if (!m_hitMatchLimit.empty()) {
             m_hitMatchLimit.link(&m_jit);
 #if !defined(YARR_FOR_IMAGE)
-            m_jit.move(MacroAssembler::TrustedImmPtr((void*)static_cast<size_t>(JSRegExpResult::ErrorNoMatch)), m_regs.returnRegister);
+            m_jit.move(MacroAssembler::TrustedImmPtr((void*)static_cast<size_t>(JSRegExpResult::ErrorHitLimit)), m_regs.returnRegister);
 #else
-            moveBodyResult(static_cast<size_t>(m_handsLongSearchesOver ? JSRegExpResult::JITCodeFailure : JSRegExpResult::ErrorNoMatch));
+            moveBodyResult(static_cast<size_t>(m_handsLongSearchesOver ? JSRegExpResult::JITCodeFailure : JSRegExpResult::ErrorHitLimit));
 #endif
         }
 
@@ -12846,6 +12851,9 @@ class YarrGenerator final : public YarrJITInfo {
 #endif
             m_jit.emitSaveCalleeSavesFor(&m_calleeSaves);
         }
+#if defined(YARR_FOR_IMAGE)
+        m_addressing.setStackState(hasPrologue() ? StackState::Frame : StackState::NoFrame);
+#endif
     }
 
     void generateReturn()
@@ -12857,6 +12865,9 @@ class YarrGenerator final : public YarrJITInfo {
         }
 #endif
 
+#if defined(YARR_FOR_IMAGE)
+        m_addressing.setStackState(StackState::Return);
+#endif
         m_jit.emitRestoreCalleeSavesFor(&m_calleeSaves);
 #if !defined(YARR_FOR_IMAGE)
         if (needsFrame())
@@ -12871,6 +12882,9 @@ class YarrGenerator final : public YarrJITInfo {
             m_jit.emitFunctionEpilogue();
 #endif
         m_jit.ret();
+#if defined(YARR_FOR_IMAGE)
+        m_addressing.setStackState(hasPrologue() ? StackState::Frame : StackState::NoFrame);
+#endif
     }
 
     void loadSubPattern(unsigned subpatternId, MacroAssembler::RegisterID startIndexGPR, MacroAssembler::RegisterID endIndexOrLenGPR)
@@ -13055,7 +13069,7 @@ public:
     NODELETE static constexpr void functionChecks()
     {
         static_assert(FunctionTraits<OperationType>::cCallArity() == 5, "YarrJITCode takes 5 arguments");
-        static_assert(std::is_same<MatchingContextHolder*, typename FunctionTraits<OperationType>::template ArgumentType<4>>::value, "MatchingContextHolder* is expected as the function 5th argument");
+        static_assert(std::is_same<MatchingContext*, typename FunctionTraits<OperationType>::template ArgumentType<4>>::value, "MatchingContext* is expected as the function 5th argument");
     }
 
 #if !defined(YARR_FOR_IMAGE)
@@ -13190,7 +13204,9 @@ public:
 
 #if !defined(YARR_FOR_IMAGE)
         MacroAssembler::Jump hasInput = checkInput();
+        MacroAssembler::Label beginningOfExit = m_jit.labelIgnoringWatchpoints();
         generateFailReturn();
+        MacroAssembler::Label endOfExit = m_jit.labelIgnoringWatchpoints();
         hasInput.link(&m_jit);
 #else
         // Every way through the pattern asks for a character that 8-bit text does not have: no place of the text is tried.
@@ -13210,14 +13226,14 @@ public:
             // Check stack size
             m_jit.addPtr(MacroAssembler::TrustedImm32(-m_callFrameSizeInBytes), MacroAssembler::stackPointerRegister, m_regs.regT0);
 
-            // Make sure that the JITed functions have 5 parameters and that the 5th argument is a MatchingContextHolder*
+            // Make sure that the JITed functions have 5 parameters and that the 5th argument is a MatchingContext*
             functionChecks<YarrCodeBlock::YarrJITCode8>();
             functionChecks<YarrCodeBlock::YarrJITCode16>();
             functionChecks<YarrCodeBlock::YarrJITCodeMatchOnly8>();
             functionChecks<YarrCodeBlock::YarrJITCodeMatchOnly16>();
-            // The MatchingContextHolder* arrives in the 5th argument register.
+            // The MatchingContext* arrives in the 5th argument register.
             MacroAssembler::RegisterID matchingContext = GPRInfo::argumentGPR4;
-            MacroAssembler::Jump stackOk = m_jit.branchPtr(MacroAssembler::BelowOrEqual, MacroAssembler::Address(matchingContext, MatchingContextHolder::offsetOfStackLimit()), m_regs.regT0);
+            MacroAssembler::Jump stackOk = m_jit.branchPtr(MacroAssembler::BelowOrEqual, MacroAssembler::Address(matchingContext, MatchingContext::offsetOfStackLimit()), m_regs.regT0);
 
             // Exceeded stack limit, punt to the interpreter.
 #if !defined(YARR_FOR_IMAGE)
@@ -13240,7 +13256,7 @@ public:
 #if ENABLE(YARR_JIT_ALL_PARENS_EXPRESSIONS)
         if (m_containsNestedSubpatterns) {
 #if CPU(X86_64)
-            // Preserve the MatchingContextHolder* in m_regs.matchingContext.
+            // Preserve the MatchingContext* in m_regs.matchingContext.
             m_jit.move(GPRInfo::argumentGPR4, m_regs.matchingContext);
 #else
             ASSERT(GPRInfo::argumentGPR4 == m_regs.matchingContext);
@@ -13265,7 +13281,7 @@ public:
             if (m_regs.freelistRegister != InvalidGPRReg)
                 m_jit.move(MacroAssembler::TrustedImmPtr(nullptr), m_regs.freelistRegister);
             else
-                m_jit.storePtr(MacroAssembler::TrustedImmPtr(nullptr), MacroAssembler::Address(m_regs.matchingContext, MatchingContextHolder::offsetOfFreeList()));
+                m_jit.storePtr(MacroAssembler::TrustedImmPtr(nullptr), MacroAssembler::Address(m_regs.matchingContext, MatchingContext::offsetOfFreeList()));
         }
 #endif
 
@@ -13404,6 +13420,7 @@ public:
         UNUSED_VARIABLE(functionEntry);
 #endif
 
+        codeBlock.setExit(m_charSize, m_executionMode, { safeCast<uint8_t>(linkBuffer.offsetOf(beginningOfExit)), safeCast<uint8_t>(linkBuffer.offsetOf(endOfExit)) });
         if (m_executionMode == ExecutionMode::MatchOnly) {
             if (m_charSize == CharSize::Char8) {
                 codeBlock.set8BitCodeMatchOnly(FINALIZE_REGEXP_CODE(linkBuffer, YarrMatchOnly8BitPtrTag, nullptr, "Match-only 8-bit regular expression"), vmEntryPtr, WTF::move(m_bmMaps));
@@ -14083,10 +14100,14 @@ void jitCompile(YarrPattern& pattern, StringView patternString, CharSize charSiz
 #error "No support for inlined JIT'ing of RegExp.test for this CPU / OS combination."
 #endif
 
-void jitCompileInlinedTest(StackCheck* m_compilationThreadStackChecker, StringView patternString, OptionSet<Yarr::Flags> flags, CharSize charSize, VM* vm, YarrBoyerMooreData& boyerMooreData, CCallHelpers& jit, YarrJITRegisters& jitRegisters, unsigned reservedFrameSizeInBytes)
+InlinedTestData::InlinedTestData() = default;
+InlinedTestData::~InlinedTestData() = default;
+
+void jitCompileInlinedTest(StackCheck* m_compilationThreadStackChecker, RegExp& regExp, CharSize charSize, VM* vm, InlinedTestData& data, CCallHelpers& jit, YarrJITRegisters& jitRegisters, unsigned reservedFrameSizeInBytes)
 {
+    StringView patternString = regExp.pattern();
     Yarr::ErrorCode errorCode;
-    Yarr::YarrPattern pattern(patternString, flags, errorCode, ExecutionMode::InlineTest);
+    Yarr::YarrPattern pattern(patternString, regExp.flags(), errorCode, ExecutionMode::InlineTest);
 
     if (errorCode != Yarr::ErrorCode::NoError) {
         // This path cannot clobber jitRegisters.regT1 as it is needed for the slow path we'll end up in.
@@ -14096,11 +14117,38 @@ void jitCompileInlinedTest(StackCheck* m_compilationThreadStackChecker, StringVi
 
     jitRegisters.validate();
 
-    YarrGenerator<YarrJITRegisters> yarrGenerator(jit, vm, &boyerMooreData, jitRegisters, pattern, patternString, charSize, ExecutionMode::InlineTest);
+    YarrGenerator<YarrJITRegisters> yarrGenerator(jit, vm, &data, jitRegisters, pattern, patternString, charSize, ExecutionMode::InlineTest);
     yarrGenerator.setStackChecker(m_compilationThreadStackChecker);
-    yarrGenerator.compileInline(boyerMooreData, reservedFrameSizeInBytes);
+    MacroAssembler::Label beginning = jit.labelIgnoringWatchpoints();
+    yarrGenerator.compileInline(data, reservedFrameSizeInBytes);
+    // Without a frame it has nothing to go back to.
+    if (pattern.m_body->m_callFrameSize && Options::useRegExpLinearFallback())
+        data.tests.append(makeUnique<InlinedTest>(jit, beginning, regExp, InlinedTest::Registers { jitRegisters.string, jitRegisters.returnRegister, jitRegisters.returnRegister2 }));
 }
 #endif
+
+// Between its prologue and its returns a function keeps nothing that its exit needs but the frame pointer, or without a frame, the return address.
+void* YarrCodeBlock::exitFrom(void* pc) const
+{
+    void* result = nullptr;
+    auto look = [&](const auto& function, Exit exit) {
+        auto code = unsafeMakeSpan(function.code().template untaggedPtr<uint8_t*>(), function.size());
+        size_t offset = std::bit_cast<uintptr_t>(pc) - std::bit_cast<uintptr_t>(code.data());
+        if (offset >= code.size() || offset < exit.end || !exit.end)
+            return;
+        // Every return ends with the same instructions as the exit.
+        for (size_t begin = exit.begin; begin < exit.end; begin += isARM64() ? sizeof(uint32_t) : 1) {
+            if (spanHasPrefix(code.subspan(offset), code.first(exit.end).subspan(begin)))
+                return;
+        }
+        result = &code[exit.begin];
+    };
+    look(m_ref8, m_exits[false][false]);
+    look(m_ref16, m_exits[false][true]);
+    look(m_matchOnly8, m_exits[true][false]);
+    look(m_matchOnly16, m_exits[true][true]);
+    return result;
+}
 
 void YarrCodeBlock::dumpSimpleName(PrintStream& out) const
 {

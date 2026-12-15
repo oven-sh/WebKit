@@ -177,7 +177,7 @@ template<typename T> T ResolvedCallEmitter::matchByFirstCharacter(const ValueCon
     return join.finishBehind(fork);
 }
 
-static constexpr int32_t maxLengthSearchedInline = 64;
+static constexpr int32_t maxLengthSearchedInline = maxLengthSearchedByPlan;
 
 static constexpr unsigned maxCostInPlace = 14;
 
@@ -222,6 +222,16 @@ RegExpMatchEmitter::Begin ResolvedCallEmitter::beginOfMatch(const RegExpMatch& m
     if (matcher.isSearched(begin))
         strings.continueIf(belowOrEqual(length, maxLengthSearchedInline), normalEdge(calls));
     return begin;
+}
+
+// Its operands are, as far as possible, values that are alive through the match anyway.
+Pointer ResolvedCallEmitter::pollInMatch(const RegExpMatch& match, CellPointer owner, Pointer charactersUnlessAll, Pointer end)
+{
+    Word32 start(m_out.int32Zero);
+    if (match.usesLastIndex())
+        start = match.lastIndexStored ? low32(*match.lastIndexStored) : Word32(m_out.load32(m_out.address(m_heaps.entire(AbstractHeap::RegExpState), match.regExpObject.value(), RegExpObject::offsetOfLastIndex())));
+    Word32 record = numberOf(m_mentions.regExp(match.pattern, toYarrFlags(match.flags)));
+    return callWithoutSite<Pointer>(RuntimeOperation::PollInRegExpMatch, { record, owner, charactersUnlessAll, end, start }, { .isOnRarePath = true });
 }
 
 Boxed ResolvedCallEmitter::createMatchArray(const OperationContext& context, const RegExpMatch& match)
@@ -333,7 +343,9 @@ template<typename T> T ResolvedCallEmitter::matchInPlace(const OperationContext&
     RegExpMatchEmitter matcher(m_generator, plan, view.characters, view.length, keepsGroups ? RegExpMatchEmitter::Groups::Kept : RegExpMatchEmitter::Groups::Ignored);
     LValue first { nullptr };
     RegExpMatchEmitter::Begin begin = beginOfMatch(match, matcher, view, calls, first);
-    RegExpMatchEmitter::Bounds bounds = matcher.match(misses, begin, first);
+    RegExpMatchEmitter::Bounds bounds = matcher.match(misses, begin, first, [&](Pointer end) {
+        return pollInMatch(match, view.owner, loaded ? view.characters : Pointer(m_out.int64Zero), end);
+    });
 
     if (plan.isPrefix) {
         ensureStillAliveHere(view.owner);
@@ -675,7 +687,9 @@ void ResolvedCallEmitter::generateMatchRegExpIntoFrame(const ValueContext& value
     RegExpMatchEmitter matcher(m_generator, *plan, view.characters, view.length, RegExpMatchEmitter::Groups::Kept);
     LValue first { nullptr };
     RegExpMatchEmitter::Begin begin = beginOfMatch(match, matcher, view, calls, first);
-    RegExpMatchEmitter::Bounds bounds = matcher.match(misses, begin, first);
+    RegExpMatchEmitter::Bounds bounds = matcher.match(misses, begin, first, [&](Pointer end) {
+        return pollInMatch(match, view.owner, Pointer(m_out.int64Zero), end);
+    });
     if (bounds.size() <= 2 * maxFrameMatchParts) {
         m_out.store64(m_out.constInt64(bounds.size() / 2), m_out.address(state, slot));
         storeBounds(matcher, bounds, slot, sizeof(uint64_t));

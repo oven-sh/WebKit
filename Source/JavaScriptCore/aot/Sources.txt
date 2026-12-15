@@ -361,6 +361,7 @@ aot/runtime/AOTGrowingText.cpp
 aot/runtime/AOTHeapHooks.cpp
 aot/runtime/AOTInstance.cpp
 aot/runtime/AOTInterpreterSlowPaths.cpp
+aot/runtime/AOTInterruptedRegExpCode.cpp
 aot/runtime/AOTIterationOperations.cpp
 aot/runtime/AOTJSONParseOperations.cpp
 aot/runtime/AOTJSONWriteOperations.cpp

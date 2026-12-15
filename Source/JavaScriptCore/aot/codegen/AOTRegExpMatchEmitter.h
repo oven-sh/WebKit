@@ -27,7 +27,8 @@ public:
         AtPlace,
     };
 
-    Bounds match(LBasicBlock misses, Begin = Begin::AtStart, LValue first = nullptr);
+    using Poll = ScopedLambda<Pointer(Pointer end)>;
+    Bounds match(LBasicBlock misses, Begin, LValue first, const Poll&);
     LValue addressAt(Word32 index);
     bool isSearched(Begin) const;
     bool testsFirstCharacterAtPlace() const;
@@ -42,12 +43,19 @@ private:
         LValue base { nullptr };
         unsigned offset { 0 };
         unsigned available { 0 };
+        bool isAtEnd { false };
         std::optional<Latin1Set> next;
         std::optional<Latin1Set> previous;
         Bounds bounds;
     };
 
     using Continuation = ScopedLambda<void(State&, LBasicBlock fails)>;
+
+    // Both lead to the next try of the innermost run, if that polls. A try that fails at once needs no poll.
+    struct Retries {
+        LBasicBlock afterShortTry { nullptr };
+        LBasicBlock afterLongTry { nullptr };
+    };
 
     struct Join {
         LBasicBlock block;
@@ -63,6 +71,10 @@ private:
     void emitLiterals(std::span<const Node>, State&, LBasicBlock fails);
     void emitFixedCharacters(const Node&, State&, LBasicBlock fails);
     void emitRun(const Node&, std::span<const Node> rest, unsigned minimumLengthAfter, State&&, LBasicBlock fails, const Continuation&);
+    void emitRunOfPollingPlan(const Node&, std::span<const Node> rest, unsigned minimumLengthAfter, State&&, LBasicBlock fails, const Continuation&);
+    LValue limitOfRun(const Node&, LValue first, LValue end);
+    void pollIn(const Node&);
+    void emitAnswerOfPoll(Join& found, size_t numberOfBounds, LBasicBlock misses);
     void emitGroup(const Node&, std::span<const Node> rest, unsigned minimumLengthAfter, State&&, LBasicBlock fails, const Continuation&);
     void emitGroupLoop(const Node&, std::span<const Node> rest, unsigned minimumLengthAfter, State&&, LBasicBlock fails, const Continuation&);
     void emitAlternatives(std::span<const Sequence>, std::span<const Latin1Set> beginnings, bool mayBeLeftOut, unsigned minimumLengthAfter, const State&, LBasicBlock fails, const Continuation& matches, const Continuation& isLeftOut);
@@ -89,6 +101,10 @@ private:
     const bool m_keepsGroups;
     LValue m_start;
     LValue m_end;
+    const Poll* m_poll { nullptr };
+    Retries m_retries { };
+    LBasicBlock m_isAnsweredByPoll { nullptr };
+    Vector<ValueFromBlock, 4> m_answersOfPolls { };
     Latin1Set m_wordCharacters { };
     Latin1Set m_newlines { };
     Vector<Latin1Set, 8> m_setsOfTable { };

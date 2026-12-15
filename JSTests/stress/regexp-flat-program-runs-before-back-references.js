@@ -1,6 +1,9 @@
 //@ runDefault("--useRegExpJIT=0", "--validateRegExpFlatProgram=1")
 //@ runDefault("--useRegExpImageMode=1")
 //@ runDefault
+//@ runRegExpBacktrackingOnly("--useRegExpJIT=0", "--validateRegExpFlatProgram=1")
+//@ runRegExpBacktrackingOnly("--useRegExpImageMode=1")
+//@ runRegExpBacktrackingOnly
 
 // A run in front of a back reference. The flat program knows what the reference begins with where the group is sure to be set, keeps no undo frame for a capture that is set again before
 // anything reads it, and hands a long search to a second program that goes from one possible end of the run to the next. Validation compares every result of both with the bytecode interpreter.
