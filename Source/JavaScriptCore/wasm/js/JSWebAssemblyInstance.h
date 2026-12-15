@@ -111,6 +111,8 @@ public:
     void* const* imageCodePointers() const { return m_imageCodePointers; }
 
     WebAssemblyModuleRecord* moduleRecord() LIFETIME_BOUND { return m_moduleRecord.get(); }
+    // For an instance of the module loader that has not been given its imports. The new one has the same record.
+    JSWebAssemblyInstance* tryCreateAgainForCurrentThread(JSGlobalObject*);
 
     JSWebAssemblyMemory* memory(unsigned i) const { return m_memories[i].get(); }
 

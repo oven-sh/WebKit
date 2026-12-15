@@ -312,6 +312,18 @@ void JSWebAssemblyInstance::finalizeCreation(VM& vm, JSGlobalObject* globalObjec
     }
 }
 
+NEVER_INLINE JSWebAssemblyInstance* JSWebAssemblyInstance::tryCreateAgainForCurrentThread(JSGlobalObject* globalObject)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    auto* instance = tryCreate(vm, globalObject->webAssemblyInstanceStructure(), globalObject, m_moduleRecord->moduleLoader(), m_moduleRecord->moduleKey(), jsModule(), nullptr, CreationMode::FromModuleLoader, sourceProvider());
+    RETURN_IF_EXCEPTION(scope, nullptr);
+    instance->m_moduleRecord.set(vm, instance, m_moduleRecord.get());
+    instance->finalizeCreation(vm, globalObject, module().compileSync(vm, instance->memory0Mode()), CreationMode::FromModuleLoader);
+    RETURN_IF_EXCEPTION(scope, nullptr);
+    return instance;
+}
+
 void JSWebAssemblyInstance::adoptCalleeGroup(const CalleeGroup& calleeGroup)
 {
     m_imageCodePointers = calleeGroup.imageCodePointers();

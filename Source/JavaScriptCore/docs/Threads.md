@@ -447,6 +447,7 @@ parse by themselves and share only the records: the first record that is made fo
 called it. The importers of a module with a top-level await run on the thread where that await ends, unless another needs them sooner.
 
 The host is asked for a module source under the `ModuleLocker`. If it lets go of that, another thread may ask too, and the first answer is kept.
+The instance of a WebAssembly module record belongs to the thread that evaluates the record, whichever has made it or imported its source.
 
 ## Buffers
 

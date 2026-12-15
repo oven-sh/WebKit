@@ -175,8 +175,15 @@ NEVER_INLINE void WebAssemblyModuleRecord::initializeImports(JSGlobalObject* glo
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     if (Wasm::belongsToAnotherThread(vm, m_instance.get())) [[unlikely]] {
-        Wasm::throwBelongsToAnotherThread(globalObject, scope);
-        return;
+        if (creationMode != Wasm::CreationMode::FromModuleLoader) {
+            Wasm::throwBelongsToAnotherThread(globalObject, scope);
+            return;
+        }
+        // The loader makes the instance with the record, even for a thread that only imports the source.
+        auto* instance = m_instance->tryCreateAgainForCurrentThread(globalObject);
+        RETURN_IF_EXCEPTION(scope, void());
+        publicationFence();
+        m_instance.set(vm, this, instance);
     }
 
     RELEASE_ASSERT(m_instance);
