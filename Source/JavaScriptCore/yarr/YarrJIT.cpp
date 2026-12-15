@@ -3131,16 +3131,8 @@ class YarrGenerator final : public YarrJITInfo {
             earn.link(&m_jit);
             m_jit.store64(keepsRemainingStepsInRegister() ? remainingStepsRegister() : m_regs.regT0, remainingStepsAddress());
             if (m_pattern.m_containsLookbehinds) {
-                // positionForBudget(), in the index for want of another register.
                 m_jit.store64(m_regs.index, savedIndexAddress());
-                m_jit.load32(firstIndexAddress(), m_regs.regT0);
-                MacroAssembler::Jump isAhead = m_jit.branch32(MacroAssembler::AboveOrEqual, m_regs.index, m_regs.regT0);
-                m_jit.add32(m_regs.regT0, m_regs.regT0);
-                m_jit.sub32(m_regs.regT0, m_regs.index, m_regs.index);
-                isAhead.link(&m_jit);
-                MacroAssembler::Jump isFurthest = m_jit.branch32(MacroAssembler::Below, indexOfLookbehindAddress(), m_regs.index);
-                m_jit.load32(indexOfLookbehindAddress(), m_regs.index);
-                isFurthest.link(&m_jit);
+                movePositionForBudgetToIndex(m_regs.regT0);
             }
             m_jit.load32(furthestIndexAddress(), m_regs.regT0);
             exhausted.append(m_jit.branch32(MacroAssembler::BelowOrEqual, m_regs.index, m_regs.regT0));
@@ -3189,6 +3181,20 @@ class YarrGenerator final : public YarrJITInfo {
         generateReturn();
     }
 
+    // positionForBudget(), in the index for want of another register.
+    void movePositionForBudgetToIndex(MacroAssembler::RegisterID scratch)
+    {
+        ASSERT(m_pattern.m_containsLookbehinds);
+        m_jit.load32(firstIndexAddress(), scratch);
+        MacroAssembler::Jump isAhead = m_jit.branch32(MacroAssembler::AboveOrEqual, m_regs.index, scratch);
+        m_jit.add32(scratch, scratch);
+        m_jit.sub32(scratch, m_regs.index, m_regs.index);
+        isAhead.link(&m_jit);
+        MacroAssembler::Jump isFurthest = m_jit.branch32(MacroAssembler::Below, indexOfLookbehindAddress(), m_regs.index);
+        m_jit.load32(indexOfLookbehindAddress(), m_regs.index);
+        isFurthest.link(&m_jit);
+    }
+
     void generateJITFailReturn()
     {
         if (m_abortExecution.empty() && m_hitMatchLimit.empty())
@@ -3215,7 +3221,14 @@ class YarrGenerator final : public YarrJITInfo {
         }
 
         finishExiting.link(&m_jit);
-        m_jit.move(MacroAssembler::TrustedImm32(0), m_regs.returnRegister2);
+        if (m_hasBudget) {
+            // How far it got. The interpreter can be over budget long before it gets there, and then all of this is wasted too.
+            if (m_pattern.m_containsLookbehinds)
+                movePositionForBudgetToIndex(m_regs.regT1);
+            m_jit.load32(furthestIndexAddress(), m_regs.regT1);
+            m_jit.moveConditionally32(MacroAssembler::Above, m_regs.index, m_regs.regT1, m_regs.index, m_regs.regT1, m_regs.returnRegister2);
+        } else
+            m_jit.move(MacroAssembler::TrustedImm32(0), m_regs.returnRegister2);
         generateReturn();
     }
 

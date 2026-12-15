@@ -54,6 +54,7 @@ for each attempt. Matching backreferences is NP-hard, so no engine is linear for
    start, forward or in a lookbehind. A `test()` that the DFG or FTL inlined gets those of up to 1024 characters at once.
    Elsewhere the steps that remain are in a register, but for the code of an image on x86-64 and for code that reads surrogate pairs or
    calls out. The interpreter has a copy that does not count, for patterns that need no budget.
+   Where one backtracking engine leaves a match to another, it has got as far as the further of the two.
 3. A match that does not start at 0 is one of many, or a restart behind a match inside a surrogate pair. It keeps only the steps
    that it earned up to its own end (`overdraftOfMatch()`), so matches that are within budget take linear time together.
 4. Over budget, the engines take turns (`LinearMatcher::takeTurns`). The linear one is credited with the steps that backtracking

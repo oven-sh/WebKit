@@ -303,6 +303,7 @@ Not upstream's: a sync neither brings nor changes them. Most are named `stress/b
 | `stress/regexp-linear-engine-matches-specification.js` | the non-backtracking engine gives what the specification's matcher gives on random patterns |
 | `stress/regexp-linear-engine-terms.js` | it gives what backtracking gives for modifiers, classes with strings, repeated groups in a lookbehind, and references in and to lookarounds |
 | `stress/regexp-linear-fallback.js`, `-from-inlined-test.js`, `-counts-runs.js`, `-split-pairs.js` | each way of backtracking without end is counted and handed to the non-backtracking engine, from the code of an image, a flat program and a `test()` that the DFG or FTL inlined too |
+| `stress/regexp-linear-fallback-counts-waste.js` | a match that is over budget reports all that it has read, also where one backtracking engine has left it to another |
 | `stress/regexp-linear-fallback-many-captures.js`, `-counted-captures.js` | captures that give an automaton too many states are found with the table, in a lookaround too |
 | `stress/regexp-linear-fallback-many-matches.js`, `-long-lookarounds.js`, `-shares-table.js` | the matches of a search take linear time together, also where each captures far ahead, and its table answers for no other subject, gives each match its captures, and can be thrown away in the middle of the search |
 | `stress/regexp-linear-fallback-takes-turns.js` | the matches of a global search go to the engine that is better at them |

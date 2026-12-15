@@ -3745,18 +3745,24 @@ static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecod
         if (!hasGivenUp(flatResult))
             return asInterpreterResult(flatResult, output);
     }
+    // It may have spent the budget of the whole subject before it gave up. That is wasted too, however soon the next one is over budget.
+    auto withWasteOfProgram = [&](unsigned result) {
+        if (result == static_cast<unsigned>(JSRegExpResult::ErrorHitLimit))
+            output[1] = std::max(output[1], start + input.length());
+        return result;
+    };
     if (flatResult == JSRegExpResult::ErrorHitLimit) {
         unsigned remainingTurns { 0 };
         if (auto result = matchCountingTurns(bytecode, input, start, output, remainingTurns, allowance)) {
             if (*result != JSRegExpResult::ErrorHitLimit || allowance == unlimitedSteps)
-                return asInterpreterResult(*result, output);
+                return withWasteOfProgram(asInterpreterResult(*result, output));
             output[1] = offsetNoMatch;
             return static_cast<unsigned>(JSRegExpResult::ErrorHitLimit);
         }
     }
     if (flatResult == JSRegExpResult::ErrorNoMemory) {
         if (auto result = matchDroppingFrames(bytecode, input, start, output, allowance))
-            return asInterpreterResult(*result, output);
+            return withWasteOfProgram(asInterpreterResult(*result, output));
     }
     if (!bytecode->m_body) {
         if (!bytecode->m_bytecodeBehindFlatProgram) {
@@ -3775,7 +3781,7 @@ static NEVER_INLINE unsigned interpretBehindFlatProgram(BytecodePattern* bytecod
     }
     JSRegExpResult result { JSRegExpResult::NoMatch };
     unsigned remainingTurns { 0 };
-    return interpretBytecode(bytecode, input, start, output, result, remainingTurns, program.jitCountsTurns, allowance);
+    return withWasteOfProgram(interpretBytecode(bytecode, input, start, output, result, remainingTurns, program.jitCountsTurns, allowance));
 }
 
 static bool isFirstTurn(int64_t allowance)

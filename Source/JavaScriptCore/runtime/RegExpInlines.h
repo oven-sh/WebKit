@@ -203,6 +203,7 @@ ALWAYS_INLINE int RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalObject, VM
     }
 
     int result;
+    unsigned furthestOffsetOfCode = 0;
 #if ENABLE(YARR_JIT)
     if (m_state == JITCode) {
         MatchResult bounds;
@@ -221,6 +222,7 @@ ALWAYS_INLINE int RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalObject, VM
             return matchOverBudget<matchFrom>(nullOrGlobalObject, vm, s, startOffset, offsetVector, string, bounds.end).start;
 
         if (result == static_cast<int>(Yarr::JSRegExpResult::JITCodeFailure)) {
+            furthestOffsetOfCode = bounds.end;
             // Punt to the bytecode interpreter. Only the mutator may compile bytecode; the compiler
             // thread must use the bytecode that already exists, and bails out if there is no
             // bytecode.
@@ -269,7 +271,7 @@ ALWAYS_INLINE int RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalObject, VM
     }
 
     if (result == static_cast<int>(Yarr::JSRegExpResult::ErrorHitLimit)) [[unlikely]]
-        return matchOverBudget<matchFrom>(nullOrGlobalObject, vm, s, startOffset, offsetVector, string, offsetVector[1]).start;
+        return matchOverBudget<matchFrom>(nullOrGlobalObject, vm, s, startOffset, offsetVector, string, std::max<unsigned>(offsetVector[1], furthestOffsetOfCode)).start;
 
     ASSERT(result >= -1);
 
@@ -377,6 +379,7 @@ ALWAYS_INLINE MatchResult RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalOb
         }
     }
 
+    unsigned furthestOffsetOfCode = 0;
 #if ENABLE(YARR_JIT)
     if (m_state == JITCode) {
         MatchResult result;
@@ -398,6 +401,7 @@ ALWAYS_INLINE MatchResult RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalOb
             return matchOverBudget<matchFrom>(nullOrGlobalObject, vm, s, startOffset, nullptr, string, result.end);
         if (result.start != static_cast<size_t>(Yarr::JSRegExpResult::JITCodeFailure))
             return result;
+        furthestOffsetOfCode = result.end;
 
         // Punt to the bytecode interpreter. Only the mutator may compile bytecode; the compiler
         // thread must use the bytecode that already exists, and bails out if there is no
@@ -438,7 +442,7 @@ ALWAYS_INLINE MatchResult RegExp::matchInlineOnce(JSGlobalObject* nullOrGlobalOb
         result = Yarr::interpret(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector), Options::regExpBacktrackingAllowance());
     }
     if (result == static_cast<int>(Yarr::JSRegExpResult::ErrorHitLimit)) [[unlikely]]
-        return matchOverBudget<matchFrom>(nullOrGlobalObject, vm, s, startOffset, nullptr, string, offsetVector[1]);
+        return matchOverBudget<matchFrom>(nullOrGlobalObject, vm, s, startOffset, nullptr, string, std::max<unsigned>(offsetVector[1], furthestOffsetOfCode));
 #if REGEXP_FUNC_TEST_DATA_GEN
     RegExpFunctionalTestCollector::get()->outputOneTest(this, s, startOffset, offsetVector, result);
 #endif

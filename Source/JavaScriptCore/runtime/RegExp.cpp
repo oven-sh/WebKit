@@ -518,6 +518,16 @@ void RegExp::byteCodeCompileIfNecessary(VM* vm, BytecodeIsFor purpose)
     }
 }
 
+// furthestOffsetOfCode: how far machine code has got before it gave the match up, or 0.
+static int interpretBehindCode(Yarr::BytecodePattern* bytecode, StringView s, unsigned startOffset, int* offsetVector, int64_t allowance, unsigned furthestOffsetOfCode)
+{
+    auto offsets = unsafeMakeSpan(reinterpret_cast<unsigned*>(offsetVector), bytecode->m_offsetsSize);
+    int result = Yarr::interpret(bytecode, s, startOffset, offsets.data(), allowance);
+    if (result == static_cast<int>(Yarr::JSRegExpResult::ErrorHitLimit))
+        offsets[1] = std::max(offsets[1], furthestOffsetOfCode);
+    return result;
+}
+
 #if ENABLE(AOT)
 bool RegExp::takeCodeFromImage(VM& vm)
 {
@@ -544,9 +554,10 @@ int RegExp::matchWithImageCode(VM& vm, StringView s, unsigned startOffset, int* 
     if (startOffset > s.length())
         return -1;
 
+    MatchResult bounds = MatchResult::failed();
     auto execute = [&](auto subject) -> int {
         Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread, allowance);
-        MatchResult bounds = m_regExpJITCode->execute(subject, startOffset, offsetVector, &regExpContext);
+        bounds = m_regExpJITCode->execute(subject, startOffset, offsetVector, &regExpContext);
         if (bounds.start == static_cast<size_t>(Yarr::JSRegExpResult::ErrorHitLimit)) [[unlikely]]
             unsafeMakeSpan(offsetVector, 2)[1] = bounds.end;
         return bounds.start;
@@ -590,7 +601,7 @@ int RegExp::matchWithImageCode(VM& vm, StringView s, unsigned startOffset, int* 
         countInterpretedMatch(vm);
     }
     Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
-    return Yarr::interpret(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsetVector), allowance);
+    return interpretBehindCode(m_regExpBytecode.get(), s, startOffset, offsetVector, allowance, bounds.end);
 }
 
 bool RegExp::collectMatchesOfOneSetOrRun(VM& vm, StringView subject, Vector<unsigned, 128>& matches)
@@ -731,6 +742,7 @@ NEVER_INLINE MatchResult RegExp::matchWithLinearCode(JSGlobalObject* nullOrGloba
 MatchResult RegExp::matchByBacktracking(VM& vm, StringView s, unsigned startOffset, int* offsetVector, int64_t allowance)
 {
     Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread, allowance);
+    unsigned furthestOffsetOfCode = 0;
 #if ENABLE(YARR_JIT)
     if (m_state == JITCode) {
         auto execute = [&](auto subject) {
@@ -739,6 +751,7 @@ MatchResult RegExp::matchByBacktracking(VM& vm, StringView s, unsigned startOffs
         MatchResult result = s.is8Bit() ? execute(s.span8()) : execute(s.span16());
         if (result.start != static_cast<size_t>(Yarr::JSRegExpResult::JITCodeFailure))
             return result;
+        furthestOffsetOfCode = result.end;
         byteCodeCompileIfNecessary(&vm);
         if (m_state == ParseError)
             return MatchResult::failed();
@@ -754,7 +767,7 @@ MatchResult RegExp::matchByBacktracking(VM& vm, StringView s, unsigned startOffs
     if (m_state == ImageCode)
         return resultOf(matchWithImageCode(vm, s, startOffset, offsets.data(), allowance));
 #endif
-    return resultOf(Yarr::interpret(m_regExpBytecode.get(), s, startOffset, reinterpret_cast<unsigned*>(offsets.data()), allowance));
+    return resultOf(interpretBehindCode(m_regExpBytecode.get(), s, startOffset, offsets.data(), allowance, furthestOffsetOfCode));
 }
 
 NEVER_INLINE MatchResult RegExp::matchWithBothEngines(JSGlobalObject* nullOrGlobalObject, VM& vm, StringView s, unsigned startOffset, int* offsetVector, JSString* string, unsigned furthestOffset)
