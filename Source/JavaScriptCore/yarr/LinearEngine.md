@@ -100,7 +100,7 @@ pattern when a match first needs it.
 - **A flat program** counts in `Enclosure::charge()`. Once its turn is long enough it starts over with its table of failed searches,
   which often answers first where a DFA explodes. Code in an image gets there by handing a long search over.
 - **The code of a `RegExpMatchPlan`**, in place or as a matcher, counts nothing. It takes only subjects so short that its shape
-  bounds its steps (`maxLengthWithoutBudget()`).
+  bounds its steps (`maxLengthWithoutBudget()`). Of a longer one, code in place that does not search still tests the first character.
 - An image does not depend on the options of the process that builds it. With `useRegExpLinearFallback` off its code still counts,
   and a match that is over budget is made again without one. `forceRegExpLinearEngine` does not reach it.
 - Which patterns need a budget depends on how the engine searches. One that searches in another way than the JIT has to say so in

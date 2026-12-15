@@ -32,6 +32,7 @@ public:
     bool isSearched(Begin) const;
     const RegExpMatchPlan& plan() const { return m_plan; }
     bool testsFirstCharacterAtPlace() const;
+    void branchOnFirstCharacter(Begin, LValue first, LBasicBlock mayMatch, LBasicBlock misses);
     Word32 indexOf(LValue bound);
     Word32 indexOfGroupBound(LValue boundOrNull);
 

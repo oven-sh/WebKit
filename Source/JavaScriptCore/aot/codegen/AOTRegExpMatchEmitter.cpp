@@ -733,6 +733,12 @@ bool RegExpMatchEmitter::testsFirstCharacterAtPlace() const
     return only.isEmpty() || !isFixed(only.first());
 }
 
+// A character has to lie ahead.
+void RegExpMatchEmitter::branchOnFirstCharacter(Begin where, LValue first, LBasicBlock mayMatch, LBasicBlock misses)
+{
+    branchOnCharacter(loadCharacterAt(where == Begin::AtStart ? m_start : first), *m_plan.firstCharacters, mayMatch, misses);
+}
+
 LValue RegExpMatchEmitter::addressAt(Word32 index)
 {
     return m_out.add(m_start, zeroExtended(index).value());

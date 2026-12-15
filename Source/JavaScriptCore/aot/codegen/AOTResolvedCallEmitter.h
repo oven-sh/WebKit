@@ -83,7 +83,7 @@ private:
     void recordMatch(const OperationContext&, const RegExpMatch&, const std::optional<OwnedCharacters>& part, Word32 start, Word32 end);
     Pointer matchOutput();
     Pointer matchIntoFrameByCall(const ValueContext&, LValue slot);
-    RegExpMatchEmitter::Begin beginOfMatch(const RegExpMatch&, RegExpMatchEmitter&, const CharacterView&, LBasicBlock calls, LValue& first);
+    RegExpMatchEmitter::Begin beginOfMatch(const RegExpMatch&, RegExpMatchEmitter&, const CharacterView&, LBasicBlock calls, LBasicBlock misses, LValue& first);
     void storeBounds(RegExpMatchEmitter&, const RegExpMatchEmitter::Bounds&, LValue output, ptrdiff_t offset = 0);
     Boxed createMatchArray(const OperationContext&, const RegExpMatch&);
     Condition isMadeByLiteral(const RegExpMatch&);
