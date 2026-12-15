@@ -1279,6 +1279,16 @@ void Classifier::findRaces()
             at(object).mayLoseFields = true;
     }
 
+    // The guards of a class read its whole chain when it gets an heir.
+    for (const AccessData& access : m_flow.accesses) {
+        if (access.key != Slot::Prototype || !access.stored || !m_offMainThread.contains(access.step))
+            continue;
+        for (Object heir : m_flow.objectsOf(access.base)) {
+            for (Object prototype : prototypesOf(heir))
+                at(prototype).isLockedByThreads |= m_flow.at(prototype).isMadeByProgram();
+        }
+    }
+
     auto isOfAnyName = [](Key key) { return !key || key.isWildcard(); };
     auto note = [&](Object object, Key key, bool isOnThread, Effect effect) {
         Uses uses = isOnThread ? Use::ThreadReads : Use::MainReads;
