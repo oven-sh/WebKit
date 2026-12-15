@@ -239,7 +239,7 @@ NEVER_INLINE void SoloMarker::prepareBlockOf(HeapCell* cell)
 
 NEVER_INLINE void SoloMarker::spill(size_t count)
 {
-    // The program may run before these are visited, and takes a marked black cell for one that has been.
+    // No cell would be lost without this. One that stays black can be visited twice, and have its extra memory counted twice.
     for (JSCell* cell : std::span { m_stack }.first(count))
         cell->setCellState(CellState::PossiblyGrey);
     for (std::span cells = std::span { m_stack }.first(count); !cells.empty();) {
@@ -346,6 +346,7 @@ NEVER_INLINE bool SoloMarker::drainUntil(MarkStackArray& stack, size_t bytesVisi
 
         if (mutatorsMayRun) {
             // Marks, then states, then loads from the cells: the reverse of a write barrier.
+            // Without the second fence a store can be lost, even if the tests pass on x86-64.
             WTF::storeStoreFence();
             for (JSCell* cell : std::span { m_batch.data(), size })
                 cell->setCellState(CellState::PossiblyBlack);

@@ -815,6 +815,7 @@ JSObject* extraPropertiesIfCreated(const Object& object)
 
 NEVER_INLINE JSValue tryGetSparseElement(const Object& object, JSValue key)
 {
+    ASSERT(!object.mayBeShared() || ThreadLocks::holds(ThreadLocks::wordOf(&object)));
     JSObject* extra = extraPropertiesIfCreated(object);
     if (!extra || !hasAnyArrayStorage(extra->indexingType()) || TypeInfo::overridesGetOwnPropertySlot(extra->inlineTypeFlags()))
         return { };
