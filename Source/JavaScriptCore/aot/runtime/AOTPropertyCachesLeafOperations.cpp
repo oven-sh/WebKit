@@ -627,6 +627,8 @@ static StructuralRead readByKey(Instance* instance, JSCell* base, JSCell* key, L
     if (!base->isObject() || (question == LeafQuestion::NamedValue && key->isObject()))
         return { };
     JSObject* object = asObject(base);
+    if (isRestrictedToThread(object)) [[unlikely]]
+        return { };
     if (key->isString() && !object->structure()->isDictionary() && isExpensiveToAtomize(*asString(key)) && !instance->state->propertyCaches->tables().mayHaveNameEqualTo(instance->globalObject, object, *asString(key)))
         return { jsUndefined(), LeafPresence::Absent };
     UniquedStringImpl* longName = findNameOfLongKey(instance, key);
@@ -639,7 +641,7 @@ static StructuralRead readByKey(Instance* instance, JSCell* base, JSCell* key, L
         lastKeyWithoutAtom = key;
         return hasOnlyOrdinaryLookupsOnChain(object) ? StructuralRead { jsUndefined(), LeafPresence::Absent } : StructuralRead { };
     case KeyNameKind::Index: {
-        if (question == LeafQuestion::NamedValue || isRestrictedToThread(object))
+        if (question == LeafQuestion::NamedValue)
             return { };
         JSObject* holder = holderOfElements(object);
         JSValue value = holder ? holder->tryGetIndexQuickly(name.index) : JSValue();
