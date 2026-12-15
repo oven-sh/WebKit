@@ -8118,19 +8118,21 @@ static const BodyIndex* bodyThatAssignsFirst(const Program& program, const BodyI
 static std::optional<HandlerOfProxies> handlerOfClass(const InputsOfProgramFacts& inputs, const BodyIndex& index, ValueID construction)
 {
     const Program& program = inputs.program;
+    const BodyIndex* body = &index;
     ValueID callee = valueBehindCastsAndChecks(index, index.value(construction).as<Opcode::Construct>().calleeOperand());
-    if (!callee || index.isParameter(callee) || index.opcodeOf(callee) != Opcode::GetModuleVariable)
+    if (!callee || index.isParameter(callee))
         return std::nullopt;
-    ValueID assigned;
-    const BodyIndex* body = bodyThatAssignsFirst(program, inputs.bodies, index.value(callee).as<Opcode::GetModuleVariable>().variable(), assigned);
-    if (!body)
+    if (index.opcodeOf(callee) == Opcode::GetModuleVariable) {
+        body = bodyThatAssignsFirst(program, inputs.bodies, index.value(callee).as<Opcode::GetModuleVariable>().variable(), callee);
+        if (!body)
+            return std::nullopt;
+        callee = valueBehindCastsAndChecks(*body, callee);
+    }
+    while (!body->isParameter(callee) && body->opcodeOf(callee) == Opcode::FinishClass)
+        callee = valueBehindCastsAndChecks(*body, body->value(callee).operand(0));
+    if (body->isParameter(callee) || body->opcodeOf(callee) != Opcode::NewClass)
         return std::nullopt;
-    assigned = valueBehindCastsAndChecks(*body, assigned);
-    while (!body->isParameter(assigned) && body->opcodeOf(assigned) == Opcode::FinishClass)
-        assigned = valueBehindCastsAndChecks(*body, body->value(assigned).operand(0));
-    if (body->isParameter(assigned) || body->opcodeOf(assigned) != Opcode::NewClass)
-        return std::nullopt;
-    LayoutID layout = body->value(assigned).as<Opcode::NewClass>().layout();
+    LayoutID layout = body->value(callee).as<Opcode::NewClass>().layout();
     if (!layout)
         return std::nullopt;
     return HandlerOfProxies { layout, inputs.linked.findWrittenMethod(program, layout, program.keyOf(BuiltinNames::get)), inputs.linked.findWrittenMethod(program, layout, program.keyOf(BuiltinNames::set)) };
