@@ -1848,6 +1848,7 @@ public:
         for (; (matchEnd != input.end()) && !isNewline(matchEnd); matchEnd++) { }
 
         if (term.anchors.m_eol && matchEnd != input.end() && !term.multiline()) {
+            earnLaterFor(matchEnd);
             spendSteps(matchEnd - matchBegin);
             return false;
         }
@@ -2182,6 +2183,7 @@ public:
                 MATCH_NEXT();
             BACKTRACK();
         case ByteTerm::Type::ParentheticalAssertionBegin:
+            earnLaterFor(input.getPos());
             if (matchParentheticalAssertionBegin(currentTerm(), context))
                 MATCH_NEXT();
             BACKTRACK();
@@ -2502,9 +2504,16 @@ private:
         return earnSteps();
     }
 
+    // Steps are earned only when they have run out, and by then the match may be far from here without having taken one.
+    ALWAYS_INLINE void earnLaterFor(unsigned position)
+    {
+        if constexpr (countsSteps)
+            m_positionToEarnFor = std::max(m_positionToEarnFor, positionForBudget(position, startOffset));
+    }
+
     NEVER_INLINE bool earnSteps()
     {
-        unsigned position = positionForBudget(input.getPos(), startOffset);
+        unsigned position = std::max(m_positionToEarnFor, positionForBudget(input.getPos(), startOffset));
         if (position > m_furthestPosition) {
             m_remainingSteps += static_cast<int64_t>(position - m_furthestPosition) << Options::regExpBacktrackingStepsPerCharacterLog2();
             m_furthestPosition = position;
@@ -2557,6 +2566,7 @@ private:
     unsigned noNewlineBefore; // see matchDotStarEnclosure
     unsigned remainingMatchCount;
     unsigned m_furthestPosition { 0 };
+    unsigned m_positionToEarnFor { 0 };
     int64_t m_remainingSteps { unlimitedSteps };
     JSRegExpResult m_result { JSRegExpResult::NoMatch };
     RequiredTextPlaces m_requiredTextPlaces { };

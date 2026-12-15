@@ -26,3 +26,13 @@ if (useRegExpJIT && !useRegExpImageMode) {
     check(/(?=.*?(?:b|c|d|e|f|g|h|i|j|k|l|$)(?:x?){2})!|a/g);
     check(/(?=a)(?<=(?:x?){2}(?:b|c|d|e|f|g|h|i|j|k|l|^).*?)!|a/g, "-".repeat(24000));
 }
+
+// The bytecode takes no step on its way to the end and back.
+check(/(?:x?){2}a(?=.*(?<=.*))/g);
+
+// Nor on its way to the end of the line. To read that once is within budget.
+if (!useRegExpImageMode) {
+    const before = $vm.regExpLinearEngineCounts().overBudget;
+    if (/.*a(?:x?){2}!.*$/.test("a!" + "-".repeat(1000) + "\n") || $vm.regExpLinearEngineCounts().overBudget !== before)
+        throw new Error("matched a line that is not the last, or was over budget");
+}
