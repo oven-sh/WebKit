@@ -1365,6 +1365,13 @@ struct Machine {
         return Yarr::contains(set, wideRanges, static_cast<Latin1Character>(character));
     }
 
+    ALWAYS_INLINE bool isGivenUpForSurrogate() const
+    {
+        if constexpr (!isFull && sizeof(CharType) > 1)
+            return enclosure.hasMetSurrogate && program.decodesSurrogatePairs;
+        return false;
+    }
+
     ALWAYS_INLINE char32_t characterAt(unsigned at) const
     {
         char32_t unit = input[at];
@@ -1616,6 +1623,9 @@ struct Machine {
         }
     }
 
+    // A run that has ended at a surrogate may have had to take it. What follows could go on far beyond the real match, and nothing would count that as wasted.
+    ALWAYS_INLINE bool canGoOnBehindRunFrom(unsigned begin) const { return position - begin >= op->target && !isGivenUpForSurrogate(); }
+
     ALWAYS_INLINE std::optional<unsigned> consumeGreedyRun()
     {
         if constexpr (isFull) {
@@ -1632,7 +1642,7 @@ struct Machine {
             unsigned end = available > op->argument ? position + op->argument : position + available;
             unsigned begin = position;
             consumeMembersUpTo(end);
-            if (position - begin < op->target)
+            if (!canGoOnBehindRunFrom(begin))
                 return std::nullopt;
             return begin + op->target;
         }
@@ -2007,7 +2017,7 @@ struct Machine {
             unsigned end = length - position > op->argument ? position + op->argument : length;
             unsigned begin = position;
             consumeMembersUpTo(end);
-            return nextIf(position - begin >= op->target);
+            return nextIf(canGoOnBehindRunFrom(begin));
         }
     }
 
@@ -2021,7 +2031,7 @@ struct Machine {
         } else {
             unsigned begin = position;
             consumeMembersUpTo(length);
-            if (position - begin < op->target)
+            if (!canGoOnBehindRunFrom(begin))
                 return std::nullopt;
             return begin;
         }
@@ -2618,10 +2628,8 @@ struct Machine {
     ALWAYS_INLINE Step backtrack()
     {
         for (;;) {
-            if constexpr (!isFull && sizeof(CharType) > 1) {
-                if (enclosure.hasMetSurrogate && program.decodesSurrogatePairs) [[unlikely]]
-                    return Step::NoMatch;
-            }
+            if (isGivenUpForSurrogate()) [[unlikely]]
+                return Step::NoMatch;
             if (top == bottom) {
                 if (program.triesOnlyOnce || matchStart >= length)
                     return Step::NoMatch;

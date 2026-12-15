@@ -16,4 +16,11 @@ function check(regExp, subject, index) {
 const subject = "a\u{1f600}".repeat(180000) + "aa";
 check(/(?=.*)x|(\B)/u, subject, subject.length - 1);
 check(/.*(^)x|\B/u, subject, subject.length - 1);
+
+// A flat program starts over when a run meets a pair. If it first went on as if the run ended there, each match would loop to the end.
+const pairs = "a\u{1f600}".repeat(200000);
+for (const [regExp, lengthLeft] of [[/a(?:\u{1f600}a.?)*/gu, 0], [/a(?:(?=([^a]*))\1\u{1f600}a)*/gu, 400000]]) {
+    if (pairs.replace(regExp, "").length !== lengthLeft)
+        throw new Error(`${regExp} did not leave ${lengthLeft} units`);
+}
 shouldNotHaveTakenMinutes();
