@@ -142,11 +142,16 @@ namespace LazyConstructors {
 
 static constinit Lock s_lock;
 
-// The entry of a dead constructor is true of whatever takes its place too, until that gets an heir.
 static HashSet<JSObject*>& withoutHeirs() WTF_REQUIRES_LOCK(s_lock)
 {
     static NeverDestroyed<HashSet<JSObject*>> constructors;
     return constructors;
+}
+
+static void forget(JSCell* constructor)
+{
+    Locker locker { s_lock };
+    withoutHeirs().remove(static_cast<JSObject*>(constructor));
 }
 
 void markAsPrototype(VM& vm, JSObject* constructor)
@@ -156,6 +161,7 @@ void markAsPrototype(VM& vm, JSObject* constructor)
     constructor->didBecomePrototype(vm);
     if (!Options::runsCompiledImage())
         return;
+    vm.heap.addFinalizer(constructor, forget);
     Locker locker { s_lock };
     withoutHeirs().add(constructor);
 }
@@ -167,10 +173,8 @@ static bool mayBeListed(JSObject* function)
 
 void didGetHeir(JSObject* function)
 {
-    if (!mayBeListed(function))
-        return;
-    Locker locker { s_lock };
-    withoutHeirs().remove(function);
+    if (mayBeListed(function))
+        forget(function);
 }
 
 bool isMarkedWithoutHeir(JSObject* function)
