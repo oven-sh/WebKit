@@ -1303,6 +1303,11 @@ void JSGlobalObject::init(VM& vm)
             AbstractModuleSourcePrototype* prototype = init.owner->m_abstractModuleSourcePrototype.get(init.owner);
             auto* constructor = AbstractModuleSourceConstructor::create(init.vm, AbstractModuleSourceConstructor::createStructure(init.vm, init.owner, init.owner->m_functionPrototype.get()), prototype);
             prototype->putDirectWithoutTransition(init.vm, init.vm.propertyNames->constructor, constructor, static_cast<unsigned>(PropertyAttribute::DontEnum));
+            // For the initializer of WebAssembly.Module: lock rule 7 of docs/Threads.md.
+            if (threadsEnabled()) [[unlikely]] {
+                prototype->didBecomePrototype(init.vm);
+                LazyConstructors::markAsPrototype(init.vm, constructor);
+            }
             init.set(constructor);
         });
 
