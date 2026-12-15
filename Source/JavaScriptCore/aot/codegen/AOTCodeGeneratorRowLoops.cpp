@@ -208,6 +208,7 @@ private:
     bool isTerm(const Body&, ValueID, unsigned depth = 0) const;
     bool dependsOnCounter(ValueID, unsigned depth = 0) const;
     bool dependsOnSum(ValueID, unsigned depth = 0) const;
+    bool readsAheadOfTest() const;
     bool findOrderOfSteps();
     bool isUntouchedByStores(const Step&) const;
     bool finish(const Edge& back);
@@ -966,6 +967,27 @@ bool RowLoopFinder::isUntouchedByStores(const Step& step) const
     return operation.traits().isPure() || readsNoElement.contains(operation.opcode);
 }
 
+// The sharing analysis follows a call only into the callees that can be met there. So a test may be all that keeps this thread from a list that another one changes without a lock.
+bool RowLoopFinder::readsAheadOfTest() const
+{
+    auto isTest = [](const Step& step) { return step.kind != Step::Kind::Value && step.kind != Step::Kind::Name; };
+    // The invariant steps, the holders of rows and the lists of the inner loop are all read in front.
+    if (std::ranges::any_of(m_found.stepsBefore, [&](const Step& step) { return isTest(step) && dependsOnCounter(step.value); }))
+        return true;
+    if (std::ranges::any_of(m_found.bodies, [&](const Body& body) { return std::ranges::any_of(body.decisions, isTest); }))
+        return true;
+    bool hasTestedSum = false;
+    for (const Step& step : m_found.stepsAfter) {
+        if (step.kind == Step::Kind::Row)
+            return true;
+        if (step.value == m_found.store || dependsOnSum(step.value))
+            hasTestedSum |= isTest(step);
+        else if (hasTestedSum && step.kind != Step::Kind::Name && !at(step.value).traits().isPure())
+            return true;
+    }
+    return false;
+}
+
 bool RowLoopFinder::findOrderOfSteps()
 {
     static constexpr OpcodeSet elementReads { Opcode::GetArrayElement, Opcode::IsElementPresent };
@@ -980,6 +1002,8 @@ bool RowLoopFinder::findOrderOfSteps()
     dropImpliedTests();
     findBound();
     dropUnusedSteps();
+    if (m_generator.m_usesThreads && readsAheadOfTest())
+        return false;
     Vector<Step, 24> independent;
     Vector<Step, 24> dependent;
     bool hasRow = false;
@@ -1197,6 +1221,9 @@ std::optional<RowLoop> RowLoopFinder::findNest(std::span<const std::pair<BlockID
     const Block& block = m_code.at(m_found.head);
     if (!isPlainBlock(m_found.head) || block.parameters().size() != 1)
         return std::nullopt;
+    // The lists of the sums are read ahead of all tests of the gather. See readsAheadOfTest().
+    if (m_generator.m_usesThreads)
+        return std::nullopt;
     m_isNest = true;
     m_headsTaken = headsTaken;
     m_found.form = RowLoop::Form::Nest;
@@ -1240,6 +1267,8 @@ std::optional<RowLoop> RowLoopFinder::findGather()
     if (!exploreBody(m_code.at(block.terminator.taken()), body) || !m_found.innerGuard)
         return std::nullopt;
     m_found.bodies.removeLast();
+    if (m_generator.m_usesThreads && readsAheadOfTest())
+        return std::nullopt;
     for (const Body& found : m_found.bodies) {
         bool readsColumn = std::ranges::contains(found.reads, true, &ElementRead::isColumn);
         bool areListsKnown = std::ranges::all_of(found.reads, [&](const ElementRead& read) { return read.isColumn || isAvailableBefore(read.list); }) && std::ranges::all_of(found.stores, [&](const ElementStore& store) { return isAvailableBefore(store.list); });
@@ -3450,13 +3479,22 @@ void RowLoopEmitter::emit(LValue first, const Exit& front, const Exit& written)
     // The pauses of the written loop watch its own loads.
     SetForScope watchedLoads(m_generator.m_loadsInFrontOfBursts, m_generator.m_loadsInFrontOfBursts);
     name(m_loop.counter, first);
-    emitSteps(m_loop.stepsInFront.span(), m_front);
+    size_t stepsAheadOfBound = m_loop.stepsInFront.size();
+    if (m_generator.m_usesThreads && m_loop.bound) {
+        size_t place = m_loop.stepsInFront.findIf([&](const Step& step) { return step.value == m_loop.bound; });
+        stepsAheadOfBound = place == notFound ? 0 : place + 1;
+    }
+    emitSteps(m_loop.stepsInFront.span().first(stepsAheadOfBound), m_front);
     if (m_generator.m_hasFailed)
         return;
     m_out.setOrigin(Machine::Origin());
     if (m_loop.bound) {
         m_limit = valueOf(m_loop.bound, m_loop.innerHead);
         leaveUnless(m_out.lessThan(first, m_limit), m_front);
+        emitSteps(m_loop.stepsInFront.span().subspan(stepsAheadOfBound), m_front);
+        if (m_generator.m_hasFailed)
+            return;
+        m_out.setOrigin(Machine::Origin());
     }
     emitHolders(m_loop.stepsBefore.span());
     emitHolders(m_loop.stepsWithSum.span());
