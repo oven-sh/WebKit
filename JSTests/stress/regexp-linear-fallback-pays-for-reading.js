@@ -1,13 +1,13 @@
+//@ requireOptions("--useRegExpLinearEngineClock=0", "--regExpStepsPerSliceForTesting=64", "--regExpLinearEngineTimeShare=0.125")
 //@ runDefault
 //@ run("no-regexp-jit", "--useRegExpJIT=0")
 
 // Backtracking drops the first alternative, but an automaton follows it to the end of the subject.
-// Each match is a little over budget, so this takes minutes if the automaton reads for free.
+// Each match polls, so this takes minutes if the automaton reads for free.
 
 load("./resources/regexp-time-limit.js", "caller relative");
 
-// With fewer letters backtracking finds each match again before the linear engine gets a turn. The bytecode pays more for them.
-const word = "x" + "a".repeat(jscOptions().useRegExpJIT ? 11 : 8);
+const word = "x" + "a".repeat(9);
 const count = 5000;
 const subject = "-" + word.repeat(count) + " ".repeat(16000000);
 const regExp = /x(?:[^]{2})*(^)y|x(?:a+)+b|x/g;

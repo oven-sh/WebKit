@@ -488,6 +488,7 @@ constexpr std::optional<RemovableFeature> featureOf(Entry entry)
     case Entry::operationAOTRegExpMatchInParts:
     case Entry::operationAOTRegExpMatchArray:
     case Entry::operationAOTCopyRegExpMatch:
+    case Entry::operationAOTPollInRegExpMatch:
     case Entry::operationAOTNewRegExpLiteral:
     case Entry::operationAOTSharedRegExpLiteral:
     case Entry::operationAOTCopyOfSharedRegExpLiteral:

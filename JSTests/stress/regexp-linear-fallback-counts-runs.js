@@ -1,3 +1,4 @@
+//@ requireOptions("--regExpLinearEngineTimeShare=0.5")
 //@ runDefault
 //@ run("no-regexp-jit", "--useRegExpJIT=0")
 //@ run("image", "--useRegExpImageMode=1")
@@ -15,7 +16,7 @@ for (const regExp of [/(?:a|c)a*b|!/, /(?:a|c)[a-]*b|!/, /(?:a|c).*?b|!/, /(?=a*
 }
 if (/.*a.*$/.test(subject) || /^.*?a.*$/.test(subject))
     throw new Error("matched a line that is not the last");
-if (/(a+)\1b|!/.exec("a".repeat(500000) + "!")?.[0] !== "!")
+if (/(a+)\1b|!/.exec("a".repeat(100000) + "!")?.[0] !== "!")
     throw new Error("did not match");
 
 // A flat program has loops of its own for a run in front of a backreference.

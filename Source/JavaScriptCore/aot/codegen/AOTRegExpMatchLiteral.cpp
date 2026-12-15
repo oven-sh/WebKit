@@ -206,7 +206,7 @@ void ResolvedCallEmitter::storeBounds(RegExpMatchEmitter& matcher, const RegExpM
     }
 }
 
-RegExpMatchEmitter::Begin ResolvedCallEmitter::beginOfMatch(const RegExpMatch& match, RegExpMatchEmitter& matcher, const CharacterView& view, LBasicBlock calls, LBasicBlock misses, LValue& first)
+RegExpMatchEmitter::Begin ResolvedCallEmitter::beginOfMatch(const RegExpMatch& match, RegExpMatchEmitter& matcher, const CharacterView& view, LBasicBlock calls, LValue& first)
 {
     StringEmitter& strings = emitter<StringEmitter>();
     const bool usesLastIndex = match.usesLastIndex();
@@ -219,24 +219,8 @@ RegExpMatchEmitter::Begin ResolvedCallEmitter::beginOfMatch(const RegExpMatch& m
         first = matcher.addressAt(low32(firstIndex));
         length = sub(view.length, low32(firstIndex));
     }
-    unsigned maxLength = maxLengthWithoutBudget(matcher.plan(), matcher.isSearched(begin));
     if (matcher.isSearched(begin))
-        maxLength = std::min<unsigned>(maxLength, maxLengthSearchedInline);
-    if (maxLength == RegExpMatchNode::unbounded)
-        return begin;
-    Condition isShort = belowOrEqual(length, static_cast<int32_t>(maxLength));
-    if (matcher.isSearched(begin) || !matcher.plan().firstCharacters || matcher.plan().firstCharacters->isFull()) {
-        strings.continueIf(isShort, normalEdge(calls));
-        return begin;
-    }
-
-    // Most patterns of a tokenizer miss at their first character, however many lie ahead.
-    LBasicBlock isLong = newBlock();
-    LBasicBlock continuation = newBlock();
-    m_out.branch(isShort.value(), normalEdge(continuation), normalEdge(isLong));
-    m_out.appendTo(isLong);
-    matcher.branchOnFirstCharacter(begin, first, calls, misses);
-    m_out.appendTo(continuation);
+        strings.continueIf(belowOrEqual(length, maxLengthSearchedInline), normalEdge(calls));
     return begin;
 }
 
@@ -346,9 +330,9 @@ template<typename T> T ResolvedCallEmitter::matchInPlace(const OperationContext&
     const bool usesLastIndex = match.usesLastIndex();
     const TypedPointer lastIndexOfObject = match.regExpObject ? m_out.address(m_heaps.entire(AbstractHeap::RegExpState), match.regExpObject.value(), RegExpObject::offsetOfLastIndex()) : TypedPointer();
     CharacterView view = viewOfSubject(context, match, loaded, calls);
-    RegExpMatchEmitter matcher(m_generator, plan, view.characters, view.length, keepsGroups ? RegExpMatchEmitter::Groups::Kept : RegExpMatchEmitter::Groups::Ignored);
+    RegExpMatchEmitter matcher(m_generator, plan, match.pattern, toYarrFlags(match.flags), view.characters, view.length, keepsGroups ? RegExpMatchEmitter::Groups::Kept : RegExpMatchEmitter::Groups::Ignored);
     LValue first { nullptr };
-    RegExpMatchEmitter::Begin begin = beginOfMatch(match, matcher, view, calls, misses, first);
+    RegExpMatchEmitter::Begin begin = beginOfMatch(match, matcher, view, calls, first);
     RegExpMatchEmitter::Bounds bounds = matcher.match(misses, begin, first);
 
     if (plan.isPrefix) {
@@ -688,9 +672,9 @@ void ResolvedCallEmitter::generateMatchRegExpIntoFrame(const ValueContext& value
     Join<Pointer> join(m_out);
     ScopeFork fork = m_out.forkScope();
     CharacterView view = viewOfSubject(value, match, std::nullopt, calls);
-    RegExpMatchEmitter matcher(m_generator, *plan, view.characters, view.length, RegExpMatchEmitter::Groups::Kept);
+    RegExpMatchEmitter matcher(m_generator, *plan, match.pattern, toYarrFlags(match.flags), view.characters, view.length, RegExpMatchEmitter::Groups::Kept);
     LValue first { nullptr };
-    RegExpMatchEmitter::Begin begin = beginOfMatch(match, matcher, view, calls, misses, first);
+    RegExpMatchEmitter::Begin begin = beginOfMatch(match, matcher, view, calls, first);
     RegExpMatchEmitter::Bounds bounds = matcher.match(misses, begin, first);
     if (bounds.size() <= 2 * maxFrameMatchParts) {
         m_out.store64(m_out.constInt64(bounds.size() / 2), m_out.address(state, slot));

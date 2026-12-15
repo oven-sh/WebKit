@@ -1,7 +1,6 @@
 #include "config.h"
 #include "YarrLinearPattern.h"
 
-#include <cmath>
 #include <numeric>
 #include <wtf/HashMap.h>
 #include <wtf/Hasher.h>
@@ -91,17 +90,16 @@ class LinearCompiler {
     using Op = LinearInstruction::Op;
 
     static constexpr size_t maxWorkPerInstruction = 32;
-    // A state of an automaton has a word for each tag of each thread.
-    static constexpr uint64_t maxWordsInState = 1 << 22;
     static constexpr unsigned maxSymbols = 1 << 14;
     static constexpr unsigned maxLookarounds = 256;
     // Matching recurses this deep without checking the stack.
     static constexpr unsigned maxLookaroundDepth = 8;
 
 public:
-    LinearCompiler(const YarrPattern& tree, LinearPattern& pattern, unsigned maxInstructions)
+    LinearCompiler(const YarrPattern& tree, LinearPattern& pattern, unsigned lengthOfSubject, unsigned maxInstructions)
         : m_tree(tree)
         , m_pattern(pattern)
+        , m_lengthOfSubject(lengthOfSubject)
         , m_maxInstructions(maxInstructions)
     {
     }
@@ -111,6 +109,7 @@ public:
         m_pattern.isUnicode = m_tree.eitherUnicode();
         m_pattern.hasBackReferences = m_tree.m_containsBackreferences;
         m_pattern.tagCount = m_tree.offsetVectorBaseForNamedCaptures();
+        m_pattern.offsetVectorSize = m_tree.offsetsSize();
         m_pattern.duplicateNamedGroupForSubpatternId = m_tree.m_duplicateNamedGroupForSubpatternId;
 
         LinearSet edge;
@@ -118,6 +117,8 @@ public:
         m_edgeSet = intern(WTF::move(edge));
 
         m_pattern.body = compileProgram(*m_tree.m_body, Forward);
+        if (!m_failure && m_pattern.hasBackReferences)
+            computeSetsOfTexts();
         if (!m_failure)
             computeAlphabet();
         if (m_failure)
@@ -239,9 +240,6 @@ private:
             next = emit(Op::Save, next, 1);
         program.start = emitDisjunction(disjunction, next);
         program.instructions.shrinkToFit();
-
-        uint64_t maxThreads = std::ranges::count(program.instructions, Op::Consume, &LinearInstruction::op);
-        m_pattern.hasTooManyTagsForAutomata |= maxThreads * m_pattern.tagCount > maxWordsInState;
         if (!m_failure) {
             computeAlwaysMatches(program);
             computeFactsAboutPaths(program);
@@ -281,6 +279,16 @@ private:
     {
         unsigned min = term.quantityMinCount;
         unsigned max = term.quantityMaxCount;
+        // There is no room for more iterations than characters, unless they are empty, which an optional one never is.
+        if (min > m_lengthOfSubject && !atomMayBeEmpty(term)) {
+            m_pattern.maxLengthOfSubject = std::min(m_pattern.maxLengthOfSubject, min - 1);
+            return emitAtom(term, emit(Op::Consume, exit, intern({ })));
+        }
+        if (max != quantifyInfinite && max - min > m_lengthOfSubject) {
+            m_pattern.maxLengthOfSubject = std::min(m_pattern.maxLengthOfSubject, max - min);
+            max = quantifyInfinite;
+        }
+
         unsigned entry = exit;
         if (min != max) {
             bool mayBeEmpty = atomMayBeEmpty(term);
@@ -388,7 +396,7 @@ private:
         unsigned endTag = 2 * (term.parentheses.lastSubpatternId + 1);
         if (firstTag < endTag && (term.quantityMaxCount > 1 || term.parentheses.isCopy)) {
             next = emit(Op::Clear, next, firstTag);
-            m_program->instructions[next].endTag = endTag;
+            m_program->instructions[next].secondOperand = endTag;
         }
         return next;
     }
@@ -652,53 +660,59 @@ private:
             forEachSuccessor(program.instructions[pc], [&](unsigned successor) { program.predecessors[--first[successor]] = pc; });
     }
 
-    // Those that LinearBacktracker::numberOfTexts() tells apart.
-    unsigned countCharacters(const PatternTerm& term)
+    // Adds the characters that it can consume to the sets of the referenced groups around it and in it.
+    void addCharacters(const PatternDisjunction& disjunction, LinearSet* outer, Vector<LinearSet>& setOfGroup)
     {
-        auto capitalsBefore = [](unsigned character) { return std::clamp<unsigned>(character, 'A', 'Z' + 1) - 'A'; };
-        unsigned count = 0;
-        for (auto range : m_pattern.sets[setOf(term)].ranges()) {
-            count += range.end + 1 - range.begin;
-            if (term.ignoreCase() && m_pattern.allBackReferencesIgnoreCase)
-                count -= capitalsBefore(range.end + 1) - capitalsBefore(range.begin);
+        auto add = [&](const LinearSet& set) {
+            if (outer && spend(set.ranges().size()))
+                outer->add(set);
+        };
+        for (auto& alternative : disjunction.m_alternatives) {
+            for (auto& term : alternative->m_terms) {
+                if (term.type == PatternTerm::Type::PatternCharacter || term.type == PatternTerm::Type::CharacterClass)
+                    add(m_pattern.sets[setOf(term)]);
+                else if (term.type == PatternTerm::Type::NumberedBackReference || term.type == PatternTerm::Type::NamedBackReference)
+                    add(LinearSet().inverted());
+                else if (term.type == PatternTerm::Type::ParentheticalAssertion && isSafeToRecurse())
+                    addCharacters(*term.parentheses.disjunction, nullptr, setOfGroup);
+                else if (term.type == PatternTerm::Type::ParenthesesSubpattern && isSafeToRecurse()) {
+                    unsigned group = term.parentheses.subpatternId;
+                    bool isReferenced = term.capture() && m_pattern.referencedGroups.get(group);
+                    addCharacters(*term.parentheses.disjunction, isReferenced ? &setOfGroup[group] : outer, setOfGroup);
+                    if (isReferenced)
+                        add(setOfGroup[group]);
+                }
+            }
         }
-        return count;
     }
 
-    // At most how many different texts it matches, for the same texts of the groups that it refers to.
-    // Multiplies referencedTexts by that number for each referenced group in it.
-    double countTexts(const PatternDisjunction& disjunction, double& referencedTexts)
+    void computeSetsOfTexts()
     {
-        double sum = 0;
-        for (auto& alternative : disjunction.m_alternatives) {
-            double product = 1;
-            for (auto& term : alternative->m_terms) {
-                double count = 1;
-                if (term.type == PatternTerm::Type::PatternCharacter || term.type == PatternTerm::Type::CharacterClass)
-                    count = countCharacters(term);
-                else if (term.type == PatternTerm::Type::ParentheticalAssertion && isSafeToRecurse())
-                    countTexts(*term.parentheses.disjunction, referencedTexts);
-                else if (term.type == PatternTerm::Type::ParenthesesSubpattern && isSafeToRecurse()) {
-                    count = countTexts(*term.parentheses.disjunction, referencedTexts);
-                    if (term.capture() && m_pattern.referencedGroups.get(term.parentheses.subpatternId))
-                        referencedTexts *= count;
-                }
-                unsigned min = term.quantityMinCount;
-                unsigned max = term.quantityMaxCount;
-                product *= (max - min + 1.0) * std::pow(std::max(count, 1.0), max);
+        Vector<LinearSet> setOfGroup(m_pattern.tagCount / 2);
+        addCharacters(*m_tree.m_body, nullptr, setOfGroup);
+        HashMap<unsigned, unsigned> setOfReference;
+        auto compute = [&](LinearProgram& program) {
+            for (auto& instruction : program.instructions) {
+                if (instruction.op != Op::BackReference)
+                    continue;
+                instruction.secondOperand = setOfReference.ensure(instruction.operand + instruction.ignoresCase, [&] {
+                    LinearSet set = setOfGroup[instruction.operand / 2];
+                    if (instruction.ignoresCase) {
+                        set.add('A', 'Z');
+                        set.add('a', 'z');
+                        set.add(0x80, UCHAR_MAX_VALUE);
+                    }
+                    return intern(WTF::move(set));
+                }).iterator->value;
             }
-            sum += product;
-        }
-        return sum;
+        };
+        compute(m_pattern.body);
+        for (auto& lookaround : m_pattern.lookarounds)
+            compute(lookaround.body);
     }
 
     void computeWhatIsReferenced()
     {
-        constexpr double maxFewTexts = 64;
-        double referencedTexts = 1;
-        countTexts(*m_tree.m_body, referencedTexts);
-        m_pattern.backtrackerIsLinear = referencedTexts <= maxFewTexts;
-
         // For each tag, the bits of those before it.
         Vector<uint64_t> bitsBefore { 0 };
         unsigned bitCount = 0;
@@ -710,7 +724,6 @@ private:
         // Each comes before the programs that ask for it.
         for (auto& lookaround : m_pattern.lookarounds) {
             computeTagsReadLater(lookaround.body, bitsBefore);
-            m_pattern.backtrackerIsLinear &= !lookaround.body.hasBackReferences || !lookaround.endTag;
             lookaround.canCaptureLast = !lookaround.body.hasBackReferences;
             for (unsigned tag = lookaround.firstTag; tag < lookaround.endTag; tag += 2)
                 lookaround.canCaptureLast &= !m_pattern.referencedGroups.get(tag / 2);
@@ -735,7 +748,7 @@ private:
             if (instruction.op == Op::Save)
                 tags &= ~bitsOf(instruction.operand, instruction.operand + 1);
             else if (instruction.op == Op::Clear)
-                tags &= ~bitsOf(instruction.operand, instruction.endTag);
+                tags &= ~bitsOf(instruction.operand, instruction.secondOperand);
             else if (instruction.op == Op::BackReference)
                 tags |= bitsOf(instruction.operand, instruction.operand + 2);
             else if (instruction.op == Op::Lookaround) {
@@ -784,6 +797,7 @@ private:
 
     const YarrPattern& m_tree;
     LinearPattern& m_pattern;
+    const unsigned m_lengthOfSubject;
     const unsigned m_maxInstructions;
     LinearProgram* m_program { nullptr };
     HashMap<uint64_t, unsigned> m_setOfHash;
@@ -799,7 +813,7 @@ private:
 
 } // anonymous namespace
 
-std::expected<std::unique_ptr<LinearPattern>, LinearCompileFailure> LinearPattern::compile(StringView source, OptionSet<Flags> flags, unsigned maxInstructions)
+std::expected<std::unique_ptr<LinearPattern>, LinearCompileFailure> LinearPattern::compile(StringView source, OptionSet<Flags> flags, unsigned lengthOfSubject, unsigned maxInstructions)
 {
     ErrorCode error = ErrorCode::NoError;
     YarrPattern tree(source, flags, error, ExecutionMode::IncludeSubpatterns, PatternAnalysis::ParseOnly);
@@ -808,7 +822,7 @@ std::expected<std::unique_ptr<LinearPattern>, LinearCompileFailure> LinearPatter
         return std::unexpected(LinearCompileFailure::OutOfStack);
 
     auto pattern = makeUnique<LinearPattern>();
-    if (auto failure = LinearCompiler(tree, *pattern, maxInstructions).compile())
+    if (auto failure = LinearCompiler(tree, *pattern, lengthOfSubject, maxInstructions).compile())
         return std::unexpected(*failure);
     return pattern;
 }

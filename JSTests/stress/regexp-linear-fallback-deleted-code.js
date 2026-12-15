@@ -1,3 +1,4 @@
+//@ requireOptions("--useRegExpLinearEngineClock=0", "--regExpStepsPerSliceForTesting=64", "--regExpLinearEngineTimeShare=0.125")
 //@ requireOptions("--releaseIdleRegExpCodeWhenShrinkingFootprint=1", "--useConcurrentJIT=0", "--destroy-vm")
 //@ runDefault
 //@ run("no-regexp-jit", "--useRegExpJIT=0")
@@ -7,16 +8,16 @@
 // A search whose matches begin on its table loses it when the VM drops code, and goes on. The last table is left for the VM's destructor.
 
 const regExp = /a*b|(a)/g;
-const subject = "a".repeat(2000);
+const subject = "a".repeat(10000);
 
-function nextMatchesGoOverBudget() {
+function pollsOfNextMatches(count) {
     const before = $vm.regExpLinearEngineCounts().overBudget;
-    for (let i = 0; i < 50; ++i) {
+    for (let i = 0; i < count; ++i) {
         const start = regExp.lastIndex;
         if (!(i & 1 ? regExp.test(subject) : regExp.exec(subject)?.[1] === "a") || regExp.lastIndex !== start + 1)
             throw new Error(`the match from ${start} ends at ${regExp.lastIndex}`);
     }
-    return $vm.regExpLinearEngineCounts().overBudget > before;
+    return $vm.regExpLinearEngineCounts().overBudget - before;
 }
 
 const keepCodeThatNeedsParsing = true;
@@ -30,9 +31,10 @@ const waysToDropCode = [
     },
 ];
 (function goOn(step) {
-    if (!nextMatchesGoOverBudget())
+    if (pollsOfNextMatches(2) < 2)
         throw new Error(`step ${step}: the table was kept`);
-    if (nextMatchesGoOverBudget())
+    pollsOfNextMatches(500);
+    if (pollsOfNextMatches(500) > 100)
         throw new Error(`step ${step}: the matches do not begin on a table`);
     if (step < waysToDropCode.length) {
         waysToDropCode[step]();

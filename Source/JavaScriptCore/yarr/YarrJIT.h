@@ -549,7 +549,8 @@ JS_EXPORT_PRIVATE std::expected<GeneratedCode, JITFailureReason> generateCode(co
 
 class YarrJITRegisters;
 
-void jitCompileInlinedTest(StackCheck*, StringView, OptionSet<Yarr::Flags>, CharSize, VM*, YarrBoyerMooreData&, CCallHelpers&, YarrJITRegisters&, unsigned reservedFrameSizeInBytes);
+// Steps are counted in remainingMatchCount, which may be returnRegister2.
+void jitCompileInlinedTest(StackCheck*, RegExp*, StringView, OptionSet<Yarr::Flags>, CharSize, VM*, YarrBoyerMooreData&, CCallHelpers&, YarrJITRegisters&, unsigned reservedFrameSizeInBytes);
 #endif
 
 } } // namespace JSC::Yarr

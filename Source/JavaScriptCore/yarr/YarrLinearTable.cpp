@@ -58,7 +58,7 @@ std::unique_ptr<LinearTable> LinearTable::tryCreate(const LinearPattern& pattern
 
 size_t LinearTable::estimatedSizeInBytes() const
 {
-    size_t size = sizeof(*this) + m_sizeOfCrossings + capacityInBytes(m_parts, m_positionsBeforeSymbol, m_stampAndPositionsOfSet, m_stampOfInstruction, m_choices, m_writes);
+    size_t size = sizeof(*this) + m_sizeOfCrossings + capacityInBytes(m_parts, m_positionsBeforeSymbol, m_stampAndPositionsOfSet, m_path.tags, m_path.newCrossings, m_stampOfInstruction, m_choices, m_writes);
     for (auto& part : m_parts)
         size += capacityInBytes(part.starts, part.carries, part.cache, part.blockInCache);
     return size;
@@ -199,10 +199,12 @@ void LinearTable::computeBlock(StringView subject, Part& part, unsigned block, s
             carriesOut[i] |= (ends | (live & ~boundaries)) >> 63 << bit;
             break;
         }
-        case Op::BackReference:
-            live = spread(live | ((carriesIn[i] >> bit) & 1), std::numeric_limits<uint64_t>::max());
+        case Op::BackReference: {
+            uint64_t members = positionsBefore(instruction.secondOperand);
+            live = spread(live | ((carriesIn[i] >> bit) & 1 & members), members);
             carriesOut[i] |= live >> 63 << bit;
             break;
+        }
         case Op::Split:
             live |= words[instruction.operand] & boundaries;
             break;
@@ -297,6 +299,16 @@ ALWAYS_INLINE unsigned LinearTable::follow(const LinearProgram& program, unsigne
     }
 }
 
+// For how many of the positions from a bit down a path stays in a loop over one set, as in .* and .*?.
+static unsigned lengthOfRun(const LinearProgram& program, unsigned pc, std::span<const uint64_t> words, unsigned bit)
+{
+    auto& split = program.instructions[pc];
+    auto loops = [&](unsigned body) { return program.instructions[body].op == LinearInstruction::Op::Consume && program.instructions[body].next == pc; };
+    if (split.op != LinearInstruction::Op::Split || !(loops(split.next) || loops(split.operand)))
+        return 0;
+    return std::countl_one((loops(split.next) ? words[split.next] : ~words[split.next]) << (63 - bit));
+}
+
 // The same paths could fill the memory again before any other has met them, so fewer of their crossings count from now on.
 void LinearTable::makeRoomForCrossings()
 {
@@ -308,8 +320,15 @@ void LinearTable::makeRoomForCrossings()
     m_distanceOfCrossings *= 2;
 }
 
+bool LinearTable::retrace(StringView subject, LinearCaptures& captures, std::span<int> output, int64_t maxSteps)
+{
+    return captures.find(m_pattern, output, [&](unsigned part, std::optional<unsigned> start) {
+        return retrace(subject, part, start, output, maxSteps);
+    });
+}
+
 // A lookaround can cover the same text for every match, as in /\B(?=(\d{3})+$)/g. From where it meets an earlier path it ends as that did.
-bool LinearTable::retrace(StringView subject, unsigned partIndex, unsigned position, std::span<int> output, int64_t maxSteps)
+bool LinearTable::retrace(StringView subject, unsigned partIndex, std::optional<unsigned> start, std::span<int> output, int64_t maxSteps)
 {
     constexpr unsigned stepsPerCrossing = 32;
     constexpr size_t bytesPerCrossing = 48;
@@ -320,20 +339,31 @@ bool LinearTable::retrace(StringView subject, unsigned partIndex, unsigned posit
     const unsigned firstTag = isLookaround ? m_pattern.lookarounds[partIndex].firstTag : 1;
     const unsigned endTag = isLookaround ? m_pattern.lookarounds[partIndex].endTag : std::min<size_t>(m_pattern.tagCount, output.size());
     const size_t maxSizeOfCrossings = std::max<uint64_t>(Options::regExpLinearMemoryLimit(), std::min<uint64_t>(4ULL * subject.length(), Options::maxRegExpStackSize()));
-    const unsigned firstIndex = indexOf(part, position);
-    Vector<Tag, 16> tags(FillWith { }, endTag - firstTag, Tag { });
-    Vector<uint64_t, 16> newCrossings;
+    auto& [pc, position, firstIndex, tags, newCrossings] = m_path;
+    if (start) {
+        RELEASE_ASSERT(isStart(partIndex, *start));
+        pc = program.start;
+        position = *start;
+        firstIndex = indexOf(part, position);
+        tags.fill({ }, endTag - firstTag);
+        newCrossings.clear();
+    }
 
-    for (unsigned pc = program.start; ;) {
-        // What it has not finished it has not learned: a crossing is only known with its outcome.
-        if (m_steps > maxSteps)
+    while (true) {
+        if (m_steps >= maxSteps)
             return false;
         unsigned index = indexOf(part, position);
-        pc = follow(program, pc, wordsOf(subject, part, index / blockSize), index % blockSize);
+        auto words = wordsOf(subject, part, index / blockSize);
+        if (unsigned length = lengthOfRun(program, pc, words, index % blockSize); length > 1) {
+            index -= length - 1;
+            index += m_pattern.splitsPair(subject, indexOf(part, index));
+            position = indexOf(part, index);
+        }
+        pc = follow(program, pc, words, index % blockSize);
         for (unsigned write : m_writes) {
             auto& instruction = program.instructions[write];
             bool saves = instruction.op == LinearInstruction::Op::Save;
-            for (unsigned tag = instruction.operand; tag < std::min(saves ? instruction.operand + 1 : instruction.endTag, endTag); ++tag, ++m_steps)
+            for (unsigned tag = instruction.operand; tag < std::min(saves ? instruction.operand + 1 : instruction.secondOperand, endTag); ++tag, ++m_steps)
                 tags[tag - firstTag] = { saves ? static_cast<int>(position) : -1, index };
         }
         if (pc == LinearProgram::matchPC)

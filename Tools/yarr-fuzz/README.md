@@ -15,7 +15,7 @@ Profiles: mixed, lookbehind, alt, unicode, bm, deep, fold, small, strings, wide 
 regex-fuzz.js). Configs: jit, interp (--useRegExpJIT=0), gatesoff, nolb, nofactor, nodispatch,
 nodfg, eager, asan (WebKitBuild/DebugASAN), base (a baseline jsc: $YARR_FUZZ_BASE_JSC), node.
 For the non-backtracking engine: nolinear (off), linear (forced), table (forced, without automata),
-turns (a match is over budget at its first step).
+turns (backtracking polls it at every step).
 
 `regex-fuzz.js` also runs standalone: `jsc --useDollarVM=1 regex-fuzz.js -- <seed> <count> [profile]`
 or `node regex-fuzz.js <seed> <count> [profile]`; one JSON line per case, identical across engines

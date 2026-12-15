@@ -20997,6 +20997,7 @@ IGNORE_CLANG_WARNINGS_END
                 yarrRegisters.index = indexGPR;
                 yarrRegisters.length = stringLengthGPR;
                 yarrRegisters.output = outputGPR;
+                yarrRegisters.remainingMatchCount = return2GPR;
                 yarrRegisters.regT0 = temp0GPR;
                 yarrRegisters.regT1 = temp1GPR;
                 if (inlineCodeStats8Bit.needsTemp2())
@@ -21004,7 +21005,7 @@ IGNORE_CLANG_WARNINGS_END
                 yarrRegisters.returnRegister = returnGPR;
                 yarrRegisters.returnRegister2 = return2GPR;
 
-                Yarr::jitCompileInlinedTest(stackChecker, regExp->pattern(), regExp->flags(), Yarr::CharSize::Char8, vm, commonData->m_boyerMooreData, jit, yarrRegisters, alignedFrameSize);
+                Yarr::jitCompileInlinedTest(stackChecker, regExp, regExp->pattern(), regExp->flags(), Yarr::CharSize::Char8, vm, commonData->m_boyerMooreData, jit, yarrRegisters, alignedFrameSize);
 
                 CCallHelpers::JumpList done;
 

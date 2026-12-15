@@ -123,8 +123,10 @@ bool hasCapacityToUseLargeGigacage();
     v(Bool, forceRegExpLinearEngine, false, Normal, "runs every pattern that the non-backtracking RegExp engine supports on it alone"_s) \
     v(Bool, useRegExpLinearAutomata, true, Normal, "lets the non-backtracking RegExp engine try its automata before it makes a table of the subject"_s) \
     v(Bool, verboseRegExpLinearEngine, false, Normal, "logs what the non-backtracking RegExp engine compiles and declines"_s) \
-    v(Int32, regExpBacktrackingAllowance, 256, Normal, "steps of backtracking that a match may take besides those it earns by getting further in the subject"_s) \
-    v(Unsigned, regExpBacktrackingStepsPerCharacterLog2, 3, Normal, "log2 of the steps of backtracking that a match earns for each character it gets further in the subject"_s) \
+    v(Bool, useRegExpLinearFallbackForPolynomialTime, true, Normal, "if false, backtracking counts only the steps that can make it take exponential time"_s) \
+    v(Double, regExpLinearEngineTimeShare, 0.02, Normal, "the time that the non-backtracking RegExp engine may take for a match, as a part of what backtracking has taken"_s) \
+    v(Bool, useRegExpLinearEngineClock, true, Normal, "if false, the RegExp engines share out steps instead of time, so that a run can be repeated exactly"_s) \
+    v(Unsigned, regExpStepsPerSliceForTesting, 0, Normal, "if not 0, the steps after which each backtracking RegExp engine first polls the non-backtracking one"_s) \
     v(Unsigned, regExpLinearCacheSize, 2 * MB, Normal, "bytes of states after which an automaton of the non-backtracking RegExp engine forgets them"_s) \
     v(Unsigned, regExpLinearMemoryLimit, 32 * MB, Normal, "bytes that the non-backtracking RegExp engine keeps for all the RegExps of a VM"_s) \
     v(Bool, useRegExpLookbehindJIT, true, Normal, "allows patterns containing lookbehind assertions to use the RegExp JIT"_s) \

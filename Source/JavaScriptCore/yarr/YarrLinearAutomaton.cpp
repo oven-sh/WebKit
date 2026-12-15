@@ -74,13 +74,19 @@ size_t LinearAutomaton::cacheSizeInBytes() const
     return m_transitions.sizeInBytes() + m_states.sizeInBytes() + m_words.sizeInBytes() + m_actions.sizeInBytes() + m_moves.sizeInBytes() + m_lastStateOfHash.byteSize();
 }
 
-JSRegExpResult LinearAutomaton::run(StringView subject, unsigned start, std::span<int> output)
+JSRegExpResult LinearAutomaton::run(StringView subject, std::optional<unsigned> start, std::span<int> output)
 {
+    if (start) {
+        m_position = *start;
+        m_row = unknownEdge;
+        m_isInQuery = false;
+    }
+    RELEASE_ASSERT(m_position <= subject.length());
     // It takes a transition to pay for a new start state, and to clear the cache that it fills.
-    if (m_matcher.credit() <= 0)
+    if (m_matcher.remainingSteps() <= 0)
         return JSRegExpResult::ErrorHitLimit;
     auto runOn = [&](auto characters) {
-        return m_program.direction == Forward ? runInDirection<Forward>(characters, start, output) : runInDirection<Backward>(characters, start, output);
+        return m_program.direction == Forward ? runInDirection<Forward>(characters, output) : runInDirection<Backward>(characters, output);
     };
     return subject.is8Bit() ? runOn(subject.span8()) : runOn(subject.span16());
 }
@@ -98,36 +104,47 @@ ALWAYS_INLINE void LinearAutomaton::perform(const Action& action, unsigned posit
 }
 
 template<MatchDirection direction, typename CharType>
-JSRegExpResult LinearAutomaton::runInDirection(std::span<const CharType> subject, unsigned position, std::span<int> output)
+JSRegExpResult LinearAutomaton::runInDirection(std::span<const CharType> subject, std::span<int> output)
 {
     const LinearPattern& pattern = m_pattern;
-    unsigned row = startRow(readSymbol<direction == Forward ? Backward : Forward>(pattern, subject, position).symbol);
+    unsigned position = m_position;
+    unsigned row = m_row == unknownEdge ? startRow(readSymbol<direction == Forward ? Backward : Forward>(pattern, subject, position).symbol) : m_row;
     auto transitions = m_transitions.span();
-    int64_t& credit = m_matcher.credit();
+    int64_t steps = m_matcher.remainingSteps();
+    auto save = [&] {
+        m_position = position;
+        m_row = row;
+        m_matcher.remainingSteps() = steps;
+    };
 
-    while (--credit >= 0) {
+    for (; steps > 0; --steps) {
         auto [symbol, nextPosition] = readSymbol<direction>(pattern, subject, position);
         Edge edge = transitions[row + symbol];
 
         if (edge >= firstAction) [[unlikely]] {
             if (edge == unknownEdge || actionOf(edge).kind == Action::Kind::Query) {
-                edge = resolve(row, symbol, subject, position);
+                save();
+                edge = resolve(symbol, subject);
                 if (edge == unknownEdge)
-                    break;
+                    return JSRegExpResult::ErrorHitLimit;
                 transitions = m_transitions.span();
+                steps = m_matcher.remainingSteps();
             }
             if (edge >= firstAction) {
                 const Action& action = actionOf(edge);
                 perform(action, position, output);
-                credit -= action.moveCount;
-                if (action.kind != Action::Kind::Step)
+                steps -= action.moveCount;
+                if (action.kind != Action::Kind::Step) {
+                    m_matcher.remainingSteps() = steps - 1;
                     return action.kind == Action::Kind::Accept ? JSRegExpResult::Match : JSRegExpResult::NoMatch;
+                }
                 edge = action.operand;
             }
         }
         row = edge;
         position = nextPosition;
     }
+    save();
     return JSRegExpResult::ErrorHitLimit;
 }
 
@@ -138,25 +155,30 @@ auto LinearAutomaton::edgeBehindAnswers(unsigned row, unsigned symbol) -> Edge&
     return actionOf(m_answers.last().query).edgeForAnswer[m_answers.last().holds];
 }
 
-// Answers the queries of a transition and builds what is missing of it. May clear the cache. Returns unknownEdge when out of credit.
-NEVER_INLINE auto LinearAutomaton::resolve(unsigned row, unsigned symbol, StringView subject, unsigned position) -> Edge
+// Answers the queries of a transition and builds what is missing of it. May clear the cache. Returns unknownEdge when it needs more steps.
+NEVER_INLINE auto LinearAutomaton::resolve(unsigned symbol, StringView subject) -> Edge
 {
-    if (cacheSizeInBytes() > m_cacheLimit) [[unlikely]]
-        row = clearCacheKeeping(row);
+    constexpr unsigned stepsPerQuery = 8;
 
-    m_answers.shrink(0);
+    if (!m_isInQuery) {
+        if (cacheSizeInBytes() > m_cacheLimit) [[unlikely]]
+            m_row = clearCacheKeeping(m_row);
+        m_answers.shrink(0);
+    }
     while (true) {
-        Edge edge = edgeBehindAnswers(row, symbol);
+        Edge edge = edgeBehindAnswers(m_row, symbol);
         if (edge == unknownEdge) {
-            edge = buildEdge(row, symbol);
-            edgeBehindAnswers(row, symbol) = edge;
-            m_matcher.credit() -= std::exchange(m_work, 0);
+            edge = buildEdge(m_row, symbol);
+            edgeBehindAnswers(m_row, symbol) = edge;
+            m_matcher.remainingSteps() -= std::exchange(m_work, 0);
         }
-        if (edge < firstAction || actionOf(edge).kind != Action::Kind::Query)
+        if (edge < firstAction || edge == unknownEdge || actionOf(edge).kind != Action::Kind::Query)
             return edge;
-        JSRegExpResult answer = m_matcher.testLookaround(actionOf(edge).operand, subject, position);
-        if (answer == JSRegExpResult::ErrorHitLimit)
+        JSRegExpResult answer = m_matcher.testLookaround(actionOf(edge).operand, subject, m_position, m_isInQuery);
+        m_isInQuery = answer == JSRegExpResult::ErrorHitLimit;
+        if (m_isInQuery)
             return unknownEdge;
+        m_matcher.remainingSteps() -= stepsPerQuery;
         m_answers.append({ edge, answer == JSRegExpResult::Match });
     }
 }
@@ -245,6 +267,10 @@ auto LinearAutomaton::buildEdge(unsigned row, unsigned symbol) -> Edge
     m_newWords.shrink(0);
     m_newMoves.shrink(0);
 
+    // This cannot be interrupted, so it may take only about as long as compiling has, and a part of what the match has. The attempts count as that too.
+    constexpr size_t maxWordsOfState = 1 << 22;
+    m_maxNewWords = std::min<uint64_t>(4096 + 16 * m_program.instructions.size() + m_matcher.stepsOfMatch() / 32, maxWordsOfState);
+
     const State state = stateOf(row);
     Closure closure = Closure::Complete;
     for (unsigned i = 0; i < state.wordCount && closure == Closure::Complete; i += m_tagCount + 1) {
@@ -261,6 +287,13 @@ auto LinearAutomaton::buildEdge(unsigned row, unsigned symbol) -> Edge
         closure = follow(m_program.start, state.context, symbol);
     }
     m_work += 64 + state.wordCount + 4 * m_newWords.size();
+
+    if (closure == Closure::TooLarge) {
+        RELEASE_ASSERT(m_goal == Goal::Capture);
+        if (m_maxNewWords == maxWordsOfState)
+            m_matcher.leaveCapturesToTable();
+        return unknownEdge;
+    }
 
     if (closure == Closure::NeedsAnswer) {
         m_actions.append(Action { .kind = Action::Kind::Query, .operand = m_unansweredLookaround });
@@ -359,6 +392,8 @@ auto LinearAutomaton::follow(unsigned startPC, unsigned context, unsigned symbol
                     appendThread(instruction.next);
                     if (m_program.instructions[instruction.next].alwaysMatches)
                         return Closure::CutsOffRest;
+                    if (m_newWords.size() > m_maxNewWords)
+                        return Closure::TooLarge;
                 }
                 goesOn = false;
                 break;
@@ -369,7 +404,7 @@ auto LinearAutomaton::follow(unsigned startPC, unsigned context, unsigned symbol
                 setTags(instruction.operand, instruction.operand + 1, TagValue::position);
                 break;
             case Op::Clear:
-                setTags(instruction.operand, instruction.endTag, TagValue::unset);
+                setTags(instruction.operand, instruction.secondOperand, TagValue::unset);
                 break;
             case Op::BeginIteration:
                 isInEmptyIteration = true;

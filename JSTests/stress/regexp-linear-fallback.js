@@ -3,7 +3,7 @@
 //@ run("forced", "--forceRegExpLinearEngine=1")
 //@ run("table", "--useRegExpLinearAutomata=0")
 //@ run("image", "--useRegExpImageMode=1")
-//@ run("image-hands-over-first", "--useRegExpImageMode=1", "--regExpBacktrackingAllowance=500000")
+//@ run("image-before-handing-over", "--useRegExpImageMode=1", "--regExpLinearEngineTimeShare=100")
 //@ run("flat-program", "--useRegExpImageMode=1", "--useRegExpJIT=0")
 
 // Backtracking alone either reaches Yarr::matchLimit on these and reports no match, or does not finish.
@@ -67,8 +67,16 @@ for (const subject of ["a-\ude00b", "a\ud83d-b", "\u{1f600}a-b-c-d-e-f-g-h".slic
 
 // Patterns that it declines are still matched to the end.
 check(new RegExp(`(a+)+b|!${"(?=".repeat(9)}!${")".repeat(9)}`), a.slice(0, 14) + "!!", ["!", undefined]);
-check(/(a+)+b|!{1,1000000}/, a.slice(0, 16) + "!!", ["!!", undefined]);
+check(/(a+)+b|(?:!{1,1000}){1,1000}/, a.slice(0, 16) + "!!".padEnd(1000), ["!!", undefined]);
 
-// A loop that ends the pattern never goes back, so only its lookahead can find it over budget.
+// It declines that one only for a subject that could reach the counts.
+check(/(a+)+b|(?:!{1,1000}){1,1000}/, a + "!!", ["!!", undefined]);
+check(/(a+)+b|(?:-{1000}){1000}|!/, a + "-!", ["!", undefined]);
+
+// A loop that ends the pattern never goes back, so only its lookahead can poll.
 shouldBe(/(?:\w(?=.*$))+/.exec("a".repeat(400000))[0].length, 400000, "lookahead in the last loop");
+
+// Each match reads the rest of the subject. Other tests of that have a larger share of the time, so that they finish sooner.
+// The time before a match's first poll is an estimate, which is far too low for a flat program that is not optimized.
+shouldBe("a".repeat($vm.assertEnabled() ? 100000 : 600000).replace(/a*b|a/g, ""), "", "global search");
 shouldNotHaveTakenMinutes();

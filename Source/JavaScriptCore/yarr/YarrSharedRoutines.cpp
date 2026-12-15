@@ -29,8 +29,12 @@
 
 #if ENABLE(YARR_JIT)
 
+#include "DisallowMacroScratchRegisterUsage.h"
+#include "RegExpCache.h"
+#include "YarrBacktrackingBudget.h"
 #include "YarrClassTable.h"
 #include "YarrCodeAddressing.h"
+#include "YarrMatchingContextHolder.h"
 #include "YarrSharedTables.h"
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -49,7 +53,8 @@ SharedRoutine::Kind SharedRoutine::kind() const
         [](const FindFirstOfTwoUnits&) { return Kind::FindFirstOfTwoUnits; },
         [](const FindFirstPairOfUnits&) { return Kind::FindFirstPairOfUnits; },
         [](const FindEitherPrefix&) { return Kind::FindEitherPrefix; },
-        [](const CanonicalEquivalence&) { return Kind::CanonicalEquivalence; });
+        [](const CanonicalEquivalence&) { return Kind::CanonicalEquivalence; },
+        [](const Poll&) { return Kind::Poll; });
 }
 
 void add(Hasher& hasher, const SharedRoutine& routine)
@@ -81,6 +86,9 @@ void add(Hasher& hasher, const SharedRoutine& routine)
         },
         [&](const SharedRoutine::CanonicalEquivalence& payload) {
             add(hasher, payload.mode);
+        },
+        [&](const SharedRoutine::Poll& payload) {
+            add(hasher, payload.charSize, payload.handsLongSearchesOver, payload.countsInT3);
         });
 }
 
@@ -107,7 +115,8 @@ bool canGenerateSharedRoutine(const SharedRoutine& routine)
         [](const SharedRoutine::FindFirstOfTwoUnits&) { return isSupportedCPU; },
         [](const SharedRoutine::FindFirstPairOfUnits&) { return isSupportedCPU; },
         [](const SharedRoutine::FindEitherPrefix&) { return isSupportedCPU; },
-        [](const SharedRoutine::CanonicalEquivalence&) { return comparesWideBackreferences && rangeHiEntriesAboveBMP().has_value(); });
+        [](const SharedRoutine::CanonicalEquivalence&) { return comparesWideBackreferences && rangeHiEntriesAboveBMP().has_value(); },
+        [](const SharedRoutine::Poll&) { return isSupportedCPU; });
 }
 
 static void generateMatchSet(CCallHelpers& jit, const SharedRoutine::MatchSet& payload)
@@ -402,7 +411,7 @@ struct FirstOfClassSearchGenerator {
     static constexpr MacroAssembler::RegisterID character = YarrJITDefaultRegisters::regT0;
     static constexpr MacroAssembler::RegisterID bitmap = YarrJITDefaultRegisters::regT1;
     static constexpr MacroAssembler::RegisterID scratch = YarrJITDefaultRegisters::regT2;
-    static constexpr MacroAssembler::RegisterID limit = YarrJITDefaultRegisters::regT3;
+    static constexpr MacroAssembler::RegisterID limit = scratchRegisterOfSearch;
 #if CPU(X86_64)
     static constexpr FPRReg bitmapBytes = YarrJITDefaultRegisters::vectorTemp0;
     static constexpr FPRReg byteIndexMask = YarrJITDefaultRegisters::vectorTemp1;
@@ -660,7 +669,7 @@ struct FirstOfTwoUnitsSearchGenerator {
     static constexpr MacroAssembler::RegisterID unit = YarrJITDefaultRegisters::regT0;
     static constexpr MacroAssembler::RegisterID bothUnits = YarrJITDefaultRegisters::regT1;
     static constexpr MacroAssembler::RegisterID firstUnit = YarrJITDefaultRegisters::regT2;
-    static constexpr MacroAssembler::RegisterID limit = YarrJITDefaultRegisters::regT3;
+    static constexpr MacroAssembler::RegisterID limit = scratchRegisterOfSearch;
     static constexpr MacroAssembler::RegisterID secondUnit = limit;
     static constexpr FPRReg firstUnits = YarrJITDefaultRegisters::vectorTemp0;
     static constexpr FPRReg secondUnits = YarrJITDefaultRegisters::vectorTemp1;
@@ -957,7 +966,7 @@ struct FirstPairOfUnitsSearchGenerator {
     static constexpr int32_t unitsInStep = 16;
     static constexpr MacroAssembler::RegisterID found = YarrJITDefaultRegisters::regT0;
     static constexpr MacroAssembler::RegisterID bothUnits = YarrJITDefaultRegisters::regT1;
-    static constexpr MacroAssembler::RegisterID limit = YarrJITDefaultRegisters::regT3;
+    static constexpr MacroAssembler::RegisterID limit = scratchRegisterOfSearch;
     static constexpr FPRReg firstUnits = YarrJITDefaultRegisters::vectorTemp0;
     static constexpr FPRReg secondUnits = YarrJITDefaultRegisters::vectorTemp1;
     // The ASCII case bit in every lane, or the second unit of the position that matches two.
@@ -1113,7 +1122,7 @@ struct EitherPrefixSearchGenerator {
     static constexpr unsigned maxSteps = 3;
     static constexpr MacroAssembler::RegisterID found = YarrJITDefaultRegisters::regT0;
     static constexpr MacroAssembler::RegisterID table = YarrJITDefaultRegisters::regT1;
-    static constexpr MacroAssembler::RegisterID limit = YarrJITDefaultRegisters::regT3;
+    static constexpr MacroAssembler::RegisterID limit = scratchRegisterOfSearch;
     static constexpr FPRReg firstTable = YarrJITDefaultRegisters::vectorTemp0;
     static constexpr FPRReg secondTable = YarrJITDefaultRegisters::vectorTemp1;
     static constexpr FPRReg characters = YarrJITDefaultRegisters::vectorInput0;
@@ -1355,21 +1364,64 @@ static void generateCanonicalEquivalence(CCallHelpers& jit, const SharedRoutine:
 #endif
 }
 
+static void generatePoll(CCallHelpers& jit, const SharedRoutine::Poll& payload)
+{
+    using Address = MacroAssembler::Address;
+    YarrJITDefaultRegisters regs;
+    auto callOperation = [&](GPRReg context) {
+        jit.loadPtr(Address(context, MatchingContextHolder::offsetOfVM()), regs.regT0);
+        jit.loadPtr(Address(regs.regT0, OBJECT_OFFSETOF(VM, m_regExpCache)), regs.regT0);
+        jit.move(MacroAssembler::TrustedImm32(static_cast<int32_t>(payload.charSize)), GPRInfo::argumentGPR1);
+        jit.move(MacroAssembler::TrustedImm32(payload.handsLongSearchesOver), GPRInfo::argumentGPR2);
+        jit.move(MacroAssembler::TrustedImm32(true), GPRInfo::argumentGPR3);
+        jit.call(Address(regs.regT0, RegExpCache::offsetOfPollOperation()), OperationPtrTag);
+    };
+    emitPoll(jit, [&] {
+#if CPU(X86_64)
+        if (payload.countsInT3) {
+            // The operation finds the two in the places of registers that still belong to the caller.
+            auto placeOf = [](GPRReg gpr) {
+                return Address(MacroAssembler::stackPointerRegister, gpr * sizeof(uintptr_t));
+            };
+            jit.moveDoubleTo64(spareContextRegister, regs.regT0);
+            jit.storePtr(regs.regT0, placeOf(regs.matchingContext));
+            jit.storePtr(regs.regT3, placeOf(regs.remainingMatchCount));
+            callOperation(regs.regT0);
+            jit.transferPtr(placeOf(regs.remainingMatchCount), placeOf(regs.regT3));
+            for (GPRReg gpr : { regs.matchingContext, regs.remainingMatchCount })
+                jit.storePtr(gpr, placeOf(gpr));
+            return;
+        }
+#endif
+        callOperation(regs.matchingContext);
+    });
+}
+
 void generateSharedRoutine(CCallHelpers& jit, const SharedRoutine& routine, CodeAddressing& addressing)
 {
     RELEASE_ASSERT(canGenerateSharedRoutine(routine));
-    jit.tagReturnAddress();
+    // A poll has a prologue, which does this.
+    if (routine.kind() != SharedRoutine::Kind::Poll)
+        jit.tagReturnAddress();
+    auto generateSearch = [&](auto generate, const auto& payload) {
+#if CPU(X86_64)
+        // It is scratchRegisterOfSearch.
+        DisallowMacroScratchRegisterUsage disallowScratch(jit);
+#endif
+        generate(jit, payload);
+    };
     WTF::switchOn(routine.payload,
         [&](const SharedRoutine::MatchSet& payload) { generateMatchSet(jit, payload); },
         [&](const SharedRoutine::ReadCodePoint&) { generateReadCodePoint(jit); },
         [&](const SharedRoutine::SlowCodePointRead&) { generateSlowCodePointRead(jit); },
         [&](const SharedRoutine::MatchCodePointAgainstClassTable& payload) { generateMatchCodePointAgainstClassTable(jit, payload); },
         [&](const SharedRoutine::ClearCaptures&) { generateClearCaptures(jit); },
-        [&](const SharedRoutine::FindFirstOfClass& payload) { generateFindFirstOfClass(jit, payload); },
-        [&](const SharedRoutine::FindFirstOfTwoUnits& payload) { generateFindFirstOfTwoUnits(jit, payload); },
-        [&](const SharedRoutine::FindFirstPairOfUnits& payload) { generateFindFirstPairOfUnits(jit, payload); },
-        [&](const SharedRoutine::FindEitherPrefix& payload) { generateFindEitherPrefix(jit, payload); },
-        [&](const SharedRoutine::CanonicalEquivalence& payload) { generateCanonicalEquivalence(jit, payload, addressing); });
+        [&](const SharedRoutine::FindFirstOfClass& payload) { generateSearch(generateFindFirstOfClass, payload); },
+        [&](const SharedRoutine::FindFirstOfTwoUnits& payload) { generateSearch(generateFindFirstOfTwoUnits, payload); },
+        [&](const SharedRoutine::FindFirstPairOfUnits& payload) { generateSearch(generateFindFirstPairOfUnits, payload); },
+        [&](const SharedRoutine::FindEitherPrefix& payload) { generateSearch(generateFindEitherPrefix, payload); },
+        [&](const SharedRoutine::CanonicalEquivalence& payload) { generateCanonicalEquivalence(jit, payload, addressing); },
+        [&](const SharedRoutine::Poll& payload) { generatePoll(jit, payload); });
 }
 
 } } // namespace JSC::Yarr

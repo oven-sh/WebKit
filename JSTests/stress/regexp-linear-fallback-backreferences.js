@@ -1,6 +1,7 @@
 //@ runDefault
 //@ run("no-regexp-jit", "--useRegExpJIT=0")
 //@ run("forced", "--forceRegExpLinearEngine=1")
+//@ run("single-steps", "--forceRegExpLinearEngine=1", "--regExpStepsPerSliceForTesting=1")
 //@ run("image", "--useRegExpImageMode=1")
 //@ run("flat-program", "--useRegExpImageMode=1", "--useRegExpJIT=0")
 
@@ -33,24 +34,21 @@ check(/(?:a+)+b|(?:(?<n>x)|(?<n>y))+\k<n>/, a + "xyyx", ["xyy", undefined, "y"])
 check(/(?:a+)+b|(?:(?<n>x)|(?<n>y))z\k<n>$/, a + "yzy", ["yzy", undefined, "y"]);
 shouldBe(/(?:a+)+b|(?:(?<n>x)|(?<n>y))\k<n>/.exec(a + "xyy").groups.n, "y", "duplicate names");
 
-// Each text takes a pass over the subject before anything that is remembered is of use. That is no reason to give up if they are few.
-function shouldNotBeLeftToBacktracking(regExp, tags) {
-    const before = $vm.regExpLinearEngineCounts().answeredByLinearEngine;
-    shouldBe(regExp.test(tags.repeat(10000 / tags.length) + "</x>"), false, regExp);
-    shouldBe($vm.regExpLinearEngineCounts().answeredByLinearEngine - before, 1, `${regExp}: answers of the linear engine`);
-}
-shouldNotBeLeftToBacktracking(/<(t[dh])>.*?<\/\1>/i, "<td><th>");
-shouldNotBeLeftToBacktracking(/<(?=(h[1-6])>)(.*?)<\/\1>/i, "<h1><h2><h3><h4>");
-shouldNotBeLeftToBacktracking(/<([1-4]{2}|hr)>.*?<\/\1>/i, "<11><12><13><14><21><22><23><24><31><32><hr>");
-// The ways to spell a word are one text, unless some reference can tell them apart.
-const spellings = Array.from({ length: 128 }, (_, bits) => "heading".replace(/./g, (letter, i) => bits >> i & 1 ? letter.toUpperCase() : letter));
-shouldNotBeLeftToBacktracking(/<(heading\d)>.*?<\/\1>/i, spellings.map((word, i) => `<${word}${i % 3}>`).join(""));
+// The ways to spell a word are one text only if no reference can tell them apart.
 check(/(?:a+)+b|(x).*\1(?-i:\1)\1/i, a + "xX-XXX", ["X-XXX", "X"]);
 
 // Only the forced engine gets these. The table has 64 positions to a word, and a reference can end in another one.
 for (let length = 0; length < 130; ++length)
     check(/(ab)\1c+$/, "-".repeat(length) + "abab" + "c".repeat(70), ["abab" + "c".repeat(70), "ab"]);
 check(/(a)(?!b\1)b./, "abac abx", ["abx", "a"]);
+// What follows a long text is looked at first, in a lookaround too.
+check(/^(a+) (?=.*?\1!)/, `${a} ${a + a}!`, [a + " ", a]);
+check(/$(?<=!\1.*? (a+))/, `!${a + a} ${a}`, ["", a]);
+// A reference consumes what its group can: also by inner groups and references, and in the other case.
+check(/(-(?:(b)|(c))+)\1\2?!/, "-cb-cb!", ["-cb-cb!", "-cb", "b", undefined]);
+check(/(b)(\1c)\2!/, "bbcbc!", ["bbcbc!", "b", "bc"]);
+check(/(?=(b+))bb-\1!/, "bb-bb!", ["bb-bb!", "bb"]);
+check(/(kS\xe9)\1(?i:\1\1)!/u, "kS\xe9kS\xe9Ks\xc9\u212a\u017f\xe9!", ["kS\xe9kS\xe9Ks\xc9\u212a\u017f\xe9!", "kS\xe9"]);
 // The second way to the same place has the same characters in other groups.
 check(/^(?:(a)(bc)|(ab)(c))d*(?:\1\2x|\3\4!)/, "abcddabc!", ["abcddabc!", undefined, undefined, "ab", "c"]);
 // It has another text of the same length, also for a lookahead and for the 33rd group that is referenced, or a long one with another bound.

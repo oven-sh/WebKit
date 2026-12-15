@@ -1,8 +1,11 @@
 # The non-backtracking engine
 
 Yarr backtracks, so a subject can make a match take polynomial or exponential time (ReDoS). `Yarr::matchLimit` ends only the
-searches that repeat a group, and it ends them with "no match", right or not. This engine finds the same match and captures in
-time linear in the subject. A search still begins on the backtracking engines, and comes here when it overruns a budget.
+searches that repeat a group, and it ends them with "no match", right or not. This engine finds the same match and captures,
+and without backreferences it takes time linear in the subject.
+
+A match still begins on a backtracking engine. One that takes long gives this engine 2% of its time, and whichever finishes first
+answers. So little is lost where backtracking is the faster, and an attack usually takes fifty times what this engine needs for it, or more.
 
 ## The engine
 
@@ -12,9 +15,12 @@ time linear in the subject. A search still begins on the backtracking engines, a
 | `YarrLinearAutomaton` | A tagged DFA for one NFA, built lazily in a bounded cache, and its interpreter |
 | `YarrLinearTable` | For one subject, which instructions lead to a match from which positions |
 | `YarrLinearBacktracker` | Backreferences, on top of the table |
-| `YarrLinearMatcher` | All that for one `RegExp`, the turns, and the account of work |
+| `YarrLinearMatcher` | All that for one `RegExp`, and what the matches in one subject share |
+| `YarrLinearFallback` | When it runs, and for how long |
+| `YarrBacktrackingBudget` | Where Yarr's generated code has to count, and how it polls |
 
 The engine generates no machine code. Which states exist is up to the subject, and the subjects that get here are often hostile.
+Everything but compiling, and building a single state, can stop after some steps and go on later.
 
 ### Automata
 
@@ -35,120 +41,141 @@ there is **live**, that is, can get to a match. One pass against the direction o
 and lookarounds first. A match then begins at the next live start and takes the preferred live branch at each split, so it reads
 nothing but itself. Only the starts and the carries between blocks of 64 are kept, and a block is computed again when it is needed.
 The table alone could answer everything (`useRegExpLinearAutomata`), but it has to be filled for the whole subject before it answers
-once, and it serves no other subject.
+once, and it serves no other subject. So it begins when the automata have taken as many steps as it will at least, and from then on
+gets as many as they do.
 
 The path that finds the captures of a lookaround ends where it crosses the edge of a block as an earlier one did. Those crossings may take
 `regExpLinearMemoryLimit` or four bytes per character. If they do and a long path meets none, they are forgotten, and half as many edges count.
 
-With **backreferences** the table takes a reference to match anything. The backtracker tries only live branches, and remembers where it
-has failed by instruction, position and the texts of the groups that can still be referenced from there (`LinearProgram::tagsReadLater`).
-That is linear for a bounded number of such texts, as in `/(["']).*?\1/`. A lookaround without a backreference never runs on the
+With **backreferences** the table takes a reference to match any characters of its group. The backtracker tries only live branches, and remembers
+where it has failed by instruction, position and the texts of the groups that can still be referenced from there (`LinearProgram::tagsReadLater`).
+That is linear for a bounded number of short texts, as in `/(["']).*?\1/`. A lookaround without a backreference never runs on the
 backtracker: the table knows where it holds. Its captures are found after the match, or, if something refers to them, on the spot, and
 the table remembers what it has read for that (`LinearTable::retrace()`). Only a lookaround with a backreference of its own is run again
 for each attempt. Matching backreferences is NP-hard, so no engine is linear for all.
 
-## The fallback
+## Counting
 
-1. `needsBacktrackingBudget()` bounds the steps of a pattern by its shape. Where that is linear, nothing is counted.
-2. Otherwise the JIT and the bytecode interpreter count steps. A match may take 256, plus 8 for each character it has got from its
-   start, forward or in a lookbehind. A `test()` that the DFG or FTL inlined gets those of the first 1024 characters at once.
-   Elsewhere the steps that remain are in a register, but for the code of an image on x86-64 and for code that reads surrogate pairs or
-   calls out. The interpreter has a copy that does not count, for patterns that need no budget.
-   Where one backtracking engine leaves a match to another, it has got as far as the further of the two.
-3. A match that does not start at 0 is one of many, or a restart behind a match inside a surrogate pair. It keeps only the steps
-   that it earned up to its own end (`overdraftOfMatch()`), so matches that are within budget take linear time together.
-4. Over budget, the engines take turns (`LinearMatcher::takeTurns`). The linear one is credited with the steps that backtracking
-   wasted. It pays as it goes for compiling, building states and reading, and keeps what it built. The table gets as much, summed
-   over the matches in its subject. If that is not enough, backtracking starts over with four times the steps.
-5. One of many matches passes its first turn, and is usually just made again. Once they have wasted half to twice the budget of their whole
-   subject, the table answers without asking backtracking, for as long as that credit lasts. The subject is known by a
-   `Weak<JSString>`. Matches in other subjects still begin on backtracking. When the table has given up a match, it saves up twice
-   the steps that it lost before it begins another (`Search::stepsGivenUp`).
-6. What a step takes differs between the engines, and for the interpreter between subjects. So the table is credited with twice as
-   much after each turn that fills it or answers with less work than backtracking, up to 2^10 times the waste (`Search::trust`), and
-   with half as much after each that does not: a path through a long lookaround can read much of the table again. A path may run into
-   debt, which is paid before the next. Automata that keep failing in a subject get less and less too, but neither gets less than
-   2^-6 of the waste. All this is for searches in which some match has read far (`Search::hasReadFar`). In others the table only
-   finishes matches that are over budget, and gets less once hundreds of them have cost it more than backtracking.
-7. Where the table falls behind like that, each match reads far but hardly repeats itself, and backtracking is the fastest. The next
-   matches then begin on it with the allowance that the last one needed (`Search::allowanceToGoFirst`). The table still gets its share.
-   Where backreferences have made this engine leave a subject to backtracking, they begin without a budget.
-8. When backtracking reaches `Yarr::matchLimit` or runs out of memory, with a budget or without, the linear engine goes on alone.
+Backtracking counts its steps in **slices** of a few microseconds. A match that has spent its first is **over budget**. It then calls
+`LinearFallback::poll()` at growing distances, and goes on where it was or returns this engine's answer as its own. It never starts over
+for this engine's sake. Since time is read from the clock, steps need not be exact: they only have to make polls come.
 
-Step 4 has a price wherever backtracking needs a few times its budget and is still the faster engine, in a single match too. It starts
-over in each turn, and the next subject gets the same turns. `/(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{8,}/` on a password that it rejects, or
-hundreds of routes as the alternatives of one pattern, take two to three times as long as with backtracking alone. It can be five to
-eight times where backtracking spends its steps in long runs such as `.*`, because those are its fastest.
+- **Generated code** counts in the register that counts turns for `matchLimit` (`StepCounter`), and so does a `test()` that the DFG or FTL
+  inlined. `planForPolls()` bounds how often a search can get to each term at one place of the subject (`Arrivals`), and only terms where
+  that adds up pay. A run that is read once from `^`, or that follows a character it cannot read, does not, and most patterns count nothing.
+  A run pays for what it gives back, or for what it has read where an assertion throws that away. One that begins the pattern would pay at
+  every start, so in the simplest cases it skips the starts that it has ruled out instead (`skipStartsInsteadOfPaying()`). Where a loop lies in
+  its cache line matters more than a payment, so the JIT pads code that polls to keep its loops where they would otherwise be. Among many
+  loops that evens out and size matters more, so padding stops after 64 payments.
+- **The bytecode interpreter** pays for a term, or a character of a run, when it goes back over it, and for each turn of a group. Fixed
+  counts, assertions, backreferences and the enclosure pay for what they read.
+- **A flat program** pays for each code unit that a run, a backreference or a walk through its table of failed searches passes, and for
+  failures, turns and lookarounds. That count is apart from `remainingSteps`, by which its machines hand over to each other.
+- **The code of a `RegExpMatchPlan`** never gives back a turn of a group, so only runs and loops that can match the same characters make it
+  slow. Where `Planner::placeCounts()` finds too many, the plan gets no matcher and counts in a slot of the frame.
 
-Steps 3 and 5 have a price: `/foo(?=.*bar)/g` with a few matches in each long line takes up to three times as long. It can be
-more where a lookahead counts to hundreds and captures, as in `/\w(?=(.{1,1000})*$)/g`, because no two matches meet in it soon.
-It can be about ten times for `/(?=(.{1,500}))/g` in a short subject, and for a reference behind hundreds, as in `/(\w)(?=.{0,500}\1)/g`.
-Ten matches that each read all of a subject can also have its table filled, which for a large pattern takes tens of times as long as they do.
+Engines that leave a match to each other pass on its `MatchingContextHolder`, which makes their polls those of one match.
 
-A pattern that is hard for this engine, but backtracks little, is still answered by backtracking. When the matchers of a VM
-exceed `regExpLinearMemoryLimit`, the least recently used are emptied. The table of an abandoned search goes with its subject at a
-collection, or, if the search goes first, after enough matches in other subjects. A fifth search of a `RegExp` replaces the shortest.
+With `useRegExpLinearFallbackForPolynomialTime` off, machine code counts only in patterns that can take exponential time, in the subject or in
+their own size: those that go back into a repeated group, or whose choices multiply to over 1,024. The others count nothing, and `/(.*),(.*),(.*),(.*);/`
+takes seconds for 200 commas. The interpreters count the same either way.
+
+A new way to repeat work has to be paid for, and needs a line in `JSTests/stress/regexp-linear-fallback-charges.js`,
+`regexp-linear-fallback-interpreter-polls.js` or `regexp-flat-program-polls.js`.
+
+## Turns
+
+1. This engine earns `regExpLinearEngineTimeShare` of the time that backtracking takes, less what the polls cost. Short matches earn a
+   turn together. The first turn of a VM touches cold pages, so it waits for 10 ms of backtracking.
+2. Until a search has taken 25 ns for each character of its subject, it is probably linear, and earns only an eighth.
+3. Compiling waits until an estimate of its cost has been earned. That doubles for as long as counted repetition does not fit.
+4. The matches of a global search know each other by their `JSString`, and share their earnings and their table. Each match of `/a*b|a/g` has
+   read the whole subject before it polls, so what is left of a turn that answers is a **head start**, in which this engine answers before
+   backtracking begins (`RegExp::LinearCode`). The next one is twice as long if backtracking was four times as slow in between. That rests on
+   a sample of the text, so it is a heuristic. Time that is lost on a match which it does not finish comes out of the share.
+5. Where backtracking reaches `matchLimit` or runs out of memory, this engine has a **last turn** (`LinearFallback::giveUp()`), until the match has
+   had 2^21 steps and 4 for each character. If it knows by then that there is a match, its captures may take any number. Otherwise the answer
+   is "no match", as without it. **A match that needs more steps gets its real answer only if it has earned them before, which depends on timing.**
+   It need not be an attack: on the JIT, `/(["'])(?:(?!\1).)*\1/` is still given up on a string of 1.5 million characters.
+
+A compiler thread cannot use the engine of the VM, so a match that polls there gets one to itself. Such matches share nothing, so the DFG
+stops folding a `replace()` after 250 ms.
+
+When the matchers of a VM exceed `regExpLinearMemoryLimit`, the least recently used are emptied. The table of an abandoned search goes with
+its subject at a collection, or when its `RegExp` needs the place for another search.
 
 `vm.regExpCache()->fallbackCounts()` has how many matches of the VM went over budget, how many of all this engine answered, how many
-were given up with "no match", and the steps that this engine took. It always counts, so an embedder can report it from production.
-`$vm.regExpLinearEngineCounts()` is for tests, which notice quadratic work in a small subject by its steps. In compiled programs,
-`RegExpMatchesOverBudget` counts too.
-
-A new way to repeat work in `YarrJIT.cpp` or `YarrFlatProgramMatcher.cpp` has to be charged for, and needs a line in
-`JSTests/stress/regexp-linear-fallback-charges.js`.
+were given up with "no match", and the work of both sides. It always counts, so an embedder can report it from production.
+`$vm.regExpLinearEngineCounts()` is for tests, which turn the clock off and notice quadratic work in a small subject by its steps.
 
 ## Compiled programs
 
-They have the same budget and take the same turns. Nothing of an automaton is in the image: it is made from the source of the
-pattern when a match first needs it.
+Nothing of an automaton is in the image: it is made from the source of the pattern when a match first needs it.
 
-- **Code in an image** counts as the JIT's does. A stub that gets any result below -1 leaves the match to its operation, which
-  makes it again through `RegExp::match()`.
-- **A flat program** counts in `Enclosure::charge()`. Once its turn is long enough it starts over with its table of failed searches,
-  which often answers first where a DFA explodes. Code in an image gets there by handing a long search over.
-  Without a budget that table tells at once where the JIT would give up. With one the match looks for its real answer first, which for
-  a pattern that is not protected can take as long as on the JIT: `/^(a+)+\1$/` fails after half a second instead of a millisecond.
-- **The code of a `RegExpMatchPlan`**, in place or as a matcher, counts nothing. It takes only subjects so short that its shape
-  bounds its steps (`maxLengthWithoutBudget()`). Of a longer one, code in place that does not search still tests the first character.
-- An image does not depend on the options of the process that builds it. With `useRegExpLinearFallback` off its code still counts,
-  and a match that is over budget is made again without one. `forceRegExpLinearEngine` does not reach it.
-- Which patterns need a budget depends on how the engine searches. One that searches in another way than the JIT has to say so in
-  `SearchStrategy`.
+- Code in an image polls through `SharedRoutine::Poll`, which also hands a long search to a flat program. A stub puts the context of its match
+  on the stack, and the `RegExp` is looked up or made only at a poll.
+- What machine code counts is fixed by the options of the process that builds the image. If `useRegExpLinearFallback` is off only when it runs,
+  the code counts and its polls tell it to go on. `forceRegExpLinearEngine` does not reach it.
+- `RegExpMatchesOverBudget` counts the matches that poll.
 
 In `jsc`, `--useRegExpImageMode=1` runs code as for an image, and with `--useRegExpJIT=0` it runs flat programs. It also
 turns to flat programs after 64 MB of code, so a fuzzer needs a new process every few thousand patterns.
 
+## What it costs
+
+These are times relative to Yarr before it had this engine, on x86-64 and ARM64 with LTO. The patterns are 8,155 literals from this repository
+and Bun's, and the subjects are ordinary texts and strings made to match them. Savings elsewhere in the backtracking engines make up for counting
+on average, but not in every case. The first four rows are for code that has run before.
+
+| | Mean | Worst |
+|---|---|---|
+| JIT | 0.93 to 0.96 | 1.15 |
+| Code of an image, averaged over the places that it can have in a cache line | 0.89 to 0.90 | 1.17 |
+| Flat program | 0.94 to 0.95 | 1.13 |
+| Bytecode | 0.77 to 0.89 | 1.07 |
+| `new RegExp()` and its first match | 0.97 to 1.01 | 1.4 |
+| The first search of a process | 0.99 to 1.01 | 1.4 |
+
+The JIT generates the same code as before for 72% of them, for 94% with `useRegExpLinearFallbackForPolynomialTime` off, and for all with
+`useRegExpLinearFallback` off. What is known to be slower than in the table:
+
+- Searches that do little but pay, and patterns with thousands of alternatives that all pay: about 1.4. In bytecode, a long backreference
+  with the flags `iu` in a 16-bit subject: 1.3.
+- Code that counts is larger. Three or four thousand patterns that pay in several places each, used in turn, take 2 to 2.5 on ARM64.
+- The code of an image is not padded, so a loop can move onto the edge of a cache line, or off it. On x86-64 that is up to a factor of 2 either way.
+- The last turn, where backtracking gives up early. A flat program can do so within 0.1 ms, and the last turn can take 10 ms, or more in a long subject,
+  also if the answer stays "no match". A global search goes on behind a match at which it used to end, which has added 90 ms for 8,000 characters.
+- Whatever the options, the enclosure of `/.*\B.*/u` fails inside a surrogate pair. It used to end the search there, with an answer that was right
+  only if the line had another `\B`. Even then, looking for it can take 6 times as long, and with the flag `s` linear instead of constant time.
+  `/.*\B(?<!x.*).*/u` is quadratic unless it is counted.
+
 ## What it does not protect
+
+These take as long as with backtracking alone, and can still end with "no match" at `matchLimit`.
 
 By the nature of the problem:
 
-- Backreferences to many different texts: `/<(\w+)>.*?<\/\1>/` is quadratic in a subject of distinct tags. After 2^24 steps and 512
-  per character the engine leaves the subject to backtracking, and after 2^16 and 16 per character where the work is
-  not about linear and little of what it has remembered was of use (`LinearBacktracker::isOfUse()`), as here. Until then it can take a few times as long as backtracking alone.
-  A pattern that allows no more than 64 texts has 2^24 and 4096 per character, however the work looks, unless a lookaround both
-  captures and has a backreference. If all references ignore case, texts that differ only in the case of ASCII letters are one.
-- The size of the pattern. Counted repetition is unrolled, and a character can cost a step for each instruction. Patterns of more
-  than 2^18 instructions, or beyond the limits of `LinearCompiler`, are left to backtracking.
-- The answer, for both of those. The last turns end after a few times `Yarr::matchLimit` steps, and then it is still "no match".
+- Backreferences to many different texts, or to a long one. `/<(\w+)>.*?<\/\1>/` is quadratic in a subject of distinct tags, and
+  `/^(\w+\s?)+\1$/` is given up on a few hundred letters. If all references ignore case, texts that differ only in the case of ASCII letters are one.
+- The size of the pattern. Counted repetition is unrolled, unless the subject is far too short to reach the count, and a character can cost a step
+  for each instruction. `LinearCompiler` declines more than 2^18 instructions, 2^14 classes of characters, 256 lookarounds, or 8 in each other.
 - The sum over different strings, such as the slices of a tokenizer.
 
 By choice:
 
-- A sticky pattern that is tried at every position. The table would serve, but every pattern of every lexer would have to count its
-  steps. Off its fast path `split()` does that with any pattern: for a `RegExp` that is subclassed, frozen or has properties of its
-  own, and for all of a realm that has frozen `RegExp` or its prototype, or has ever replaced `exec()` or a getter of the flags.
-- Searches that alternate match by match and have no room beside each other. A `RegExp` keeps four, or only one whose table takes
+- Whatever this engine is not fifty times as fast at. That delays it most where its steps are slow: in random letters, `/(.)(?=.*\1)/g` stays
+  quadratic up to tens of thousands of characters, and then takes 10 to 30 microseconds for each.
+- A sticky pattern that is tried at every position, unless it counts for another reason. The table would serve, but every pattern of every lexer
+  would have to count its steps. Off its fast path `split()` does that with any pattern: for a `RegExp` that is subclassed, frozen or has properties
+  of its own, and for all of a realm that has frozen `RegExp` or its prototype, or has ever replaced `exec()` or a getter of the flags.
+- Searches that alternate match by match and have no room beside each other. A `RegExp` keeps four, or only two whose tables take
   more than a quarter of `regExpLinearMemoryLimit`, and that limit is for all matchers together.
 - Backreferences where one attempt loops over more than a few million characters. The stack is bounded by `maxRegExpStackSize`.
   What is remembered is bounded by half of `regExpLinearMemoryLimit`: ten million positions, divided among the texts and the loops.
-  Just beyond that, a pattern with tens of texts takes up to four times as long as with backtracking alone.
-- A lookahead that captures and repeats a count up to the end of a subject of megabytes. The table answers at once only after as many
-  long paths as the count, and makes those on 2^-6 of the waste. `/\w(?=(.{1,16})*$)/g` takes seconds for a million characters, and
-  minutes for four.
-- Work that the pattern alone bounds and that is not counted: long literal text, and in machine code a fixed count in a pattern
-  that has no other choice to make. `/\w{1000}=/` can read 1000 characters from each position, and `/a{50000}b/` 50000.
-- `Yarr::RegularExpression` and other callers of `Yarr::interpret()`, such as the filters of Bun's bundler plugins. They would have
-  to keep their source and call `takeTurns()`. They still give up at `Yarr::matchLimit`.
+- What needs a table that would exceed `maxRegExpStackSize`. It takes a bit for each instruction and 64 characters.
+- Work that machine code does not count: literal text, the length of a backreference, a lazy run until it has ended, and what the pattern bounds
+  by 64 steps for each term and character, with 4,096 to spare. `/^(a*)b.*?\1c/` can take quadratic time between two polls.
+- `Yarr::RegularExpression` and other callers of `Yarr::interpret()` that pass no context, such as the filters of Bun's bundler plugins.
 - An embedder that calls `RegExp::match()` without the `JSString`. Its matches share nothing, and neither do the restarts of a single
   one behind surrogate pairs: `/\B(?<!x[^]*)/u` is quadratic there.
 - Patterns with `\p{...}` in an executable from which the tables of Unicode properties were removed by name.
@@ -157,14 +184,16 @@ By choice:
 
 | Option | Default | |
 |---|---|---|
-| `useRegExpLinearFallback` | true | |
-| `forceRegExpLinearEngine` | false | No backtracking for any supported pattern, unless the engine runs out of memory or stack |
-| `useRegExpLinearAutomata` | true | Off, the table answers everything |
-| `verboseRegExpLinearEngine` | false | Logs the patterns that get here |
-| `regExpBacktrackingAllowance` | 256 | |
-| `regExpBacktrackingStepsPerCharacterLog2` | 3 | |
+| `useRegExpLinearFallback` | true | Off, machine code counts only for `matchLimit` |
+| `useRegExpLinearFallbackForPolynomialTime` | true | Off, it counts only in patterns that can take exponential time |
+| `regExpLinearEngineTimeShare` | 0.02 | More ends attacks sooner, and slows other long matches down by as much |
 | `regExpLinearCacheSize` | 2 MB | For each automaton of the body, and for the blocks of a table. Divided among lookarounds |
 | `regExpLinearMemoryLimit` | 32 MB | For all matchers of a VM. The one used last stays even if it is larger |
 | `maxRegExpStackSize` | 192 MB | Also bounds a table, unless that takes less than two bytes per character |
+| `forceRegExpLinearEngine` | false | No backtracking for any supported pattern, unless the engine runs out of memory or stack |
+| `useRegExpLinearAutomata` | true | Off, the table answers everything |
+| `useRegExpLinearEngineClock` | true | Off, steps stand for time, so that a run can be repeated exactly |
+| `regExpStepsPerSliceForTesting` | 0 | If not 0, backtracking polls and this engine can be stopped after so many steps |
+| `verboseRegExpLinearEngine` | false | Logs the patterns that get here |
 
 `PerformanceTests/RegExpLinear` has the benchmarks, and `JSTests/stress/resources/regexp-differential.js` is the fuzzer.

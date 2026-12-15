@@ -1396,6 +1396,7 @@ yarr/YarrInterpreter.cpp
 yarr/YarrJIT.cpp
 yarr/YarrLinearAutomaton.cpp @no-unify
 yarr/YarrLinearBacktracker.cpp @no-unify
+yarr/YarrLinearFallback.cpp @no-unify
 yarr/YarrLinearMatcher.cpp @no-unify
 yarr/YarrLinearPattern.cpp @no-unify
 yarr/YarrLinearTable.cpp @no-unify

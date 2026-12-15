@@ -1,9 +1,10 @@
+//@ requireOptions("--regExpLinearEngineTimeShare=0.5")
 //@ runDefault
 //@ run("no-regexp-jit", "--useRegExpJIT=0")
 //@ run("image", "--useRegExpImageMode=1")
 //@ run("flat-program", "--useRegExpImageMode=1", "--useRegExpJIT=0")
 
-// Backtracking finds \B inside each surrogate pair and starts over behind it. Each search is within its budget, and together they take minutes.
+// Backtracking finds \B inside each surrogate pair and starts over behind it. Each search takes linear time, and together they take minutes.
 
 load("./resources/regexp-time-limit.js", "caller relative");
 

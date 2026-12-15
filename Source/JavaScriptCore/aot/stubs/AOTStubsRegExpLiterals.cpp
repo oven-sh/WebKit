@@ -183,13 +183,14 @@ static std::optional<GPRReg> loadStartOfLiteralMatch(StubAssembler& jit, const L
 static void matchLiteral(StubAssembler& jit, const LiteralMatchRegisters& registers, std::optional<GPRReg> start)
 {
     Vector<GPRReg, maxSavedOperandsOfMatch> savedOperands;
+    savedOperands.append(registers.string);
     if (registers.regExpObject)
         savedOperands.append(*registers.regExpObject);
-    savedOperands.append(registers.string);
     savedOperands.append(registers.recordNumber);
     RELEASE_ASSERT(registers.characters == gprOf(StubRegister::A0));
-    callMatchingCodeInFrame(jit, savedOperands.span(), registers.subjectLength, start, registers.scratch, [&](GPRReg output) {
-        loadMatchOutput(jit, output);
+    const ContextKind kind = registers.regExpObject ? ContextKind::StubWithObject : ContextKind::StubWithRecord;
+    callMatchingCodeInFrame(jit, kind, savedOperands.span(), registers.subjectLength, start, registers.scratch, [&](GPRReg vm, GPRReg output) {
+        loadMatchOutput(jit, vm, output);
     }, [&] {
         jit.call(registers.scratch, Yarr8BitPtrTag);
     });

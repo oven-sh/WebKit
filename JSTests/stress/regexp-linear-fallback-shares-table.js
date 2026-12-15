@@ -1,3 +1,4 @@
+//@ requireOptions("--useRegExpLinearEngineClock=0", "--regExpStepsPerSliceForTesting=64", "--regExpLinearEngineTimeShare=0.125")
 //@ runDefault
 //@ run("no-regexp-jit", "--useRegExpJIT=0")
 //@ run("image", "--useRegExpImageMode=1")
@@ -67,4 +68,4 @@ const otherSubject = "b".repeat(count) + "-";
 for (let i = regExp.lastIndex = 0; i < count; ++i)
     shouldBe([regExp.exec(run)[1], regExp.lastIndex, other.exec(otherSubject)[1], other.lastIndex], ["a", i + 1, "b", i + 1], "alternating searches");
 
-shouldBe("word ".repeat(count).match(/(\w+\s?)+:|\w+/g).length, count, "every match over budget");
+shouldBe("word ".repeat(count).match(/(\w+\s?)+:|\w+/g).length, count, "every match polls");

@@ -65,14 +65,14 @@ struct LinearInstruction {
         Consume, // operand: set.
         Split, // Prefers next to operand.
         Save, // operand: tag.
-        Clear, // Tags [operand, endTag).
+        Clear, // Tags [operand, secondOperand).
         BeginIteration,
         EndIteration, // Fails if nothing was consumed since the last BeginIteration.
         PeekAhead, // operand: set.
         PeekBehind, // operand: set.
         WordBoundary, // operand: set.
         Lookaround, // operand: index into LinearPattern::lookarounds.
-        BackReference, // operand: first tag of the group.
+        BackReference, // operand: first tag of the group. secondOperand: the set of what it can consume.
     };
 
     static constexpr unsigned variableDistance = std::numeric_limits<unsigned>::max();
@@ -87,7 +87,7 @@ struct LinearInstruction {
     bool needsContext { false };
     unsigned next { 0 };
     unsigned operand { 0 };
-    unsigned endTag { 0 };
+    unsigned secondOperand { 0 };
     // Shared by the copies of an instruction in the optional iterations of a counted repetition. The copy
     // at a higher pc has more iterations left, so it matches whatever one at a lower pc does.
     unsigned family { 0 };
@@ -136,7 +136,8 @@ enum class LinearCompileFailure : uint8_t { TooLarge, TooComplex, OutOfStack };
 struct LinearPattern {
     WTF_MAKE_TZONE_ALLOCATED(LinearPattern);
 public:
-    static std::expected<std::unique_ptr<LinearPattern>, LinearCompileFailure> compile(StringView source, OptionSet<Flags>, unsigned maxInstructions);
+    // Its maxLengthOfSubject is at least the given length.
+    static std::expected<std::unique_ptr<LinearPattern>, LinearCompileFailure> compile(StringView source, OptionSet<Flags>, unsigned lengthOfSubject, unsigned maxInstructions);
 
     bool setContains(unsigned set, unsigned symbol) const { return sets[set].contains(alphabet.representatives[symbol]); }
     size_t estimatedSizeInBytes() const;
@@ -149,22 +150,6 @@ public:
     bool splitsPair(StringView subject, unsigned position) const
     {
         return isUnicode && position && position < subject.length() && U16_IS_TRAIL(subject[position]) && U16_IS_LEAD(subject[position - 1]);
-    }
-
-    // After a match of the program. Each iteration clears the captures of the one before, so a lookaround's captures are those of the last
-    // place where it held. The functor gets a lookaround and that place, and returns false to give up.
-    bool captureInLookarounds(const LinearProgram& program, std::span<int> output, const Invocable<bool(unsigned, unsigned)> auto& capture) const
-    {
-        for (unsigned index : program.capturingLookarounds) {
-            auto& lookaround = lookarounds[index];
-            // LinearBacktracker runs the body, and could not wait.
-            if (hasBackReferences && &program == &body && !lookaround.canCaptureLast)
-                continue;
-            int position = output[lookaround.firstTag];
-            if (position >= 0 && !(capture(index, position) && captureInLookarounds(lookaround.body, output, capture)))
-                return false;
-        }
-        return true;
     }
 
     unsigned advance(MatchDirection direction, StringView subject, unsigned position) const
@@ -182,16 +167,52 @@ public:
     Vector<unsigned> duplicateNamedGroupForSubpatternId;
     BitVector referencedGroups;
     unsigned tagCount { 0 };
+    unsigned offsetVectorSize { 0 };
     unsigned instructionCount { 0 };
+    // Counts that only a longer subject could reach are not unrolled.
+    unsigned maxLengthOfSubject { std::numeric_limits<unsigned>::max() };
     // No match begins further from the end of the subject.
     unsigned maxDistanceFromEnd { std::numeric_limits<unsigned>::max() };
     bool isUnicode { false };
     bool triesOneStart { false };
     bool hasBackReferences { false };
     bool allBackReferencesIgnoreCase { true };
-    // Whatever the subject: the referenced groups can hold only a few texts, and no lookaround has to be run again for its captures.
-    bool backtrackerIsLinear { false };
-    bool hasTooManyTagsForAutomata { false };
+};
+
+// The programs whose tags are still to be found, and the positions at which they match.
+class LinearCaptures {
+public:
+    bool isEmpty() const { return m_pending.isEmpty(); }
+    void clear() { m_pending.shrink(0); }
+    void add(unsigned program, unsigned position) { m_pending.append({ program, position }); }
+
+    // After a match of the program. Each iteration clears the captures of the one before, so a lookaround's captures are those of the last
+    // place where it held.
+    void addLookaroundsOf(const LinearPattern& pattern, unsigned program, std::span<const int> output)
+    {
+        for (unsigned index : pattern.program(program).capturingLookarounds) {
+            auto& lookaround = pattern.lookarounds[index];
+            // LinearBacktracker runs the body, and could not wait.
+            if (pattern.hasBackReferences && program == pattern.indexOfBody() && !lookaround.canCaptureLast)
+                continue;
+            if (lookaround.firstTag < output.size() && output[lookaround.firstTag] >= 0)
+                add(index, output[lookaround.firstTag]);
+        }
+    }
+
+    // The functor writes the tags of a program. If it returns false, the next call has it go on, and gives it no position.
+    bool find(const LinearPattern& pattern, std::span<const int> output, const Invocable<bool(unsigned, std::optional<unsigned>)> auto& capture)
+    {
+        while (!isEmpty()) {
+            if (!capture(m_pending.last().first, std::exchange(m_pending.last().second, std::nullopt)))
+                return false;
+            addLookaroundsOf(pattern, m_pending.takeLast().first, output);
+        }
+        return true;
+    }
+
+private:
+    Vector<std::pair<unsigned, std::optional<unsigned>>, 1> m_pending;
 };
 
 } } // namespace JSC::Yarr

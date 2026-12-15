@@ -2914,6 +2914,7 @@ void SpeculativeJIT::compileRegExpTestInline(Node* node)
     GPRTemporary stringData(this);
     GPRTemporary strLength(this);
     GPRTemporary output(this);
+    GPRTemporary stepCounter(this);
     GPRTemporary temp0(this);
     std::optional<GPRTemporary> temp1;
 
@@ -2922,6 +2923,7 @@ void SpeculativeJIT::compileRegExpTestInline(Node* node)
     GPRReg stringImplGPR = stringImpl.gpr();
     GPRReg stringDataGPR = stringData.gpr();
     GPRReg outputGPR = output.gpr();
+    GPRReg stepCounterGPR = stepCounter.gpr();
     GPRReg strLengthGPR = strLength.gpr();
     GPRReg temp0GPR = temp0.gpr();
     GPRReg temp1GPR = InvalidGPRReg;
@@ -2949,13 +2951,14 @@ void SpeculativeJIT::compileRegExpTestInline(Node* node)
 
         // Clobbering input registers is OK since we already called flushRegisters.
         // All slowCases jumps, except the JIT failure check below are already done.
-        // The inlined code trashes baseGPR (regT1), and restores it before it reports a JIT failure.
+        // The JIT failure is generated in the inlined code before we trash/reuse baseGPR (regT1).
         // The other registers needed for the slow paths are globalObjectGPR and argumentGPR, which are preserved for the inlined result.
         Yarr::YarrJITRegisters yarrRegisters;
         yarrRegisters.input = stringDataGPR;
         yarrRegisters.index = stringImplGPR;
         yarrRegisters.length = strLengthGPR;
         yarrRegisters.output = outputGPR;
+        yarrRegisters.remainingMatchCount = stepCounterGPR;
         yarrRegisters.regT0 = temp0GPR;
         yarrRegisters.regT1 = baseGPR;
         if (inlineCodeStats8Bit.needsTemp2())
@@ -2966,7 +2969,7 @@ void SpeculativeJIT::compileRegExpTestInline(Node* node)
 
         auto commonData = jitCode()->dfgCommon();
         move(TrustedImm32(0), yarrRegisters.index);
-        Yarr::jitCompileInlinedTest(&m_graph.m_stackChecker, regExp->pattern(), regExp->flags(), Yarr::CharSize::Char8, &vm(), commonData->m_boyerMooreData, *this, yarrRegisters, m_graph.m_parameterSlots * sizeof(Register));
+        Yarr::jitCompileInlinedTest(&m_graph.m_stackChecker, regExp, regExp->pattern(), regExp->flags(), Yarr::CharSize::Char8, &vm(), commonData->m_boyerMooreData, *this, yarrRegisters, m_graph.m_parameterSlots * sizeof(Register));
 
         slowCases.append(branch32(Equal, yarrRegisters.returnRegister, TrustedImm32(static_cast<int32_t>(Yarr::JSRegExpResult::JITCodeFailure))));
 

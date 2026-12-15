@@ -1,3 +1,4 @@
+//@ requireOptions("--regExpLinearEngineTimeShare=0.5")
 //@ runDefault
 //@ run("no-regexp-jit", "--useRegExpJIT=0")
 //@ run("image", "--useRegExpImageMode=1")
@@ -33,7 +34,7 @@ function sumOfLastLengths(k) {
 shouldBe(matchAll(/\w(?=(.{1,3000})*$)/g, words), `${words.length} ${sumOfLastLengths(3000)}`, "long counted group");
 shouldBe(matchAll(/\w(?=(.{1,300})*$)/g, words), `${words.length} ${sumOfLastLengths(300)}`, "short counted group");
 
-// Backtracking serves these best, whether or not they ask for the captures. The first of them decide what the others begin with.
+// Backtracking serves these best, whether or not they ask for the captures.
 const lastWords = /\w(?=((?:\w{997})*)(\w*)$)/g;
 for (let i = 1; i <= words.length; ++i) {
     const match = i % 1000 < 900 && lastWords.exec(words);

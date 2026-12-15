@@ -34,14 +34,20 @@
 #include "HeapCellInlines.h"
 #include "StrongInlines.h"
 #include "WeakInlines.h"
-#include "YarrLinearMatcher.h"
+#include "YarrBacktrackingBudget.h"
+#include "YarrLinearFallback.h"
 #include <wtf/TZoneMallocInlines.h>
 
 namespace JSC {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RegExpCache);
 
-RegExpCache::RegExpCache() = default;
+RegExpCache::RegExpCache()
+#if ENABLE(YARR_JIT)
+    : m_pollOperation(tagCFunctionPtr<void*, OperationPtrTag>(Yarr::operationPollLinearFallback))
+#endif
+{
+}
 
 RegExpCache::~RegExpCache() = default;
 
@@ -186,24 +192,24 @@ void RegExpCache::addToStrongCache(RegExp* regExp)
         m_nextEntryInStrongCache = 0;
 }
 
-Yarr::LinearMatcherPool& RegExpCache::ensureLinearMatcherPool()
+Yarr::LinearFallback& RegExpCache::ensureLinearFallback()
 {
-    if (!m_linearMatcherPool)
-        m_linearMatcherPool = makeUnique<Yarr::LinearMatcherPool>();
-    return *m_linearMatcherPool;
+    if (!m_linearFallback)
+        m_linearFallback = makeUnique<Yarr::LinearFallback>(m_fallbackCounts);
+    return *m_linearFallback;
 }
 
-void RegExpCache::didCollectGarbage()
+void RegExpCache::didCollectGarbage(CollectionScope scope)
 {
-    if (m_linearMatcherPool)
-        m_linearMatcherPool->forgetDeadSubjects();
+    if (m_linearFallback)
+        m_linearFallback->forgetDeadSubjects(scope);
 }
 
 void RegExpCache::deleteAllCode()
 {
     // Also empties the matchers of the literals of an image, which are not in the weak cache.
-    if (m_linearMatcherPool)
-        m_linearMatcherPool->clear();
+    if (m_linearFallback)
+        m_linearFallback->clear();
     m_strongCache.fill(nullptr);
     m_nextEntryInStrongCache = 0;
 #if ENABLE(AOT)
@@ -227,8 +233,8 @@ void RegExpCache::deleteAllCode()
 void RegExpCache::deleteCodeNotUsedInCurrentFullCollectionCycle(VM& vm)
 {
     // No search is under way, and whatever else the matchers hold is made again when it is needed.
-    if (m_linearMatcherPool)
-        m_linearMatcherPool->clear();
+    if (m_linearFallback)
+        m_linearFallback->clear();
     Locker locker { m_lock };
     for (auto& [key, weakHandle] : m_weakCache) {
         RegExp* regExp = weakHandle.get();

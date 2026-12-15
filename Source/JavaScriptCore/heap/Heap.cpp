@@ -2447,7 +2447,7 @@ void Heap::sweepAndClearCachesInEpilogue()
     if (auto* cache = vm().stringSplitCache())
         cache->clear();
     if (auto* cache = vm().regExpCache())
-        cache->didCollectGarbage();
+        cache->didCollectGarbage(m_lastCollectionScope.value_or(CollectionScope::Eden));
     vm().jsonCache().clearJSStrings();
 
     // Drop the old buffers of strings no stack refers to. No GCOwnedDataScope can be reading them, and a

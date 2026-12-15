@@ -35,7 +35,7 @@ function matchUntilOutOfStack(match, prepare) {
 
 const nested = "(?:xyz".repeat(400) + ")".repeat(400);
 
-// There is no room for a table, so the matches soon begin on backtracking with a larger allowance. test() needs other code than exec().
+// One that has begun on backtracking stays there, though test() needs other code than exec(). There is no room for a table.
 {
     let regExp = /a*b|a/g;
     matchUntilOutOfStack((depth) => {

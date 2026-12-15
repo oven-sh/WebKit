@@ -1,5 +1,4 @@
 //@ runDefault("--useRegExpJIT=0", "--validateRegExpFlatProgram=1")
-//@ runRegExpBacktrackingOnly("--useRegExpJIT=0", "--validateRegExpFlatProgram=1")
 
 // Where a flat program gives up at the limit of its steps, the match is made again on a flat program that takes one off the limit for each turn of a group, as the JIT does.
 // The validation runs that program beside the bytecode on every match, and stops where the two have not counted the same number of turns.

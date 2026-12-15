@@ -25,8 +25,8 @@ public:
     LinearAutomaton(LinearMatcher&, const LinearProgram&, Goal, unsigned firstTag, unsigned endTag, size_t cacheLimit);
     ~LinearAutomaton();
 
-    // ErrorHitLimit: the matcher is out of credit.
-    JSRegExpResult run(StringView subject, unsigned start, std::span<int> output);
+    // ErrorHitLimit: the matcher is out of steps. Without a start it goes on from there, and has to be given the same text and output.
+    JSRegExpResult run(StringView subject, std::optional<unsigned> start, std::span<int> output);
 
     size_t estimatedSizeInBytes() const;
 
@@ -83,10 +83,10 @@ private:
         unsigned value;
     };
 
-    enum class Closure : uint8_t { Complete, CutsOffRest, NeedsAnswer };
+    enum class Closure : uint8_t { Complete, CutsOffRest, NeedsAnswer, TooLarge };
 
-    template<MatchDirection, typename CharType> JSRegExpResult runInDirection(std::span<const CharType>, unsigned start, std::span<int> output);
-    Edge resolve(unsigned row, unsigned symbol, StringView subject, unsigned position);
+    template<MatchDirection, typename CharType> JSRegExpResult runInDirection(std::span<const CharType>, std::span<int> output);
+    Edge resolve(unsigned symbol, StringView subject);
     void perform(const Action&, unsigned position, std::span<int> output);
 
     unsigned startRow(unsigned symbolBehind);
@@ -125,13 +125,18 @@ private:
     Vector<Edge> m_startRowOfContext;
     HashMap<uint64_t, unsigned> m_lastStateOfHash;
 
+    // Of the current run.
     Vector<int> m_registers;
+    unsigned m_position { 0 };
+    Edge m_row { unknownEdge };
+    bool m_isInQuery { false };
 
     // For the edge that is being built.
     Vector<Answer> m_answers;
     Vector<Job> m_jobs;
     Vector<unsigned> m_tags;
     Vector<unsigned> m_newWords;
+    size_t m_maxNewWords { 0 };
     Vector<Move> m_newMoves;
     Vector<unsigned> m_newRegisterOf;
     struct Stamps {
@@ -143,7 +148,6 @@ private:
     Vector<Stamps> m_stamps;
     unsigned m_stamp { 0 };
     unsigned m_unansweredLookaround { 0 };
-    // In units that take about as long as a step of backtracking.
     uint64_t m_work { 0 };
 };
 

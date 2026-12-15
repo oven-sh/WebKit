@@ -24,6 +24,7 @@
 #include "AOTStubBlob.h"
 #include "AOTStubRegisters.h"
 #include "FFIStubs.h"
+#include "RegExpCache.h"
 #include "StructureRareDataInlines.h"
 #include "VMEntryRecord.h"
 #include "YarrInterpreter.h"

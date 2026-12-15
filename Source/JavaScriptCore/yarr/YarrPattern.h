@@ -612,7 +612,7 @@ public:
 
     void dump(PrintStream&, YarrPattern*, unsigned);
 
-    Vector<std::unique_ptr<PatternAlternative>> m_alternatives;
+    Vector<std::unique_ptr<PatternAlternative>, 2> m_alternatives;
     PatternAlternative* m_parent;
     unsigned m_minimumSize;
     unsigned m_callFrameSize;

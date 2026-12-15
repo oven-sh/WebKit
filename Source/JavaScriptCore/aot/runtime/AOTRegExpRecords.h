@@ -26,6 +26,10 @@ namespace JSC {
 class RegExp;
 class VM;
 
+namespace Yarr {
+class MatchingContextHolder;
+}
+
 namespace AOT {
 
 class CacheRegistry;
@@ -60,6 +64,10 @@ JS_EXPORT_PRIVATE Yarr::CharacterSetView regExpCharacterSetOf(VM&, const ImageRe
 JS_EXPORT_PRIVATE String regExpPatternOf(VM&, const ImageRegExp&);
 JS_EXPORT_PRIVATE String regExpAtomOf(VM&, const ImageRegExp&);
 JS_EXPORT_PRIVATE RegExpNamedGroups decodeRegExpNamedGroups(VM&, const ImageRegExp&);
+
+// For a poll of the non-backtracking engine. A literal may get its cell here, without a collection.
+RegExp& regExpOfRecordInPoll(VM&, uint32_t record);
+RegExp& regExpOfStub(const Yarr::MatchingContextHolder&);
 
 class RegExpLiterals {
     WTF_MAKE_TZONE_ALLOCATED(RegExpLiterals);

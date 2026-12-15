@@ -14,12 +14,9 @@ class LinearBacktracker {
 public:
     LinearBacktracker(const LinearPattern&, LinearTable&);
 
-    // Writes the tags as far as the output has room. ErrorHitLimit: the steps of the table have reached maxSteps. What it has learned stays.
-    JSRegExpResult search(StringView subject, unsigned start, std::span<int> output, int64_t maxSteps);
-
-    // Whether the work is about linear so far, or what is remembered is found again. Neither is so where each attempt has a text of its own:
-    // the same instructions see the same positions over and over, each time for another text.
-    bool isOfUse() const { return m_visitCount <= 2 * m_splitCount * m_subjectLength || m_hitCount >= 2 * m_longTextCount; }
+    // Writes the tags as far as the output has room. ErrorHitLimit: the steps of the table have reached maxSteps. Without a start it goes
+    // on from there. With one, only what it has learned stays.
+    JSRegExpResult search(StringView subject, std::optional<unsigned> start, std::span<int> output, int64_t maxSteps);
 
     size_t estimatedSizeInBytes() const;
 
@@ -34,14 +31,27 @@ private:
         unsigned value;
     };
 
+    // Of the body or of a lookaround.
+    struct Run {
+        size_t firstJob;
+        unsigned pc;
+        unsigned position;
+        bool goesOn { true };
+        bool isInEmptyIteration { false };
+        bool hasMatched { false };
+        // Only behind an instruction where paths join can a thread repeat another. It looks at the next Split, or before it opens a referenced
+        // group: in there each attempt has a text of its own.
+        bool hasJoined { false };
+    };
+
     // Of 64 positions.
     struct Outcomes {
         uint64_t known { 0 };
         uint64_t matched { 0 };
     };
 
-    JSRegExpResult run(unsigned part, unsigned position);
-    std::optional<unsigned> consumeBackReference(const LinearInstruction&, MatchDirection, unsigned position);
+    JSRegExpResult run(unsigned part, unsigned start);
+    std::optional<unsigned> consumeBackReference(unsigned part, const LinearInstruction&, unsigned position);
     bool captureInLookaround(unsigned lookaround, unsigned position);
     Outcomes& outcomesOf(unsigned part, const Job&);
     unsigned numberOfTexts(uint64_t tagsReadLater);
@@ -54,20 +64,16 @@ private:
     HashMap<std::pair<uint64_t, uint64_t>, Outcomes> m_outcomes;
     HashMap<String, unsigned> m_numberOfTexts;
     size_t m_sizeOfMaps { 0 };
-    uint64_t m_splitCount { 0 };
-    uint64_t m_subjectLength { 0 };
-    // Where paths join: how often the outcome was not known, and how often it was.
-    uint64_t m_visitCount { 0 };
-    uint64_t m_hitCount { 0 };
-    // Of more than one character.
-    uint64_t m_longTextCount { 0 };
 
     // For the current search.
     StringView m_subject;
     int64_t m_maxSteps { 0 };
     Vector<int> m_tags;
     Vector<int> m_tagsOfLookaround;
+    LinearCaptures m_capturesOfLookaround;
     Vector<Job, 64> m_jobs;
+    // The innermost first.
+    Vector<Run, 1> m_suspendedRuns;
     std::optional<unsigned> m_numberOfCurrentTexts;
     uint64_t m_tagsOfCurrentTexts { 0 };
     bool m_isOutOfMemory { false };

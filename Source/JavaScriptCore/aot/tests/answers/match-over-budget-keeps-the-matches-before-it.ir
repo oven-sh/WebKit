@@ -1,9 +1,10 @@
-# Many dashes take one match over its backtracking budget. The search goes on from there, and does not begin again.
+# With many dashes the non-backtracking engine answers one match. The search goes on from there, and does not begin again.
+# That engine has a large share of the time here, so that it comes before the flat program.
 # const word = /(?:--?)+=|\w+/g;
 # register(s => s.match(word), () => RegExp.lastMatch);
-# RUN: run-in-shell --aotCountsPath=/dev/null const counted = name => +new RegExp("(\\d+)\tcounter:RegExpMatches" + name).exec(aotRuntimeCounters())[1]; globalThis.register = (words, lastMatch) => { words("a"); const tell = rest => { const passes = counted("CollectedInOnePass"), over = counted("OverBudget"); print(words("a b " + "-".repeat(40) + rest).join(""), lastMatch(), counted("CollectedInOnePass") - passes, counted("OverBudget") > over); }; tell(" c d"); tell(""); };
-# CHECK: abcd d 1 true
-# CHECK-NEXT: ab b 1 true
+# RUN: run-in-shell --aotCountsPath=/dev/null --useRegExpLinearEngineClock=0 --regExpLinearEngineTimeShare=10 const counted = name => +new RegExp("(\\d+)\tcounter:RegExpMatches" + name).exec(aotRuntimeCounters())[1]; globalThis.register = (words, lastMatch) => { words("a"); const tell = rest => { const passes = counted("CollectedInOnePass"), over = counted("OverBudget"); print(words("a b " + "-".repeat(40) + rest).join(""), lastMatch(), counted("CollectedInOnePass") - passes, counted("OverBudget") > over); }; tell(""); tell(" c d"); };
+# CHECK: ab b 1 true
+# CHECK-NEXT: abcd d 1 true
 # CHECK-NEXT: exited with 0
 
 module m0 path="main.js" displayPath="main.js" body=f0

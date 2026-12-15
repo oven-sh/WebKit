@@ -7,7 +7,7 @@
 namespace JSC { namespace Yarr {
 
 // For one pattern and one subject: whether a thread at an instruction and a position is live, that is, can get to Match.
-// A backreference is taken to match anything. Every call has to be given the same text. See LinearEngine.md.
+// A backreference is taken to match any characters of its group. Every call has to be given the same text. See LinearEngine.md.
 //
 // It has a part for each program, numbered as in LinearPattern::program().
 class LinearTable {
@@ -31,11 +31,11 @@ public:
         return (wordsOf(subject, m_parts[part], index / blockSize)[pc] >> (index % blockSize)) & 1;
     }
 
-    // Writes the tags of the match that backtracking would find from a start, as far as the output has room. Not with backreferences.
-    // False if steps() has exceeded maxSteps before that.
-    bool retrace(StringView subject, unsigned part, unsigned start, std::span<int> output, int64_t maxSteps);
+    // Writes the tags of the matches that backtracking would find, as far as the output has room. Not with backreferences.
+    // False if steps() has reached maxSteps before that. It can go on with the captures that it was given last.
+    bool retrace(StringView subject, LinearCaptures&, std::span<int> output, int64_t maxSteps);
 
-    // All the work that was done on it or with it, in steps of backtracking.
+    // All the work that was done on it or with it.
     int64_t steps() const { return m_steps; }
     void addSteps(uint64_t steps) { m_steps += steps; }
     size_t estimatedSizeInBytes() const;
@@ -89,6 +89,7 @@ private:
     uint64_t positionsOfLookaround(const Part&, unsigned lookaround, unsigned block) const;
     unsigned follow(const LinearProgram&, unsigned pc, std::span<const uint64_t> words, unsigned bit);
     void makeRoomForCrossings();
+    bool retrace(StringView subject, unsigned part, std::optional<unsigned> start, std::span<int> output, int64_t maxSteps);
 
     const LinearPattern& m_pattern;
     const unsigned m_blockCount;
@@ -106,6 +107,15 @@ private:
     Vector<uint64_t> m_positionsBeforeSymbol;
     Vector<std::pair<uint64_t, uint64_t>> m_stampAndPositionsOfSet;
     Vector<uint64_t, 4> m_pendingInstructions;
+
+    // For retrace().
+    struct {
+        unsigned pc { 0 };
+        unsigned position { 0 };
+        unsigned firstIndex { 0 };
+        Vector<Tag, 16> tags;
+        Vector<uint64_t, 16> newCrossings;
+    } m_path;
 
     // For follow().
     Vector<uint64_t> m_stampOfInstruction;

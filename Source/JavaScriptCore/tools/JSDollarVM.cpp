@@ -5010,7 +5010,9 @@ JSC_DEFINE_HOST_FUNCTION(functionRegExpLinearEngineCounts, (JSGlobalObject* glob
     result->putDirect(vm, Identifier::fromString(vm, "overBudget"_s), jsNumber(counts.overBudget));
     result->putDirect(vm, Identifier::fromString(vm, "answeredByLinearEngine"_s), jsNumber(counts.answeredByLinearEngine));
     result->putDirect(vm, Identifier::fromString(vm, "givenUp"_s), jsNumber(counts.givenUp));
+    result->putDirect(vm, Identifier::fromString(vm, "slicesOfBacktracking"_s), jsNumber(counts.slicesOfBacktracking));
     result->putDirect(vm, Identifier::fromString(vm, "stepsOfLinearEngine"_s), jsNumber(counts.stepsOfLinearEngine));
+    result->putDirect(vm, Identifier::fromString(vm, "secondsOfLinearEngine"_s), jsNumber(counts.timeOfLinearEngine.seconds()));
     return JSValue::encode(result);
 }
 

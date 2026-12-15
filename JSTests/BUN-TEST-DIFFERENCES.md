@@ -194,7 +194,7 @@ Rules for an edit to an upstream test:
 
 ### A14. A regular expression that backtracks too much gets its answer (upstream: no match at `Yarr::matchLimit`)
 
-- Fork code: `RegExp::matchWithBothEngines` (`runtime/RegExp.cpp`), see `yarr/LinearEngine.md`.
+- Fork code: `LinearFallback::poll` and `giveUp` (`yarr/YarrLinearFallback.cpp`), see `yarr/LinearEngine.md`.
 - How to recognize it: a test expects no match of a pattern that does match, and passes with `--useRegExpLinearFallback=0`.
 - Files: `LayoutTests/fast/regex/script-tests/slow.js` and `slow-expected.txt`, one expectation;
   `stress/regexp-fixedcount-zero-length-content-backtrack.js` and `stress/regexp-legacy-static-properties-rematch-failure.js` are about
@@ -304,15 +304,21 @@ Not upstream's: a sync neither brings nor changes them. Most are named `stress/b
 | `stress/regexp-linear-engine-matches-specification.js` | the non-backtracking engine gives what the specification's matcher gives on random patterns |
 | `stress/regexp-linear-engine-terms.js` | it gives what backtracking gives for modifiers, classes with strings, repeated groups in a lookbehind, and references in and to lookarounds |
 | `stress/regexp-linear-fallback.js`, `-from-inlined-test.js`, `-counts-runs.js`, `-split-pairs.js` | each way of backtracking without end is counted and handed to the non-backtracking engine, from the code of an image, a flat program and a `test()` that the DFG or FTL inlined too |
-| `stress/regexp-linear-fallback-counts-waste.js` | a match that is over budget reports all that it has read, also where one backtracking engine has left it to another |
+| `stress/regexp-linear-fallback-counts-waste.js` | what a match reads is counted, also where one backtracking engine has left it to another |
 | `stress/regexp-linear-fallback-many-captures.js`, `-counted-captures.js` | captures that give an automaton too many states are found with the table, in a lookaround too |
 | `stress/regexp-linear-fallback-many-matches.js`, `-long-lookarounds.js`, `-shares-table.js` | the matches of a search take linear time together, also where each captures far ahead, and its table answers for no other subject, gives each match its captures, and can be thrown away in the middle of the search |
-| `stress/regexp-linear-fallback-takes-turns.js`, `-spends-savings.js` | the matches of a global search go to the engine that is better at them |
-| `stress/regexp-linear-fallback-counts-matches.js` | `$vm.regExpLinearEngineCounts()` counts what goes over budget, and the table of an abandoned search goes with its subject |
-| `stress/regexp-linear-fallback-backreferences.js`, `-last-turn.js` | a pattern with backreferences gets its answer, and so does one that needs no budget but runs out of memory. One that the non-backtracking engine declines is then counted as given up |
-| `stress/regexp-linear-fallback-memory.js` | the matchers of a VM stay within `regExpLinearMemoryLimit`, cheap lookarounds and restarts make none, wide alternations and long fixed counts do, and few abandoned searches keep their tables |
+| `stress/regexp-linear-fallback-takes-turns.js` | the matches of a global search go to the engine that is better at them |
+| `stress/regexp-linear-fallback-time-share.js`, `-clock.js` | the non-backtracking engine takes no more than `regExpLinearEngineTimeShare`, goes on where it has stopped, and earns nothing between matches |
+| `stress/regexp-linear-fallback-interrupted.js`, `-little-stack.js` | a match that it has not finished does not change the answer of the next, and neither does a poll at the end of the stack |
+| `stress/regexp-linear-fallback-counts-matches.js` | `$vm.regExpLinearEngineCounts()` counts the matches that poll, cheap lookarounds and restarts take few steps, wide alternations and long fixed counts many, and the table of an abandoned search goes with its subject |
+| `stress/regexp-linear-fallback-backreferences.js`, `-last-turn.js` | a pattern with backreferences gets its answer, and so does one that runs out of memory. One that the non-backtracking engine declines or would take long for is then counted as given up |
+| `stress/regexp-linear-fallback-memory.js` | the matchers of a VM stay within `regExpLinearMemoryLimit`, and few abandoned searches keep their tables |
 | `stress/regexp-linear-fallback-pays-for-reading.js` | a global search stays linear where an automaton reads further than backtracking does |
-| `stress/regexp-linear-fallback-charges.js`, `-takes-linear-work.js` | by counts, in short subjects: runs, loops, references and alternatives pay in each backtracking engine, reading the subject once stays within budget, and the steps of the non-backtracking engine grow linearly |
+| `stress/regexp-linear-fallback-charges.js`, `-takes-linear-work.js` | by counts, in short subjects: runs, loops, references and alternatives pay in each backtracking engine, and the steps of the non-backtracking engine grow linearly |
+| `stress/regexp-linear-fallback-interpreter-polls.js`, `stress/regexp-flat-program-polls.js` | the bytecode interpreter and flat programs count each kind of work that they can repeat, and go on where they were after a poll |
+| `stress/regexp-linear-fallback-uncounted.js`, `-skips-starts.js` | the JIT counts nothing where it can tell that a search takes linear time, and the first run of a search skips the starts that it has ruled out, and only those |
+| `stress/regexp-linear-fallback-exponential-only.js` | with `useRegExpLinearFallbackForPolynomialTime` off, generated code counts only in the patterns that can take exponential time |
+| `stress/regexp-linear-fallback-constant-folding.js` | the DFG folds a match of a constant however long that backtracks, and does not hang in it |
 | `stress/regexp-linear-fallback-deleted-code.js` | a search loses its table when the VM deletes code or shrinks its footprint, and goes on |
 | `stress/regexp-long-source.js` | the limit of 1 MiB on the source of a pattern does not include the text of character classes made only of characters and ranges, up to 4 MiB in all. Everything else is "too large" where it was before |
 | `stress/regexp-lookaround-releases-paren-contexts.js` | YarrJIT frees the state of the groups in a lookaround once the lookaround has matched: a search over a long input finds its match, where it used to run out of stack and report none |

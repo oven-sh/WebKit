@@ -1,3 +1,4 @@
+//@ requireOptions("--regExpLinearEngineTimeShare=0.5") if $buildType == "debug"
 //@ runDefault("--regExpLinearCacheSize=100000")
 //@ run("image", "--useRegExpImageMode=1", "--regExpLinearCacheSize=100000")
 
@@ -24,4 +25,10 @@ shouldBe(new RegExp(`^(?=${forward})`).exec(`${line},P${decoy}`), ["", ...lastFi
 
 const firstFields = [...fields.slice(0, count - 1), fields.slice(count - 1).join(",")];
 shouldBe(new RegExp(`$(?<=P${",(.*)".repeat(count)})`).exec(`${decoy}P,${line}`), ["", ...firstFields], "lookbehind");
+
+// These states are large but few, and the table would have to be filled for the whole subject.
+const word = "a".repeat(80);
+const stepsBefore = $vm.regExpLinearEngineCounts().stepsOfLinearEngine;
+shouldBe(new RegExp(`^${"(a?)".repeat(80)}a{80}(?!c{20000})`).exec(word.padEnd(6000000, "b")), [word, ...Array(80).fill("")], "short match in a long subject");
+shouldBe($vm.regExpLinearEngineCounts().stepsOfLinearEngine - stepsBefore < 100000000, true, "steps");
 shouldNotHaveTakenMinutes();

@@ -10,10 +10,11 @@
 #include "AOTCodeTemplates.h"
 #include "AOTImageTestSupport.h"
 #include "AOTRegExpCompiler.h"
-#include "AOTRegExpMatchPlan.h"
 #include "AOTRegExpTestSupport.h"
 #include "AOTVector.h"
 #include "JSLock.h"
+#include "RegExp.h"
+#include "RegExpCache.h"
 #include "VM.h"
 #include "YarrInterpreter.h"
 #include "YarrJIT.h"
@@ -33,6 +34,7 @@
 #include <wtf/NeverDestroyed.h>
 #include <wtf/OSAllocator.h>
 #include <wtf/PageBlock.h>
+#include <wtf/SetForScope.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/StringBuilder.h>
 
@@ -67,7 +69,10 @@ public:
         m_lock.reset();
     }
 
-    MatchResult match(Yarr::YarrCodeBlock&, std::span<int> output, StringView subject, int64_t allowance = Yarr::unlimitedSteps);
+    const RegExpFallbackCounts& counts() const { return m_vm->regExpCache()->fallbackCounts(); }
+
+    // Only the non-backtracking engine needs the pattern. Without it the answer is that of the code, whose polls only tell it to go on.
+    MatchResult match(Yarr::YarrCodeBlock&, std::span<int> output, StringView subject, const String& pattern = emptyString());
     Vector<int> execute(Yarr::YarrCodeBlock&, unsigned outputSize, StringView subject);
     void checkAnswers(const LaidOutRegExps& laidOut, const ImageTests::ExecutableCopy& code, std::span<const String> subjects) { checkAnswers(laidOut, code.start(), subjects); }
     void checkAnswers(const LaidOutRegExps&, const uint8_t* code, std::span<const String> subjects);
@@ -229,9 +234,10 @@ private:
     std::unique_ptr<Yarr::BytecodePattern> m_bytecode;
 };
 
-MatchResult Matcher::match(Yarr::YarrCodeBlock& codeBlock, std::span<int> output, StringView subject, int64_t allowance)
+MatchResult Matcher::match(Yarr::YarrCodeBlock& codeBlock, std::span<int> output, StringView subject, const String& pattern)
 {
-    Yarr::MatchingContextHolder context(*m_vm, nullptr, Yarr::MatchFrom::CompilerThread, allowance);
+    SetForScope usesLinearEngine(Options::useRegExpLinearFallback(), !pattern.isEmpty());
+    Yarr::MatchingContextHolder context(*m_vm, RegExp::create(*m_vm, pattern, { }), Yarr::MatchFrom::VMThread);
     return subject.is8Bit() ? codeBlock.execute(subject.span8(), 0, output.data(), &context) : codeBlock.execute(subject.span16(), 0, output.data(), &context);
 }
 
@@ -678,46 +684,6 @@ static void testRoutineCallAcrossLargeBody()
 #endif
 }
 
-static void testPlanThatBacktracksTakesOnlyShortSubjects()
-{
-    auto maxLengthOf = [](ASCIILiteral source) {
-        Yarr::ErrorCode error = Yarr::ErrorCode::NoError;
-        Yarr::YarrPattern pattern(source, { }, error, Yarr::ExecutionMode::IncludeSubpatterns, Yarr::PatternAnalysis::CharacterClassForms);
-        std::unique_ptr<const RegExpMatchPlan> plan = planRegExpMatch(pattern, false);
-        AOT_TEST_CHECK(plan);
-        return maxLengthWithoutBudget(*plan, plan->isSearched);
-    };
-    for (ASCIILiteral linear : { "^\\w+@\\w+$"_s, "^.*\\.js$"_s, "^\\w+(?:-\\w+)*$"_s })
-        AOT_TEST_CHECK(maxLengthOf(linear) == RegExpMatchNode::unbounded);
-    for (ASCIILiteral quadratic : { "^\\S+@\\S+$"_s, "^(\\S+)@(\\S+)$"_s, "^(?:a*b|a)*"_s, "^(?:a(?:a*b)?)*"_s, "^(?:a(?=a*b))*"_s })
-        AOT_TEST_CHECK(maxLengthOf(quadratic) == 1024);
-    AOT_TEST_CHECK(maxLengthOf("^\\s*(.*?)\\s*$"_s) == 64);
-    AOT_TEST_CHECK(maxLengthOf("a*a*a*a*a*a*b"_s) < 16);
-}
-
-static void testCodeStopsOverBacktrackingBudget()
-{
-    LaidOutRegExps laidOut = layOut({ Source { "(?:xx|y)x*[cd]"_s, { } } });
-    ImageTests::ExecutableCopy code = load(laidOut.section);
-    Yarr::YarrCodeBlock codeBlock(nullptr);
-    codeBlock.setCodeFromImage(code.start() + laidOut.section.entries[0][0], code.start() + laidOut.section.entries[0][1]);
-
-    Matcher matcher;
-    std::array<int, 2> output { };
-    constexpr size_t numberOfX = 1000;
-    auto answerWith = [&](ASCIILiteral end, int64_t allowance) {
-        Vector<Latin1Character> subject(FillWith { }, numberOfX, 'x');
-        subject.append(end.span8());
-        return matcher.match(codeBlock, output, StringView(subject.span()), allowance);
-    };
-    // A run that is read once has earned its steps.
-    AOT_TEST_CHECK(!answerWith("c"_s, Yarr::backtrackingAllowanceInImage).start);
-    MatchResult overBudget = answerWith("yc"_s, Yarr::backtrackingAllowanceInImage);
-    AOT_TEST_CHECK(overBudget.start == static_cast<size_t>(Yarr::JSRegExpResult::ErrorHitLimit));
-    AOT_TEST_CHECK(overBudget.end >= numberOfX && overBudget.end <= numberOfX + 2);
-    AOT_TEST_CHECK(answerWith("yc"_s, Yarr::unlimitedSteps).start == numberOfX);
-}
-
 static void testLongSubjectAllowsMatchLimitTurns()
 {
     Source source { "^(x+)+y"_s, { } };
@@ -750,6 +716,35 @@ static void testLongSubjectAllowsMatchLimitTurns()
     }
     OSAllocator::decommit(reserved, pageSize());
     OSAllocator::releaseDecommitted(reserved, reservedSize, 0);
+}
+
+static void testCodePollsAndGoesOn()
+{
+    constexpr auto pattern = "(?:xx|y)x*[cd]"_s;
+    Matcher matcher;
+    SetForScope withoutClock(Options::useRegExpLinearEngineClock(), false);
+    constexpr size_t numberOfX = 1000;
+    auto startWith = [&](ASCIILiteral end, double share) {
+        LaidOutRegExps laidOut = layOut({ Source { pattern, { } } });
+        ImageTests::ExecutableCopy code = load(laidOut.section);
+        Yarr::YarrCodeBlock codeBlock(nullptr);
+        codeBlock.setCodeFromImage(code.start() + laidOut.section.entries[0][0], code.start() + laidOut.section.entries[0][1]);
+
+        SetForScope withShare(Options::regExpLinearEngineTimeShare(), share);
+        Vector<Latin1Character> subject(FillWith { }, numberOfX, 'x');
+        subject.append(end.span8());
+        std::array<int, 2> output { };
+        MatchResult result = matcher.match(codeBlock, output, StringView(subject.span()), pattern);
+        AOT_TEST_CHECK(result.end == subject.size() && output[0] == static_cast<int>(result.start) && output[1] == static_cast<int>(result.end));
+        return result.start;
+    };
+    AOT_TEST_CHECK(!startWith("c"_s, 0) && !matcher.counts().overBudget);
+    AOT_TEST_CHECK(startWith("yc"_s, 0) == numberOfX && matcher.counts().overBudget == 1 && !matcher.counts().answeredByLinearEngine);
+    AOT_TEST_CHECK(startWith("yc"_s, 100) == numberOfX && matcher.counts().answeredByLinearEngine == 1);
+
+    // The code is built without the fallback, and runs with it.
+    SetForScope withoutCounting(Options::useRegExpLinearFallback(), false);
+    AOT_TEST_CHECK(startWith("yc"_s, 100) == numberOfX && matcher.counts().overBudget == 2);
 }
 
 template<typename Emit>
@@ -819,9 +814,8 @@ std::span<const NativeTest> regExpImageTests()
         { "regexp-image/entry-without-code-gives-match-up"_s, testEntryWithoutCodeGivesMatchUp },
         { "regexp-image/users-far-apart-share-unit"_s, testUsersFarApartShareUnit },
         { "regexp-image/routine-is-called-across-large-body"_s, testRoutineCallAcrossLargeBody },
-        { "regexp-image/plan-that-backtracks-takes-only-short-subjects"_s, testPlanThatBacktracksTakesOnlyShortSubjects },
-        { "regexp-image/code-stops-over-backtracking-budget"_s, testCodeStopsOverBacktrackingBudget },
         { "regexp-image/long-subject-allows-match-limit-turns"_s, testLongSubjectAllowsMatchLimitTurns },
+        { "regexp-image/code-polls-and-goes-on"_s, testCodePollsAndGoesOn },
         { "regexp-image/equal-tables-are-one-symbol"_s, testEqualTablesAreOneSymbol },
         { "regexp-image/pointer-immediate-declines"_s, testPointerImmediateDeclines },
     };
