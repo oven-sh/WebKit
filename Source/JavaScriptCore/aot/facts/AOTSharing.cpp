@@ -1923,6 +1923,8 @@ static bool analyze(const Facts& facts, Wire::SharingSwitch switches, bool expla
     return std::ranges::any_of(attempts, [&](Limits limits) {
         if (limits.coarseCode == CoarseCode::None && size > largestFollowedInFull)
             return false;
+        if (limits.coarseCode != CoarseCode::All && hasFlag(switches, Wire::SharingSwitch::FollowCoarsely))
+            return false;
         limits.assumesNothingAdded = hasFlag(switches, Wire::SharingSwitch::AssumeNothingAdded);
         SharingTables second = tables;
         Attempt attempt = analyze(facts, limits, explains, tables);
