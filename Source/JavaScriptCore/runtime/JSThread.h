@@ -30,6 +30,8 @@ public:
     void add(ThreadWaiter&);
     // False if there was none.
     bool runTask(VM&);
+    // Ahead of the other tasks, since the next turn may block.
+    void passOnRejections(VM&);
     enum class Wait : uint8_t { NothingLeft, HasTask, WillUnpark };
     Wait prepareToWait(ThreadParker&);
     // False if it has been rung since the last call.
@@ -58,6 +60,7 @@ private:
     ThreadParker* m_sleeper { nullptr };
     VM* m_vmInEventLoop { nullptr };
     bool m_wasRung { false };
+    bool m_mayHaveRejections { false }; // Only for its own thread.
     // Each has a reference.
     DoublyLinkedList<ThreadWaiter> m_waiters;
     DoublyLinkedList<ThreadWaiter> m_wokenWaiters;
@@ -132,6 +135,11 @@ public:
     enum class Ending : uint8_t { Completed, Terminated, NeverStarted };
     inline void didFinish(VM&, Ending);
 
+    // The rejection of the function's promise goes to the starter when both have ended. Until then it can get a handler.
+    enum Turn : uint8_t { TurnOfFunction = 1, TurnOfRejection = 2 };
+    bool waitsFor(Turn turn) const { return m_flags.load() & turn; }
+    void didEndTurn(VM&, Turn);
+
     // For a thread that has failed. False if its starter has ended or is the root.
     bool tryLeaveFailureToStarter(VM&);
     // False if somebody has joined it, or handles the rejection.
@@ -158,7 +166,8 @@ private:
     void didThrow(VM&);
     void keepPromiseForJoiner(VM&, JSPromise*);
     void didReject(VM&, JSValue reason);
-    void didFail(VM&, Exception*);
+    // False if nothing has to check for a joiner.
+    bool recordFailure(VM&, Exception*);
     JSObject* errorOfJoining(JSGlobalObject*, VM&);
     // Empty if the function has returned.
     JSValue thrownValue(JSGlobalObject*, VM&);
@@ -184,6 +193,9 @@ private:
     // The rest of m_state is the ThreadParker of a joiner.
     static constexpr uintptr_t isFinishedBit = 1;
     static constexpr uintptr_t hasMailboxBit = 2;
+    // The rest of m_flags are Turns.
+    static constexpr uint8_t rejectionClearsStarterFlag = 4;
+    static constexpr uint8_t hasAsyncJoinerFlag = 8;
     static constexpr uint32_t notQueued = UINT16_MAX;
 
     const uint64_t m_id;
@@ -204,7 +216,7 @@ private:
     Ending m_ending { Ending::Completed };
     std::atomic<bool> m_isRunning { false };
     std::atomic<bool> m_hasJoiner { false };
-    std::atomic<bool> m_hasAsyncJoiner { false };
+    std::atomic<uint8_t> m_flags { 0 };
     Lock m_lock;
 };
 

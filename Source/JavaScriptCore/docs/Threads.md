@@ -15,6 +15,7 @@ right by default, and so that the places which do have to know can be found by a
   embedder supplies that loop. What the function throws, or rejects with, is for whoever joins. The failure also posts a check to the
   event loop of the thread that started it, or of the root if that one has ended. If nobody has called `join()` or `asyncJoin()` by then,
   it is an uncaught exception of the root VM (`ThreadScheduler::threadDidFail()`), which waits for the root's event loop.
+  For a rejection that check is posted once the function's turn and the rejecting thread's have ended, since either may add a handler (`JSThread::didEndTurn()`).
   Until then the monitor has the root look at it four times a second, also inside a wait (`lookAtFailuresIfAsked()`). If no Thread can run,
   the root prints a warning. That runs no JavaScript and reads only the name, the message and the stack.
   It also does so for a Thread that has not ended five seconds after it failed, joined or not (`watchUnfinishedFailure()`).

@@ -142,6 +142,23 @@ bool ThreadMailbox::runTask(VM& vm)
     return true;
 }
 
+void ThreadMailbox::passOnRejections(VM& vm)
+{
+    while (m_mayHaveRejections) [[unlikely]] {
+        Locker locker { m_lock };
+        auto found = m_tasks.findIf([](JSCell* task) {
+            auto* failed = dynamicDowncast<JSThread>(task);
+            return failed && failed->waitsFor(JSThread::TurnOfRejection);
+        });
+        if (!(m_mayHaveRejections = found != m_tasks.end()))
+            return;
+        auto* failed = uncheckedDowncast<JSThread>(*found);
+        m_tasks.remove(found);
+        locker.unlockEarly();
+        failed->didEndTurn(vm, JSThread::TurnOfRejection);
+    }
+}
+
 auto ThreadMailbox::prepareToWait(ThreadParker& parker) -> Wait
 {
     Locker locker { m_lock };
@@ -309,6 +326,8 @@ void JSThread::keepPromiseForJoiner(VM& vm, JSPromise* promise)
     if (promise->isHandled() || promise->status() == JSPromise::Status::Fulfilled)
         return;
     promise->setFlags(promise->flags() | JSPromise::isKeptForJoinerFlag);
+    if (!m_hasJoiner.load())
+        m_flags.fetch_or(TurnOfFunction | TurnOfRejection | rejectionClearsStarterFlag);
     if (promise->status() == JSPromise::Status::Rejected) {
         locker.unlockEarly();
         return didReject(vm, promise->result());
@@ -324,16 +343,31 @@ void JSThread::didReject(VM& vm, JSValue reason)
 #if USE(BUN_JSC_ADDITIONS)
     exception->setAsyncContext(vm, AsyncContextSwapScope::current(vm, realm()));
 #endif
-    didFail(vm, exception);
+    if (!recordFailure(vm, exception))
+        return m_starter.clear();
+    JSThread* rejecter = vm.groupMember()->thread;
+    if (!rejecter)
+        return vm.group()->scheduler().leaveFailureToRoot(this, false);
+    ThreadMailbox& mailbox = rejecter->ensureMailbox();
+    mailbox.m_mayHaveRejections = true;
+    mailbox.addTask(this);
+    vm.writeBarrier(rejecter);
 }
 
-void JSThread::didFail(VM& vm, Exception* exception)
+NEVER_INLINE void JSThread::didEndTurn(VM& vm, Turn turn)
+{
+    if ((m_flags.fetch_and(~turn) & (TurnOfFunction | TurnOfRejection)) != turn)
+        return;
+    vm.group()->scheduler().threadDidFail(this);
+    m_starter.clear();
+}
+
+bool JSThread::recordFailure(VM& vm, Exception* exception)
 {
     this->exception().set(vm, this, exception);
     if (!isFinished())
         vm.group()->scheduler().watchUnfinishedFailure(this);
-    if (!m_hasJoiner.load())
-        vm.group()->scheduler().threadDidFail(this);
+    return !m_hasJoiner.load() && vm.group()->scheduler().tryWatchFailure(this);
 }
 
 static void givePromiseToJoiner(VM& vm, JSPromise* promise)
@@ -394,7 +428,8 @@ void JSThread::didThrow(VM& vm)
         return;
     m_didThrow = true;
     result().set(vm, this, exception->value());
-    didFail(vm, exception);
+    if (recordFailure(vm, exception))
+        vm.group()->scheduler().threadDidFail(this);
 }
 
 static bool isOnlyKeptForJoiner(JSPromise* promise)
@@ -501,7 +536,7 @@ JSValue JSThread::joinSlow(JSGlobalObject* globalObject)
         return { };
     }
     scope.release();
-    if (auto* promise = dynamicDowncast<JSPromise>(result().get()); promise && !m_hasAsyncJoiner.load())
+    if (auto* promise = dynamicDowncast<JSPromise>(result().get()); promise && !(m_flags.load() & hasAsyncJoinerFlag))
         givePromiseToJoiner(vm, promise);
     return result().get();
 }
@@ -538,7 +573,7 @@ JSPromise* JSThread::asyncJoin(JSGlobalObject* globalObject)
             resolveOnCurrentThread(globalObject, promise, result().get(), this);
     };
     m_hasJoiner.store(true);
-    m_hasAsyncJoiner.store(true);
+    m_flags.fetch_or(hasAsyncJoinerFlag);
     if (isFinished())
         settle(globalObject, promise);
     else

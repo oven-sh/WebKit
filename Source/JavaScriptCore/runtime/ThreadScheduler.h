@@ -263,6 +263,10 @@ public:
 
     // The failure is an uncaught exception, unless the thread has been joined when its starter's event loop comes to it.
     void threadDidFail(JSThread*);
+    // Comes first. False while the threads are being terminated, when a failure does not count.
+    bool tryWatchFailure(JSThread*);
+    // With no script on the stack. For a client that does not call it, the Thread's next task stands for the end of its turn.
+    JS_EXPORT_PRIVATE static void didPerformCheckpoint(VM&);
     // A joiner only hears of it when the thread ends, which one with a server never does.
     void watchUnfinishedFailure(JSThread*);
     void checkFailure(VM&, JSThread*);

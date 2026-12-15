@@ -454,7 +454,8 @@ NEVER_INLINE void ThreadCarrier::didFindNoStack(ThreadFiber& fiber)
     thread->exception().clear();
     // Whoever is told of the failure can look at once.
     thread->m_ending = m_pool.isTerminating() ? JSThread::Ending::Terminated : JSThread::Ending::NeverStarted;
-    m_pool.m_scheduler.threadDidFail(thread);
+    if (m_pool.m_scheduler.tryWatchFailure(thread))
+        m_pool.m_scheduler.threadDidFail(thread);
     thread->didFinish(*m_vm, thread->m_ending);
     m_pool.ensureLookout();
 }
@@ -2654,8 +2655,11 @@ NEVER_INLINE bool ThreadCarrier::runTurns(ThreadFiber& fiber, JSThread* thread)
         if (fiber.isWoken || !thread->mailbox()->cancelWait())
             fiber.consumeUnpark(vm);
         m_client->willRunThread(vm);
-    } else
+    } else {
         m_client->performCheckpoint(vm);
+        if (thread->waitsFor(JSThread::TurnOfFunction))
+            thread->didEndTurn(vm, JSThread::TurnOfFunction);
+    }
 
     auto isTerminated = [&] {
         return vm.hasPendingTermination() || vm.executionForbidden() || m_member->isTerminated.load();

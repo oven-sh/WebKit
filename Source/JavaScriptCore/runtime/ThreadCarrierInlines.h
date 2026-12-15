@@ -227,8 +227,10 @@ ALWAYS_INLINE void JSThread::didFinish(VM& vm, Ending ending)
     m_ending = ending == Ending::Completed && !result() ? Ending::Terminated : ending;
     mapOfLocals().clear();
     // Or a chain of threads that each start the next would stay alive. A promise can still be rejected.
-    if (auto* promise = result() ? dynamicDowncast<JSPromise>(result().get()) : nullptr; !promise || promise->status() != JSPromise::Status::Pending)
+    if (!(m_flags.load(std::memory_order_relaxed) & rejectionClearsStarterFlag) || uncheckedDowncast<JSPromise>(result().get())->status() == JSPromise::Status::Fulfilled) [[likely]]
         m_starter.clear();
+    else if (waitsFor(TurnOfFunction))
+        didEndTurn(vm, TurnOfFunction);
     ThreadCarrier::of(vm).countFinishedThread();
     uintptr_t state = m_state.exchange(isFinishedBit);
     if (state & hasMailboxBit) [[unlikely]]

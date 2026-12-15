@@ -633,10 +633,10 @@ COLD void ThreadScheduler::lookAtFailuresIfAsked(VM& vm, bool rootWaitsWithoutEn
         warnOfFailedThread(vm, thread, obstacle);
 }
 
-void ThreadScheduler::threadDidFail(JSThread* thread)
+bool ThreadScheduler::tryWatchFailure(JSThread* thread)
 {
     if (m_pool->isTerminating())
-        return;
+        return false;
     {
         Locker locker { m_lock };
         forgetHandledFailures();
@@ -645,6 +645,18 @@ void ThreadScheduler::threadDidFail(JSThread* thread)
             m_timeToLookAtFailures.store(MonotonicTime::now() + periodOfLooksAtFailures);
     }
     m_pool->wakeMonitorIfAsleep();
+    return true;
+}
+
+NEVER_INLINE void ThreadScheduler::didPerformCheckpoint(VM& vm)
+{
+    JSThread* thread = vm.isThreadVM() ? vm.groupMember()->thread : nullptr;
+    if (ThreadMailbox* mailbox = thread ? thread->mailbox() : nullptr)
+        mailbox->passOnRejections(vm);
+}
+
+void ThreadScheduler::threadDidFail(JSThread* thread)
+{
     if (!thread->tryLeaveFailureToStarter(thread->vm()))
         leaveFailureToRoot(thread, false);
 }
@@ -654,7 +666,8 @@ void ThreadScheduler::leaveFailureToRoot(JSThread* thread, bool isUncaught)
     {
         Locker locker { m_lock };
         m_failures.append({ thread, isUncaught });
-        replaceWatchedFailure(thread, { { thread, isUncaught }, nullptr });
+        if (!thread->waitsFor(JSThread::TurnOfRejection))
+            replaceWatchedFailure(thread, { { thread, isUncaught }, nullptr });
     }
     m_pool->wakeWaitersForAllThreads();
     m_client->postTask(m_group.rootVM(), [](VM& vm) {
@@ -664,6 +677,8 @@ void ThreadScheduler::leaveFailureToRoot(JSThread* thread, bool isUncaught)
 
 void ThreadScheduler::checkFailure(VM& vm, JSThread* thread)
 {
+    if (thread->waitsFor(JSThread::TurnOfRejection))
+        return thread->didEndTurn(vm, JSThread::TurnOfRejection);
     if (!vm.hasPendingTermination() && !vm.executionForbidden() && thread->tryMakeFailureUncaught())
         return leaveFailureToRoot(thread, true);
     Locker locker { m_lock };
@@ -678,6 +693,11 @@ bool ThreadScheduler::checkFailedThread(VM& vm)
         if (m_failures.isEmpty())
             return false;
         failure = m_failures.takeFirst();
+        if (failure.thread->waitsFor(JSThread::TurnOfRejection)) {
+            locker.unlockEarly();
+            failure.thread->didEndTurn(vm, JSThread::TurnOfRejection);
+            return true;
+        }
         replaceWatchedFailure(failure.thread, { });
     }
     if (vm.hasPendingTermination() || vm.executionForbidden())
