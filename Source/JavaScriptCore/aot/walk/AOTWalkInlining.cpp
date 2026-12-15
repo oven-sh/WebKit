@@ -1375,7 +1375,8 @@ static bool isProfitableForPassedClosure(const Walker& walker, FunctionID callee
     const ThinSummary& summary = walker.facts().summaries().at(callee);
     if (!summary.has(SummaryTrait::HasLoops) || summary.numberOfOperations > inlineLimitOfHelpers)
         return false;
-    if (!place.isInLoop && walker.program().at(walker.unit().function).isModuleBody())
+    bool runsOnce = !place.isInLoop && walker.program().at(walker.unit().function).isModuleBody();
+    if (runsOnce && (!walker.program().expectsDecimals || !passedOperands))
         return false;
     if (place.caller != walker.unit().function && walker.operationsCopiedAtWrittenCall() + summary.numberOfOperations > inlineWindowOfHelpers)
         return false;
@@ -1387,6 +1388,8 @@ static bool isProfitableForPassedClosure(const Walker& walker, FunctionID callee
             continue;
         Reference function = (*passedOperands)[index];
         if (!place.isInLoop && calleeKnowsPassedFunction(walker, callee, index, function))
+            continue;
+        if (runsOnce && !copyPaysForDecimals(walker, function, { }, callee).value_or(false))
             continue;
         if (isClosureOfOneFunctionAtInlining(walker, function) || (place.isInLoop && function && isBuiltinCalledWithoutReceiver(walker, walker.typeOf(function))))
             return true;

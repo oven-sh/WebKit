@@ -3,7 +3,7 @@
 # JSC-OPTIONS: --useDecimal=1
 # RUN(WALK): walk f1
 # WALK: frequency=Rare isLoopHead=true
-# WALK: mayMeetDecimals
+# WALK: meetsDecimalsAlone
 # RUN(COUNT): compile DecimalRuns
 # COUNT: statistic DecimalRuns 3
 # RUN: run-in-shell --useDecimal=1 globalThis.sink = (sum) => { const D = text => new Decimal(text), show = f => { try { print(String(f())); } catch (error) { print(error.name); } }; show(() => sum([D("2"), D("3")], D("1"))); show(() => sum({ length: 1, 0: D("2") }, D("1"))); }; sink.step = new Decimal("0.5");

@@ -4082,8 +4082,27 @@ private:
         emitBinaryBitOpSnippet<JITBitOrGenerator>(operationValueBitOr);
     }
 
+    bool hasDecimals() const { return m_graph.m_learnsFromExitSitesAlone; }
+
+    // op_iterator_next asks whether the index is -1 or not below the length of the array.
+    LValue isAtEndOfArray(Edge operand)
+    {
+        LoweredNodeValue test = operand->op() == BooleanToNumber ? m_booleanValues.get(operand->child1().node()) : LoweredNodeValue();
+        if (!isValid(test) || test.value()->opcode() != B3::GreaterEqual || !test.value()->child(0)->type().isInt())
+            return nullptr;
+        return m_out.aboveOrEqual(test.value()->child(0), test.value()->child(1));
+    }
+
     void compileArithBitOr()
     {
+        if (hasDecimals() && m_graph.baselineCodeBlockFor(m_origin.semantic)->instructions().at(m_origin.semantic.bytecodeIndex())->is<OpIteratorNext>()) {
+            for (Edge operand : { m_node->child1(), m_node->child2() }) {
+                if (LValue result = isAtEndOfArray(operand)) {
+                    setInt32(result);
+                    return;
+                }
+            }
+        }
         setInt32(m_out.bitOr(lowInt32(m_node->child1()), lowInt32(m_node->child2())));
     }
 
@@ -6454,7 +6473,7 @@ IGNORE_CLANG_WARNINGS_END
                     DFG_ASSERT(
                         m_graph, m_node, arrayMode.type() == Array::Contiguous, arrayMode.type());
                     result = m_out.select(
-                        isHole, m_out.constInt64(JSValue::encode(jsUndefined())), result);
+                        isHole, m_out.constInt64(JSValue::encode(jsUndefined())), result, hasDecimals() && !(m_node->prediction() & SpecOther) ? SelectPredictability::RightLikely : SelectPredictability::NotPredictable);
                 } else
                     speculate(LoadFromHole, noValue(), nullptr, isHole);
                 // We have to keep base alive to keep content in storage alive.

@@ -1,0 +1,99 @@
+# Nobody reads that result, so add() is taken for the method of a Set. A function with a name may have other callers.
+# const twice = x => x.add(x); sink(new Decimal("1"), (list, seen) => list.forEach(x => seen.add(x)), (list, seen) => list.map(x => seen.add(x)), (list, seen) => list.forEach(x => sink(seen.add(x))), list => list.forEach(twice));
+# JSC-OPTIONS: --useDecimal=1
+# RUN(HELD): link calls held mechanisms=all
+# HELD-NOT: decimals
+# HELD: call f1 v2 meets decimals alone
+# HELD-NEXT: call f7 v3 meets decimals alone
+# HELD-NEXT: call f8 v5 meets decimals alone
+# HELD-NOT: decimals
+# RUN(OLDEST): link calls held oldest-first mechanisms=all
+# OLDEST-NOT: decimals
+# OLDEST: call f1 v2 meets decimals alone
+# OLDEST-NEXT: call f7 v3 meets decimals alone
+# OLDEST-NEXT: call f8 v5 meets decimals alone
+# OLDEST-NOT: decimals
+# RUN(SCATTERED): link calls held scattered mechanisms=all
+# SCATTERED-NOT: decimals
+# SCATTERED: call f1 v2 meets decimals alone
+# SCATTERED-NEXT: call f7 v3 meets decimals alone
+# SCATTERED-NEXT: call f8 v5 meets decimals alone
+# SCATTERED-NOT: decimals
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+variable g0 name="twice" module=m0 declared={type=anything|absent} flags=[IsImmutable] place=1
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = NewClosure function=f1
+    PutModuleVariable v0 variable=g0
+    v2 = Builtin builtin=GlobalThis
+    v3 = PropGet v2 key="sink" [isFreeName]
+    v4 = Builtin builtin=GlobalThis
+    v5 = PropGet v4 key="Decimal" [isFreeName]
+    v6 = String string="1"
+    v7 = Construct v5, -, v6 calleeName="Decimal" @38 @34
+    v8 = NewClosure function=f2
+    v9 = NewClosure function=f3
+    v10 = NewClosure function=f4
+    v11 = NewClosure function=f5
+    v12 = Call v3, -, v7, v8, v9, v10, v11 calleeName="sink" @29
+    v13 = Undefined
+    Return v13
+}
+function f1 name="twice" module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = PropGet v0 key="add" @19
+    v2 = Call v1, v0, v0 calleeKey="add" calleeName="x.add" @21
+    ReturnCall v2
+}
+function f2 module=m0 kind=Arrow length=2 thisType={type=anything} parameters=[{type=anything}, {type=anything flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: anything):
+    v2 = PropGet v0 key="forEach" @70
+    v3 = NewClosure v1 function=f6
+    v4 = Call v2, v0, v3 calleeKey="forEach" calleeName="list.forEach" @75
+    ReturnCall v4
+}
+function f3 module=m0 kind=Arrow length=2 thisType={type=anything} parameters=[{type=anything}, {type=anything flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: anything):
+    v2 = PropGet v0 key="map" @120
+    v3 = NewClosure v1 function=f7
+    v4 = Call v2, v0, v3 calleeKey="map" calleeName="list.map" @125
+    ReturnCall v4
+}
+function f4 module=m0 kind=Arrow length=2 thisType={type=anything} parameters=[{type=anything}, {type=anything flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: anything):
+    v2 = PropGet v0 key="forEach" @166
+    v3 = NewClosure v1 function=f8
+    v4 = Call v2, v0, v3 calleeKey="forEach" calleeName="list.forEach" @171
+    ReturnCall v4
+}
+function f5 module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = PropGet v0 key="forEach" @214
+    v2 = GetModuleVariable variable=g0
+    v3 = CheckInitialized v2 name="twice"
+    v4 = Call v1, v0, v3 calleeKey="forEach" calleeName="list.forEach" @219
+    ReturnCall v4
+}
+function f6 module=m0 kind=Arrow length=1 captures=[{type=anything flags=[IsExpected] variableName="seen"}] thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: anything):
+    v2 = PropGet v0 key="add" @88
+    v3 = Call v2, v0, v1 calleeKey="add" calleeName="seen.add" @93
+    ReturnCall v3
+}
+function f7 module=m0 kind=Arrow length=1 captures=[{type=anything flags=[IsExpected] variableName="seen"}] thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: anything):
+    v2 = PropGet v0 key="add" @134
+    v3 = Call v2, v0, v1 calleeKey="add" calleeName="seen.add" @139
+    ReturnCall v3
+}
+function f8 module=m0 kind=Arrow length=1 captures=[{type=anything flags=[IsExpected] variableName="seen"}] thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: anything):
+    v2 = Builtin builtin=GlobalThis
+    v3 = PropGet v2 key="sink" [isFreeName]
+    v4 = PropGet v0 key="add" @189
+    v5 = Call v4, v0, v1 calleeKey="add" calleeName="seen.add" @194
+    v6 = Call v3, -, v5 calleeName="sink" @184
+    ReturnCall v6
+}

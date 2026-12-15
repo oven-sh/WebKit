@@ -1117,6 +1117,15 @@ static void printLinkedCalls(IRPrinter& printer, const LinkTables& tables)
         printer.print(call.site);
         printer.out().println(call.mayMeetOtherObjects ? " may meet decimals"_s : " meets decimals alone"_s);
     }
+    for (const LinkedCallback& passed : tables.decimals.callbacks) {
+        printer.out().print("call "_s);
+        printer.print(passed.function);
+        printer.out().print(" "_s);
+        printer.print(passed.site);
+        printer.out().print(" passes callback "_s);
+        printer.print(passed.callback);
+        printer.out().println();
+    }
 }
 
 static void printLinkedCallsThatFindBuiltins(IRPrinter& printer, const LinkTables& tables)

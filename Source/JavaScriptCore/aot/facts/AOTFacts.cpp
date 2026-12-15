@@ -1202,7 +1202,9 @@ TypeID Facts::typeBelievedOfEntryParameter(TypeArena& types, FunctionID id, unsi
     TypeID testable = types.testablePartOf(both);
     if ((types.at(testable).anyObject && !types.at(both).anyObject) || (types.at(testable).anyFunction && !types.at(both).anyFunction))
         asked = testable;
-    if (!m_linked.function(id).everyCallerIsKnown || !isSingleNamespaceInFacts(m_program, types, asked))
+    bool everyCallerIsKnown = m_linked.function(id).everyCallerIsKnown;
+    bool isTestedByMakers = !everyCallerIsKnown && m_program.at(id).entryParameterKind(entryParameter) == EntryParameter::Capture;
+    if (!isTestedByMakers && (!everyCallerIsKnown || !isSingleNamespaceInFacts(m_program, types, asked)))
         asked = typeThatEntryByValueMayTestFor(types, id, asked);
     if (declared && !declared->isEstablished()) {
         TypeID written = declared->written();
