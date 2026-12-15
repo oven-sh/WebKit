@@ -511,7 +511,7 @@ private:
     void handToListeners(Side, Node);
     void mayPrintLater(Step, Node);
     void mayPrintWhatIsAddedTo(Step, Object builtin);
-    Step printerOf(Object, Step creator);
+    Step printerOf(Object, Side, Step creator);
 
     // Properties.
     void access(const AccessData&);
