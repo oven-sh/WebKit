@@ -1214,6 +1214,14 @@ static bool hasSingleCallInLoops(const BodyIndex& body)
     return number == 1;
 }
 
+#if COMPILER(CLANG)
+__attribute__((minsize))
+#endif
+static bool computesWithDecimalsAtInlining(const Walker& walker, FunctionID function)
+{
+    return walker.program().expectsDecimals && !walker.facts().held().callsOnDecimalsIn(function).empty();
+}
+
 static bool copyPaysAtInlining(const Walker& walker, FunctionID callee, size_t numberOfOperands, const PlaceOfCall& place, const std::span<const Reference>* passedOperands)
 {
     if (copyIsDrawnAwayAtInlining(walker, callee, place))
@@ -1297,6 +1305,8 @@ static bool copyPaysAtInlining(const Walker& walker, FunctionID callee, size_t n
         return true;
     if (!place.isInLoop || summary.has(SummaryTrait::HasLoops))
         return false;
+    if (summary.numberOfOperations <= inlineLimitInLoops && walker.operationsCopiedAtWrittenCall() + summary.numberOfOperations <= inlineWindowOfHelpers && computesWithDecimalsAtInlining(walker, callee))
+        return true;
     if (isLeaf && place.caller == walker.unit().function && summary.numberOfOperations <= inlineWindowOfWrittenCallInLoops && isCalledHereAlone(walker, callee)) {
         const BodyIndex* body = walker.facts().bodies().find(callee);
         const BodyIndex* bodyOfCaller = walker.facts().bodies().find(place.caller);
@@ -1320,7 +1330,8 @@ static bool copyFillsObjectMadeForItAtInlining(const Walker& walker, const Draft
         return false;
     const Function& function = walker.program().at(callee);
     const ThinSummary& summary = walker.facts().summaries().at(callee);
-    if (place.caller != walker.unit().function && walker.operationsCopiedAtWrittenCall() + summary.numberOfOperations > inlineWindowOfWrittenCall)
+    uint32_t window = place.isInLoop && computesWithDecimalsAtInlining(walker, place.caller) ? inlineWindowOfHelpers : inlineWindowOfWrittenCall;
+    if (place.caller != walker.unit().function && walker.operationsCopiedAtWrittenCall() + summary.numberOfOperations > window)
         return false;
     return function.takesThisFromConstruction() && function.constructedClass && summary.numberOfOperations <= inlineLimitInLoops && !summary.has(SummaryTrait::HasLoops);
 }

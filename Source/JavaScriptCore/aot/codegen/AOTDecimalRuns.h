@@ -55,7 +55,7 @@ struct DecimalRun {
         return part && part->step == step;
     }
 
-    Vector<Part, 16> parts;
+    Vector<Part> parts;
     bool isLikely { false };
     bool endsInReturnedCall { false };
 };
@@ -124,7 +124,7 @@ private:
     Vector<Evidence> m_evidence;
     BitVector m_blocksWithCallsLeftOverByGuess;
     // The walk copies what follows a test of an argument, behind the read of the method.
-    Vector<std::pair<ValueID, ValueID>, 4> m_callsOfSharedCallees;
+    Vector<std::pair<ValueID, ValueID>> m_callsOfSharedCallees;
 };
 
 } } } // namespace JSC::AOT::Typed

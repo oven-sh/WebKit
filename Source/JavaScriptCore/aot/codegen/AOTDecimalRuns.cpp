@@ -26,8 +26,8 @@ DecimalRuns::DecimalRuns(const Program& program, const Plan& plan, const Facts& 
     , m_code(code)
     , m_types(types)
 {
-    Vector<std::pair<ValueID, Evidence>, 16> found;
-    Vector<std::pair<ValueID, ValueID>, 16> alike;
+    Vector<std::pair<ValueID, Evidence>> found;
+    Vector<std::pair<ValueID, ValueID>> alike;
     for (uint32_t number = 0; number < code.numberOfBlocks(); ++number) {
         BlockID block(number);
         if (!code.isReached(block))
@@ -496,7 +496,7 @@ DecimalOperation DecimalRuns::operationAsComputed(const DecimalRun& run, ValueID
 void DecimalRuns::noteReads(DecimalRun& run, const ReusedDecimals& reused) const
 {
     using Step = DecimalRun::Step;
-    Vector<uint32_t, 16> readsInRun;
+    Vector<uint32_t> readsInRun;
     readsInRun.fill(0, run.parts.size());
     auto placeOf = [&](ValueID value) {
         return static_cast<size_t>(std::ranges::find(run.parts, value, &DecimalRun::Part::value) - run.parts.begin());

@@ -966,6 +966,8 @@ void Sweep::sweepBackward()
     m_looksForBirthsToMove = false;
     if (!m_birthsThatMayMove.isEmpty() && moveBirthsToWhereCellsAreNeeded())
         return;
+    if (m_inputs->program.expectsDecimals && putOffBirthOfHolderThatGoesRound()) [[unlikely]]
+        return;
     if (m_lendsClosures)
         lendClosures();
     if (m_lendsCells)

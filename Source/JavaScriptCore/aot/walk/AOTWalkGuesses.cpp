@@ -1894,6 +1894,19 @@ void sayWhetherCallMeetsDecimals(Walker& walker, const BodyValue& call, Draft& d
     }
 }
 
+static NEVER_INLINE bool readsMethodForCallOnDecimals(const Walker& walker, ValueID read)
+{
+    ValueID call = walker.currentBodyIndex().opcodeOf(read) == Opcode::PropGet ? walker.currentBodyIndex().onlyUsingValue(read) : ValueID();
+    return call && walker.facts().held().findCallOnDecimals(walker.currentFunction(), call);
+}
+
+bool Walker::isPartOfCallOnDecimals(const Draft& draft) const
+{
+    if (!isWrittenInTopFrame(draft))
+        return false;
+    return draft.opcode == Opcode::PropGet ? readsMethodForCallOnDecimals(*this, draft.inputValueGiven) : draft.inputValueGiven && facts().held().findCallOnDecimals(currentFunction(), draft.inputValueGiven);
+}
+
 static bool holdsForCallbackOrWhatItCalls(const Walker& walker, FunctionID callback, NOESCAPE const ScopedLambda<bool(FunctionID)>& test)
 {
     auto isSmall = [&](FunctionID function) {
@@ -9147,6 +9160,9 @@ static void openGuessWithTest(Walker& walker, Reference value, const TestOfGuess
     if (!failureRestartsIteration && !chosen.failingSideAsksFor && !chosen.failingSideAsksForNothing)
         callAfterEndedGuard = findCallAfterEndedGuard(walker, value, chosen, inputBlock, begin, end);
     failingWayLeavesCopy &= !callAfterEndedGuard;
+    // They fail the test.
+    if (walker.program().expectsDecimals && failingWayLeavesCopy) [[unlikely]]
+        failingWayLeavesCopy = !readsMethodForCallOnDecimals(walker, ValueID(first));
     BlockID closedArmOfRow = failureRestartsIteration || failingWayLeavesCopy ? BlockID() : walker.closedArmOfRowOfShapeTestsAt(ValueID(first));
     failingWayLeavesCopy |= !!closedArmOfRow;
     takesInBranch &= !failingWayLeavesCopy;

@@ -363,7 +363,89 @@ static Reference buildArmsInWalkCopies(Walker& walker, Reference source, std::sp
     return walker.isUnreachable() ? Reference() : filled;
 }
 
-static Reference buildObjectMadeByCopyInWalkCopies(Walker& walker, const Draft& written, const BodyValue& value, const CopiedOrderInWalkCopies& order, Reference source)
+#if COMPILER(CLANG)
+__attribute__((minsize))
+#endif
+static std::optional<FieldIndex> findFieldDefinedOnLiteralInWalkCopies(Walker& walker, LayoutID layout, const BodyValue& operation)
+{
+    auto definition = operation.as<Opcode::PropDefine>();
+    std::optional<FieldReference> found = definition.key() ? findField(walker.program(), layout, definition.key()) : std::nullopt;
+    if (!found || found->layout != layout || !isPlainPropertyInWalkCopies(walker, *found))
+        return std::nullopt;
+    Reference value = walker.referenceOf(definition.valueOperand());
+    if (!value || !value.isRecord())
+        return std::nullopt;
+    Type type = walker.types().at(walker.typeOf(value));
+    return type.isJavaScriptValue() && !(type.primitives & (Primitive::Absent | Primitive::Unspecified)) ? std::optional(found->field) : std::nullopt;
+}
+
+// { ...total, net: total.net.add(price) }. Where the ways of the copy have met, nothing is known of either object. Returns its end, or 0.
+#if COMPILER(CLANG)
+__attribute__((minsize))
+#endif
+static NEVER_INLINE uint32_t findRestOfLiteralThatComputesWithDecimals(Walker& walker, ValueID literal, uint32_t begin)
+{
+    static constexpr uint32_t mostOperations = 24;
+    if (!walker.isInLoop() || walker.hasStringsInBuilders())
+        return 0;
+    const BodyIndex& index = walker.currentBodyIndex();
+    const LinkTables& held = walker.facts().held();
+    BodyBlock block = index.block(index.blockOf(literal));
+    uint32_t firstValue = block.firstValue().index();
+    uint32_t limit = std::min(limitOfStretchOfArms(walker, block), begin + mostOperations);
+    bool isNamedBehind = index.opcodeOf(literal) == Opcode::CopyObject;
+    uint32_t mentions = 0;
+    uint32_t end = 0;
+    bool computesWithDecimals = false;
+    for (uint32_t place = literal.index() + 1 - firstValue; place < limit; ++place) {
+        BodyValue next = index.value(ValueID(firstValue + place));
+        uint32_t mentionsAhead = mentions;
+        next.forEachOperand([&](ValueID operand, uint32_t) { mentions += operand == literal; });
+        if (place < begin)
+            continue;
+        if (!mayBeInStretchOfArms(index, next) || (isNamedBehind && mentions != mentionsAhead && next.opcode() != Opcode::PropDefine))
+            break;
+        FunctionID callee = held.calleeAt(walker.currentFunction(), next.id());
+        computesWithDecimals |= held.findCallOnDecimals(walker.currentFunction(), next.id()) || (callee && !held.callsOnDecimalsIn(callee).empty());
+        if (computesWithDecimals && mentions != mentionsAhead && (isNamedBehind || mentions == index.useCount(literal)))
+            end = place + 1;
+    }
+    return end;
+}
+
+// Returns the place from which the object is needed.
+#if COMPILER(CLANG)
+__attribute__((minsize))
+#endif
+static NEVER_INLINE uint32_t walkValuesAheadOfLiteral(Walker& walker, ValueID literal, uint32_t begin, uint32_t end, PropertiesInWalkCopies& properties)
+{
+    const BodyIndex& index = walker.currentBodyIndex();
+    BodyBlock block = index.block(index.blockOf(literal));
+    uint32_t firstValue = block.firstValue().index();
+    for (uint32_t place = begin; place < end; ++place)
+        walker.rememberedExpectationOf(ValueID(firstValue + place)) = { };
+    for (uint32_t place = begin; place < end; ++place) {
+        BodyValue next = index.value(ValueID(firstValue + place));
+        uint32_t mentions = 0;
+        next.forEachOperand([&](ValueID operand, uint32_t) { mentions += operand == literal; });
+        if (!mentions)
+            continue;
+        if (mentions > 1 || next.opcode() != Opcode::PropDefine || next.as<Opcode::PropDefine>().objectOperand() != literal)
+            break;
+        walker.walkStretch(block.id(), std::exchange(begin, place), place);
+        std::optional<FieldIndex> field = walker.isUnreachable() || walker.hasFailed() ? std::nullopt : findFieldDefinedOnLiteralInWalkCopies(walker, properties.layout, next);
+        if (!field || (index.opcodeOf(literal) == Opcode::CopyObject && !properties.isListed.get(*field)))
+            break;
+        Reference value = walker.referenceOf(next.as<Opcode::PropDefine>().valueOperand());
+        if (!valueFitsSlot(walker, { properties.layout, *field }, value))
+            break;
+        properties.put(*field, value);
+        begin = place + 1;
+    }
+    return begin;
+}
+
+static Reference buildObjectMadeByCopyInWalkCopies(Walker& walker, const Draft& written, const BodyValue& value, const CopiedOrderInWalkCopies& order, Reference source, uint32_t& walkedUpTo, uint32_t endOfRest)
 {
     Origin origin = written.origin();
     auto namesLeftOut = value.as<Opcode::CopyObject>().excludedKeys();
@@ -403,6 +485,8 @@ static Reference buildObjectMadeByCopyInWalkCopies(Walker& walker, const Draft& 
     properties.layout = order.keys.layout;
     if (!takeFieldsOfSourceInWalkCopies(walker, value, order, source, origin, properties))
         return { };
+    if (endOfRest) [[unlikely]]
+        walkedUpTo = walkValuesAheadOfLiteral(walker, value.id(), walkedUpTo, endOfRest, properties);
     Draft allocation(Opcode::NewObject, origin);
     allocation.inputValueGiven = value.id();
     allocation.expected = written.expected;
@@ -453,13 +537,22 @@ bool buildCopyThatMakesObject(Walker& walker, const BodyValue& value)
         copy.kind = KindOfCopyInWalkCopies::DefinesOnObjectThatStands;
     }
 
+    BlockID inputBlock = walker.currentBodyIndex().blockOf(value.id());
+    uint32_t firstValue = walker.currentBodyIndex().block(inputBlock).firstValue().index();
+    uint32_t walkedUpTo = value.id().index() - firstValue + 1;
+    uint32_t endOfRest = 0;
+    if (walker.program().expectsDecimals && !leavesNamesOut && !operation.assigns()) [[unlikely]]
+        endOfRest = findRestOfLiteralThatComputesWithDecimals(walker, value.id(), walkedUpTo);
+
     AccessorsAmongOwnKeys accessors = leavesNamesOut ? AccessorsAmongOwnKeys::AreCalled : AccessorsAmongOwnKeys::AreRefused;
     if (std::optional<OwnKeyOrder> listed = ownKeysInSight(walker, source, accessors)) {
         CopiedOrderInWalkCopies order;
         if (fillCopiedOrderInWalkCopies(copy, *listed, true, order)) {
             Draft written = walker.draftOf(value);
-            if (Reference made = walker.hasFailed() ? Reference() : buildObjectMadeByCopyInWalkCopies(walker, written, value, order, source))
+            if (Reference made = walker.hasFailed() ? Reference() : buildObjectMadeByCopyInWalkCopies(walker, written, value, order, source, walkedUpTo, endOfRest))
                 walker.bind(value.id(), made);
+            if (endOfRest)
+                walker.walkStretch(inputBlock, walkedUpTo, walkedUpTo);
             return true;
         }
     }
@@ -476,16 +569,27 @@ bool buildCopyThatMakesObject(Walker& walker, const BodyValue& value)
     written.resultIsReturnedAtOnce = false;
     bool isTailCall = std::exchange(written.isTailCall, false);
 
-    Vector<uint32_t, 8> definitions = leavesNamesOut || operation.assigns() ? Vector<uint32_t, 8>() : findDefinitionsBehindCopyInWalkCopies(walker, value);
-    BlockID inputBlock = walker.currentBodyIndex().blockOf(value.id());
-    uint32_t walkedUpTo = value.id().index() - walker.currentBodyIndex().block(inputBlock).firstValue().index() + 1;
+    // Each order would walk it again, and only the object is handed on.
+    if (endOfRest && (orders.size() > 1 || !walker.stretchInArms(inputBlock, walkedUpTo, endOfRest).mentionedBehind.isEmpty()))
+        endOfRest = 0;
+    Vector<uint32_t, 8> definitions = leavesNamesOut || operation.assigns() || endOfRest ? Vector<uint32_t, 8>() : findDefinitionsBehindCopyInWalkCopies(walker, value);
     for (uint32_t place : definitions) {
         walker.walkStretch(inputBlock, walkedUpTo, place);
         walkedUpTo = place + 1;
         if (walker.isUnreachable() || walker.hasFailed())
             return true;
     }
+    uint32_t beginOfRest = walkedUpTo;
     auto defineNamesBehindCopy = [&](Reference object) -> Reference {
+        if (endOfRest) [[unlikely]] {
+            walker.bind(value.id(), object);
+            if (object)
+                walker.walkStretch(inputBlock, walkedUpTo, endOfRest);
+            walkedUpTo = beginOfRest;
+            for (uint32_t place = beginOfRest; place < endOfRest; ++place)
+                walker.bind(ValueID(firstValue + place), Reference());
+            return walker.isUnreachable() || walker.hasFailed() ? Reference() : walker.referenceOf(value.id());
+        }
         if (!object || definitions.isEmpty())
             return object;
         walker.bind(value.id(), object);
@@ -498,10 +602,16 @@ bool buildCopyThatMakesObject(Walker& walker, const BodyValue& value)
     };
 
     Reference made = buildArmsInWalkCopies(walker, source, orders.span(), plan.layoutsAreProven, written.origin(), [&](const CopiedOrderInWalkCopies& order, Reference tested) {
-        return defineNamesBehindCopy(buildObjectMadeByCopyInWalkCopies(walker, written, value, order, tested));
+        Reference boundBefore = walker.referenceBoundTo(operation.sourceOperand());
+        if (endOfRest) [[unlikely]]
+            walker.bind(operation.sourceOperand(), tested);
+        Reference built = defineNamesBehindCopy(buildObjectMadeByCopyInWalkCopies(walker, written, value, order, tested, walkedUpTo, endOfRest));
+        if (endOfRest) [[unlikely]]
+            walker.bind(operation.sourceOperand(), boundBefore);
+        return built;
     }, [&] {
         std::optional<Walker::ClosedArm> closedArm;
-        if (!definitions.isEmpty())
+        if (!definitions.isEmpty() || endOfRest)
             closedArm.emplace(walker);
         Draft asWritten = written;
         asWritten.isTailCall = isTailCall;
@@ -510,7 +620,8 @@ bool buildCopyThatMakesObject(Walker& walker, const BodyValue& value)
     });
     if (made)
         walker.bind(value.id(), made);
-    if (!definitions.isEmpty())
+    walkedUpTo = std::max(walkedUpTo, endOfRest);
+    if (!definitions.isEmpty() || endOfRest)
         walker.walkStretch(inputBlock, walkedUpTo, walkedUpTo);
     return true;
 }
@@ -883,17 +994,14 @@ static bool planFillOfLiteralInWalkCopies(const ObjectCopyInWalkCopies& copy, co
         return planSourceOfAssignmentInWalkCopies(copy, fill.source, mostArms, walker.isInLoop(), false);
     }
     auto definition = operation.as<Opcode::PropDefine>();
-    if (definition.objectOperand() != target || literal.names.contains(definition.valueOperand()) || !definition.key())
+    if (definition.objectOperand() != target || literal.names.contains(definition.valueOperand()))
         return false;
-    std::optional<FieldReference> found = findField(walker.program(), copy.layoutOfLiteral, definition.key());
-    if (!found || found->layout != copy.layoutOfLiteral || !isPlainPropertyInWalkCopies(walker, *found))
+    std::optional<FieldIndex> field = findFieldDefinedOnLiteralInWalkCopies(walker, copy.layoutOfLiteral, operation);
+    if (!field)
         return false;
-    fill.field = found->field;
+    fill.field = *field;
     fill.value = walker.referenceOf(definition.valueOperand());
-    if (!fill.value || !fill.value.isRecord())
-        return false;
-    Type type = walker.types().at(walker.typeOf(fill.value));
-    return type.isJavaScriptValue() && !(type.primitives & (Primitive::Absent | Primitive::Unspecified));
+    return true;
 }
 
 static ValueID literalThatWaysOfCopyMakeAnewInWalkCopies(Walker& walker, const BodyValue& copy)
@@ -1119,6 +1227,17 @@ bool fillLiteralInSight(Walker& walker, const BodyValue& firstCopy)
             filled = walker.addParameter(behindFills, { }, Representation::Cell);
         }
     }
+    uint32_t endOfRest = 0;
+    if (walker.program().expectsDecimals && numberOfArms == 1) [[unlikely]]
+        endOfRest = findRestOfLiteralThatComputesWithDecimals(walker, target, walkedUpTo);
+    std::optional<Walker::StretchInArms> rest;
+    if (endOfRest && asksTests && !leavesCopyOfCallee)
+        rest = walker.stretchInArms(block.id(), walkedUpTo, endOfRest);
+    Walker::ArmsThatMeet arms;
+    auto walkRest = [&] {
+        walker.walkStretch(block.id(), walkedUpTo, endOfRest);
+        walker.listArm(*rest, arms);
+    };
 
     auto fillAsWritten = [&] {
         walker.continueIn(asWritten);
@@ -1134,6 +1253,8 @@ bool fillLiteralInSight(Walker& walker, const BodyValue& firstCopy)
         walker.walkStretch(block.id(), placeOfFirstCopy, walkedUpTo);
         if (walker.isUnreachable() || walker.hasFailed())
             return;
+        if (rest)
+            return walkRest();
         if (!behindFills) {
             behindFills = walker.addBlock();
             filled = walker.addParameter(behindFills, { }, Representation::Cell);
@@ -1167,6 +1288,8 @@ bool fillLiteralInSight(Walker& walker, const BodyValue& firstCopy)
         if (walker.isUnreachable() || walker.hasFailed())
             return;
         if (first == fills.size()) {
+            if (endOfRest) [[unlikely]]
+                walkedUpTo = walkValuesAheadOfLiteral(walker, target, walkedUpTo, endOfRest, properties);
             object = buildLiteralInWalkCopies(walker, origin, properties);
             if (object && behindFills)
                 walker.jumpTo(behindFills, singleElementSpan(object));
@@ -1198,6 +1321,14 @@ bool fillLiteralInSight(Walker& walker, const BodyValue& firstCopy)
     }
     if (object)
         bindLiteralInWalkCopies(walker, *literal, object);
+    if (rest) [[unlikely]] {
+        if (object)
+            walkRest();
+        if (!walker.hasFailed())
+            walker.joinArms(*rest, arms, walker.addBlock());
+        bindLiteralInWalkCopies(walker, *literal, Reference());
+        walkedUpTo = endOfRest;
+    }
     walker.walkStretch(block.id(), walkedUpTo, walkedUpTo);
     return true;
 }

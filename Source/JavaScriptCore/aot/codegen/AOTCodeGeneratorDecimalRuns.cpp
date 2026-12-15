@@ -56,6 +56,12 @@ bool CodeGenerator::isReusedDecimal(ValueID value) const
     return m_reusedDecimals->contains(value);
 }
 
+// Turns that are laid out behind one another would let them go.
+bool CodeGenerator::carriesReusedDecimals(const Block& head) const
+{
+    return std::ranges::any_of(head.parameters(), [&](ValueID parameter) { return isReusedDecimal(parameter); });
+}
+
 void CodeGenerator::letGoOfDecimal(ValueID value, bool inLine)
 {
     DecimalEmitter& decimals = emitter<DecimalEmitter>();
@@ -65,7 +71,7 @@ void CodeGenerator::letGoOfDecimal(ValueID value, bool inLine)
         RELEASE_ASSERT(!reader || value == reader || value == decimals.valueThatHasWaited());
         return;
     }
-    if (reader && !m_isPassingHandlerArguments && m_reusedDecimals->leavesObjectOfOperand(reader))
+    if (reader && !m_isPassingHandlerArguments && m_reusedDecimals->leavesObjectOf(value, reader))
         return;
     // A landing pad serves the whole block.
     if (m_isPassingHandlerArguments || !decimals.objectsLetGoForRestOfBlock().get(object))
@@ -150,11 +156,12 @@ void CodeGenerator::letGoOfDecimalsReadBy(ValueID reader)
         forgetDecimals(m_reusedDecimals->objectsFoundBy(reader));
         emitter<DecimalEmitter>().objectsLetGoForRestOfBlock().merge(m_reusedDecimals->objectsFoundBy(reader));
     }
-    if (m_reusedDecimals->leavesObjectOfOperand(reader))
-        return;
     code().at(reader).forEachChild([&](ValueID operand) {
-        letGoOfDecimalForRestOfBlock(code().blockOf(reader), operand);
+        if (!m_reusedDecimals->leavesObjectOf(operand, reader))
+            letGoOfDecimalForRestOfBlock(code().blockOf(reader), operand);
     });
+    if (code().at(reader).opcode == Opcode::NewObject && isReusedDecimal(reader))
+        emitter<DecimalEmitter>().objectsLetGoForRestOfBlock().clear(m_reusedDecimals->objectOf(reader));
 }
 
 void CodeGenerator::letGoOfDecimalsAheadOf(std::span<const ValueID> values, size_t index)

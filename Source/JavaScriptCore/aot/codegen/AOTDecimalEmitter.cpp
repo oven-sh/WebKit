@@ -13,6 +13,7 @@
 #include "AOTCellAllocationEmitter.h"
 #include "AOTConversionEmitter.h"
 #include "AOTGlobalBindings.h"
+#include "AOTObjectWords.h"
 #include "AOTRuntimeCallEmitter.h"
 #include "DecimalObject.h"
 
@@ -64,7 +65,7 @@ std::optional<DecimalRun> DecimalEmitter::findRun(BlockID block, std::span<const
 
 const ReusedDecimals& DecimalEmitter::findReusedDecimals(std::span<const BlockID> order, const ScopedLambda<bool(BlockID, BlockID)>& dominates, const ScopedLambda<Effects(ValueID)>& effectsOf)
 {
-    m_reused = ReusedDecimals({ m_program, m_plan, types(), m_code, m_runs, order, dominates, effectsOf });
+    m_reused = ReusedDecimals({ m_program, m_plan, types(), m_code, m_runs, order, dominates, effectsOf, generator().keepsValuesInHeapFrame() });
     if (m_reused.numberOfObjects())
         m_reusedObjects = m_proc.addStackSlot(m_reused.numberOfObjects() * (m_reused.hasStoredObjects() ? 3 : 1) * sizeof(EncodedJSValue));
     return m_reused;
@@ -94,12 +95,50 @@ void DecimalEmitter::beginWithoutReusedObjects()
     }
 }
 
+// The collector colors what it finds in the frame before the program goes on. So a cell that has the header of a new one is as good as
+// new, unless the collector is at work and can find it elsewhere.
+CellPointer DecimalEmitter::olderCellOr(const ValueContext& birth, const MentionedAllocation& allocation, NOESCAPE const ScopedLambda<CellPointer()>& allocate)
+{
+    build().statistics().count(StatisticID::HoldersOfDecimalsReused);
+    unsigned object = m_reused.objectOf(birth.id());
+    TypedPointer name = wordThatNamesObjectOf(object);
+    LBasicBlock hasNone = newBlock();
+    ScopeFork scope = m_out.forkScope();
+    Join<CellPointer> join(m_out);
+    {
+        Machine::DeclaredAccessesSuspension suspension(m_out);
+        Boxed named(m_out.load64(name));
+        branchUnless(isNotEmpty(named), hasNone);
+        if (m_reused.isStored(object))
+            branchUnless(Condition(m_out.isZero32(m_out.load8ZeroExt32(instanceField(m_heaps.collectorState, AOT_INSTANCE_OFFSET(mutatorShouldBeFenced))))), hasNone);
+        CellPointer cell = unboxCell(named);
+        Pointer record = emitter<CellAllocationEmitter>().allocationSiteRecord(allocation);
+        auto wordOfRecord = [&](ptrdiff_t offset) {
+            return m_out.load64(m_out.address(m_heaps.entire(AbstractHeap::AllocatorState), record.value(), offset));
+        };
+        branchUnless(Condition(m_out.equal(m_out.load64(m_out.address(m_heaps.collectorState, cell.value(), 0)), wordOfRecord(AllocationSiteRecord::offsetOfHeader()))), hasNone);
+        LValue words = wordOfRecord(AllocationSiteRecord::offsetOfOrderAndShapeWords());
+        static_assert(std::endian::native == std::endian::little && offsetOfShapeWord == offsetOfOrderWord + sizeof(uint32_t));
+        storeField(cell, m_heaps.AOTObject_orderWord, Word32(m_out.castToInt32(words)));
+        storeField(cell, m_heaps.AOTObject_shapeWord, Word32(m_out.castToInt32(m_out.lShr(words, m_out.constInt32(32)))));
+        join.add(cell);
+    }
+
+    m_out.appendToJoin(hasNone, scope);
+    CellPointer made = allocate();
+    m_out.store64(boxCell(made).value(), name);
+    join.add(made);
+    return join.finishBehind(scope);
+}
+
 void DecimalEmitter::letGo(unsigned object, MayBranch mayBranch)
 {
     Machine::DeclaredAccessesSuspension suspension(m_out);
     TypedPointer name = wordThatNamesObjectOf(object);
-    if (m_reused.isStored(object)) {
+    if (m_reused.isStored(object) || m_reused.isHolder(object)) {
         m_out.store64(m_out.int64Zero, name);
+        for (size_t held : m_reused.objectsHeldBy(object))
+            letGo(held, mayBranch);
         return;
     }
     if (mayBranch == MayBranch::No) {
@@ -203,12 +242,13 @@ void DecimalEmitter::letGoOfAllAheadOf(ValueID suspension, MayBranch mayBranch)
     };
     std::ranges::for_each(m_code.liveAt(suspension), noteAlive);
     operationAt(suspension).forEachChild(noteAlive);
-    for (unsigned object = 0; object < m_reused.numberOfObjects(); ++object) {
-        if (m_objectsLetGoForRestOfBlock.set(object))
-            continue;
-        if (haveValues.get(object))
+    // A holder lets go of what it holds.
+    for (size_t object : haveValues) {
+        if (!m_objectsLetGoForRestOfBlock.set(object))
             letGo(object, mayBranch);
-        else
+    }
+    for (unsigned object = 0; object < m_reused.numberOfObjects(); ++object) {
+        if (!m_objectsLetGoForRestOfBlock.set(object))
             m_out.store64(m_out.int64Zero, wordThatNamesObjectOf(object));
     }
 }
@@ -310,7 +350,7 @@ auto DecimalEmitter::wordsOrLeave(Words words) -> Words
     return words;
 }
 
-auto DecimalEmitter::wordsOfEither(NOESCAPE const Invocable<Words(LBasicBlock)> auto& first, NOESCAPE const Invocable<Words()> auto& otherwise) -> Words
+auto DecimalEmitter::wordsOfEither(NOESCAPE const ScopedLambda<Words(LBasicBlock)>& first, NOESCAPE const ScopedLambda<Words()>& otherwise) -> Words
 {
     LBasicBlock otherCase = m_fastPathGenerator.newBlock();
     LBasicBlock continuation = m_fastPathGenerator.newBlock();
@@ -326,7 +366,7 @@ auto DecimalEmitter::wordsOfEither(NOESCAPE const Invocable<Words(LBasicBlock)> 
     return { m_out.phi(Machine::Int64, low, otherLow), m_out.phi(Machine::Int64, upper, otherUpper) };
 }
 
-auto DecimalEmitter::wordsInLineOr(NOESCAPE const Invocable<Words(LBasicBlock)> auto& inLine, NOESCAPE const Invocable<Words()> auto& byCall) -> Words
+auto DecimalEmitter::wordsInLineOr(NOESCAPE const ScopedLambda<Words(LBasicBlock)>& inLine, NOESCAPE const ScopedLambda<Words()>& byCall) -> Words
 {
     return m_computesInLine ? wordsOfEither(inLine, byCall) : byCall();
 }
@@ -472,7 +512,7 @@ auto DecimalEmitter::compute(const ValueContext& context, const DecimalCall& cal
 }
 
 template<typename T>
-T DecimalEmitter::compare(const DecimalCall& call, NOESCAPE const Invocable<T(LValue, LValue)> auto& ofIntegers, NOESCAPE const Invocable<T(Integer)> auto& ofOrder)
+T DecimalEmitter::compare(const DecimalCall& call, NOESCAPE const ScopedLambda<T(LValue, LValue)>& ofIntegers, NOESCAPE const ScopedLambda<T(Integer)>& ofOrder)
 {
     Words x = decimalIn(call.receiver).words;
     Words y = decimalIn(call.otherDecimal).words;
@@ -701,7 +741,8 @@ void DecimalEmitter::makeObject(const ValueContext& context)
     ScopeFork scope = m_out.forkScope();
     Join<Boxed> join(m_out);
     m_objectsLetGoForRestOfBlock.clear(object);
-    Boxed reused(m_out.load64(wordThatNamesObjectOf(object)));
+    ValueID lastThatSees = m_reused.lastThatSeesObjectBehind(context.id());
+    Boxed reused(lastThatSees && !m_run->find(lastThatSees) ? m_out.int64Zero : m_out.load64(wordThatNamesObjectOf(object)));
     branchUnless(isNotEmpty(reused), hasNone);
     if (!waits) {
         m_out.store64(words.low, wordOfReusedObject(unboxCell(reused), DecimalObject::offsetOfLow()));
