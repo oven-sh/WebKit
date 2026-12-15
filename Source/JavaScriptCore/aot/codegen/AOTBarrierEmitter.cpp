@@ -177,9 +177,11 @@ Condition BarrierEmitter::isBeyondBarrierThreshold(CellPointer owner)
         LValue header = m_out.load64(m_out.address(m_heaps.collectorState, owner.value(), 0));
         return Condition(m_out.aboveOrEqual(header, leastHeader));
     }
-    LValue threshold = m_out.load32(instanceField(m_heaps.collectorState, AOT_INSTANCE_OFFSET(barrierThreshold)));
+    auto loadThreshold = [&] { return m_out.load32(instanceField(m_heaps.collectorState, AOT_INSTANCE_OFFSET(barrierThreshold))); };
+    // Where loads may race, only the last one from a heap is fused into the comparison.
+    LValue threshold = m_out.procedure().loadsMayRace() ? nullptr : loadThreshold();
     LValue state = m_out.load8ZeroExt32(m_out.address(m_heaps.collectorState, owner.value(), JSCell::cellStateOffset()));
-    return Condition(m_out.above(state, threshold));
+    return Condition(m_out.above(state, threshold ? threshold : loadThreshold()));
 }
 
 void BarrierEmitter::elementBarrierAfterStore(const ValueContext& store, CellPointer array, std::span<const Boxed> stored)
