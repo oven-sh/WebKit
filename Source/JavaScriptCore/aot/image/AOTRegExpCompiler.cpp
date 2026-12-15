@@ -352,6 +352,7 @@ static RegExpCodeOrFailureReason generateRegExpCode(const RegExpCompilerInputs& 
         .policy = policy,
         .createCodeAddressing = [&](ImageAssembler& jit) -> std::unique_ptr<Yarr::CodeAddressing> {
             auto addressing = makeUnique<ImageCodeAddressing>(jit, reachWithinBody, inputs.assemblerPolicy, inputs.context);
+            jit.markTargetOfCalls();
             if (bitParallel)
                 emitBitParallelRegExp(jit, *addressing, *bitParallel);
             return addressing;

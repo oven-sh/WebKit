@@ -100,7 +100,7 @@ Not signed: the targets of calls and jumps through memory (the words of closures
 
 ## Marked branch targets
 
-With `ENABLE(BRANCH_TARGET_IDENTIFICATION)` (ARM64 Linux, on in the hardened lanes) an image marks the places that a branch through a register may arrive at, and its code is mapped with `PROT_BTI`. A branch to any other instruction of the image ends the process with `SIGILL`. As with signing there is no option, and the marks are hints: on a processor without `FEAT_BTI` the image runs unguarded.
+With `ENABLE(BRANCH_TARGET_IDENTIFICATION)` (ARM64 Linux, on in the hardened lanes) an image marks the places that a branch through a register may arrive at, and its code is mapped with `PROT_BTI`. A branch to any other instruction of the image ends the process with `SIGILL`. As with signing there is no option, and the marks are hints: on a processor without `FEAT_BTI` the image runs unguarded. So it does in a sandbox that refuses both `mprotect()` and `mmap()` with `PROT_EXEC`.
 
 The assembler cannot do this by itself, because it does not know which labels have their address kept. Whoever keeps one marks it, directly behind the label:
 

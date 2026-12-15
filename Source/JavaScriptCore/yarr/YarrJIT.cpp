@@ -14112,7 +14112,6 @@ static std::unique_ptr<CodeGenerationAttempt> generateAttempt(const CodeGenerati
 {
     auto attempt = makeUnique<CodeGenerationAttempt>();
     attempt->addressing = request.createCodeAddressing(attempt->jit);
-    attempt->jit.markTargetOfCalls();
     GeneratorSettings settings { *attempt->addressing, request.policy, frameMode, attempt->stackCheck, request.remembersFailedSearches };
     attempt->generator = makeUnique<YarrGenerator<YarrJITDefaultRegisters>>(attempt->jit, settings, request.codeBlock, attempt->registers, request.pattern, request.patternString, request.charSize, request.executionMode, request.sampleString);
     bool didGenerate = attempt->generator->generateCode();

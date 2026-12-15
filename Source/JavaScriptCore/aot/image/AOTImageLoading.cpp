@@ -528,14 +528,11 @@ static const void* guardCodeWhereItIsLoaded(std::span<const uint8_t> executableC
 #if ENABLE(BRANCH_TARGET_IDENTIFICATION)
     auto* code = const_cast<uint8_t*>(executableCode.data());
     const int protection = protectionOfCodeWithMarkedBranchTargets();
-    if (protection == (PROT_READ | PROT_EXEC) || !mprotect(code, executableCode.size(), protection))
-        return code;
-    // A seccomp filter that this process has inherited may refuse mprotect() whatever has PROT_EXEC.
-    bool isMappedAgain = position && mmap(code, executableCode.size(), protection, MAP_PRIVATE | MAP_FIXED, static_cast<int>(position->descriptor), position->offset + codeOffset) == code;
-    return isMappedAgain ? code : nullptr;
-#else
-    return executableCode.data();
+    // A seccomp filter that this process has inherited may refuse mprotect() whatever has PROT_EXEC. Where it refuses mmap() too, the code runs unguarded.
+    if (protection != (PROT_READ | PROT_EXEC) && mprotect(code, executableCode.size(), protection) && position)
+        (void)mmap(code, executableCode.size(), protection, MAP_PRIVATE | MAP_FIXED, static_cast<int>(position->descriptor), position->offset + codeOffset);
 #endif
+    return executableCode.data();
 }
 #endif
 
@@ -564,8 +561,10 @@ static const void* mapCodeOfImage(std::span<const uint8_t> bytes, std::optional<
     if (position)
         mapping = mapCode(position->descriptor, position->offset + header.codeOffset, size, executableSize);
 #if OS(LINUX) && !defined(BUN_REFUSES_EXECUTE_ONLY_START)
-    if (!mapping && isLoadedExecutable && guardCodeWhereItIsLoaded(code.first(executableSize), position, header.codeOffset))
+    if (!mapping && isLoadedExecutable) {
+        guardCodeWhereItIsLoaded(code.first(executableSize), position, header.codeOffset);
         mapping = moveLoadedCode(code, header, !segment->isWhereItWasLinked);
+    }
 #endif
     if (mapping) {
 #if defined(BUN_HARDENED)
