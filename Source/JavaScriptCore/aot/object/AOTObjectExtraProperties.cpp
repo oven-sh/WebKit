@@ -14,6 +14,7 @@
 #include "AOTPendingStars.h"
 #include "AOTPropertyCaches.h"
 #include "AOTPropertyCachesAnswers.h"
+#include "AOTPropertyCachesKeys.h"
 #include "AOTRuntimeReporter.h"
 #include "AOTState.h"
 #include "AOTVector.h"
@@ -810,6 +811,25 @@ JSObject* extraPropertiesIfCreated(const Object& object)
         return nullptr;
     JSObject* cell = cellInPlaceOfExtraProperties(object);
     return cell->type() == InternalFieldTupleType ? nullptr : cell;
+}
+
+NEVER_INLINE JSValue tryGetSparseElement(const Object& object, JSValue key)
+{
+    JSObject* extra = extraPropertiesIfCreated(object);
+    if (!extra || !hasAnyArrayStorage(extra->indexingType()) || TypeInfo::overridesGetOwnPropertySlot(extra->inlineTypeFlags()))
+        return { };
+    ASSERT(!object.isRestricted());
+    std::optional<uint32_t> index = indexOfKey(key);
+    ArrayStorage* storage = extra->butterflyWithoutLock()->arrayStorage();
+    if (!index || *index >= storage->length())
+        return { };
+    if (*index < storage->vectorLength())
+        return storage->m_vector[*index].get();
+    SparseArrayValueMap* map = storage->m_sparseMap.get();
+    if (!map)
+        return { };
+    auto entry = map->find(*index);
+    return entry == map->notFound() || entry->attributes() ? JSValue() : entry->get();
 }
 
 JSObject* Object::extraPropertiesSlow() const

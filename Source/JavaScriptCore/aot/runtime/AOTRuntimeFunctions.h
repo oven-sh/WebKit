@@ -60,6 +60,14 @@ struct EnumeratedKey {
 
 JSPropertyNameEnumerator* enumeratorFor(JSGlobalObject*, JSValue object);
 EnumeratedKey findEnumeratedKey(JSGlobalObject*, JSPropertyNameEnumerator*, JSValue object, uint64_t position);
+EnumeratedKey findEnumeratedKeyWithThreads(JSGlobalObject*, JSPropertyNameEnumerator*, JSValue object, uint64_t position);
+
+ALWAYS_INLINE EnumeratedKey lockAndFindEnumeratedKey(JSGlobalObject* globalObject, JSPropertyNameEnumerator* enumerator, JSValue object, uint64_t position)
+{
+    if (threadsEnabled()) [[unlikely]]
+        return findEnumeratedKeyWithThreads(globalObject, enumerator, object, position);
+    return findEnumeratedKey(globalObject, enumerator, object, position);
+}
 
 void initializeIterationWords(Instance&);
 void appendElementsOfList(JSGlobalObject*, JSArray* target, JSArray* source);
