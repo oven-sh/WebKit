@@ -76,6 +76,7 @@ struct alignas(16) ThreadFiber final : ThreadParker {
     uint8_t reluctance { 0 };
     bool wakesNeighbors { false };
     bool waitsForLock { false };
+    bool isDependent { false };
     bool isOfferedToWaker { false };
     bool hasRunBriefly { false };
     // During its first run on the carrier of its waker.
@@ -184,6 +185,8 @@ public:
     inline void add(JSThread*, unsigned indexOfCarrier);
     bool tryTake(JSThread*, bool isOwner);
     JSThread* takeNewest();
+    // Those nearest to the oldest and the newest, which stay in the queue. The cursor saves looking at the other shares again.
+    std::array<JSThread*, 2> findEndsOfShare(unsigned share, unsigned numberOfShares, uint32_t* cursor);
     // Null once the oldest has been passed over so often.
     JSThread* takeSecondOldest(uint32_t limit);
     // Notes from which end the owner joins, given that it has to wait for this Thread.
@@ -403,6 +406,11 @@ private:
     ThreadFiber* findNext();
     ThreadFiber* findNextOutOfLine();
     ThreadFiber* findNewThread();
+    // See "Threads that join each other" in docs/Threads.md.
+    void beginDependency(JSThread* joined);
+    void endDependency();
+    JSThread* takeInOrder(bool isHost);
+    JSThread* takeEarliest(bool ofOwnShare, bool onlyOutsider, MonotonicTime);
     bool mayRun(JSThread*);
     ThreadFiber* fiberForNewThread(JSThread*);
     ThreadFiber* handleRequests();
@@ -570,6 +578,22 @@ private:
     // What it has found while it was idle.
     ThreadCarrier* m_victim { nullptr };
     bool m_victimIsStranded { false };
+    // The last Thread that it has started in order, or resumed in join(), is waiting for an earlier one.
+    Published<bool> m_looksAhead;
+    // What it may take then. The monitor only changes it from Nothing.
+    enum class Reach : uint8_t { OwnShare, Nothing, AnyShare };
+    std::atomic<Reach> m_reach { Reach::OwnShare };
+    // While it takes outsiders, which get as much time as the last Thread of the graph took.
+    MonotonicTime m_endOfTurnOfOutsiders { MonotonicTime::infinity() };
+    MonotonicTime m_startOfTurnOfGraph;
+    uint32_t m_versionOfShares { 0 };
+    unsigned m_numberOfDependents { 0 };
+    Published<uint32_t> m_numberOfEndedDependencies;
+    // By the index of the queue's carrier.
+    Vector<uint32_t> m_cursorsOfShare;
+    // Since the last dependency.
+    unsigned m_numberOfStartsInOrder { 0 };
+    MonotonicTime m_timeOfFirstStartInOrder;
 
     // Those that have not run since the collector scanned them are first.
     Vector<ThreadFiber*> m_fibers;
@@ -676,6 +700,11 @@ private:
     Sighting m_sightingOfSameThread;
     Sighting m_sightingOfOwnWork;
     Sighting m_sightingOfIdle;
+    Sighting m_sightingOfDependents;
+    uint32_t m_lastSeenProgress { 0 };
+    uint64_t m_finishedInPoolAtProgress { 0 };
+    // It has run one Thread while the others have ended many.
+    Published<bool> m_hasNoShare;
 
     // Under the pool's lock.
     RefPtr<Thread> m_nativeThread;
@@ -740,7 +769,7 @@ private:
         unsigned numberOfOffers { 0 };
         bool hasOverdueOffer { false };
         unsigned numberOfOpen { 0 };
-        // Private since a wait for a Lock, which a further Thread would probably want too. Zero if they are to be replaced all the same.
+        // Private since a wait for a Lock, or as a dependent, where a further Thread would probably wait too. Zero if they are to be replaced all the same.
         unsigned numberBehindLocks { 0 };
         bool isAnyBehindLock { false };
         unsigned numberOfEmpty { 0 };
@@ -756,6 +785,14 @@ private:
     using Engrossed = ThreadCarrier::Engrossed;
     ThreadCarrier* findStranded(const Survey&, std::span<ThreadCarrier* const>, MonotonicTime);
     bool needsCarrierForStranded(const Survey&) const;
+    unsigned quotaOfFibers(const Survey& survey, unsigned ownFibers) const
+    {
+        unsigned fewest = std::min(survey.fewestFibers, ownFibers);
+        return isFull(survey) ? fewest + fewest / 4 : 0;
+    }
+    bool startsInOrder() const { return m_orderedStarter != noStarter; }
+    void stopStartingInOrder() { m_orderedStarter = noStarter; }
+    void watchShares(const Survey&, MonotonicTime);
     unsigned width() const { return std::min(m_targetSize, m_numberOfCores); }
     bool canHost(const Survey&) const;
     bool hasFreeCore(const Survey&, unsigned otherSpinners = 0, unsigned alsoRunning = 0) const;
@@ -801,6 +838,10 @@ private:
     Published<bool> m_keepsThreadsApart;
     Published<bool> m_growsDespiteLocks;
     Published<bool> m_isAnyEngrossed;
+    // The ID of the Thread whose Threads join each other.
+    static constexpr uint64_t noStarter = UINT64_MAX;
+    Published<uint64_t> m_orderedStarter { noStarter };
+    std::atomic<uint32_t> m_versionOfShares { 0 };
     Published<unsigned> m_mostThreadsKeptApart;
     // Threads only move between carriers that began in the same one.
     const void* m_firstRealm { nullptr };

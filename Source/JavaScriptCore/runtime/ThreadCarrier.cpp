@@ -131,6 +131,40 @@ JSThread* UnstartedThreads::takeNewest()
     return thread;
 }
 
+std::array<JSThread*, 2> UnstartedThreads::findEndsOfShare(unsigned share, unsigned numberOfShares, uint32_t* cursor)
+{
+    auto isInShare = [&](JSThread* thread) {
+        if (!thread)
+            return false;
+        // The shares take turns, and skip some now and then. Or every eighth Thread, which may be the one with the work, would be in the same.
+        uint32_t id = thread->id();
+        return (id + intHash(id / (4 * numberOfShares))) % numberOfShares == share;
+    };
+    lock();
+    uint32_t end = m_end;
+    uint32_t position = m_oldest;
+    if (cursor)
+        position += std::clamp<int32_t>(*cursor - position, 0, end - position);
+    while (position != end && !isInShare(slot(position)))
+        ++position;
+    std::array<JSThread*, 2> ends { };
+    if (position != end) {
+        ends.fill(slot(position));
+        // Only the owner can trim this end.
+        constexpr uint32_t mostToLookAt = 256;
+        for (uint32_t last = end - 1; last != position && end - last <= mostToLookAt; --last) {
+            if (isInShare(slot(last))) {
+                ends[1] = slot(last);
+                break;
+            }
+        }
+    }
+    m_isLocked.store(false, std::memory_order_release);
+    if (cursor)
+        *cursor = position;
+    return ends;
+}
+
 ALWAYS_INLINE size_t UnstartedThreads::takeOldest(std::span<JSThread*> threads)
 {
     size_t count = 0;
@@ -1337,6 +1371,128 @@ NEVER_INLINE bool ThreadCarrier::spinForNews()
     return false;
 }
 
+NEVER_INLINE void ThreadCarrier::beginDependency(JSThread* joined)
+{
+    constexpr unsigned dependentsUntilOrder = 4;
+    m_looksAhead = true;
+    // The links of a chain cannot run at the same time, so they are best left together.
+    if (joined->id() + 1 == m_member->threadID || std::exchange(m_current->isDependent, true))
+        return;
+    ++m_numberOfDependents;
+    m_numberOfStartsInOrder = 0;
+    if (m_numberOfDependents < dependentsUntilOrder || m_isPrivate)
+        return;
+    if (!m_pool.startsInOrder())
+        ++m_pool.m_versionOfShares;
+    if (uint64_t starter = m_member->thread->idOfStarter(); starter != m_pool.m_orderedStarter)
+        m_pool.m_orderedStarter = starter;
+}
+
+ALWAYS_INLINE void ThreadCarrier::endDependency()
+{
+    m_looksAhead = false;
+    m_reach.store(Reach::OwnShare, std::memory_order_relaxed);
+    ++m_numberOfEndedDependencies;
+    m_numberOfDependents -= std::exchange(m_current->isDependent, false);
+}
+
+// An outsider is a Thread of another starter than that of the graph.
+JSThread* ThreadCarrier::takeEarliest(bool ofOwnShare, bool onlyOutsider, MonotonicTime now)
+{
+    auto all = m_pool.carriersInUse(*this);
+    uint64_t starter = m_pool.m_orderedStarter;
+    unsigned share = 0;
+    unsigned numberOfShares = 1;
+    if (ofOwnShare) {
+        for (ThreadCarrier* other : all) {
+            if (other != this && other->takesThreads() && !other->m_isStuck && !other->m_hasNoShare) {
+                ++numberOfShares;
+                share += other->m_index < m_index;
+            }
+        }
+        while (m_cursorsOfShare.size() < all.size())
+            m_cursorsOfShare.append(all[m_cursorsOfShare.size()]->m_unstarted.positionOfOldest());
+    }
+    Seconds slice = Seconds::fromMicroseconds(Options::jsThreadTimeSlice());
+    auto outsiderGoesFirst = [&](ThreadCarrier& owner) {
+        if (&owner == this || m_looksAhead)
+            return true;
+        return now < m_endOfTurnOfOutsiders && ((owner.m_inbox.load() & isIdleBit) || owner.m_sightingOfUnstarted.age(owner.m_unstarted.timesEmptied(), now) >= slice);
+    };
+    auto find = [&]() -> std::pair<JSThread*, ThreadCarrier*> {
+        std::pair<JSThread*, ThreadCarrier*> earliest;
+        for (size_t offset = 0; offset < all.size(); ++offset) {
+            ThreadCarrier& owner = *all[(m_index + offset) % all.size()];
+            if (!owner.m_unstarted.size())
+                continue;
+            // Either end can be the earliest, because stealUpTo() turns them round.
+            auto ends = owner.m_unstarted.findEndsOfShare(share, numberOfShares, ofOwnShare ? &m_cursorsOfShare[owner.m_index] : nullptr);
+            // A recursion goes on depth first.
+            if (&owner == this)
+                std::ranges::reverse(ends);
+            for (JSThread* thread : ends) {
+                if (!thread)
+                    break;
+                if (thread->idOfStarter() != starter && outsiderGoesFirst(owner))
+                    return { thread, &owner };
+                if (!onlyOutsider && (!earliest.first || thread->id() < earliest.first->id()))
+                    earliest = { thread, &owner };
+            }
+        }
+        return earliest;
+    };
+    for (;;) {
+        auto [thread, owner] = find();
+        if (!thread)
+            return nullptr;
+        if (owner->m_unstarted.tryTake(thread, owner == this)) {
+            m_counts.stolen += owner != this;
+            if (thread->idOfStarter() == starter) {
+                m_startOfTurnOfGraph = now;
+                m_endOfTurnOfOutsiders = MonotonicTime::infinity();
+            } else if (m_endOfTurnOfOutsiders.isInfinity())
+                m_endOfTurnOfOutsiders = now + std::min(now - m_startOfTurnOfGraph, slice);
+            return thread;
+        }
+    }
+}
+
+NEVER_INLINE JSThread* ThreadCarrier::takeInOrder(bool isHost)
+{
+    MonotonicTime now = MonotonicTime::now();
+    auto survey = m_pool.survey(*this, now);
+    if (!survey.numberOfUnstarted) {
+        m_pool.stopStartingInOrder();
+        return nullptr;
+    }
+    ++m_timesOutOfWork;
+    if (!isHost && (m_fibers.size() > m_pool.quotaOfFibers(survey, m_fibers.size()) || (!m_unstarted.size() && survey.numberOfRunning > m_pool.m_numberOfCores)))
+        return nullptr;
+    if (uint32_t version = m_pool.m_versionOfShares.load(std::memory_order_relaxed); std::exchange(m_versionOfShares, version) != version) {
+        m_reach.store(Reach::OwnShare, std::memory_order_relaxed);
+        m_cursorsOfShare.shrink(0);
+        m_numberOfStartsInOrder = 0;
+    }
+    bool keepsToShare = m_looksAhead && m_reach.load(std::memory_order_relaxed) != Reach::AnyShare;
+    JSThread* thread = takeEarliest(keepsToShare, false, now);
+    if (keepsToShare) {
+        thread = thread ?: takeEarliest(false, true, now);
+        m_reach.store(thread ? Reach::OwnShare : Reach::Nothing, std::memory_order_relaxed);
+    }
+    if (!thread)
+        return nullptr;
+    m_looksAhead = false;
+
+    // Batches get another try once the order has cost as much as a bad batch would.
+    constexpr Seconds costOfStart = 1_us;
+    constexpr unsigned threadsLostToBadBatch = 16;
+    if (unsigned starts = m_numberOfStartsInOrder++; !starts)
+        m_timeOfFirstStartInOrder = now;
+    else if (starts * costOfStart > threadsLostToBadBatch * (now - m_timeOfFirstStartInOrder) / starts)
+        m_pool.stopStartingInOrder();
+    return thread;
+}
+
 NEVER_INLINE ThreadFiber* ThreadCarrier::findNewThread()
 {
     ThreadCarrier* victim = std::exchange(m_victim, nullptr);
@@ -1347,6 +1503,8 @@ NEVER_INLINE ThreadFiber* ThreadCarrier::findNewThread()
     m_mayHaveThreads = true;
     if (JSThread* thread = acceptInvitation())
         return fiberForNewThread(thread);
+    if (m_pool.startsInOrder() && !(victim && m_victimIsStranded)) [[unlikely]]
+        return fiberForNewThread(takeInOrder(victim));
     // The next invitation usually comes sooner than a survey would end.
     if (m_isHelping && !victim && !m_unstarted.size())
         return nullptr;
@@ -1359,8 +1517,7 @@ NEVER_INLINE ThreadFiber* ThreadCarrier::findNewThread()
     if (m_unstarted.size() && (victim || m_fibers.size() <= m_quotaOfFibers))
         return fiberForNewThread(m_unstarted.takeNewest());
     auto survey = m_pool.survey(*this, MonotonicTime::now());
-    unsigned fewest = std::min<unsigned>(survey.fewestFibers, m_fibers.size());
-    m_quotaOfFibers = m_pool.isFull(survey) ? fewest + fewest / 4 : 0;
+    m_quotaOfFibers = m_pool.quotaOfFibers(survey, m_fibers.size());
     if (m_fibers.size() > m_quotaOfFibers)
         return nullptr;
     if (m_unstarted.size())
@@ -2368,7 +2525,8 @@ void ThreadCarrier::join(JSThread* thread, ThreadWait* wait)
     m_vm->didReachSynchronizationPoint();
     uint32_t index = thread->m_indexOfQueue.load(std::memory_order_acquire);
     // Neither can move while one runs above the other, and a Thread of another starter is likely to wait for further ones.
-    bool mayNest = !m_pool.m_movesThreads || thread->m_starter.get() == m_member->thread;
+    bool spreadsThreads = m_pool.m_movesThreads || (m_numberOfDependents && !m_isPrivate && thread->id() < m_member->threadID && thread->idOfStarter() == m_pool.m_orderedStarter);
+    bool mayNest = !spreadsThreads || thread->starter() == m_member->thread;
     if (index != JSThread::notQueued && mayNest && currentStackPointer() > m_currentStack->limitOfNesting) [[likely]] {
         bool hostHasState = lookAtHost();
         if (runsJoinedThreads() && !m_eventLoop && (index == m_index ? m_unstarted.tryTake(thread, true) : m_pool.carriers()[index]->m_unstarted.tryTake(thread, false))) [[likely]] {
@@ -2392,7 +2550,11 @@ NEVER_INLINE void ThreadCarrier::waitUntilFinished(JSThread* thread, ThreadWait*
             m_unstarted.didMiss(thread);
         m_keepsOrderOfJoins = m_unstarted.areJoinedOldestFirst;
     }
+    if (!isRoot() && !m_pool.m_movesThreads && thread->id() < m_member->threadID && thread->starter() != m_member->thread)
+        beginDependency(thread);
+    auto endOfWait = makeScopeExit([&] { endDependency(); });
     auto parkInWait = [&](ThreadWaiter* waiter) {
+        endOfWait.release();
         wait->cells[0] = thread;
         wait->words[0] = std::bit_cast<uintptr_t>(waiter);
         wait->parkAndThen(fiber, endJoin);
@@ -2428,6 +2590,7 @@ uintptr_t ThreadCarrier::endJoin(VM& vm, ThreadWait& wait)
     ThreadCarrier& carrier = of(vm);
     auto* thread = uncheckedDowncast<JSThread>(wait.cells[0]);
     RefPtr waiter = adoptRef(std::bit_cast<ThreadWaiter*>(wait.words[0]));
+    carrier.endDependency();
     carrier.m_member->thread->setJoined(nullptr);
     if (!vm.exceptionForInspection()) [[likely]]
         return JSValue::encode(thread->resultOfJoin(uncheckedDowncast<JSGlobalObject>(wait.cells[1]), vm));
@@ -2725,7 +2888,7 @@ NEVER_INLINE bool ThreadCarrier::runTurns(ThreadFiber& fiber, JSThread* thread)
 // A joiner that has lent its core usually joins its other Threads next, so those go first. If they take long, a worker finds it.
 ALWAYS_INLINE JSThread* ThreadCarrier::takeThreadForSameFiber()
 {
-    if (hasReadyFiber() || m_inbox.load(std::memory_order_relaxed) || m_requests.load(std::memory_order_relaxed) || !takesThreads() || m_fibers.size() > m_quotaOfFibers + 1
+    if (hasReadyFiber() || m_inbox.load(std::memory_order_relaxed) || m_requests.load(std::memory_order_relaxed) || !takesThreads() || m_pool.startsInOrder() || m_fibers.size() > m_quotaOfFibers + 1
         || !m_currentStack->waitingForPinnedOccupant.isEmpty() || (m_hasSharedFibers && m_pool.m_keepsThreadsApart))
         return nullptr;
     JSThread* thread = m_unstarted.size() ? m_unstarted.takeNewest() : nullptr;

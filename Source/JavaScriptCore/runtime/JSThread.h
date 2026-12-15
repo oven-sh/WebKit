@@ -140,6 +140,12 @@ public:
     bool isFailureUnhandled();
     bool hasJoiner() const { return m_hasJoiner.load(); }
     JSThread* starter() const { return m_starter.get(); }
+    // Zero for the root, and usually once this has finished.
+    uint64_t idOfStarter() const
+    {
+        JSThread* thread = WTF::opaque(starter());
+        return thread ? thread->id() : 0;
+    }
     void addJoiner(Ref<ThreadWaiter>&&);
     Exception* uncaughtException(VM&);
 

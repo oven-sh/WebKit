@@ -89,6 +89,22 @@ Outside of this section and the one above, "thread" means a carrier.
   It preempts, at a poll of JavaScript or WebAssembly code, a Thread that has kept another of its carrier waiting for `jsThreadTimeSlice`. It starts Threads that have
   waited long although every core is busy, first on spare carriers.
 
+### Threads that join each other
+
+In a build graph each task joins earlier ones. A Thread that blocks takes a microsecond to start, so one carrier could start the whole graph while the others run one task each, and then have to run it alone.
+A fiber is a *dependent* while it waits in `join()` for an earlier Thread, other than the one that was started just before it. When a carrier has four, the pool starts Threads *in order*:
+
+- A carrier takes one Thread at a time, that with the lowest ID in any queue. It is the least likely to wait.
+- If that one waits too, the carrier looks ahead, but only in its share of the IDs. So each part of the graph is spread over all carriers, including those that are busy now.
+  For the same reason `join()` does not run an earlier Thread of the graph on a carrier that has a dependent. That Thread waits for its turn.
+- At the end of its share a carrier is idle, although one of the other Threads might be able to run. If none of its dependents is resumed, it takes those too:
+  after 50 time slices, times the square of the part of the carriers that are running (`watchShares()`). A carrier has no share once it has run one Thread while the others have ended 16 each.
+- A Thread of another starter than that of the graph goes first on its own carrier and on one that looks ahead. Elsewhere such Threads get up to half of the time, if their own is idle or their queue has not been empty for a time slice.
+- When few enough are left to be [kept apart](#keeping-threads-apart), a private carrier that waits in such a `join()` counts as behind a `Lock`.
+
+That ends when the queues are empty, or after many starts without a dependent. It does not begin while Threads can move, or while they are kept apart.
+Other waits do not count, and nor does a graph whose tasks start their own inputs. Those can still pile up on one carrier.
+
 ### Moving Threads
 
 Compiled code only (`ThreadMigration.cpp`, with `useJSThreadMigration=1`, see [Platforms](#platforms)), and not under a limit on memory or once carriers can be of several realms. A Thread that cannot move stays, which is always correct.

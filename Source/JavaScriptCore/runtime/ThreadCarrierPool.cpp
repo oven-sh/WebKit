@@ -80,7 +80,8 @@ auto ThreadCarrierPool::survey(ThreadCarrier& first, MonotonicTime now) -> Surve
         if (!carrier.takesThreads() || (carrier.m_isStuck && !isIdle)) {
             result.numberOfRunning += !isIdle && !carrier.m_isStuck && carrier.runsJoinedThreads();
             result.numberOfLongRunning += !isIdle && carrier.m_isStuck && !carrier.isInBlockingCall();
-            result.numberBehindLocks += carrier.m_isPrivate && carrier.m_lastWaitWasForLock && (isIdle || !carrier.m_isStuck) && carrier.runsJoinedThreads();
+            bool isBehindOthers = carrier.m_lastWaitWasForLock || (isIdle && startsInOrder() && carrier.m_looksAhead);
+            result.numberBehindLocks += carrier.m_isPrivate && isBehindOthers && (isIdle || !carrier.m_isStuck) && carrier.runsJoinedThreads();
             continue;
         }
         unsigned fibers = carrier.m_numberOfFibers;
@@ -88,6 +89,8 @@ auto ThreadCarrierPool::survey(ThreadCarrier& first, MonotonicTime now) -> Surve
         result.numberOfRunning += !isIdle;
         result.numberOfEmpty += !fibers;
         result.numberOfCrowded += m_movesThreads && !m_hasSeveralRealms && !isIdle && carrier.numberOfFibers() > 1;
+        if (isIdle && startsInOrder() && carrier.m_reach.load(std::memory_order_relaxed) == ThreadCarrier::Reach::Nothing) [[unlikely]]
+            continue;
         if (!fibers || (isIdle && !isWanted))
             result.fewestFibers = std::min(result.fewestFibers, fibers);
         if (isIdle && !isWanted && fibers < fibersOfHost) {
@@ -257,7 +260,7 @@ bool ThreadCarrierPool::hasWorkFor(ThreadCarrier& carrier, const Survey& survey)
             return true;
         wakeWorkerFor(*survey.taker);
     }
-    if (survey.withNews && !survey.numberOfUnstarted)
+    if (survey.withNews && (!survey.numberOfUnstarted || (startsInOrder() && !survey.host)))
         wakeWorkerFor(*survey.withNews);
     carrier.m_victimIsStranded = survey.stranded;
     if (survey.stranded) [[unlikely]] {
@@ -999,6 +1002,38 @@ COLD void ThreadCarrierPool::startOverdueThreads(const Survey& survey, Monotonic
     m_numberOfOverdueStarts = std::min(2 * m_numberOfOverdueStarts, limit);
 }
 
+// A Thread that could run may be in the share of a busy carrier. The more carriers are idle, the more that costs, and the less harm it does if they take all.
+void ThreadCarrierPool::watchShares(const Survey& survey, MonotonicTime now)
+{
+    using Reach = ThreadCarrier::Reach;
+    assertIsHeld(m_lock);
+    if (!survey.numberOfUnstarted)
+        return stopStartingInOrder();
+    double busy = std::min(1.0, static_cast<double>(survey.numberOfRunning) / width());
+    Seconds patience = m_keepsThreadsApart ? 0_s : busy * busy * slicesUntilOverdueIfThreadsEnd * Seconds::fromMicroseconds(Options::jsThreadTimeSlice());
+    constexpr unsigned threadsUntilShareIsLost = 16;
+    uint64_t finished = 0;
+    for (ThreadCarrier* carrier : carriers())
+        finished += carrier->m_numberOfFinishedThreads;
+    for (ThreadCarrier* carrier : carriers().subspan(1)) {
+        uint32_t progress = carrier->m_numberOfSwitches + carrier->m_numberOfEntries;
+        if (std::exchange(carrier->m_lastSeenProgress, progress) != progress || (carrier->m_inbox.load() & ThreadCarrier::isIdleBit))
+            carrier->m_finishedInPoolAtProgress = finished;
+        if (bool hasNoShare = finished - carrier->m_finishedInPoolAtProgress > threadsUntilShareIsLost * width(); hasNoShare != carrier->m_hasNoShare) {
+            carrier->m_hasNoShare = hasNoShare;
+            ++m_versionOfShares;
+        }
+
+        Reach reach = carrier->m_reach.load(std::memory_order_relaxed);
+        if (reach != Reach::Nothing)
+            continue;
+        bool isOverdue = carrier->m_sightingOfDependents.age(carrier->m_numberOfEndedDependencies + m_versionOfShares.load(std::memory_order_relaxed), now) >= patience;
+        // Otherwise it only looks for new Threads.
+        if (carrier->m_reach.compare_exchange_strong(reach, isOverdue ? Reach::AnyShare : Reach::OwnShare))
+            wakeWorkerFor(*carrier);
+    }
+}
+
 bool ThreadCarrierPool::updateWhetherToKeepThreadsApart()
 {
     // In this order, Threads that come and go meanwhile make the count too low, and not too high.
@@ -1070,6 +1105,8 @@ void ThreadCarrierPool::runMonitor()
         updateWhetherToKeepThreadsApart();
         updateCarriersInUse(now);
         Survey found = survey(m_root, now);
+        if (startsInOrder())
+            watchShares(found, now);
         // The new Threads may have nothing to do with those Locks, or be what a holder waits for. So that may take only a tenth of the time.
         Seconds sinceLastLook = now - std::exchange(timeOfLastLook, now);
         Seconds mostTimeLost = 100 * Seconds::fromMicroseconds(Options::jsThreadTimeSlice());
