@@ -140,6 +140,8 @@ ALWAYS_INLINE_INTO_OTHER_FILES ValueID CastEmitter::unboxingBehindTestForInt32(c
         return false;
     };
     for (ValueID id : m_code.valuesOf(taken.to)) {
+        if (generator().keepsValuesInHeapFrame() && m_code.at(id).traits().maySuspend())
+            break;
         ValueID user = mayUnboxLater && m_code.at(id).opcode == Opcode::Narrowed ? m_code.onlyUserOf(id) : id;
         const Operation& unboxing = m_code.at(user ? user : id);
         if (unboxing.opcode != Opcode::Unbox || (unboxing.representation != Representation::Int32 && unboxing.representation != Representation::Int64))

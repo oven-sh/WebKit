@@ -3862,11 +3862,13 @@ void Walker::appendCarriedValuesThatComeRound(BlockID head, Vector<Reference, 8>
     arguments.appendVector(carriedValuesInFrame(m_frames.size() - 1));
 }
 
-bool Walker::takeCarriedValuesOntoHandlerEdge(size_t frameIndex, Vector<std::pair<ValueID, Reference>, 2>& names)
+bool Walker::takeCarriedValuesOntoHandlerEdge(size_t frameIndex, const OpenLoop* loopLeft, Vector<std::pair<ValueID, Reference>, 2>& names)
 {
     const Frame& frame = m_frames[frameIndex];
     for (uint32_t value = frame.index->numberOfValues(); value < frame.references.size(); ++value) {
         Reference reference = m_frames[frameIndex].references[value];
+        if (loopLeft)
+            reference = valueEnteringLoop(*loopLeft, reference);
         TypeID type = ownTypeOf(reference);
         if (!type) {
             fail("a handler edge hands on a carried value that nothing was built for"_s);

@@ -393,7 +393,7 @@ static ModuleID moduleThatStartsFromWord(const TableEncoder& encoder, VariableID
     if (const Typed::PromotedVariable* promoted = plan.promotedEnvironments().find(id))
         return initialWordMayBeRead(promoted->location, placed) ? promoted->module : ModuleID();
     const Typed::Variable& variable = program.at(id);
-    if (variable.owner || !initialWordMayBeRead(encoder.facts.variable(id).location, placed))
+    if (!initialWordMayBeRead(encoder.facts.variable(id).location, placed))
         return { };
     return variable.module;
 }
@@ -437,7 +437,7 @@ static void listStateOfLibraryModulesInClasses(const TableEncoder& encoder, size
 {
     const Typed::Program& program = encoder.program;
     for (size_t index = first; index < end; ++index) {
-        FunctionID constructor = encoder.plan.isAllocatable(LayoutID(static_cast<uint32_t>(index))) ? program.layouts[index].constructor : FunctionID();
+        FunctionID constructor = encoder.plan.hasClassRecord(LayoutID(static_cast<uint32_t>(index))) ? program.layouts[index].constructor : FunctionID();
         ModuleID module = constructor ? program.at(constructor).module : ModuleID();
         if (isLibraryModuleWithBodyForModuleTables(program, module))
             found.append(StateOfLibraryModuleData::create(module.index(), StateOfLibraryModuleData::Kind::Classes, static_cast<uint32_t>(index), 1));
