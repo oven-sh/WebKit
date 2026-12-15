@@ -505,7 +505,7 @@ void ClassTable::rememberInstanceBelow(VM& vm, uint32_t allocationOfSite, JSObje
     if (InstanceBelowPrototype& entry = placeOf(prototype, allocationOfSite); !entry.prototype) {
         Vector<uint64_t> words(FillWith { }, allocator->cellSize() / sizeof(uint64_t), static_cast<uint64_t>(0));
         memcpySpan(asMutableByteSpan(words.mutableSpan()), std::span { reinterpret_cast<const uint8_t*>(&instance), size });
-        words[0] = cellHeaderFor(instance.structure());
+        words[0] = cellHeaderFor(instance.structure()) ^ caches().instance.ownership.bitsOfBirth;
         caches().wordsOfInstancesWithoutFields.append(WTF::move(words));
         entry = { prototype, allocationOfSite, allocator, caches().wordsOfInstancesWithoutFields.last().span().data() };
         ++caches().numberOfInstancesBelowPrototypes;
