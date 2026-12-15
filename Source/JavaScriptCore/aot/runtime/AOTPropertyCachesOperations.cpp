@@ -770,14 +770,16 @@ static void cacheForwardingHandler(Instance* instance, JSObject* handler)
     static_assert(JSObject::butterflyOffset() == sizeof(uint64_t) && offsetOfOrderWord == sizeof(uint64_t));
     VM& vm = *instance->vm;
     auto scope = DECLARE_THROW_SCOPE(vm);
-    StructureID structureID = handler->structureID();
+    // The lookups can collect, and the collector finds a pointer but not an ID.
+    Structure* structure = WTF::opaque(handler->structure());
+    StructureID structureID = structure->id();
     Object* compiled = compiledObjectOrNull(handler);
-    if (structureID.decode()->isDictionary() || (compiled ? compiled->hasFlagsInOrderWord() : handler->type() != FinalObjectType))
+    if (structure->isDictionary() || (compiled ? compiled->hasFlagsInOrderWord() : handler->type() != FinalObjectType))
         return;
     for (const Identifier* name : { &vm.propertyNames->getOwnPropertyDescriptor, &vm.propertyNames->defineProperty }) {
         getUnderKeyForReceiver(instance, handler, *name, handler);
         RETURN_IF_EXCEPTION(scope, void());
-        const Slot* slot = handler->structureID() == structureID ? instance->state->propertyCaches->findByKey(structureID.decode(), name->impl(), SlotAccess::Read) : nullptr;
+        const Slot* slot = handler->structureID() == structureID ? instance->state->propertyCaches->findByKey(structure, name->impl(), SlotAccess::Read) : nullptr;
         if (!slot)
             return;
         // Another thread fills a field before the order word tells of it.
