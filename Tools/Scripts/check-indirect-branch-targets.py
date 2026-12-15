@@ -85,6 +85,8 @@ for index, word in enumerate(code):
 invalid = [address for address in sorted(taken) if code[(address - start) // 4] not in valid_targets]
 # What asks whether an address lies in a range of code names the ends of the range.
 invalid = [address for address in invalid if address not in (start, address_of.get('jsc_llint_begin'), address_of.get('jsc_llint_end'))]
+# The signed return address of a Thread's first frame (runtime/ThreadPlatform.cpp). Only RET arrives there.
+invalid = [address for address in invalid if address != address_of.get('jscBeginStack')]
 
 errors = []
 if start + size > end:
