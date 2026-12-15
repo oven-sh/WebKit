@@ -279,6 +279,9 @@ Not upstream's: a sync neither brings nor changes them. Most are named `stress/b
 | `stress/with-binding-deleted-by-unscopables-getter.js` | a binding of `with` that its `@@unscopables` getter deletes reads as undefined in sloppy code |
 | `stress/with-binding-deleted-by-unscopables-getter-loljit.js` | the same with `--useLOLJIT=1` |
 | `stress/string-replace-remove-dense-character.js` | `replace()` removes every occurrence of one character (`appendRangesBetweenOccurrences()` in `runtime/StringPrototypeInlines.h`), in Latin-1 and UTF-16 texts, however close the occurrences are |
+| `stress/eval-in-parameter-expression-declares-in-function.js` | a sloppy `eval()` in a parameter expression declares its variables in the function, outside of the parameters and the body |
+| `stress/super-property-checks-this-first.js` | a `super` property that is written or deleted in front of `super()` throws before its key and its value are evaluated |
+| `stress/proxy-call-throws-in-realm-of-caller.js` | a call of a proxy that cannot be made, and `new` of a host function that is no constructor, throw in the caller's realm |
 | `stress/for-of-and-for-in-check-tdz-of-assigned-variable.js` | `for (x of ...)` and `for (x in ...)` throw where `x` is not initialized yet |
 | `stress/object-literal-duplicate-accessors-keep-key-order.js` | two accessors of one kind and name in a literal or class keep the place of the first one |
 | `stress/object-literal-computed-key-is-converted-before-value.js` | a computed key in a literal becomes a property key before its value is evaluated |

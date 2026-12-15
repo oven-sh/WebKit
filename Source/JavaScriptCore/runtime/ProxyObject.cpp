@@ -121,6 +121,8 @@ static JSObject* callableTrap(JSGlobalObject* globalObject, JSValue value, CallD
 
     callData = JSC::getCallDataInline(value);
     if (callData.type == CallData::Type::None) {
+        if (ident == vm.propertyNames->builtinNames().applyPublicName() || ident == vm.propertyNames->construct)
+            globalObject = CallFrame::globalObjectOfClosestCodeBlock(vm, vm.topCallFrame);
         throwTypeError(globalObject, scope, makeString('\'', String(ident.impl()), "' property of a Proxy's handler should be callable"_s));
         return nullptr;
     }
@@ -968,7 +970,7 @@ JSC_DEFINE_HOST_FUNCTION(performProxyCall, (JSGlobalObject* globalObject, CallFr
     ProxyObject* proxy = uncheckedDowncast<ProxyObject>(callFrame->jsCallee());
     JSValue handlerValue = proxy->handler();
     if (handlerValue.isNull())
-        return throwVMTypeError(globalObject, scope, s_proxyAlreadyRevokedErrorMessage);
+        return throwVMTypeError(CallFrame::globalObjectOfClosestCodeBlock(vm, callFrame), scope, s_proxyAlreadyRevokedErrorMessage);
 
     JSObject* handler = uncheckedDowncast<JSObject>(handlerValue);
     CallData callData;
