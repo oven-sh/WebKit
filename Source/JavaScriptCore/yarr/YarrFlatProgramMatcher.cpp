@@ -723,6 +723,45 @@ struct CaptureKeyedMemoTable {
         return true;
     }
 
+    // `(\*\*|__|\*|_)(.+?)\1(?!\w)` on emphasis that is never closed: every attempt searches with bounds of its own, so the table never holds an answer, and to ask it costs ten times the step that it could save.
+    // So a block of searches that finds next to nothing is followed by a rest, in which searches are made without the table. Rests grow, up to a bound, for as long as blocks find nothing.
+    // A match that blows up without the table finds many searches in every block, and has no rest. One that finds few, each of which saves much, can take about three times as long as without rests.
+    static constexpr unsigned searchesPerBlock = 256;
+    static constexpr unsigned leastFoundPerBlock = 4;
+    static constexpr unsigned maxBlocksPerRest = 16;
+
+    // Asked once for each search.
+    ALWAYS_INLINE bool isWorthAsking()
+    {
+        if (restLeft) {
+            --restLeft;
+            return false;
+        }
+        if (!searchesLeftInBlock) [[unlikely]]
+            return beginBlockOrRest();
+        --searchesLeftInBlock;
+        return true;
+    }
+
+    NEVER_INLINE bool beginBlockOrRest()
+    {
+        bool hasFoundEnough = std::exchange(foundInBlock, 0) >= leastFoundPerBlock;
+        if (hasFoundEnough) {
+            blocksPerRest = 1;
+            searchesLeftInBlock = searchesPerBlock - 1;
+            return true;
+        }
+        searchesLeftInBlock = searchesPerBlock;
+        restLeft = blocksPerRest * searchesPerBlock - 1;
+        blocksPerRest = std::min(blocksPerRest * 2, maxBlocksPerRest);
+        return false;
+    }
+
+    unsigned searchesLeftInBlock { searchesPerBlock };
+    unsigned foundInBlock { 0 };
+    unsigned restLeft { 0 };
+    unsigned blocksPerRest { 1 };
+
     Vector<uint32_t> words;
     const unsigned boundCount;
     size_t maxSlotCount; // A power of two, as count is.
@@ -738,7 +777,10 @@ static NEVER_INLINE uint32_t* findCaptureKeyedSlot(const FlatProgram& program, C
         bounds[i] = liveCaptureBounds & (1u << i) ? output[program.referencedGroups[i >> 1] + (i & 1)] : 0;
     if (!shouldInsert) {
         uint32_t* slot = slots.find(slots.firstProbeIndex(key, bounds.data()), key, bounds.data());
-        return slot && slot[0] ? slot : nullptr;
+        if (!slot || !slot[0])
+            return nullptr;
+        ++slots.foundInBlock;
+        return slot;
     }
     if (slots.used >= slots.count / 2 && slots.count < slots.maxSlotCount && !slots.tryResize(slots.count * 4 <= slots.maxSlotCount ? slots.count * 4 : slots.maxSlotCount))
         slots.maxSlotCount = slots.count;
@@ -1200,6 +1242,16 @@ struct Machine {
         return true;
     }
 
+    // Whether the search from position on is looked up in the table, and entered there. A search that is not has a frame with dependsOnWhereTurnBegan, which records nothing.
+    ALWAYS_INLINE bool usesTable(unsigned row)
+    {
+        if (!turnsAroundHaveTakenSomething(row))
+            return false;
+        if constexpr (isFull)
+            return !program.aroundMemoRow[row].liveCaptureBounds || memoTableParts->captureKeyedTable.isWorthAsking();
+        return true;
+    }
+
     // Returns 0 if the run has no run-suffix row or the table dropped those rows.
     ALWAYS_INLINE unsigned runSuffixRowOffset(const FlatOp* from) const { return memoTableParts->tracksRunSuffixes ? program.aroundMemoRow[from->memoRow].runSuffixRowOffset : 0; }
 
@@ -1245,7 +1297,7 @@ struct Machine {
     {
         if constexpr (isFull) {
             if (isMemoized(op)) [[unlikely]] {
-                if (!turnsAroundHaveTakenSomething(op->memoRow)) {
+                if (!usesTable(op->memoRow)) {
                     push(position, limit, dependsOnWhereTurnBegan);
                     return Step::Next;
                 }
@@ -1260,7 +1312,7 @@ struct Machine {
             return Step::Next;
         } else {
             if (isMemoized(op)) [[unlikely]] {
-                if (!turnsAroundHaveTakenSomething(op->memoRow)) {
+                if (!usesTable(op->memoRow)) {
                     push(position, limit, dependsOnWhereTurnBegan);
                     return Step::Next;
                 }
@@ -1653,7 +1705,7 @@ struct Machine {
             unsigned row = memoRowOf(from);
             for (;; position -= widthBefore(position)) {
                 if (!knowsFollowingCharacters || (position == length ? firstSets[from->firstSet].atEnd : contains(firstSets[from->firstSet], input[position]))) {
-                    if (!turnsAroundHaveTakenSomething(from->memoRow)) {
+                    if (!usesTable(from->memoRow)) {
                         frame.extra = dependsOnWhereTurnBegan;
                         break;
                     }
@@ -1677,7 +1729,7 @@ struct Machine {
             unsigned row = memoRowOf(from);
             for (;; --position) {
                 if (!knowsFollowingCharacters || (position == length ? firstSets[from->firstSet].atEnd : contains(firstSets[from->firstSet], input[position]))) {
-                    if (!turnsAroundHaveTakenSomething(from->memoRow)) {
+                    if (!usesTable(from->memoRow)) {
                         frame.extra = dependsOnWhereTurnBegan;
                         break;
                     }
@@ -1740,7 +1792,7 @@ struct Machine {
             unsigned row = memoRowOf(from);
             for (;;) {
                 if (!knowsFollowingCharacters || position == length || contains(firstSets[from->firstSet], input[position])) {
-                    if (!turnsAroundHaveTakenSomething(from->memoRow)) {
+                    if (!usesTable(from->memoRow)) {
                         frame.extra = dependsOnWhereTurnBegan;
                         break;
                     }
@@ -1767,7 +1819,7 @@ struct Machine {
             unsigned row = memoRowOf(from);
             for (;;) {
                 if (!knowsFollowingCharacters || position == length || contains(firstSets[from->firstSet], input[position])) {
-                    if (!turnsAroundHaveTakenSomething(from->memoRow)) {
+                    if (!usesTable(from->memoRow)) {
                         frame.extra = dependsOnWhereTurnBegan;
                         break;
                     }
@@ -2173,9 +2225,18 @@ struct Machine {
     ALWAYS_INLINE Step runLoggedSetRegister() { return logAndSetRegister(op->argument); }
     ALWAYS_INLINE Step runLoggedIncrement() { return logAndSetRegister(registers()[op->registerIndex] + 1); }
 
+    // The JIT gives up where its turns run out, and nowhere else. So a program that counts them goes on, and so does one of a pattern that has none: what stands behind it would make the whole search again, and more slowly.
+    ALWAYS_INLINE bool canGoOnBehindLimit()
+    {
+        if ((program.jitCountsTurns && !program.countsTurns) || enclosure.steps != matchLimit)
+            return false;
+        remainingSteps = matchLimit;
+        return true;
+    }
+
     ALWAYS_INLINE Step runLoopBack()
     {
-        if (!--remainingSteps) [[unlikely]]
+        if (!--remainingSteps && !canGoOnBehindLimit()) [[unlikely]]
             return Step::HitLimit;
         return jumpTo(op->target);
     }
@@ -2547,7 +2608,7 @@ struct Machine {
                     op = ops + program.laterAttemptsBeginAt;
                 return Step::Jumped;
             }
-            if (!--remainingSteps) [[unlikely]]
+            if (!--remainingSteps && !canGoOnBehindLimit()) [[unlikely]]
                 return Step::HitLimit;
             Step step = resumeTopFrame();
             if (step != Step::Failed)
@@ -2643,6 +2704,12 @@ static NEVER_INLINE JSRegExpResult matchRemembering(const FlatProgram& program, 
     return enclosure.resultUnlessGivenUp(program, result);
 }
 
+// Less than matchLimit, which stands for: nothing to start over with. See Machine::canGoOnBehindLimit().
+static ALWAYS_INLINE unsigned stepsBeforeStartingOver(unsigned stepsPerCharacter, unsigned length)
+{
+    return static_cast<unsigned>(std::min<uint64_t>(matchLimit - 1, stepsPerCharacter * (static_cast<uint64_t>(length) + 32)));
+}
+
 template<typename CharType>
 static JSRegExpResult matchIfSubjectHoldsText(const FlatProgram& program, std::span<const CharType> input, unsigned start, unsigned* output)
 {
@@ -2651,8 +2718,8 @@ static JSRegExpResult matchIfSubjectHoldsText(const FlatProgram& program, std::s
             return JSRegExpResult::NoMatch;
         start = input.size();
     }
-    uint64_t steps = program.stepsPerCharacterBehindLookForText ? program.stepsPerCharacterBehindLookForText * (static_cast<uint64_t>(input.size()) + 32) : matchLimit;
-    return matchForgetting(program, input.data(), input.size(), start, output, static_cast<unsigned>(std::min<uint64_t>(matchLimit, steps)));
+    unsigned steps = program.stepsPerCharacterBehindLookForText ? stepsBeforeStartingOver(program.stepsPerCharacterBehindLookForText, input.size()) : matchLimit;
+    return matchForgetting(program, input.data(), input.size(), start, output, steps);
 }
 
 template<typename CharType, bool isFull>
@@ -2675,7 +2742,7 @@ static JSRegExpResult matchByPolicy(const FlatProgram& program, std::span<const 
     unsigned length = input.size();
     unsigned stepsPerCharacter = isFull ? program.stepsPerCharacterBeforeStoppingOnFullMachine : program.stepsPerCharacterBeforeStopping;
     if (policy == FlatMatchPolicy::HandsOverEarly && stepsPerCharacter)
-        return matchForgetting<CharType, isFull>(program, input.data(), length, start, output, static_cast<unsigned>(std::min<uint64_t>(matchLimit, stepsPerCharacter * (static_cast<uint64_t>(length) + 32))));
+        return matchForgetting<CharType, isFull>(program, input.data(), length, start, output, stepsBeforeStartingOver(stepsPerCharacter, length));
     if (program.countsTurns || policy == FlatMatchPolicy::RemembersFromStart) {
         if (isFull || program.captureKeyedMemoRows)
             return matchRemembering<CharType, true>(program, input.data(), length, start, output);
@@ -2819,7 +2886,7 @@ static ALWAYS_INLINE JSRegExpResult match(const FlatProgram& program, std::span<
 {
     unsigned length = input.size();
     if (policy == FlatMatchPolicy::HandsOverEarly && program.stepsPerCharacterBeforeStopping) [[likely]]
-        return matchForgetting(program, input.data(), length, start, output, static_cast<unsigned>(std::min<uint64_t>(matchLimit, program.stepsPerCharacterBeforeStopping * (static_cast<uint64_t>(length) + 32))));
+        return matchForgetting(program, input.data(), length, start, output, stepsBeforeStartingOver(program.stepsPerCharacterBeforeStopping, length));
     if (policy != FlatMatchPolicy::HandsOverEarly || program.isEnteredOutOfLine)
         return matchOutOfLine(program, input, start, output, policy);
     return matchForgetting(program, input.data(), length, start, output, matchLimit);

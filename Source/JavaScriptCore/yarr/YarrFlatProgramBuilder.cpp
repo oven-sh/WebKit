@@ -578,10 +578,10 @@ private:
         m_program->dirtyCaptureRanges = WTF::move(ranges);
     }
 
-    // An op with a single fixed-width path from the start of an attempt runs once per attempt, at a position where no other attempt runs it.
+    // An op with a single path from the start of an attempt runs once per attempt. If the path is of fixed width, no other attempt runs the op at the same position.
     struct SinglePathOp {
-        bool hasSinglePath { false };
-        // Capture bounds set along the path, which differ in every attempt. Same bits as computeLiveCaptureBounds().
+        bool hasFixedWidthPath { false };
+        // Capture bounds set along the part of the path that is of fixed width, which differ in every attempt. Same bits as computeLiveCaptureBounds().
         uint64_t boundsSetOnPath { 0 };
     };
     Vector<SinglePathOp> findSinglePathOps()
@@ -610,9 +610,14 @@ private:
                 ++predecessorCounts[successor];
             });
         }
-        Vector<std::pair<unsigned, uint64_t>, 8> worklist { { 0, 0 } };
+        struct Path {
+            unsigned op;
+            uint64_t bounds;
+            bool isFixedWidth;
+        };
+        Vector<Path, 8> worklist { { 0, 0, true } };
         while (!worklist.isEmpty()) {
-            auto [i, bounds] = worklist.takeLast();
+            auto [i, bounds, isFixedWidth] = worklist.takeLast();
             for (bool continues = true; continues; ++i) {
                 const FlatOp& op = ops[i];
                 // The last Choice of tryEmitRunBeforeReference() is the frame of the run.
@@ -620,7 +625,7 @@ private:
                     unsigned frameOfRun = i;
                     while (ops[frameOfRun].kind != Kind::Choice || isRunBeforeReference(ops[frameOfRun + 1]))
                         ++frameOfRun;
-                    result[frameOfRun] = { true, bounds };
+                    result[frameOfRun] = { isFixedWidth, bounds };
                     break;
                 }
                 if (predecessorCounts[i] > 1)
@@ -645,11 +650,23 @@ private:
                 case Kind::CaptureEnd:
                 case Kind::LoggedCaptureStart:
                 case Kind::LoggedCaptureEnd:
-                    bounds |= boundsInSlots(op.argument, op.argument);
+                    if (isFixedWidth)
+                        bounds |= boundsInSlots(op.argument, op.argument);
                     break;
                 case Kind::CaptureEmpty:
                 case Kind::LoggedCaptureEmpty:
-                    bounds |= boundsInSlots(op.argument, op.argument + 1);
+                    if (isFixedWidth)
+                        bounds |= boundsInSlots(op.argument, op.argument + 1);
+                    break;
+                // These runs give nothing back. Two attempts can come to the same end.
+                case Kind::CapturedRun:
+                case Kind::LoggedCapturedRun:
+                    if (isFixedWidth)
+                        bounds |= boundsInSlots(op.argument, op.argument);
+                    isFixedWidth = false;
+                    break;
+                case Kind::PossessiveRun:
+                    isFixedWidth = false;
                     break;
                 case Kind::Choice:
                 case Kind::ChoiceByFirst:
@@ -658,14 +675,14 @@ private:
                         continues = false;
                         break;
                     }
-                    result[i] = { true, bounds };
-                    worklist.append({ op.target, bounds });
+                    result[i] = { isFixedWidth, bounds };
+                    worklist.append({ op.target, bounds, isFixedWidth });
                     break;
                 case Kind::GreedyRun:
                 case Kind::LazyRun:
                 case Kind::GreedyRunBeforeKnownCharacters:
                 case Kind::LazyRunBeforeKnownCharacters:
-                    result[i] = { true, bounds };
+                    result[i] = { isFixedWidth, bounds };
                     continues = false;
                     break;
                 default:
@@ -709,7 +726,7 @@ private:
             std::ranges::fill(loopAround.mutableSpan().subspan(begin, end - begin), static_cast<uint16_t>(loops.size() - 1));
             std::ranges::fill(rowsOfOp.mutableSpan().subspan(begin, end - begin), static_cast<unsigned>(rows));
         }
-        // A row only helps if the same search can start twice. A single-path choice never repeats, and neither does a single-path run whose search depends on a bound set along the path.
+        // A row only helps if the same search can start twice. A choice behind a path of fixed width never repeats, and neither does an op behind a single path whose search depends on a bound that differs in every attempt.
         auto liveBoundsOfAllGroups = computeLiveCaptureBounds();
         auto singlePathOps = findSinglePathOps();
         auto canHaveRows = [&](unsigned i) {
@@ -717,7 +734,7 @@ private:
             case Kind::Choice:
             case Kind::ChoiceByFirst:
             case Kind::ChoiceByTable:
-                if (singlePathOps[i].hasSinglePath)
+                if (singlePathOps[i].hasFixedWidthPath)
                     return false;
                 [[fallthrough]];
             case Kind::GreedyLoopChoice:
