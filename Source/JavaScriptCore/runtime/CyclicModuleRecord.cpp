@@ -269,6 +269,26 @@ void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, Ref
             bool putResult = false;
             symbolTablePutTouchWatchpointSet(env, globalObject, in.localName, ns, /* shouldThrowReadOnlyError */ false, /* ignoreReadOnlyErrors */ true, putResult);
             RETURN_IF_EXCEPTION(scope, void());
+        // https://tc39.es/proposal-source-phase-imports/#sec-source-text-module-record-initialize-environment
+        // Else if in.[[ImportName]] is SOURCE, then
+        } else if (in.type == ImportEntryType::Source) {
+            // Let moduleSourceObject be importedModule.[[ModuleSource]].
+            JSObject* moduleSourceObject = importedModule->moduleSource(globalObject);
+            RETURN_IF_EXCEPTION(scope, void());
+            // If moduleSourceObject is EMPTY, throw a SyntaxError exception.
+            if (!moduleSourceObject) {
+                throwSyntaxError(globalObject, scope, makeString("Module '"_s, StringView(in.moduleRequest.impl()), "' does not have a source representation."_s));
+                return;
+            }
+            importedModule->materializeSourceEnvironment(globalObject);
+            RETURN_IF_EXCEPTION(scope, void());
+            if (isCompiled)
+                return;
+            // Perform ! env.CreateImmutableBinding(in.[[LocalName]], true).
+            // Perform ! env.InitializeBinding(in.[[LocalName]], moduleSourceObject).
+            bool putResult = false;
+            symbolTablePutTouchWatchpointSet(env, globalObject, in.localName, moduleSourceObject, /* shouldThrowReadOnlyError */ false, /* ignoreReadOnlyErrors */ true, putResult);
+            RETURN_IF_EXCEPTION(scope, void());
         // 7.c. Else,
         } else {
 #if USE(BUN_JSC_ADDITIONS)
@@ -585,6 +605,11 @@ void CyclicModuleRecord::link(JSGlobalObject* globalObject, RefPtr<ScriptFetcher
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
+#if ENABLE(AOT)
+    // A module that was loaded inside a larger load stays New until that load ends, see innerModuleLoading(), but require() does not wait for it.
+    if (status() == Status::New && AOT::compiledModule(vm, this))
+        setStatus(Status::Unlinked);
+#endif
     // 1. Assert: module.[[Status]] is one of UNLINKED, LINKED, EVALUATING-ASYNC, or EVALUATED.
 #if USE(BUN_JSC_ADDITIONS)
     // A record that is evaluating may be linked and evaluated again where require() of an ES module re-enters it.

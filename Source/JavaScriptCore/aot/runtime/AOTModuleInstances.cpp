@@ -38,9 +38,9 @@
 
 namespace JSC { namespace AOT {
 
-static AbstractModuleRecord::ModulePhase phaseOfNamespaceExport(const ModuleExportData& moduleExport)
+static ModulePhase phaseOfNamespaceExport(const ModuleExportData& moduleExport)
 {
-    return moduleExport.isDeferred ? AbstractModuleRecord::ModulePhase::Defer : AbstractModuleRecord::ModulePhase::Evaluation;
+    return moduleExport.isDeferred ? ModulePhase::Defer : ModulePhase::Evaluation;
 }
 
 Environment* Modules::currentInstance(ModuleID module) const
@@ -205,8 +205,7 @@ ModuleNamespace* Modules::mockNamespaceForLoad(ModuleID target)
     LoadedModule& held = ensureLoaded(file);
     bool isPending = isMockPending(file) && !(activeMock(file) && isMockLingering(file));
     JSObject* standing = isPending ? nullptr : activeMock(file);
-    Reference<JSObject*>& stored = isPending ? held.pendingMockWord : held.mockWord;
-    if (JSObject* word = stored)
+    if (JSObject* word = isPending ? held.pendingMockWord.get() : held.mockWord.get())
         return uncheckedDowncast<ModuleNamespace>(word);
     ModuleNamespace* word = nullptr;
     if (standing) {
@@ -224,7 +223,10 @@ ModuleNamespace* Modules::mockNamespaceForLoad(ModuleID target)
         ensureUninitializedMock();
     }
     word->setMockWord();
-    stored.set(*this, word);
+    if (isPending)
+        held.pendingMockWord.set(*this, word);
+    else
+        held.mockWord.set(*this, word);
     return word;
 }
 
@@ -3741,7 +3743,7 @@ void restorePreloadInstances(JSGlobalObject* realm)
 JSC_DEFINE_JIT_OPERATION(operationAOTInstanceNamespace, EncodedJSValue, (Instance* instance, JSCell* moduleInstance, uint32_t module, uint32_t phase))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTInstanceNamespace);
-    Modules::ModulePhase requested = static_cast<ImportPhase>(phase) == ImportPhase::Defer ? Modules::ModulePhase::Defer : Modules::ModulePhase::Evaluation;
+    ModulePhase requested = static_cast<ImportPhase>(phase) == ImportPhase::Defer ? ModulePhase::Defer : ModulePhase::Evaluation;
     OPERATION_RETURN(scope, JSValue::encode(modulesOf(*instance).instanceNamespace(ModuleID(module), uncheckedDowncast<Environment>(moduleInstance), requested)));
 }
 
