@@ -878,10 +878,11 @@ JSC_DEFINE_HOST_FUNCTION(globalFuncImportModule, (JSGlobalObject* globalObject, 
     // We always specify parameters as undefined. Once dynamic import() starts accepting fetching parameters,
     // we should retrieve this from the arguments.
     JSValue parameters = callFrame->argument(1);
-    bool deferred = callFrame->argument(2).isTrue();
-    bool isSourcePhase = callFrame->argument(2).isNull();
+    auto phase = ModulePhase::Evaluation;
+    if (JSValue phaseValue = callFrame->argument(2); phaseValue.isInt32())
+        phase = static_cast<ModulePhase>(phaseValue.asInt32());
     auto* loader = uncheckedDowncast<JSModuleLoader>(callFrame->argument(3));
-    auto* importPromise = isSourcePhase ? loader->importModuleSource(globalObject, specifier, parameters, sourceOrigin) : loader->importModule(globalObject, specifier, parameters, sourceOrigin, deferred);
+    auto* importPromise = loader->importModule(globalObject, specifier, parameters, sourceOrigin, phase);
     if (scope.exception()) [[unlikely]]
         return rejectWithCaughtException();
 

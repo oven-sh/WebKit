@@ -29,6 +29,7 @@
 #include "ImplementationVisibility.h"
 #include "JITCode.h"
 #include "Label.h"
+#include "ModulePhase.h"
 #include "ModuleScopeData.h"
 #include "ParserArena.h"
 #include "ParserModes.h"
@@ -597,11 +598,9 @@ namespace JSC {
         RefPtr<RegisterID> emitBytecode(BytecodeGenerator&, RegisterID* = nullptr) final;
     };
 
-    enum class ImportPhase : uint8_t { Evaluation, Defer, Source };
-
     class ImportNode final : public ExpressionNode, public ThrowableExpressionData {
     public:
-        ImportNode(const JSTokenLocation&, ExpressionNode*, ExpressionNode*, ImportPhase);
+        ImportNode(const JSTokenLocation&, ExpressionNode*, ExpressionNode*, ModulePhase);
 
     private:
         bool isImportNode() const final { return true; }
@@ -609,7 +608,7 @@ namespace JSC {
 
         ExpressionNode* m_expr;
         ExpressionNode* m_option;
-        ImportPhase m_phase;
+        ModulePhase m_phase;
     };
 
     class MetaPropertyNode : public ExpressionNode {
@@ -2155,12 +2154,7 @@ namespace JSC {
 
     class ImportDeclarationNode final : public ModuleDeclarationNode {
     public:
-        enum class ImportType : uint8_t {
-            Normal,
-            Deferred,
-            Source,
-        };
-        ImportDeclarationNode(const JSTokenLocation&, ImportType, ImportSpecifierListNode*, ModuleNameNode*, ImportAttributesListNode*);
+        ImportDeclarationNode(const JSTokenLocation&, ModulePhase, ImportSpecifierListNode*, ModuleNameNode*, ImportAttributesListNode*);
 
         bool isImportDeclarationNode() const override { return true; }
         bool hasAttributesList() const override { return true; }
@@ -2176,7 +2170,7 @@ namespace JSC {
         ImportSpecifierListNode* m_specifierList;
         ModuleNameNode* m_moduleName;
         ImportAttributesListNode* m_attributesList;
-        ImportType m_type;
+        ModulePhase m_phase;
     };
 
     class ExportAllDeclarationNode final : public ModuleDeclarationNode {

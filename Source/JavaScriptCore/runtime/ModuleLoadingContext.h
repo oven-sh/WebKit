@@ -57,7 +57,7 @@ public:
     enum class Step : uint8_t {
         Main, // modulePromise settled -> loadRequestedModules
         Requested, // loadRequestedModules settled -> finishLoading + setEntryRecord
-        Cached, // cached loadPromise settled -> finishLoading or evaluationError
+        Finish, // modulePromise (module referrer) or existing loadPromise (realm referrer) settled -> finishLoading or evaluationError
     };
 
     // For a request that a load makes for one of its modules. It takes the async context of that load, from the payload.
@@ -85,7 +85,6 @@ public:
     bool evaluate() const { return m_flags.contains(ModuleLoadFlag::Evaluate); }
     bool dynamic() const { return m_flags.contains(ModuleLoadFlag::Dynamic); }
     bool useImportMap() const { return m_flags.contains(ModuleLoadFlag::UseImportMap); }
-    bool deferred() const { return m_flags.contains(ModuleLoadFlag::Deferred); }
 #if USE(BUN_JSC_ADDITIONS)
     int64_t referrerAsyncOrder() const { return m_referrerAsyncOrder; }
 #endif

@@ -50,7 +50,7 @@ public:
 
     JSModuleRecord* moduleRecord() { return m_moduleRecord; }
 
-    void appendRequestedModule(const Identifier&, RefPtr<ScriptFetchParameters>&&, AbstractModuleRecord::ModulePhase = AbstractModuleRecord::ModulePhase::Evaluation);
+    void appendRequestedModule(const Identifier&, RefPtr<ScriptFetchParameters>&&, ModulePhase = ModulePhase::Evaluation);
 
     Identifier nameOfRequest(ModuleNameNode&, ImportAttributesListNode*, RefPtr<ScriptFetchParameters>&);
 
@@ -68,7 +68,7 @@ private:
 
     VM& m_vm;
     JSModuleRecord* m_moduleRecord;
-    EnumeratedArray<AbstractModuleRecord::ModulePhase, HashSet<ModuleMapKey, ModuleMapHash>, AbstractModuleRecord::ModulePhase::Defer> m_requestedModules;
+    EnumeratedArray<ModulePhase, HashSet<ModuleMapKey, ModuleMapHash>, ModulePhase::Source> m_requestedModules;
     std::tuple<ErrorType, String> m_errorMessage;
 #if USE(BUN_JSC_ADDITIONS)
     bool m_namesRequestsWithAttributes { false };

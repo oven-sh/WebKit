@@ -5332,8 +5332,9 @@ protected:
     // 17: a generator keeps the locals of its suspended body (328591@main): op_create_generator_frame_environment and op_new_generator
     // are gone (opcode numbering), the opcodes that create a generator name its number of frame slots, and the two opcodes of 16
     // name slots of the generator. op_iterator_open says whether it is stepped at once (328716@main).
-    // 18: op_new_promise says whether it is only for the promise hooks.
-    static constexpr uint32_t cachedTypesFormatRevision = 18;
+    // 18: the third argument of @importModule is the phase of the import (a ModulePhase), not whether it is deferred.
+    // 19: op_new_promise says whether it is only for the promise hooks.
+    static constexpr uint32_t cachedTypesFormatRevision = 19;
     static uint32_t optionsThatChangeBytecode() { return !Options::useTailCalls() | Options::useReceiverInStackTrace() << 1 | Options::keepModuleVariablesAcrossAwait() << 2 | Options::useV8ErrorMessages() << 3; }
     static uint32_t currentCacheVersion(VM& vm) { return computeJSCBytecodeCacheVersion() ^ (cachedTypesFormatRevision * 0x9E3779B9u) ^ (vm.codeCache()->generatesForThisProcess ? optionsThatChangeBytecode() : 0); }
 

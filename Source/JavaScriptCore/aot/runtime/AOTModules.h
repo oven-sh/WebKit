@@ -199,7 +199,6 @@ class Modules {
     WTF_MAKE_NONCOPYABLE(Modules);
     WTF_MAKE_TZONE_ALLOCATED(Modules);
 public:
-    using ModulePhase = AbstractModuleRecord::ModulePhase;
 
     explicit Modules(State&);
     ~Modules();

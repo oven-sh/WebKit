@@ -54,9 +54,6 @@ private:
     void finishCreation(VM&);
 };
 
-// The constructor and its prototype object.
-std::pair<JSObject*, JSObject*> createAbstractModuleSource(VM&, JSGlobalObject*);
-
 } // namespace JSC
 
 #endif // ENABLE(WEBASSEMBLY)
