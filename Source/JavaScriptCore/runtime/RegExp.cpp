@@ -29,6 +29,7 @@
 #include "RegExpInlines.h"
 #include "SourceCharacters.h"
 #include "WeakInlines.h"
+#include "YarrBacktrackingBudget.h"
 #include "YarrCharacterSetBits.h"
 #include "YarrJIT.h"
 #include "YarrLinearMatcher.h"
@@ -525,6 +526,13 @@ static int interpretBehindCode(Yarr::BytecodePattern* bytecode, StringView s, un
     int result = Yarr::interpret(bytecode, s, startOffset, offsets.data(), allowance);
     if (result == static_cast<int>(Yarr::JSRegExpResult::ErrorHitLimit))
         offsets[1] = std::max(offsets[1], furthestOffsetOfCode);
+    else if (result >= 0) {
+        // A flat program can skip the lookaround in which the code has read far. The code would read as far for each match of the search.
+        if (auto furthest = Yarr::overdraftOfMatch(startOffset, offsets[1], furthestOffsetOfCode, allowance)) {
+            offsets[1] = *furthest;
+            return static_cast<int>(Yarr::JSRegExpResult::ErrorHitLimit);
+        }
+    }
     return result;
 }
 

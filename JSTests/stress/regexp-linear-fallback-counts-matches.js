@@ -20,6 +20,13 @@ shouldBe(countsOf(() => /^(a+)+$/.test("a".repeat(1000) + "!")), [1, 1, 0]);
 // With a modifier the code of an image reads the first run once, as in a pattern without ^. The second is still read from each of its ends.
 shouldBe(countsOf(() => /^\w*(?i:a)\w*x/.test("a".repeat(1000) + "!x")), [1, 1, 0]);
 
+// The code of an image runs out of stack in this lookahead. The flat program behind it skips that, but the match has still read far.
+if (jscOptions().useRegExpImageMode && jscOptions().useRegExpJIT) {
+    const skipped = /(?!(?:a|\w-)*x)!|(.)/g;
+    skipped.lastIndex = 1;
+    shouldBe(countsOf(() => shouldBe(skipped.exec("a".repeat(400000)), ["a", "a"]))[0], 1);
+}
+
 // Only the first matches of a search go over budget.
 const regExp = /a*b|a/g;
 const [overBudget, answered, givenUp] = countsOf(() => shouldBe("a".repeat(10000).match(regExp).length, 10000));
