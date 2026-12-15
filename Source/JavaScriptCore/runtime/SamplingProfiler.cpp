@@ -48,7 +48,6 @@
 #include "VM.h"
 #include "VMTrapsInlines.h"
 #include "WasmCallee.h"
-#include "WasmCapabilities.h"
 #include "WasmCodeInImage.h"
 #include <wtf/Condition.h>
 #include <wtf/FilePrintStream.h>
@@ -170,41 +169,10 @@ protected:
         }
         stackTrace[m_depth] = UnprocessedStackFrame(codeBlock, unsafeCallee, callSiteIndex);
         if (unsafeCallee.isNativeCallee()) {
-            assertIsHeld(NativeCalleeRegistry::singleton().getLock());
-            auto* nativeCallee = unsafeCallee.asNativeCallee();
+            stackTrace[m_depth].callSiteIndex = m_callFrame->unsafeCallSiteIndex();
 #if ENABLE(WEBASSEMBLY)
             stackTrace[m_depth].unverifiedWasmInstance = std::bit_cast<JSCell*>(m_callFrame->unsafeCodeBlock());
 #endif
-            if (NativeCalleeRegistry::singleton().isValidCallee(nativeCallee)) {
-                stackTrace[m_depth].nativeCalleeCategory = nativeCallee->category();
-                switch (nativeCallee->category()) {
-                case NativeCallee::Category::Wasm: {
-#if ENABLE(WEBASSEMBLY)
-                    // At this point, Wasm::Callee would be dying (ref count is 0), but its fields are still live.
-                    // And we can safely copy Wasm::IndexOrName even when any lock is held by suspended threads.
-                    auto* wasmCallee = uncheckedDowncast<Wasm::Callee>(nativeCallee);
-                    stackTrace[m_depth].wasmCompilationMode = wasmCallee->compilationMode();
-                    stackTrace[m_depth].wasmIndexOrName = wasmCallee->indexOrName();
-                    stackTrace[m_depth].callSiteIndex = m_callFrame->unsafeCallSiteIndex();
-#if ENABLE(WEBASSEMBLY_OMGJIT)
-                    // FIXME: We should be able to add all stack traces including inlined ones in SamplingProfiler.
-                    if (wasmCallee->compilationMode() == Wasm::CompilationMode::OMGMode) {
-                        auto* omgCallee = uncheckedDowncast<const Wasm::OptimizingJITCallee>(wasmCallee);
-                        bool isInlined = false;
-                        auto origin = omgCallee->getOrigin(stackTrace[m_depth].callSiteIndex.bits(), 0, isInlined);
-                        if (isInlined)
-                            stackTrace[m_depth].wasmIndexOrName = origin;
-                    }
-                    stackTrace[m_depth].wasmPCMap = wasmCallee->pcToCodeOriginMap();
-#endif
-#endif
-                    break;
-                }
-                case NativeCallee::Category::InlineCache: {
-                    break;
-                }
-                }
-            }
         }
         m_depth++;
     }
@@ -1018,6 +986,72 @@ CallFrame* SamplingProfiler::findCallerOfSlowPathBeingEntered(VM& vm, const Stac
     return offset && codeBlock->instructionAt(BytecodeIndex(*offset))->opcodeID() != op_call_direct_eval ? callFrame : nullptr;
 }
 
+// The lock is taken second. Otherwise the thread would run on to where it next needs it and be sampled there, or never be suspended
+// if that is in a signal handler.
+static void suspendAndLock(Thread& thread, std::optional<ThreadSuspendLocker>& threadSuspendLocker, Lock& lock, std::optional<Locker<Lock>>& locker) WTF_IGNORES_THREAD_SAFETY_ANALYSIS
+{
+    while (true) {
+        threadSuspendLocker.emplace();
+        if (!thread.suspend(*threadSuspendLocker))
+            return;
+        if (lock.tryLock()) {
+            locker.emplace(AdoptLock, lock);
+            return;
+        }
+        thread.resume(*threadSuspendLocker);
+        threadSuspendLocker.reset();
+        // Only now, as the owner may be the thread, or wait for it, or be about to suspend a thread.
+        Locker waitForOwner { lock };
+    }
+}
+
+// The thread may have returned from them. They are still registered, as no collection gets through gatherConservativeRoots() without this lock.
+static void lookUpNativeCallees(std::span<UnprocessedStackFrame> frames, const AbstractLocker& machineThreadsLocker)
+{
+    UNUSED_PARAM(machineThreadsLocker);
+    auto hasNativeCallee = [](const UnprocessedStackFrame& frame) {
+        return frame.unverifiedCallee.isNativeCallee();
+    };
+    if (std::ranges::none_of(frames, hasNativeCallee))
+        return;
+
+    auto& registry = NativeCalleeRegistry::singleton();
+    Locker locker { registry.getLock() };
+    for (UnprocessedStackFrame& frame : frames) {
+        if (!hasNativeCallee(frame))
+            continue;
+        auto* nativeCallee = frame.unverifiedCallee.asNativeCallee();
+        if (!registry.isValidCallee(nativeCallee))
+            continue;
+        frame.nativeCalleeCategory = nativeCallee->category();
+        switch (nativeCallee->category()) {
+        case NativeCallee::Category::Wasm: {
+#if ENABLE(WEBASSEMBLY)
+            // At this point, Wasm::Callee would be dying (ref count is 0), but its fields are still live.
+            auto* wasmCallee = uncheckedDowncast<Wasm::Callee>(nativeCallee);
+            frame.wasmCompilationMode = wasmCallee->compilationMode();
+            frame.wasmIndexOrName = wasmCallee->indexOrName();
+#if ENABLE(WEBASSEMBLY_OMGJIT)
+            // FIXME: We should be able to add all stack traces including inlined ones in SamplingProfiler.
+            if (wasmCallee->compilationMode() == Wasm::CompilationMode::OMGMode) {
+                auto* omgCallee = uncheckedDowncast<const Wasm::OptimizingJITCallee>(wasmCallee);
+                bool isInlined = false;
+                auto origin = omgCallee->getOrigin(frame.callSiteIndex.bits(), 0, isInlined);
+                if (isInlined)
+                    frame.wasmIndexOrName = origin;
+            }
+            frame.wasmPCMap = wasmCallee->pcToCodeOriginMap();
+#endif
+#endif
+            break;
+        }
+        case NativeCallee::Category::InlineCache: {
+            break;
+        }
+        }
+    }
+}
+
 // Those whose maximum stack depth is no more than depthServed have got one. It is to go on if it has made room for what the others want.
 IterationStatus SamplingProfiler::Sampler::takeStackTrace(std::span<SamplingProfiler*> profilers, MonotonicTime timestamp, size_t& depthServed, Seconds& stackTraceProcessingTime)
 {
@@ -1033,20 +1067,10 @@ IterationStatus SamplingProfiler::Sampler::takeStackTrace(std::span<SamplingProf
         Locker machineThreadsLocker { m_vm.heap.machineThreads().getLock() };
         if (!m_vm.heap.machineThreads().threads(machineThreadsLocker).contains(m_jscExecutionThread.get()))
             return IterationStatus::Done; // It has exited, and would never answer.
-        Locker codeBlockSetLocker { m_vm.heap.codeBlockSet().getLock() };
-        std::optional<Locker<Lock>> executableAllocatorLocker;
-        if (Options::useJIT())
-            executableAllocatorLocker.emplace(ExecutableAllocator::singleton().getLock());
-
-        std::optional<Locker<Lock>> wasmCalleesLocker;
-#if ENABLE(WEBASSEMBLY)
-        if (Wasm::isSupported())
-            wasmCalleesLocker.emplace(NativeCalleeRegistry::singleton().getLock());
-#endif
-
-        ThreadSuspendLocker threadSuspendLocker;
-        auto didSuspend = m_jscExecutionThread->suspend(threadSuspendLocker);
-        if (didSuspend) {
+        std::optional<ThreadSuspendLocker> threadSuspendLocker;
+        std::optional<Locker<Lock>> codeBlockSetLocker;
+        suspendAndLock(*m_jscExecutionThread, threadSuspendLocker, m_vm.heap.codeBlockSet().getLock(), codeBlockSetLocker);
+        if (codeBlockSetLocker) {
             // While the JSC thread is suspended, we can't do things like malloc because the JSC thread
             // may be holding the malloc lock.
             PlatformRegisters registers;
@@ -1063,7 +1087,7 @@ IterationStatus SamplingProfiler::Sampler::takeStackTrace(std::span<SamplingProf
             [[maybe_unused]] void* wasmInstance;
 #endif
             {
-                m_jscExecutionThread->getRegisters(threadSuspendLocker, registers);
+                m_jscExecutionThread->getRegisters(*threadSuspendLocker, registers);
                 machineFrame = MachineContext::framePointer(registers);
                 machineStackPointer = MachineContext::stackPointer(registers);
                 callFrame = static_cast<CallFrame*>(machineFrame);
@@ -1085,7 +1109,7 @@ IterationStatus SamplingProfiler::Sampler::takeStackTrace(std::span<SamplingProf
             std::span framesToWalk = currentFrames;
             // FIXME: Lets have a way of detecting when we're parsing code.
             // https://bugs.webkit.org/show_bug.cgi?id=152761
-            if (Options::useJIT() && ExecutableAllocator::singleton().isValidExecutableMemory(*executableAllocatorLocker, machinePC)) {
+            if (isJITPC(machinePC)) {
                 regExp = m_vm.m_executingRegExp;
                 if (regExp) {
                     callFrame = m_vm.topCallFrame; // We need to do this or else we'd fail our backtrace validation b/c this isn't a JS frame.
@@ -1117,7 +1141,7 @@ IterationStatus SamplingProfiler::Sampler::takeStackTrace(std::span<SamplingProf
                 regExp = m_vm.m_executingRegExp;
                 // We resort to topCallFrame to see if we can get anything
                 // useful. We usually get here when we're executing C code.
-                callFrame = findCallerOfSlowPathBeingEntered(m_vm, stackBounds, entryFrame, registers, codeBlockSetLocker);
+                callFrame = findCallerOfSlowPathBeingEntered(m_vm, stackBounds, entryFrame, registers, *codeBlockSetLocker);
                 if (!callFrame)
                     callFrame = m_vm.topCallFrame;
                 startsAtTopCallFrame = true;
@@ -1147,17 +1171,17 @@ IterationStatus SamplingProfiler::Sampler::takeStackTrace(std::span<SamplingProf
                 auto walkFrom = [&](const AOT::SampledTop& top) {
                     topFrameIsLLInt &= top.callFrame == machineFrame;
                     if (Options::sampleCCode()) {
-                        CFrameWalkerWithCompiledFrames walker(m_vm, *image, machineFrame, top, machineStackPointer, entryFrame, stack, codeBlockSetLocker, machineThreadsLocker);
+                        CFrameWalkerWithCompiledFrames walker(m_vm, *image, machineFrame, top, machineStackPointer, entryFrame, stack, *codeBlockSetLocker, machineThreadsLocker);
                         walkSize = walker.walk(framesToWalk, didRunOutOfVectorSpace);
                         wasValidWalk = walker.wasValidWalk();
                     } else {
-                        FrameWalkerWithCompiledFrames walker(m_vm, *image, top, machineStackPointer, entryFrame, stack, codeBlockSetLocker, machineThreadsLocker);
+                        FrameWalkerWithCompiledFrames walker(m_vm, *image, top, machineStackPointer, entryFrame, stack, *codeBlockSetLocker, machineThreadsLocker);
                         walkSize = walker.walk(framesToWalk, didRunOutOfVectorSpace);
                         wasValidWalk = walker.wasValidWalk();
                     }
                 };
                 auto findNumberOfLocals = [&](void* codeBlock) -> std::optional<unsigned> {
-                    if (!codeBlock || !m_vm.heap.codeBlockSet().contains(codeBlockSetLocker, codeBlock))
+                    if (!codeBlock || !m_vm.heap.codeBlockSet().contains(*codeBlockSetLocker, codeBlock))
                         return std::nullopt;
                     return static_cast<CodeBlock*>(codeBlock)->numCalleeLocals();
                 };
@@ -1172,11 +1196,11 @@ IterationStatus SamplingProfiler::Sampler::takeStackTrace(std::span<SamplingProf
             } else
 #endif
             if (Options::sampleCCode()) {
-                CFrameWalker walker(m_vm, machineFrame, callFrame, machineStackPointer, entryFrame, codeBlockSetLocker, machineThreadsLocker);
+                CFrameWalker walker(m_vm, machineFrame, callFrame, machineStackPointer, entryFrame, *codeBlockSetLocker, machineThreadsLocker);
                 walkSize = walker.walk(framesToWalk, didRunOutOfVectorSpace);
                 wasValidWalk = walker.wasValidWalk();
             } else {
-                FrameWalker walker(m_vm, callFrame, machineStackPointer, entryFrame, codeBlockSetLocker, machineThreadsLocker);
+                FrameWalker walker(m_vm, callFrame, machineStackPointer, entryFrame, *codeBlockSetLocker, machineThreadsLocker);
                 walkSize = walker.walk(framesToWalk, didRunOutOfVectorSpace);
                 wasValidWalk = walker.wasValidWalk();
             }
@@ -1187,7 +1211,10 @@ IterationStatus SamplingProfiler::Sampler::takeStackTrace(std::span<SamplingProf
                     top->callSiteIndex = CallSiteIndex(BytecodeIndex(*offset));
             }
 
-            m_jscExecutionThread->resume(threadSuspendLocker);
+            m_jscExecutionThread->resume(*threadSuspendLocker);
+            // Only now, as waking up who waits for it may take a lock that the thread has.
+            codeBlockSetLocker.reset();
+            threadSuspendLocker.reset();
             size_t numberOfFramesNotWalked = currentFrames.size() - framesToWalk.size();
             numberOfFramesWritten = std::max(numberOfFramesWritten, walkSize) + numberOfFramesNotWalked;
             walkSize += numberOfFramesNotWalked;
@@ -1205,6 +1232,7 @@ IterationStatus SamplingProfiler::Sampler::takeStackTrace(std::span<SamplingProf
             // What is wrong with a frame is nothing to a profiler that would not have got as far.
             size_t depthOfWalk = needsMoreRoom || !walkSize ? walkSize : wasValidWalk ? unlimitedStackDepth : walkSize - 1;
             if (depthOfWalk > depthServed) {
+                lookUpNativeCallees(currentFrames.first(walkSize).subspan(numberOfFramesNotWalked), machineThreadsLocker);
                 Vector<std::pair<size_t, Ref<SharedStackTrace>>, 2> stackTracesByDepth;
                 for (SamplingProfiler* profiler : profilers) {
                     assertIsHeld(profiler->m_lock);

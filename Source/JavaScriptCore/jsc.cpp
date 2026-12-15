@@ -32,6 +32,7 @@
 #include "BuiltinExecutableCreator.h"
 #include "BytecodeCacheError.h"
 #include "CodeBlock.h"
+#include "CodeBlockSet.h"
 #include "CodeCache.h"
 #include "CompilerTimingScope.h"
 #include "Completion.h"
@@ -510,6 +511,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionAsDoubleNumber);
 
 static JSC_DECLARE_HOST_FUNCTION(functionDropAllLocks);
 static JSC_DECLARE_HOST_FUNCTION(functionCallOnAnotherThread);
+static JSC_DECLARE_HOST_FUNCTION(functionCallWithCodeBlockSetLockedFor);
 
 static JSC_DECLARE_HOST_FUNCTION(functionPerformanceNow);
 static JSC_DECLARE_HOST_FUNCTION(functionPerformanceMark);
@@ -972,6 +974,7 @@ private:
 
         addFunction(vm, "dropAllLocks"_s, functionDropAllLocks, 1);
         addFunction(vm, "callOnAnotherThread"_s, functionCallOnAnotherThread, 1);
+        addFunction(vm, "callWithCodeBlockSetLockedFor"_s, functionCallWithCodeBlockSetLockedFor, 2);
 
         JSObject* performance = JSFinalObject::create(vm, plainObjectStructure);
         putDirect(vm, Identifier::fromString(vm, "performance"_s), performance, DontEnum);
@@ -4332,6 +4335,31 @@ JSC_DEFINE_HOST_FUNCTION(functionCallOnAnotherThread, (JSGlobalObject* globalObj
     if (exception)
         return throwVMError(globalObject, scope, exception->value());
     return JSValue::encode(jsUndefined());
+}
+
+// callWithCodeBlockSetLockedFor(milliseconds, function): it is another thread that has the lock.
+JSC_DEFINE_HOST_FUNCTION(functionCallWithCodeBlockSetLockedFor, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    Seconds duration = Seconds::fromMilliseconds(std::min(callFrame->argument(0).toUInt32(globalObject), 1000u));
+    RETURN_IF_EXCEPTION(scope, { });
+    JSValue function = callFrame->argument(1);
+    auto callData = JSC::getCallData(function);
+    if (callData.type == CallData::Type::None)
+        return throwVMTypeError(globalObject, scope, "Second argument is not a function"_s);
+
+    BinarySemaphore isLocked;
+    Ref thread = Thread::create("jsc lock thread"_s, [&] {
+        Locker locker { vm.heap.codeBlockSet().getLock() };
+        isLocked.signal();
+        WTF::sleep(duration);
+    });
+    isLocked.wait();
+    JSValue result = JSC::call(globalObject, function, callData, jsUndefined(), ArgList());
+    thread->waitForCompletion();
+    RELEASE_AND_RETURN(scope, JSValue::encode(result));
 }
 
 // This is intended to match the resolution of WebCore's Performance::now when we're using a high resolution time.
