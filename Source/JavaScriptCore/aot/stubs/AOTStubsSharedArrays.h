@@ -52,9 +52,9 @@ bool needsUnsharedOperand(Entry, const StubOptions&);
 bool receiverMayBeShared(BoxedCallForm, const StubOptions&);
 
 // Reads without the lock, for stubs and for code in line. The cell is that of any value. The element may be a hole, which says nothing.
-// emitLoadSharedElement() leaves the header in its register only at `hasOtherKind`.
+// emitLoadSharedElement() leaves the header in its register only at `hasOtherKind`. A spare register saves it a load.
 enum class SharedVector : bool { Boxed, Doubles };
-void emitLoadSharedElement(CCallHelpers&, SharedVector, GPRReg cell, GPRReg zeroExtendedIndex, GPRReg header, GPRReg result, CCallHelpers::JumpList& hasOtherKind, CCallHelpers::JumpList& failed);
+void emitLoadSharedElement(CCallHelpers&, SharedVector, GPRReg cell, GPRReg zeroExtendedIndex, GPRReg header, GPRReg result, CCallHelpers::JumpList& hasOtherKind, CCallHelpers::JumpList& failed, std::optional<GPRReg> spare = std::nullopt);
 // The steps of such a read. The butterfly is loaded behind the first.
 void emitLoadHeaderOfSharedVector(CCallHelpers&, GPRReg cell, GPRReg header, GPRReg scratch, CCallHelpers::JumpList& failed);
 void emitLoadLengthOfSharedVector(CCallHelpers&, GPRReg cell, GPRReg header, GPRReg butterfly, GPRReg result, CCallHelpers::JumpList& failed);

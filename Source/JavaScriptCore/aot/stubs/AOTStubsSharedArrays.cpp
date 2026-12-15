@@ -84,11 +84,11 @@ static Jump branchUnlessHeaderIsOwned(CCallHelpers& jit, GPRReg header, Indexing
     return jit.branchTest32(CCallHelpers::NonZero, scratch, TrustedImm32(Ownership::tagMask | Ownership::lockBits | (IndexingShapeMask & ~furtherBits)));
 }
 
-static void loadElementOfButterfly(CCallHelpers& jit, GPRReg cell, GPRReg index, GPRReg header, GPRReg butterflyAndResult, JumpList& failed)
+static void loadElementOfButterfly(CCallHelpers& jit, GPRReg cell, GPRReg index, GPRReg header, GPRReg butterfly, GPRReg result, JumpList& failed)
 {
-    failed.append(Ordering::branch32AndMakeDependent(jit, CCallHelpers::AboveOrEqual, index, Address(butterflyAndResult, Butterfly::offsetOfPublicLength()), butterflyAndResult));
-    failed.append(jit.branch32(CCallHelpers::NotEqual, header, Ordering::behind(jit, butterflyAndResult, addressOfHeader(cell))));
-    emitLoadSharedElementBelowLength(jit, cell, index, header, butterflyAndResult, butterflyAndResult, failed);
+    failed.append(Ordering::branch32AndMakeDependent(jit, CCallHelpers::AboveOrEqual, index, Address(butterfly, Butterfly::offsetOfPublicLength()), butterfly));
+    failed.append(jit.branch32(CCallHelpers::NotEqual, header, Ordering::behind(jit, butterfly, addressOfHeader(cell))));
+    emitLoadSharedElementBelowLength(jit, cell, index, header, butterfly, result, failed);
 }
 
 static Jump branchIfHasNoVector(StubAssembler& jit, GPRReg cell)
@@ -198,7 +198,7 @@ static FailedRead returnElement(StubAssembler& jit)
     holdsNoDoubles.link(&jit);
     needsLock.append(branchUnlessHeaderIsOwned(jit, header, Int32Shape, ContiguousShape - Int32Shape, result));
     jit.loadPtr(Address(base, JSObject::butterflyOffset()), result);
-    loadElementOfButterfly(jit, base, index, header, result, needsLock);
+    loadElementOfButterfly(jit, base, index, header, result, result, needsLock);
     isHole.append(jit.branchTest64(CCallHelpers::Zero, result));
     jit.returnToCaller();
 
@@ -863,11 +863,12 @@ void emitRequireNoElementsAbove(StubAssembler& jit, GPRReg object, GPRReg above,
     hasNone.link(&jit);
 }
 
-void emitLoadSharedElement(CCallHelpers& jit, SharedVector elements, GPRReg cell, GPRReg index, GPRReg header, GPRReg result, CCallHelpers::JumpList& hasOtherKind, CCallHelpers::JumpList& failed)
+void emitLoadSharedElement(CCallHelpers& jit, SharedVector elements, GPRReg cell, GPRReg index, GPRReg header, GPRReg result, CCallHelpers::JumpList& hasOtherKind, CCallHelpers::JumpList& failed, std::optional<GPRReg> spare)
 {
     const bool holdsDoubles = elements == SharedVector::Doubles;
-    hasOtherKind.append(SharedArrayStubs::loadButterflyWithoutLock(jit, cell, holdsDoubles ? DoubleShape : Int32Shape, holdsDoubles ? 0 : ContiguousShape - Int32Shape, header, result));
-    SharedArrayStubs::loadElementOfButterfly(jit, cell, index, header, result, failed);
+    const GPRReg butterfly = spare.value_or(result);
+    hasOtherKind.append(SharedArrayStubs::loadButterflyWithoutLock(jit, cell, holdsDoubles ? DoubleShape : Int32Shape, holdsDoubles ? 0 : ContiguousShape - Int32Shape, header, butterfly));
+    SharedArrayStubs::loadElementOfButterfly(jit, cell, index, header, butterfly, result, failed);
 }
 
 void emitLoadSharedElementBelowLength(CCallHelpers& jit, GPRReg cell, GPRReg index, GPRReg header, GPRReg butterfly, GPRReg result, CCallHelpers::JumpList& failed)

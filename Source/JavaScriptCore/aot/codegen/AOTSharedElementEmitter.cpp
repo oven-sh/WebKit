@@ -109,13 +109,10 @@ LValue SharedElementEmitter::loadWithoutLock(std::initializer_list<LValue> opera
         load->appendSomeRegister(operand);
     load->numGPScratchRegisters = 1;
     load->resultConstraints = { Machine::ValueRep::SomeEarlyRegister };
-    if (!isX86_64())
-        load->clobber(RegisterSet::macroClobberedGPRs());
+    load->clobber(RegisterSet::macroClobberedGPRs());
     m_out.m_block->setSuccessors(normalEdge(isLoaded), isRare ? rareEdge(otherwise) : normalEdge(otherwise));
     load->setGenerator([emit](CCallHelpers& jit, const Machine::PatchParameters& params) {
-        std::optional<AllowMacroScratchRegisterUsage> allowScratch;
-        if (!isX86_64())
-            allowScratch.emplace(jit);
+        AllowMacroScratchRegisterUsage allowScratch(jit);
         CCallHelpers::JumpList failed;
         emit(jit, params, failed);
         CCallHelpers::JumpList done;
@@ -543,7 +540,9 @@ std::pair<CellPointer, Integer> SharedElementEmitter::cellAndIndexOrElse(const V
 LValue SharedElementEmitter::loadElementOrElse(SharedVector elements, std::pair<CellPointer, Integer> place, LBasicBlock otherwise, bool isRare)
 {
     return loadWithoutLock({ place.first.value(), place.second.value() }, otherwise, isRare, [elements](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
-        emitLoadSharedElement(jit, elements, params[1].gpr(), params[2].gpr(), params.gpScratch(0), params[0].gpr(), failed, failed);
+        // On ARM64 the assembler needs its own registers here.
+        std::optional<GPRReg> spare = isX86_64() ? std::optional(jit.scratchRegister()) : std::nullopt;
+        emitLoadSharedElement(jit, elements, params[1].gpr(), params[2].gpr(), params.gpScratch(0), params[0].gpr(), failed, failed, spare);
     });
 }
 
