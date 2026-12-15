@@ -6529,7 +6529,10 @@ class YarrGenerator final : public YarrJITInfo {
                 MacroAssembler::Jump isLastLine = m_jit.branch32(MacroAssembler::Equal, matchPos, m_regs.length);
                 getMatchStart(scratch);
                 m_jit.sub32(matchPos, scratch, scratch);
+                // Steps are earned by the index, and the end of the line is how far it has got.
+                m_jit.swap(matchPos, m_regs.index);
                 chargeSteps(scratch);
+                m_jit.swap(matchPos, m_regs.index);
                 isLastLine.link(&m_jit);
             }
             op.m_jumps.append(m_jit.branch32(MacroAssembler::NotEqual, matchPos, m_regs.length));

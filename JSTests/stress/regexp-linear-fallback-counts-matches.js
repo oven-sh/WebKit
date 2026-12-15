@@ -27,6 +27,9 @@ if (jscOptions().useRegExpImageMode && jscOptions().useRegExpJIT) {
     shouldBe(countsOf(() => shouldBe(skipped.exec("a".repeat(400000)), ["a", "a"]))[0], 1);
 }
 
+// To read a line once is within budget.
+shouldBe(countsOf(() => shouldBe(/.*a.*$/.exec("a" + "-".repeat(1000) + "\n-a-"), ["-a-"])), [0, 0, 0]);
+
 // Only the first matches of a search go over budget.
 const regExp = /a*b|a/g;
 const [overBudget, answered, givenUp] = countsOf(() => shouldBe("a".repeat(10000).match(regExp).length, 10000));
