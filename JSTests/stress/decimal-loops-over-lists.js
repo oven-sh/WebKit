@@ -33,6 +33,8 @@ test(`const [x, y = total] = list; ${sum} total = total.add(y)`, make, "3/1", em
 let made = 0;
 const ofEitherKind = make => () => { const list = make(); if (++made & 1) $vm.ensureArrayStorage(list); return list; };
 test(`for (const x of list) ${sum}`, ofEitherKind(make), "4/3", ofEitherKind(emptied), "1/0");
+for (const method of ["values", "keys", "entries"])
+    test("for (const x of list) { if (++turns > 9) break; total = total.add(one); }", () => ofEitherKind(make)()[method](), "4/3", () => Array.prototype[method].call({ length: -1 }), "1/0");
 
 // The same test, written by the program.
 for (const isAtEnd of ["(i === -1) | (i >= list.length)", "(i >= list.length) | (i === -1)"])
