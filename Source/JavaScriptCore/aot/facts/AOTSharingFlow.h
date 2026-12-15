@@ -170,6 +170,7 @@ struct ObjectData {
     FunctionID function;
     LayoutID layout;
     LayoutID layoutOfInstances; // Of a prototype.
+    Activation maker;
     Activation coroutine;
     Node self;
     Node givenConstructor; // Filled once the program stores under that name. A prototype has one from the start that is not enumerable.

@@ -180,6 +180,7 @@ private:
 
         BitVector steps;
         BitVector activations;
+        BitVector activationsWithAnyStep;
         SetOfWords blocks;
         Vector<Step> worklist;
     };
@@ -193,6 +194,9 @@ private:
     OfObject& at(Object object) { return m_objects[object.index()]; }
     OfStep& at(Step step) { return m_steps[step.index()]; }
     bool threadsRunLocalCode() const { return m_offMainThread.contains(m_flow.localStep); }
+    // Threads run code of the main side too, and a ThreadLocal takes objects from one side to the other without publishing them.
+    bool mayRunOnThread(Step step) { return m_flow.sideOf(step) == Side::Thread || m_offMainThread.contains(step); }
+    bool mayBeMadeOnThread(const ObjectData& data) const { return data.side == Side::Thread || (data.maker && m_offMainThread.activationsWithAnyStep.get(data.maker.index())); }
     bool isSettledByLocalCode(Object promise) { return promise == localObject || m_flow.at(promise).localReach != Reach::Followed || m_flow.at(promise).isSettledByLocalCode; }
 
     std::span<const Step> stepsOf(Activation, BlockID);
@@ -284,6 +288,7 @@ void Classifier::include(Region& region, Step step)
 {
     if (region.steps.set(step.index()))
         return;
+    region.activationsWithAnyStep.set(m_flow.at(step).activation.index());
     region.worklist.append(step);
     m_hasChanged = true;
 }
@@ -556,7 +561,7 @@ void Classifier::reachInResult(std::span<const Object> objects, BitVector& reach
             pending.append(object);
         for (uint32_t index = 0; object == unknownObject && index < m_objects.size(); ++index) {
             const ObjectData& data = m_flow.objects[index];
-            if (data.side == Side::Thread && data.reach != Reach::Followed && !reached.set(index))
+            if (mayBeMadeOnThread(data) && data.reach != Reach::Followed && !reached.set(index))
                 pending.append(Object(index));
         }
     }
@@ -812,7 +817,7 @@ void Classifier::publishContents()
             for (uint32_t other = 0; object == unknownObject && other < m_objects.size(); ++other) {
                 bool mayBeIt = m_flow.objects[other].reach != Reach::Followed;
                 // Throwing an object is no use of it. The engine's error is left out, since every thread may throw that one.
-                bool threadsHaveIt = m_objects[other].isUsedByThreads || (m_flow.objects[other].side == Side::Thread && !m_flow.objects[other].isError);
+                bool threadsHaveIt = m_objects[other].isUsedByThreads || (mayBeMadeOnThread(m_flow.objects[other]) && !m_flow.objects[other].isError);
                 if (threadsRunUnknownCode() ? mayBeIt || m_flow.objects[other].isSettledByHost : mayBeIt && threadsHaveIt)
                     publish(Object(other), mayEscapeOnlyAsResult(Object(other)) ? endOfThread : at(object).publishedBy, { });
             }
@@ -856,13 +861,13 @@ void Classifier::publishWhatWakesJoinedThreads()
     }
     for (auto [step, node] : m_flow.timers) {
         for (Object timer : m_flow.objectsOf(node)) {
-            if (m_flow.sideOf(step) == Side::Thread && reached.get(timer.index()))
+            if (mayRunOnThread(step) && reached.get(timer.index()))
                 publish(timer, allEvents, step);
         }
     }
     for (size_t index : reached) {
         const ObjectData& data = m_flow.objects[index];
-        if (data.side != Side::Thread || (data.kind != ObjectKind::ResolveFunction && data.kind != ObjectKind::RejectFunction))
+        if (!mayBeMadeOnThread(data) || (data.kind != ObjectKind::ResolveFunction && data.kind != ObjectKind::RejectFunction))
             continue;
         for (Object promise : m_flow.contentsOf(Object(index), Slot::Target))
             publish(promise, allEvents, { });
@@ -1102,6 +1107,9 @@ bool Classifier::findWhatIsPublished()
         findEventsOfCalls();
         ageUses();
         spreadAges();
+        // More steps may have turned out to run on threads.
+        if (!m_hasChanged)
+            publishWhatWakesJoinedThreads();
         if (!m_hasChanged)
             findWhatThreadsThrow();
         if (!m_flow.spend(m_flow.accesses.size()))

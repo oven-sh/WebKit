@@ -1058,7 +1058,7 @@ To compile any program with the bit, pass `admit=Threads` to `testaot` or `--aot
 
 `Classifier` then asks three things of each access. It can race only if all three allow it.
 
-- **Where does it run?** Off the main thread if `new Thread` leads to it, or if it follows a reaction to a promise that another thread may settle. Unknown code is one function for this purpose: once a thread runs any of it, all that has escaped is `Shared`. By default that includes the library: see the next section.
+- **Where does it run?** Off the main thread if `new Thread` leads to it, or if it follows a reaction to a promise that another thread may settle. Unknown code is one function for this purpose: once a thread runs any of it, all that has escaped is `Shared`. By default that includes the library: see the next section. The `Side` of an activation does not answer this: threads run callbacks, reactions, generators and modules that were followed for the main thread.
 - **When?** What runs before the first thread can start races with nothing. Nothing is known about when a thread ends, but for its result.
 - **Is the object published yet?** Each step that hands objects to another thread is an event, an object has the events that can publish it, and a reference has the events that may have happened since its object was made. So the code that fills an object and then publishes it stays as it is.
 

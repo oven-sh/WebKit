@@ -367,6 +367,7 @@ Object Flow::newObject(ObjectKind kind, Activation maker)
     ObjectData data;
     data.kind = kind;
     if (maker) {
+        data.maker = maker;
         data.side = at(maker).side;
         data.isCoarse = at(maker).isCoarse;
     }
@@ -554,6 +555,7 @@ uint32_t Flow::placeOf(Object object, Key key)
         if (isGenerator || (function.kind == FunctionKind::Plain && !function.has(FunctionFlags::IsAsync))) {
             Object prototype = newObject(ObjectKind::Plain);
             at(prototype).isFirstPrototypeOfFunction = true;
+            at(prototype).maker = data.maker;
             at(prototype).side = data.side;
             at(prototype).layoutOfInstances = function.constructedClass;
             BuiltinID parent = Builtins::ObjectPrototype;
