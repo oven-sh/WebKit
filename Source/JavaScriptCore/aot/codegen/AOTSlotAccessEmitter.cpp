@@ -27,6 +27,7 @@
 #include "AOTSharedElementEmitter.h"
 #include "AOTSlotEmitter.h"
 #include "AOTStaleAnswers.h"
+#include "AOTStubsAllocation.h"
 #include "AOTStubsField.h"
 #include "AOTStubsOwnership.h"
 #include "AOTStubsPropertyKeys.h"
@@ -1006,25 +1007,37 @@ void SlotAccessEmitter::storeAsOwner(const ValueContext& value, CellPointer cell
     if (!overwrites && !creates)
         return;
 
+    const bool grows = creates && slot.isOutOfLine() && needsStorage;
+    auto grow = [&] {
+        const uint64_t reserved = granuleBitsWithLaterStores(value, access);
+        callStub(value, tryGrowOwnedExtension(extensionCellSizeFor(std::popcount(reserved))), { cell.value(), m_out.constIntPtr(access.extensionWord.offset), m_out.constInt64(static_cast<int64_t>(reserved)) }, { .isOnRarePath = true });
+    };
     shared.asOwner(cell, Ownership::Owned::Cell, isStored, [&](LBasicBlock givesUp) {
         LBasicBlock done = newBlock();
+        LBasicBlock lacksGranule = grows ? newBlock() : givesUp;
+        LBasicBlock isEmpty = grows ? newBlock() : givesUp;
+        auto goOnIfHeld = [&](BlockEdge otherwise) {
+            slots.branchUnlessExtensionHolds(cell, access.extensionWord, granuleBitOf(slot.offset), otherwise);
+            m_out.jump(isEmpty);
+        };
         if (overwrites) {
-            LBasicBlock isEmpty = creates ? newBlock() : givesUp;
-            slots.storeIntoFilledSlot(cell, slot, location, stored, storedType, access.extensionWord, unlikelyEdge(givesUp), unlikelyEdge(isEmpty));
+            slots.storeIntoFilledSlot(cell, slot, location, stored, storedType, access.extensionWord, unlikelyEdge(lacksGranule), unlikelyEdge(isEmpty));
             m_out.jump(done);
-            if (creates)
-                m_out.appendTo(isEmpty);
+        } else if (grows)
+            goOnIfHeld(unlikelyEdge(lacksGranule));
+        if (grows) {
+            m_out.appendTo(lacksGranule);
+            grow();
+            goOnIfHeld(rareEdge(givesUp));
+            m_out.appendTo(isEmpty);
         }
         if (creates) {
             KeyOrderStep step = *testStep();
             branchUnless(step.applies, givesUp);
             if (slot.isOutOfLine() && !needsStorage)
                 slots.storeIfExtensionHolds(cell, slot, location, stored, access.extensionWord);
-            else {
-                if (slot.isOutOfLine() && !overwrites)
-                    slots.branchUnlessExtensionHolds(cell, access.extensionWord, granuleBitOf(slot.offset), unlikelyEdge(givesUp));
+            else
                 slots.storeSlot(baseOfSlot(cell, access), slot, location, stored, extensionWordOfSlotAccess(access), storedType);
-            }
             emitter<BarrierEmitter>().storeRelease(step.orderWordAfter.value(), m_out.address(cell.value(), m_heaps.AOTObject_orderWord));
             m_out.jump(done);
         }

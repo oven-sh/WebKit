@@ -524,6 +524,7 @@ Why the short ways of those stubs are safe:
 - **The owner's stores** test the structure inside the section. Adjacent stores that create fields share a section, and each still has its order word behind it. The order word that they test for
   is the one that the walk would test in front of them for one thread (`likelyOrderWordAfter`).
 - **A new extension** from `TryPutSharedSlotOrAdd` is unknown to the collector until the barrier behind the store, which is why that runs for any value. No poll comes between them, and the operation runs it before it waits for the lock.
+  One from `TryGrowOwnedExtension` is made in a section, so its object is not black and needs no barrier. That stub calls nothing, and fences before it stores the word.
 - **The first property of a closure** is the one step above, which fails if the closure is locked or has another structure.
 
 ### Typed slots

@@ -23,4 +23,5 @@ v(ReviewOwnership, InternalEntry, (), NoAxis, 0, 0, AllISAs, NoISA, NoChoice, Ne
 v(AskForTag, CalledByCode, (ToRead, ToWrite), FormAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, CallsOnlyBookkeeping, ClobbersOnlyScratch, AsOperation, AskForTag)
 v(PutSharedAtSite, CalledByCode, (Strict, Sloppy), FormAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, PutSharedAtSite)
 v(FindSharedSize, CalledByCode, (), NoAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, CallsOnlyBookkeeping, ClobbersOnlyScratch, AsOperation, FindSharedSize)
+v(TryGrowOwnedExtension, CalledByCode, (), CountAxis, 0, 16, AllISAs, NoISA, NoChoice, Never, Leaf, ClobbersOnlyScratch, reads(ObjectFields, AllocatorState) | writes(ObjectFields, AllocatorState), TryGrowOwnedExtension)
 v(StepSharedIterator, CalledByCode, (ByKind, ToSetElement), FormAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersLikeCall, AsOperation, StepSharedIterator)

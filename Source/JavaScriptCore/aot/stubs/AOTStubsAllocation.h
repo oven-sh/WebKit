@@ -66,6 +66,9 @@ constexpr StubKey allocateExtension(unsigned size)
     return StubKey(StubFamily::AllocateExtension).withCount(size / copyChunkBytes);
 }
 
+// The same in a section of the owner. It moves nothing under a reader, and does nothing if the allocator has no room. Size zero stands for any.
+constexpr StubKey tryGrowOwnedExtension(unsigned size) { return StubKey(StubFamily::TryGrowOwnedExtension).withCount(size <= maxExtensionSizeFromStub ? size / copyChunkBytes : 0); }
+
 inline constexpr GPRReg extensionMadeBySlowStub = gprOf(StubRegister::R0);
 
 enum class LengthOfTypedArray : uint8_t { Number, WholeNumber };

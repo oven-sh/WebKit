@@ -546,7 +546,7 @@ void generateAllocateExtension(StubAssembler& jit)
 
     emitLateRefill(jit, refill, slowPath);
     slowPath.link(&jit);
-    jit.jumpToStub(StubKey(StubFamily::AllocateExtensionSlow));
+    jit.jumpToStub(jit.key().family() == StubFamily::AllocateExtension ? StubKey(StubFamily::AllocateExtensionSlow) : tryGrowOwnedExtension(0));
 }
 
 StubSignature signatureOfAllocateExtensionSlow(StubKey)
@@ -851,6 +851,24 @@ void addGranulesOfSharedStore(StubAssembler& jit, GPRReg object, GPRReg slotKey,
     growExtension(jit, ExtensionGrowth::Copies, object, granuleBits, replacement, gprOf(StubRegister::T12), scratch, GrowthSavesRegisters::No);
     cannot.append(jit.branchTestPtr(CCallHelpers::Zero, replacement));
     jit.move(replacement, extension);
+}
+
+StubSignature signatureOfTryGrowOwnedExtension(StubKey key) { return signatureOfAllocateExtension(key); }
+
+void generateTryGrowOwnedExtension(StubAssembler& jit)
+{
+    if (jit.key().count())
+        return generateAllocateExtension(jit);
+    if (!jit.options().useWideReferences) {
+        const GPRReg extension = jit.allocateScratch(StubRegister::R0);
+        const GPRReg allocator = jit.allocateScratch(StubRegister::T12);
+        const GPRReg scratch = jit.allocateScratch(StubRegister::T11);
+        jit.clobberOperand(1);
+        jit.allocateScratch(StubRegister::T10);
+        jit.allocateScratch(StubRegister::T14);
+        growExtension(jit, ExtensionGrowth::Copies, jit.operand(0), jit.operand(2), extension, allocator, scratch, GrowthSavesRegisters::No);
+    }
+    jit.returnToCaller();
 }
 
 void addGranuleToLockedObject(StubAssembler& jit, GPRReg object, GPRReg slotData, GPRReg scratch, JumpList& cannot)
