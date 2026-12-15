@@ -10,6 +10,7 @@
 #include "AOTAsyncResumption.h"
 #include "AOTModuleRecord.h"
 #endif
+#include "AsyncContextSwapScope.h"
 #include "CyclicModuleRecord.h"
 #include "ErrorInstance.h"
 #include "JSAsyncFunctionGenerator.h"
@@ -33,6 +34,7 @@
 #include "VMInlines.h"
 #include <wtf/NeverDestroyed.h>
 #include <wtf/Scope.h>
+#include <wtf/text/MakeString.h>
 
 namespace JSC {
 
@@ -99,6 +101,8 @@ struct Claims {
     HashMap<const void*, Ref<Record>> awaitedBySleepers;
     Vector<PostponedEnd> postponedEnds;
     Vector<Ref<Record>> kept;
+    // Those of them that stand for other claims, by a hash of the outer claim and the first order. They never change.
+    HashMap<const void*, Vector<Ref<Record>, 1>> keptCopies;
 };
 
 static Record* claimThatStartedThread(VM& vm)
@@ -107,13 +111,18 @@ static Record* claimThatStartedThread(VM& vm)
     return thread ? thread->moduleClaim() : nullptr;
 }
 
-static bool wasStartedInAsyncEvaluation(VM& vm, int64_t order)
+static bool isInAsyncEvaluation(Record* claim, int64_t order)
 {
-    for (Record* each = claimThatStartedThread(vm); each; each = each->outer.get()) {
+    for (Record* each = claim; each; each = each->outer.get()) {
         if (each->asyncOrders.contains(order))
             return true;
     }
     return false;
+}
+
+static bool wasStartedInAsyncEvaluation(VM& vm, int64_t order)
+{
+    return isInAsyncEvaluation(claimThatStartedThread(vm), order);
 }
 
 static bool wasStartedIn(VM& vm, const Record* claim)
@@ -286,22 +295,32 @@ bool Claims::waitFor(VM& vm, const void* key, Locker<Lock>& locker, bool& isCycl
 }
 
 // A claim that has ended is only asked for its orders, so one is kept for all that are alike.
+// The orders also stand for a claim that has some and has not ended: a module makes a new one after each await.
 Record* Claims::keep(VM& vm, Record* record)
 {
     if (!record || record->isKept)
         return record;
-    if (!record->owner) {
+    Ref result = *record;
+    if (!record->owner || !record->asyncOrders.isEmpty()) {
         Record* outer = keep(vm, record->outer.get());
-        for (auto& each : kept | std::views::reverse) {
-            if (!each->owner && each->group == vm.group() && each->outer == outer && each->asyncOrders == record->asyncOrders)
+        // The module has continued on a thread that it started.
+        if (std::ranges::all_of(record->asyncOrders, [&](int64_t order) { return isInAsyncEvaluation(outer, order); }))
+            return outer;
+        auto* key = std::bit_cast<const void*>(std::bit_cast<uintptr_t>(outer) + 2 * static_cast<uintptr_t>(record->asyncOrders.first() + 1));
+        auto& similar = keptCopies.add(key, Vector<Ref<Record>, 1> { }).iterator->value;
+        for (auto& each : similar) {
+            if (each->group == vm.group() && each->outer == outer && each->asyncOrders == record->asyncOrders)
                 return each.ptr();
         }
-        record->outer = outer;
+        result = adoptRef(*new Record());
+        result->asyncOrders = record->asyncOrders;
+        result->outer = outer;
+        similar.append(result);
     }
-    record->group = vm.group();
-    record->isKept = true;
-    kept.append(*record);
-    return record;
+    result->group = vm.group();
+    result->isKept = true;
+    kept.append(WTF::move(result));
+    return kept.last().ptr();
 }
 
 Record* Claims::add(VM& vm, const void* key, UniquedStringImpl* name)
@@ -557,7 +576,7 @@ public:
 
     // Null if it has thrown, or if it waits for pending(). The caller keeps loader(), root(), pending() and what it gets in
     // `unboundRecords` alive until the next call.
-    AbstractModuleRecord* run(JSGlobalObject*, MarkedArgumentBuffer& unboundRecords);
+    AbstractModuleRecord* run(JSGlobalObject*, MarkedArgumentBuffer& unboundRecords, JSValue asyncContextOfRootFetch = { });
 
     JSModuleLoader* loader() const { return m_loader; }
     AbstractModuleRecord* root() const { return m_root; }
@@ -566,7 +585,7 @@ public:
 private:
     using Request = AbstractModuleRecord::ModuleRequest;
 
-    AbstractModuleRecord* obtainRecord(JSGlobalObject*, const Identifier& key, const Request&, const String& referrer, CyclicModuleRecord* compiledImporter = nullptr);
+    AbstractModuleRecord* obtainRecord(JSGlobalObject*, const Identifier& key, const Request&, const String& referrer, CyclicModuleRecord* compiledImporter = nullptr, JSValue asyncContextOfFetch = { });
 
     JSModuleLoader* m_loader;
     Request m_request;
@@ -626,19 +645,20 @@ static void registerOutcome(JSGlobalObject* globalObject, JSModuleLoader* loader
 }
 
 // The main thread only loads directly for a require() that its loader has refused. In a cycle, the refusal stands.
-static bool isCycleOfMainThread(VM& vm, const Identifier& key)
+static bool isCycleOfMainThread(VM& vm, JSModuleLoader* loader, const Identifier& key)
 {
     if (vm.isThreadVM())
         return false;
+    Identifier path = ModuleClaim::pathIn(vm, loader->moduleScope(), key);
     Claims& claims = Claims::singleton();
     Locker locker { claims.lock };
-    auto unfinished = claims.unfinishedOf(vm, key.impl());
+    auto unfinished = claims.unfinishedOf(vm, path.impl());
     return !unfinished.isEmpty() && !unfinished.containsIf([&](Record* claim) {
         return claims.canWaitFor(vm, claim);
     });
 }
 
-AbstractModuleRecord* DirectLoad::obtainRecord(JSGlobalObject* globalObject, const Identifier& key, const Request& request, const String& referrer, [[maybe_unused]] CyclicModuleRecord* compiledImporter)
+AbstractModuleRecord* DirectLoad::obtainRecord(JSGlobalObject* globalObject, const Identifier& key, const Request& request, const String& referrer, [[maybe_unused]] CyclicModuleRecord* compiledImporter, JSValue asyncContextOfFetch)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -652,7 +672,7 @@ AbstractModuleRecord* DirectLoad::obtainRecord(JSGlobalObject* globalObject, con
         return record;
 
     // Making the record of a CommonJS module evaluates it.
-    ModuleClaim claim { vm, key };
+    ModuleClaim claim { vm, ModuleClaim::pathIn(vm, m_loader->moduleScope(), key) };
     RETURN_IF_EXCEPTION(scope, nullptr);
     record = findRecord(globalObject, m_loader, key, type);
     RETURN_IF_EXCEPTION(scope, nullptr);
@@ -687,6 +707,9 @@ AbstractModuleRecord* DirectLoad::obtainRecord(JSGlobalObject* globalObject, con
         });
         RETURN_IF_EXCEPTION(scope, nullptr);
 #endif
+        std::optional<AsyncContextSwapScope> asyncContext;
+        if (asyncContextOfFetch)
+            asyncContext.emplace(vm, globalObject, asyncContextOfFetch);
         promise = m_loader->fetch(globalObject, identifierToJSValue(vm, key), referrer, request.m_attributes, m_fetcher);
         RETURN_IF_EXCEPTION(scope, nullptr);
     }
@@ -714,7 +737,7 @@ AbstractModuleRecord* DirectLoad::obtainRecord(JSGlobalObject* globalObject, con
     return record;
 }
 
-AbstractModuleRecord* DirectLoad::run(JSGlobalObject* globalObject, [[maybe_unused]] MarkedArgumentBuffer& unboundRecords)
+AbstractModuleRecord* DirectLoad::run(JSGlobalObject* globalObject, [[maybe_unused]] MarkedArgumentBuffer& unboundRecords, JSValue asyncContextOfRootFetch)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -735,7 +758,7 @@ AbstractModuleRecord* DirectLoad::run(JSGlobalObject* globalObject, [[maybe_unus
 #endif
     AbstractModuleRecord* root = m_root;
     if (!root) {
-        root = obtainRecord(globalObject, m_request.m_specifier, m_request, m_referrer);
+        root = obtainRecord(globalObject, m_request.m_specifier, m_request, m_referrer, nullptr, asyncContextOfRootFetch);
         RETURN_IF_EXCEPTION(scope, nullptr);
         if (!root)
             return nullptr;
@@ -778,7 +801,7 @@ AbstractModuleRecord* DirectLoad::run(JSGlobalObject* globalObject, [[maybe_unus
             RETURN_IF_EXCEPTION(scope, nullptr);
             if (!step.request)
                 continue;
-            if (isCycleOfMainThread(vm, step.request->m_specifier))
+            if (isCycleOfMainThread(vm, m_loader, step.request->m_specifier))
                 return nullptr;
             if (!step.record) {
                 step.record = compiled->boundUncompiledRecord(step.module);
@@ -811,7 +834,7 @@ AbstractModuleRecord* DirectLoad::run(JSGlobalObject* globalObject, [[maybe_unus
                 RETURN_IF_EXCEPTION(scope, nullptr);
             }
 #endif
-            if (key != m_request.m_specifier && isCycleOfMainThread(vm, key))
+            if (key != m_request.m_specifier && isCycleOfMainThread(vm, m_loader, key))
                 return nullptr;
             AbstractModuleRecord* imported = obtainRecord(globalObject, key, request, module->moduleKey().isSymbol() ? emptyString() : String(module->moduleKey().string()));
 #if ENABLE(AOT)
@@ -829,7 +852,7 @@ AbstractModuleRecord* DirectLoad::run(JSGlobalObject* globalObject, [[maybe_unus
             if (!findImported())
                 module->setImportedModule(globalObject, request, imported);
         }
-        if (findImported() != root && isCycleOfMainThread(vm, findImported()->moduleKey()))
+        if (findImported() != root && isCycleOfMainThread(vm, m_loader, findImported()->moduleKey()))
             return nullptr;
         enter(findImported());
     }
@@ -867,7 +890,11 @@ static void continueDirectImportAfter(JSGlobalObject* globalObject, JSPromise* t
         auto scope = DECLARE_THROW_SCOPE(vm);
         ModuleLocker locker;
         MarkedArgumentBuffer unboundRecords;
-        AbstractModuleRecord* record = load->run(globalObject, unboundRecords);
+        // As on the main thread, only the fetch of the root is in the async context of the import() call. A module would keep it.
+        JSValue asyncContextOfCall = AsyncContextSwapScope::current(vm, globalObject);
+        AsyncContextSwapScope withoutAsyncContext { vm, globalObject, jsUndefined() };
+        AbstractModuleRecord* record = load->run(globalObject, unboundRecords, asyncContextOfCall);
+        withoutAsyncContext.restoreEarly();
         if (scope.exception()) {
             payload->promise()->rejectWithCaughtException(vm, scope);
             return;
@@ -881,6 +908,19 @@ static void continueDirectImportAfter(JSGlobalObject* globalObject, JSPromise* t
 }
 
 } // namespace ModuleThreadsInternal
+
+Identifier ModuleClaim::pathIn(VM& vm, JSScope* moduleScope, const Identifier& key)
+{
+    // Every require() asks, and most programs have one loader. It is only compared.
+    static constinit Atomic<JSScope*> scopeWithPlainPaths { };
+    JSScope* plain = scopeWithPlainPaths.load();
+    if (!plain)
+        plain = scopeWithPlainPaths.compareExchangeStrong(nullptr, moduleScope);
+    if (!plain || plain == moduleScope || key.isSymbol())
+        return key;
+    String path = tryMakeString(std::bit_cast<uintptr_t>(moduleScope), ':', key.string());
+    return path.isNull() ? key : Identifier::fromString(vm, path);
+}
 
 void ModuleClaim::acquire(VM& vm, const Identifier& path)
 {
@@ -1113,8 +1153,13 @@ void ModuleClaim::releaseKeptClaims(VMGroup& group)
 {
     auto& claims = ModuleThreadsInternal::Claims::singleton();
     Locker locker { claims.lock };
-    claims.kept.removeAllMatching([&](auto& record) {
+    auto isOfGroup = [&](auto& record) {
         return record->group == &group;
+    };
+    claims.kept.removeAllMatching(isOfGroup);
+    claims.keptCopies.removeIf([&](auto& entry) {
+        entry.value.removeAllMatching(isOfGroup);
+        return entry.value.isEmpty();
     });
 }
 
@@ -1307,6 +1352,7 @@ void resumePostponedEndsOfAsyncEvaluation(JSGlobalObject* globalObject)
         if (end.status == JSPromise::Status::Pending) {
             whenSettled(realm, fulfilledPromise(realm), [module = end.module](JSGlobalObject* globalObject) {
                 ModuleLocker locker;
+                AsyncContextSwapScope withoutAsyncContext { globalObject->vm(), globalObject, jsUndefined() };
                 executeReadyModulesFrom(globalObject, module);
             }, end.module);
         } else

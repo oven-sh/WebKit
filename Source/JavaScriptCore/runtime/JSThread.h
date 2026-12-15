@@ -136,6 +136,10 @@ public:
     bool tryLeaveFailureToStarter(VM&);
     // False if somebody has joined it, or handles the rejection.
     bool tryMakeFailureUncaught();
+    // The same, without a lock or a change.
+    bool isFailureUnhandled();
+    bool hasJoiner() const { return m_hasJoiner.load(); }
+    JSThread* starter() const { return m_starter.get(); }
     void addJoiner(Ref<ThreadWaiter>&&);
     Exception* uncaughtException(VM&);
 

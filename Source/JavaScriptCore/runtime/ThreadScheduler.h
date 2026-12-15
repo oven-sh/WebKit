@@ -185,7 +185,7 @@ public:
         JS_EXPORT_PRIVATE virtual void didRequestTermination(VM&);
         // For a client that calls resumeThread().
         virtual JSGlobalObject* realmToResumeIn(VM&) { return nullptr; }
-        // For a client that calls requestThread().
+        // For a client that calls requestThread() or resumeThread(). The function has to call willUseEventLoop().
         virtual JSObject* functionOfRequestedThread(VM&) { return nullptr; }
         // The ID of an earlier Thread of the VM whose objects the current one has taken over. Otherwise its own, or 0.
         virtual uint64_t inheritedOwner(VM&) { return 0; }
@@ -193,6 +193,11 @@ public:
         JS_EXPORT_PRIVATE virtual void postTask(VM&, void (*)(VM&));
         // On the root VM's thread.
         JS_EXPORT_PRIVATE virtual void reportUncaughtException(JSGlobalObject*, Exception*);
+        // join() returns the promise, whose rejection the current thread has just tracked as unhandled.
+        // Also for one from asyncJoin() on the root that has no handler, and may be about to reject.
+        virtual void didJoinRejectedPromise(VM&, JSPromise*) { }
+        // Whether the client drops the work of a ticket that the current thread has taken in this async context.
+        virtual bool dropsWorkOf(JSGlobalObject*, JSValue /* asyncContext */) { return false; }
     };
 
     explicit ThreadScheduler(VMGroup&);
@@ -258,12 +263,20 @@ public:
 
     // The failure is an uncaught exception, unless the thread has been joined when its starter's event loop comes to it.
     void threadDidFail(JSThread*);
+    // A joiner only hears of it when the thread ends, which one with a server never does.
+    void watchUnfinishedFailure(JSThread*);
     void checkFailure(VM&, JSThread*);
     void leaveFailureToRoot(JSThread*, bool isUncaught);
     // On the root VM's thread. False if there was none.
     JS_EXPORT_PRIVATE bool checkFailedThread(VM&);
+    // For Client::reportUncaughtException(): the thread that has failed.
+    JSThread* reportedThread() const { return m_reportedThread; }
     // For Client::reportUncaughtException(), if nothing handles the failure. May throw termination.
     JS_EXPORT_PRIVATE void willPrintFatalError(VM&);
+    // For the monitor. Returns when to call it again.
+    MonotonicTime askRootToLookAtFailures(MonotonicTime now, bool threadsKeepRootAlive);
+    // On the root VM's thread, also in the middle of a wait. Warns of those that a blocked thread keeps from being reported.
+    void lookAtFailuresIfAsked(VM&, bool rootWaitsWithoutEnd);
 
     // From any thread. The running threads end as soon as they can, and no other starts until they have.
     // A requested Thread that has been made counts as started, and may run until its VM is terminated.
@@ -297,6 +310,19 @@ private:
         bool isUncaught;
     };
 
+    struct WatchedFailure : Failure {
+        // Null once it is up to the root.
+        JSThread* starter;
+    };
+    bool forgetHandledFailures() WTF_REQUIRES_LOCK(m_lock);
+    void replaceWatchedFailure(JSThread*, const WatchedFailure&) WTF_REQUIRES_LOCK(m_lock);
+
+    struct UnfinishedFailure {
+        JSThread* thread;
+        MonotonicTime timeToWarn;
+    };
+    bool forgetFinishedFailures(JSThread* reported = nullptr) WTF_REQUIRES_LOCK(m_lock);
+
     VMGroup& m_group;
     std::unique_ptr<Client> m_client;
     const std::unique_ptr<ThreadCarrierPool> m_pool;
@@ -306,6 +332,17 @@ private:
     Lock m_lock;
     Deque<Failure> m_failures WTF_GUARDED_BY_LOCK(m_lock);
     JSThread* m_reportedThread { nullptr }; // Only for the root VM's thread.
+
+    // Those that no event loop has come to, as far as there is room.
+    std::array<WatchedFailure, 16> m_watchedFailures WTF_GUARDED_BY_LOCK(m_lock) { };
+    std::array<UnfinishedFailure, 16> m_unfinishedFailures WTF_GUARDED_BY_LOCK(m_lock) { };
+    // Zero while none is watched.
+    std::atomic<MonotonicTime> m_timeToLookAtFailures { };
+    std::atomic<bool> m_isAskedToLookAtFailures { false };
+    std::atomic<bool> m_hasTaskToLookAtFailures { false };
+    // Only for the root VM's thread. The looks in a row between which no Thread has run.
+    unsigned m_numberOfQuietLooks { 0 };
+    uint32_t m_switchesAtLastLook { 0 };
 
     struct PropertyWaiters {
         // So that a notify that nobody waits for writes nothing here. Waiting and notifying are ordered by the object's lock.

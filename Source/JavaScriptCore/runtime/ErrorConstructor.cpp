@@ -24,6 +24,7 @@
 #include "ErrorPrototype.h"
 #include "ErrorSettings.h"
 #include "JSCInlines.h"
+#include "ThreadRestriction.h"
 
 namespace JSC {
 
@@ -87,6 +88,14 @@ JSC_DEFINE_HOST_FUNCTION(errorConstructorCaptureStackTrace, (JSGlobalObject* glo
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
+
+    if (threadsEnabled()) [[unlikely]] {
+        // Throws on another thread. The stack is not stored through the method table.
+        if (JSObject* object = callFrame->argument(0).getObject(); object && isRestrictedToThread(object)) {
+            object->isExtensible(globalObject);
+            RETURN_IF_EXCEPTION(scope, { });
+        }
+    }
 
     if (!callFrame->argument(0).isObject() || callFrame->argument(0).asCell()->type() == WebAssemblyGCObjectType) {
         throwTypeError(globalObject, scope, "captureStackTrace expects the first argument to be an object"_s);

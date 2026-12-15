@@ -1463,7 +1463,7 @@ void ClassTable::armMemberGuards(VM& vm, const LayoutData& layout, ClassSide sid
     MethodTableUpdate update(*this);
     bool runTimeSeesEveryEvaluation = isDefinedByClass(layout) || layout.evaluation() == EvaluationState::ProvenOnce || side == ClassSide::Prototype;
     bool isOfFirstEvaluation = layout.evaluation() != EvaluationState::SeenTwice && registeredHolderOf(vm, m_state, layout, side) == holder;
-    if (isEnteredForThisSide && isOfFirstEvaluation && !runTimeSeesEveryEvaluation) {
+    if (isEnteredForThisSide && isOfFirstEvaluation && (!runTimeSeesEveryEvaluation || isRestrictedToThread(holder))) {
         endClassGuard(m_state, layout, side);
         return;
     }

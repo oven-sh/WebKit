@@ -96,6 +96,9 @@ public:
 
     void registerInstance(JSWebAssemblyInstance&);
 
+    // For a thread that has an attached buffer of this memory, and goes on to use the memory without it. From then on every grow() stops the threads.
+    void willBeUsedByAnotherThread() { m_isUsedByOtherThreads.store(true); }
+
     static constexpr ptrdiff_t offsetOfHandle() { return OBJECT_OFFSETOF(Memory, m_handle); }
 
     SharedArrayBufferContents* shared() const { return m_shared.get(); }
@@ -112,6 +115,7 @@ private:
     const RefPtr<SharedArrayBufferContents> m_shared;
     WTF::Function<void(GrowSuccess, PageCount, PageCount)> m_growSuccessCallback;
     AddressType m_addressType;
+    std::atomic<bool> m_isUsedByOtherThreads { false };
     // FIXME: If/When merging this into JSWebAssemblyMemory we should just use an unconditionalFinalizer.
 };
 

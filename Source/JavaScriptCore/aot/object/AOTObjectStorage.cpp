@@ -171,7 +171,7 @@ bool Object::store(VM& vm, const FieldData& field, JSValue value)
 const FieldData* Object::writableFieldInSlot(PropertyName name) const
 {
     const FieldData* field = fieldNamed(state(), name);
-    if (!field || field->isAccessor() || field->isOutOfLine() || !mayBeShared() || attributesOf(*field) & PropertyAttribute::ReadOnly || !isInSlot(*field))
+    if (!field || field->isAccessor() || !mayBeShared() || attributesOf(*field) & PropertyAttribute::ReadOnly || !isInSlot(*field))
         return nullptr;
     return field;
 }
@@ -179,6 +179,10 @@ const FieldData* Object::writableFieldInSlot(PropertyName name) const
 bool Object::tryReplaceAtomically(VM& vm, const FieldData& field, JSValue expected, JSValue value)
 {
     State& state = this->state();
+    // First: the test for a built-in can load its module, which lets go of the lock.
+    std::optional<AcceptedValue> accepted = state.objects->layouts.accept(field, value);
+    if (!isInSlot(field) || isFrozen())
+        return false;
     const SlotRepresentation representation = field.slot.representation();
     void* slot = slotOf(field);
     uint64_t oldBits = readSlotBits(representation, slot);
@@ -186,15 +190,19 @@ bool Object::tryReplaceAtomically(VM& vm, const FieldData& field, JSValue expect
         return false;
 
     uint64_t newBits = 0;
-    std::optional<AcceptedValue> accepted = state.objects->layouts.accept(field, value);
     if (!accepted || !tryWriteSlot(state.instance, representation, &newBits, accepted->value())) [[unlikely]] {
         bool isReplaced = false;
-        vm.group()->runWithOtherThreadsStopped(vm, scopedLambda<void()>([&] {
+        auto replace = [&] {
             CellLocker locker { this };
             isReplaced = isInSlot(field) && !isFrozen() && read(field) == expected;
             if (isReplaced)
                 moveFieldToExtraProperties(vm, field, { value, attributesOf(field) }, SlotExitReason::StoreOfOtherType);
-        }));
+        };
+        // Every store to an extension takes the lock.
+        if (field.isOutOfLine() && !storeOfOtherTypeStopsOtherThreads(vm, *this, field))
+            replace();
+        else
+            vm.group()->runWithOtherThreadsStopped(vm, replace);
         return isReplaced;
     }
 
@@ -507,7 +515,7 @@ bool tryCreateField(VM& vm, State& state, Object& object, const FieldData& field
 {
     ASSERT(!object.isInSlot(field) && !livesInExtraProperties(vm, object, field));
     std::optional<AcceptedValue> accepted = state.objects->layouts.accept(field, value);
-    if (!accepted || object.isRestricted() || !object.store(vm, field, *accepted))
+    if (!accepted || (object.isRestricted() && !field.isPrivate() && !field.isBrand()) || !object.store(vm, field, *accepted))
         return false;
     object.didCreateField(state, field, false);
     if (field.isFilledAtBirth)

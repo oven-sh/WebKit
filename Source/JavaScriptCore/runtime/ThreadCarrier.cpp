@@ -10,6 +10,7 @@
 #include "AOTInstance.h"
 #include "AOTInstanceViews.h"
 #include "AOTModules.h"
+#include "AOTPropertyCaches.h"
 #include "AOTRemovableFeature.h"
 #include "AOTState.h"
 #include "AOTStubEntrypoints.h"
@@ -721,6 +722,14 @@ public:
     NEVER_INLINE void push(uint64_t word) { m_words.append(word); }
     uint64_t pop() { return m_words.takeLast(); }
 
+    // In place of take() and putBack().
+    void takeZeros() { push(0); }
+    void discard()
+    {
+        uint64_t mask = pop();
+        m_words.shrink(m_words.size() - std::popcount(mask));
+    }
+
     // Only the fields that are not zero take room.
     template<typename... Fields>
     ALWAYS_INLINE void take(std::tuple<Fields&...> fields)
@@ -886,6 +895,9 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
             steps.resumableFrame, steps.stepStatus, steps.nextEntryEndsJob, steps.asyncContextIsPutBack, steps.handlerReturnsFulfillment, steps.enteredFrame, steps.enteredAsyncGenerator,
             steps.promiseOfEnteredHandler, exceptions.thrownValue, exceptions.stackPointerOfHandler, exceptions.returnAddressOfAwaitedCall);
     };
+    auto propertyCachesOf = [](AOT::Instance* instance) {
+        return instance->state ? instance->state->propertyCaches.getIfCreated() : nullptr;
+    };
     auto matchOutput = [&](size_t size) {
         return asWritableBytes(std::span { compiled.regExpMatchOutput.get(), size });
     };
@@ -927,6 +939,10 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
             // The loop that fills it polls.
             instance->arrays.sortKeys = nullptr;
             words.take(fieldsOf(instance->coroutines, instance->runtime.exceptions));
+            if (AOT::PropertyCaches* caches = propertyCachesOf(instance))
+                words.take(caches->fieldsOfRunningLookups());
+            else
+                words.takeZeros();
             words.push(std::bit_cast<uint64_t>(instance));
         }
         size_t sizeOfMatchOutput = isPreempted ? compiled.sizeOfRegExpMatchOutput : 0;
@@ -961,13 +977,17 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
         }
         while (numberOfInstances--) {
             auto* instance = std::bit_cast<AOT::Instance*>(words.pop());
-            if (compiled.instances.contains(instance)) {
+            bool isAlive = compiled.instances.contains(instance);
+            if (AOT::PropertyCaches* caches = isAlive ? propertyCachesOf(instance) : nullptr)
+                words.putBack(caches->fieldsOfRunningLookups());
+            else
+                words.discard();
+            if (isAlive) {
                 words.putBack(fieldsOf(instance->coroutines, instance->runtime.exceptions));
                 instance->arrays.lastMapLookup = { };
                 continue;
             }
-            for (unsigned count = std::popcount(words.pop()); count--;)
-                words.pop();
+            words.discard();
         }
         words.putBack(fieldsOfCompiledCode());
 #endif
@@ -1465,13 +1485,23 @@ NEVER_INLINE ThreadFiber* ThreadCarrier::handleRequests()
     return m_requestsToResume.load() ? resumeForLateTasks() : nullptr;
 }
 
-// Nothing says which Thread the tasks are for. Any event loop runs them, and one is started if no Thread is in the middle of a turn.
+// Nothing says which Thread the tasks are for. Any event loop runs them, and one is started if none is waiting.
 ThreadFiber* ThreadCarrier::resumeForLateTasks()
 {
     if (auto* waiter = static_cast<ThreadFiber*>(m_firstWaiterForEvents); waiter && waiter->isParked)
         makeReady(*waiter);
-    if (m_numberOfFibersWithFrames || m_numberOfLoopUsers || m_numberOfOwnLoops)
+    if (m_numberOfFibersWithFrames || m_numberOfLoopUsers || m_numberOfOwnLoops) {
+        if (m_firstWaiterForEvents || m_numberOfLoopUsers || m_numberOfReservations || m_pool.isTerminating())
+            return nullptr;
+        // A task can be the rejection of a promise that a Thread made in an earlier turn, and handles in this one. Each switch looks again.
+        constexpr size_t mostFibersToLookAt = 64;
+        if (m_fibers.size() > mostFibersToLookAt || m_fibers.containsIf([](ThreadFiber* fiber) { return fiber->stack && fiber->job != Job::CallFunction; }))
+            return nullptr;
+        // Those in the middle of a turn may be blocked for good.
+        for (unsigned count = m_requestsToResume.exchange(0); count--;)
+            requestThread();
         return nullptr;
+    }
     if (m_fibers.size() == 1) {
         if (m_fibers[0]->isParked)
             makeReady(*m_fibers[0]);
@@ -1676,6 +1706,8 @@ NEVER_INLINE ParkResult ThreadCarrier::parkSlow(ThreadFiber& fiber, MonotonicTim
     VM& vm = *m_vm;
     auto scope = DECLARE_THROW_SCOPE(vm);
     for (;;) {
+        if (isRoot() && !scope.exception())
+            m_pool.m_scheduler.lookAtFailuresIfAsked(vm, deadline.isInfinity());
         takeInbox();
         if (std::exchange(fiber.isWoken, false))
             return ParkResult::Woken;
@@ -2119,14 +2151,21 @@ NEVER_INLINE void ThreadCarrier::preemptAtNextPoll()
 
 void ThreadCarrier::failUnstarted()
 {
+    // The monitor may have asked long ago.
+    bool hasNoCarrier = isRoot() && m_pool.m_cannotGrow && !m_pool.survey(*this, MonotonicTime::now()).numberOfOpen;
+    bool didFail = false;
     for (ThreadCarrier* carrier : m_pool.carriers()) {
         while (carrier->m_unstarted.size()) {
+            // A Thread is not failed for what was missing before it was made.
+            bool isRefused = hasNoCarrier && carrier->m_unstartedToRefuse && m_pool.m_cannotGrow;
+            if (!isRefused && !m_pool.isTerminating())
+                break;
             JSThread* thread = steal(*carrier, Share::Oldest);
             if (!thread)
                 break;
             // With a thread in hand, no termination ends.
             bool isTerminating = m_pool.isTerminating();
-            if (!isTerminating && !(isRoot() && m_pool.m_cannotGrow)) {
+            if (!isTerminating && !isRefused) {
                 m_unstarted.add(thread, m_index);
                 return m_pool.ensureLookout();
             }
@@ -2135,12 +2174,18 @@ void ThreadCarrier::failUnstarted()
             if (!isTerminating)
                 m_pool.m_scheduler.leaveFailureToRoot(thread, false);
             thread->didFinish(*m_vm, isTerminating ? JSThread::Ending::Terminated : JSThread::Ending::NeverStarted);
+            if (isRefused) {
+                Locker locker { m_pool.m_lock };
+                if (carrier->m_unstartedAtLastTryToGrow)
+                    --carrier->m_unstartedAtLastTryToGrow;
+                if (carrier->m_unstartedToRefuse)
+                    --carrier->m_unstartedToRefuse;
+                didFail = true;
+            }
         }
     }
-    if (isRoot()) {
-        m_pool.m_mayTryAgainAtOnce.store(true);
+    if (didFail)
         m_pool.m_cannotGrow = false;
-    }
 }
 
 ALWAYS_INLINE void ThreadCarrier::finish(JSThread* thread)

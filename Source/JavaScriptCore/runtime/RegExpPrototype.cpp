@@ -154,8 +154,7 @@ JSValue regExpExec(JSGlobalObject* globalObject, JSValue thisValue, JSString* st
     return match;
 }
 
-// Runs no JavaScript. Unlike regExpExecWatchpointIsValid(), it holds for subclasses and after other changes to RegExp.prototype.
-static NEVER_INLINE bool isRegExpWithBuiltinExec(VM& vm, JSGlobalObject* globalObject, JSObject* object)
+NEVER_INLINE bool isRegExpWithBuiltinExec(VM& vm, JSGlobalObject* globalObject, JSObject* object)
 {
     if (!object->inherits<RegExpObject>())
         return false;

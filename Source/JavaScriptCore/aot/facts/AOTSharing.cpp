@@ -23,12 +23,14 @@ struct SharingTables {
     struct OfValue {
         Sharing operation { Sharing::Confined };
         Sharing value { Sharing::Confined };
+        bool lacksObjectsSomewhere { false };
     };
 
     struct OfFunction {
         const BodyIndex* body { nullptr };
         Vector<OfValue> values; // Empty if the body was not followed.
         Vector<uint32_t> positionsOfSharedRegExps; // Sorted.
+        HashSet<uint64_t> followedCalls;
         Sharing operations { Sharing::Confined };
         Sharing call { Sharing::Confined };
         Sharing closures { Sharing::Confined };
@@ -46,6 +48,7 @@ struct SharingTables {
         Vector<Sharing> fields; // Only of an environment.
     };
 
+    static uint64_t wordOfCall(ValueID call, FunctionID callee, FollowedCall kind) { return static_cast<uint64_t>(call.index()) << 34 | static_cast<uint64_t>(callee.index()) << 2 | std::to_underlying(kind); }
     const OfFunction* find(FunctionID id) const { return id && id.index() < functions.size() ? &functions[id.index()] : nullptr; }
 
     Vector<OfFunction> functions;
@@ -158,6 +161,7 @@ private:
         Uses ofStorage; // The writes that may move or add properties.
         Uses ofAnyName;
         bool isUsedByThreads { false };
+        bool isLockedByThreads { false }; // By the engine, to read it. Only a store can disturb that, and not a property that is made on demand.
         bool mayLoseFields { false };
         bool isAlwaysShared { false };
         std::optional<Vector<Object>> prototypes;
@@ -176,6 +180,7 @@ private:
 
         BitVector steps;
         BitVector activations;
+        BitVector activationsWithAnyStep;
         SetOfWords blocks;
         Vector<Step> worklist;
     };
@@ -189,6 +194,9 @@ private:
     OfObject& at(Object object) { return m_objects[object.index()]; }
     OfStep& at(Step step) { return m_steps[step.index()]; }
     bool threadsRunLocalCode() const { return m_offMainThread.contains(m_flow.localStep); }
+    // Threads run code of the main side too, and a ThreadLocal takes objects from one side to the other without publishing them.
+    bool mayRunOnThread(Step step) { return m_flow.sideOf(step) == Side::Thread || m_offMainThread.contains(step); }
+    bool mayBeMadeOnThread(const ObjectData& data) const { return data.side == Side::Thread || (data.maker && m_offMainThread.activationsWithAnyStep.get(data.maker.index())); }
     bool isSettledByLocalCode(Object promise) { return promise == localObject || m_flow.at(promise).localReach != Reach::Followed || m_flow.at(promise).isSettledByLocalCode; }
 
     std::span<const Step> stepsOf(Activation, BlockID);
@@ -202,11 +210,13 @@ private:
     void findModulesThatStartAlone(const BitVector& maySpawn);
     void findWhatRunsBesideThreads();
     void threadRunsUnknownCode(Step);
+    void findWhatThreadsThrow();
     void findWhatRunsOffMainThread();
     void letThreadsRunStartUp(Activation except = { });
     void findMigrations();
     void findWhetherLocalCodeIsShared();
     void publishResultsLeftWithLibrary();
+    void reachInResult(std::span<const Object>, BitVector& reached, Vector<Object>& pending);
 
     std::span<const Object> prototypesOf(Object);
     BitVector findHeirsWithElements();
@@ -215,7 +225,8 @@ private:
     bool mayEscapeOnlyAsResult(Object);
     void publish(Object, Events, Step);
     void publish(Step, Node);
-    void publishTimersInResults();
+    void publishWhatWakesJoinedThreads();
+    void publishRejectionsOfJoins();
     void publishContents();
     void findEventsOfCalls();
     Vector<Events> eventsOnWaysFromDominators(Activation, const Vector<Events>& ofBlocks);
@@ -230,6 +241,7 @@ private:
     BitVector shareModulesForThreads(SharingTables&);
     void fillLibrary(SharingTables&, Sharing most);
     void fillChecksOfThread(SharingTables&);
+    HashSet<uint64_t> callsFollowedIn(const ActivationData&, const HashSet<uint64_t>* among);
     void fillLayouts(SharingTables&, Sharing SharingTables::OfLayout::*, Sharing ofLibrary, Sharing ofUnknown, Sharing ofLocal, const ScopedLambda<Sharing(Object)>&);
     Wire::SourceLocation locationOf(Step);
 
@@ -276,6 +288,7 @@ void Classifier::include(Region& region, Step step)
 {
     if (region.steps.set(step.index()))
         return;
+    region.activationsWithAnyStep.set(m_flow.at(step).activation.index());
     region.worklist.append(step);
     m_hasChanged = true;
 }
@@ -471,6 +484,24 @@ void Classifier::letThreadsRunStartUp(Activation except)
     }
 }
 
+// An Exception locks its value to look for a stack. That is over for a failure by the time that join() hands it on.
+void Classifier::findWhatThreadsThrow()
+{
+    BitVector seen;
+    for (size_t index : m_offMainThread.steps) {
+        Node thrown = m_flow.steps[index].thrown;
+        if (seen.set(thrown.index()))
+            continue;
+        for (Object object : m_flow.objectsOf(thrown)) {
+            at(object).isLockedByThreads |= isPublished(object, ~endOfThread);
+            if (object == unknownObject && !threadsRunUnknownCode()) {
+                threadRunsUnknownCode(Step(index));
+                m_hasChanged = true;
+            }
+        }
+    }
+}
+
 void Classifier::findWhatRunsOffMainThread()
 {
     close(m_offMainThread);
@@ -516,6 +547,22 @@ void Classifier::findWhatRunsOffMainThread()
         if (m_objects[index].isUsedByThreads) {
             for (Object prototype : prototypesOf(Object(index)))
                 at(prototype).isUsedByThreads = true;
+        }
+    }
+}
+
+// A full set hides objects behind the Unknown object. Nothing else publishes those unless a thread runs unknown code.
+void Classifier::reachInResult(std::span<const Object> objects, BitVector& reached, Vector<Object>& pending)
+{
+    for (Object object : objects) {
+        if (reached.set(object.index()))
+            continue;
+        if (m_flow.at(object).isMadeByProgram())
+            pending.append(object);
+        for (uint32_t index = 0; object == unknownObject && index < m_objects.size(); ++index) {
+            const ObjectData& data = m_flow.objects[index];
+            if (mayBeMadeOnThread(data) && data.reach != Reach::Followed && !reached.set(index))
+                pending.append(Object(index));
         }
     }
 }
@@ -572,12 +619,7 @@ void Classifier::publishResultsLeftWithLibrary()
 
     Vector<Object> results;
     BitVector isResult;
-    auto addAll = [&](std::span<const Object> objects) {
-        for (Object object : objects) {
-            if (m_flow.at(object).isMadeByProgram() && !isResult.set(object.index()))
-                results.append(object);
-        }
-    };
+    auto addAll = [&](std::span<const Object> objects) { reachInResult(objects, isResult, results); };
     for (uint32_t index = 0; index < m_objects.size(); ++index) {
         if (m_flow.objects[index].kind == ObjectKind::Outcome)
             addAll(m_flow.contentsOf(Object(index), Slot::Value));
@@ -774,7 +816,9 @@ void Classifier::publishContents()
             };
             for (uint32_t other = 0; object == unknownObject && other < m_objects.size(); ++other) {
                 bool mayBeIt = m_flow.objects[other].reach != Reach::Followed;
-                if (threadsRunUnknownCode() ? mayBeIt || m_flow.objects[other].isSettledByHost : mayBeIt && m_objects[other].isUsedByThreads)
+                // Throwing an object is no use of it. The engine's error is left out, since every thread may throw that one.
+                bool threadsHaveIt = m_objects[other].isUsedByThreads || (mayBeMadeOnThread(m_flow.objects[other]) && !m_flow.objects[other].isError);
+                if (threadsRunUnknownCode() ? mayBeIt || m_flow.objects[other].isSettledByHost : mayBeIt && threadsHaveIt)
                     publish(Object(other), mayEscapeOnlyAsResult(Object(other)) ? endOfThread : at(object).publishedBy, { });
             }
             if (!passesOnContents(object))
@@ -798,18 +842,12 @@ void Classifier::publishContents()
 }
 
 // refresh() wakes the thread of a timer, so joining that thread does not take over what the timer has.
-void Classifier::publishTimersInResults()
+// So does the rejection of a promise that it has made, which is reported there.
+void Classifier::publishWhatWakesJoinedThreads()
 {
-    if (std::ranges::none_of(m_flow.timers, [&](auto timer) { return m_flow.sideOf(timer.step) == Side::Thread; }))
-        return;
     BitVector reached;
     Vector<Object> pending;
-    auto reach = [&](Node node) {
-        for (Object object : m_flow.objectsOf(node)) {
-            if (m_flow.at(object).isMadeByProgram() && !reached.set(object.index()))
-                pending.append(object);
-        }
-    };
+    auto reach = [&](Node node) { reachInResult(m_flow.objectsOf(node), reached, pending); };
     for (uint32_t index = 0; index < m_objects.size(); ++index) {
         if (m_flow.objects[index].kind == ObjectKind::Outcome)
             pending.append(Object(index));
@@ -823,8 +861,38 @@ void Classifier::publishTimersInResults()
     }
     for (auto [step, node] : m_flow.timers) {
         for (Object timer : m_flow.objectsOf(node)) {
-            if (m_flow.sideOf(step) == Side::Thread && reached.get(timer.index()))
+            if (mayRunOnThread(step) && reached.get(timer.index()))
                 publish(timer, allEvents, step);
+        }
+    }
+    for (size_t index : reached) {
+        const ObjectData& data = m_flow.objects[index];
+        if (!mayBeMadeOnThread(data) || (data.kind != ObjectKind::ResolveFunction && data.kind != ObjectKind::RejectFunction))
+            continue;
+        for (Object promise : m_flow.contentsOf(Object(index), Slot::Target))
+            publish(promise, allEvents, { });
+    }
+}
+
+// If join() returns a rejected promise, another thread may be reporting it by the time that the joiner handles it.
+// That thread neither settles the promise nor reads a value, so the promise itself is not published.
+void Classifier::publishRejectionsOfJoins()
+{
+    BitVector isJoined;
+    for (Node node : m_flow.joinedOutcomes) {
+        for (Object outcome : m_flow.objectsOf(node))
+            isJoined.set(outcome.index());
+    }
+    for (uint32_t index = 0; index < m_objects.size(); ++index) {
+        const ObjectData& data = m_flow.objects[index];
+        if (data.kind != ObjectKind::Outcome || !(isJoined.get(index) || data.reach != Reach::Followed || data.localReach != Reach::Followed))
+            continue;
+        for (Object promise : m_flow.contentsOf(Object(index), Slot::Value)) {
+            if (!m_flow.at(promise).is(BuiltinClasses::Promise))
+                continue;
+            at(promise).isAlwaysShared = true;
+            for (Object reason : m_flow.contentsOf(promise, Slot::Reason))
+                publish(reason, allEvents, { });
         }
     }
 }
@@ -994,7 +1062,8 @@ bool Classifier::findWhatIsPublished()
     }
     if (m_flow.tellsLibraryApart())
         publishResultsLeftWithLibrary();
-    publishTimersInResults();
+    publishWhatWakesJoinedThreads();
+    publishRejectionsOfJoins();
     do {
         m_hasChanged = false;
         findWhatRunsOffMainThread();
@@ -1002,6 +1071,10 @@ bool Classifier::findWhatIsPublished()
             if (threadsRunUnknownCode())
                 return false;
             findWhetherLocalCodeIsShared();
+        }
+        for (auto [step, error] : m_flow.changesOfErrorsOfEngine) {
+            if (mayRunOnThread(step) && !m_flow.failuresOfThreads.isEmpty())
+                publish(m_flow.objectsOf(error)[0], endOfThread, m_flow.failuresOfThreads[0].step);
         }
         if (m_flow.listOfHost && (at(m_flow.listOfHost).isUsedByThreads || threadsRunLocalCode()))
             publish(m_flow.listOfHost, allEvents, { });
@@ -1038,6 +1111,11 @@ bool Classifier::findWhatIsPublished()
         findEventsOfCalls();
         ageUses();
         spreadAges();
+        // More steps may have turned out to run on threads.
+        if (!m_hasChanged)
+            publishWhatWakesJoinedThreads();
+        if (!m_hasChanged)
+            findWhatThreadsThrow();
         if (!m_flow.spend(m_flow.accesses.size()))
             return false;
     } while (m_hasChanged);
@@ -1217,6 +1295,16 @@ void Classifier::findRaces()
             at(object).mayLoseFields = true;
     }
 
+    // The guards of a class read its whole chain when it gets an heir.
+    for (const AccessData& access : m_flow.accesses) {
+        if (access.key != Slot::Prototype || !access.stored || !m_offMainThread.contains(access.step))
+            continue;
+        for (Object heir : m_flow.objectsOf(access.base)) {
+            for (Object prototype : prototypesOf(heir))
+                at(prototype).isLockedByThreads |= m_flow.at(prototype).isMadeByProgram();
+        }
+    }
+
     auto isOfAnyName = [](Key key) { return !key || key.isWildcard(); };
     auto note = [&](Object object, Key key, bool isOnThread, Effect effect) {
         Uses uses = isOnThread ? Use::ThreadReads : Use::MainReads;
@@ -1244,6 +1332,8 @@ void Classifier::findRaces()
         }
         Effect effect = effectOf(access, object);
         note(object, access.key, m_offMainThread.contains(access.step), effect);
+        if (access.kind != AccessKind::Read && at(object).isLockedByThreads)
+            at(object).all.add(Use::ThreadReads);
         // Unknown code on the main thread may be adding to that built-in.
         if (access.makesPrototype && m_offMainThread.contains(access.step) && m_flow.at(object).kind == ObjectKind::Builtin && !m_flow.assumesNothingAdded()) {
             note(object, { }, false, { true, false });
@@ -1288,6 +1378,8 @@ void Classifier::findRaces()
         if (isPublished(object)) {
             bool writes = data.reach == Reach::Escaped || (isBuiltin ? threadsRunUnknownCode() : data.kind != ObjectKind::Variable && m_flow.mayBeWrittenAsUnknown(object));
             note(object, { }, threadsRunUnknownCode(), { writes, false });
+            if (writes && at(object).isLockedByThreads)
+                at(object).all.add(Use::ThreadReads);
         }
         // Then every store to the Unknown object is shared, and the main thread's reads race with nothing.
         if (isBuiltin && threadsRunLocalCode() && !at(object).all.contains(Use::ThreadWrites))
@@ -1349,7 +1441,7 @@ void Classifier::findRaces()
     // A step of an async generator that begins before the first thread can end on another.
     for (const AccessData& access : m_flow.accesses) {
         for (Object object : access.key == Slot::Sent ? m_flow.objectsOf(access.base) : std::span<const Object>()) {
-            if (m_flow.at(object).is(BuiltinClasses::AsyncGenerator) && sharingOfObject(object) == Sharing::Shared)
+            if ((m_flow.at(object).is(BuiltinClasses::AsyncGenerator) || m_flow.isUnknown(object)) && sharingOfObject(object) == Sharing::Shared)
                 judge(access.step, object, Sharing::Shared);
         }
     }
@@ -1637,6 +1729,33 @@ void Classifier::fillChecksOfThread(SharingTables& tables)
         tables.functions[index].checksThreadWhenResumed = false;
 }
 
+HashSet<uint64_t> Classifier::callsFollowedIn(const ActivationData& caller, const HashSet<uint64_t>* among)
+{
+    constexpr size_t mostReceiversCompared = 64;
+    const BodyIndex& body = m_flow.facts.bodies().at(caller.function);
+    HashSet<uint64_t> calls;
+    for (Step step : caller.steps) {
+        for (uint32_t index : m_edgesFrom[step.index()]) {
+            const ActivationData& callee = m_flow.at(m_flow.edges[index].to);
+            if (!m_flow.at(step).isOperation || !callee.function)
+                continue;
+            ValueID call(m_flow.at(step).position);
+            auto add = [&](FollowedCall kind) {
+                if (uint64_t word = SharingTables::wordOfCall(call, callee.function, kind); !among || among->contains(word))
+                    calls.add(word);
+            };
+            add(FollowedCall::ForSomeReceivers);
+            auto thisIndex = m_program.at(callee.function).thisParameterIndex();
+            ValueID receiver = thisIndex ? receiverOfFollowedCall(body.value(call)) : ValueID();
+            std::span<const Object> receivers = m_flow.objectsOf(receiver ? caller.values[receiver.index()] : Node());
+            auto arrives = [&](Object object) { return m_flow.at(object).isPrimitive() || std::ranges::contains(m_flow.objectsOf(callee.values[*thisIndex]), object); };
+            if (receivers.size() <= mostReceiversCompared && std::ranges::all_of(receivers, arrives))
+                add(FollowedCall::Always);
+        }
+    }
+    return calls;
+}
+
 void Classifier::fill(SharingTables& tables)
 {
     tables.mayChangeStorageOfSharedViews = m_mayChangeStorage && !hasFlag(tables.injectedFaults, Wire::FaultInjection::AssumeSharedViewsKeepLength);
@@ -1715,12 +1834,17 @@ void Classifier::fill(SharingTables& tables)
         if (!activation.function || activation.steps.isEmpty())
             continue;
         SharingTables::OfFunction& row = tables.functions[activation.function.index()];
+        row.followedCalls = callsFollowedIn(activation, row.body ? &row.followedCalls : nullptr);
         row.body = &m_flow.facts.bodies().at(activation.function);
         row.values.grow(activation.values.size());
         raise(row.call, ofCalls[index]);
         for (size_t value = 0; value < row.values.size(); ++value) {
-            for (Object object : m_flow.objectsOf(activation.values[value]))
+            bool hasObjects = false;
+            for (Object object : m_flow.objectsOf(activation.values[value])) {
                 raise(row.values[value].value, sharingOfObject(object));
+                hasObjects |= !m_flow.at(object).isPrimitive();
+            }
+            row.values[value].lacksObjectsSomewhere |= !hasObjects;
         }
         for (Step step : activation.steps) {
             Sharing sharing = at(step).sharing;
@@ -1866,6 +1990,8 @@ static bool analyze(const Facts& facts, Wire::SharingSwitch switches, bool expla
     return std::ranges::any_of(attempts, [&](Limits limits) {
         if (limits.coarseCode == CoarseCode::None && size > largestFollowedInFull)
             return false;
+        if (limits.coarseCode != CoarseCode::All && hasFlag(switches, Wire::SharingSwitch::FollowCoarsely))
+            return false;
         limits.assumesNothingAdded = hasFlag(switches, Wire::SharingSwitch::AssumeNothingAdded);
         SharingTables second = tables;
         Attempt attempt = analyze(facts, limits, explains, tables);
@@ -1914,6 +2040,33 @@ Sharing SharingFacts::lookUpCall(FunctionID function) const
 {
     auto* row = m_tables->find(function);
     return row ? row->call : Sharing::Shared;
+}
+
+ValueID receiverOfFollowedCall(const BodyValue& call)
+{
+    if (call.opcode() == Opcode::Call || call.opcode() == Opcode::CallList)
+        return call.thisValueOperand();
+    return OpcodeSet { Opcode::PropGet, Opcode::PropSet, Opcode::ElemGet, Opcode::ElemSet }.contains(call.opcode()) ? call.objectOperand() : ValueID();
+}
+
+FollowedCall SharingFacts::hasFollowed(FunctionID caller, const BodyIndex& body, ValueID call, FunctionID callee) const
+{
+    auto* row = m_tables ? m_tables->find(caller) : nullptr;
+    auto* ofCallee = row ? m_tables->find(callee) : nullptr;
+    // The answers for the library do not go by its calls.
+    if (!ofCallee || (!row->body && !ofCallee->body && !ofCallee->isNeverCalled))
+        return FollowedCall::Always;
+    for (FollowedCall kind : { FollowedCall::Always, FollowedCall::ForSomeReceivers }) {
+        if (row->body == &body && row->followedCalls.contains(SharingTables::wordOfCall(call, callee, kind)))
+            return kind;
+    }
+    return FollowedCall::NotAlways;
+}
+
+bool SharingFacts::lacksObjectsSomewhere(FunctionID function, const BodyIndex& body, ValueID value) const
+{
+    auto* row = m_tables ? m_tables->find(function) : nullptr;
+    return row && row->body == &body && row->values[value.index()].lacksObjectsSomewhere;
 }
 
 Sharing SharingFacts::lookUpClosures(FunctionID function) const

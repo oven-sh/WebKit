@@ -170,6 +170,11 @@ bool Bursts::delayUndoableStores(Code& code, Burst& burst)
         return blocks;
     };
     auto listOf = [&](ValueID access) { return underlyingCellOf(code, code.at(access).operand(0)); };
+    auto mayThrow = [&](ValueID id) {
+        // See mayWaitOrLeave() and canLeaveRopeAlone().
+        static constexpr OpcodeSet admittedOnlyWithoutThrow { Opcode::GetArrayElement, Opcode::FlattenString };
+        return code.at(id).traits().mayExitSideways() && !(admittedOnlyWithoutThrow.contains(code.at(id).opcode) && contains(code, burst, id));
+    };
 
     BitVector mayRestart = leadingInTurnTo(burst.undoingStores.map([&](ValueID undo) { return code.blockOf(undo); }), { });
     Vector<ValueID> accesses;
@@ -200,6 +205,13 @@ bool Bursts::delayUndoableStores(Code& code, Burst& burst)
         for (size_t block : leadingInTurnTo(waysOn, passed[0])) {
             if (BlockID(block) != waysOn[0] && !passed.contains(BlockID(block)))
                 return false;
+        }
+        // A throw takes none of those edges, and would lose the store.
+        for (BlockID block : passed) {
+            for (ValueID id = code.lastOperationOf(block); id && id != store; id = code.at(id).previous) {
+                if (mayThrow(id))
+                    return false;
+            }
         }
 
         for (ValueID read : accesses) {
@@ -404,7 +416,7 @@ bool BurstChecker::mayWaitOrLeave(const Operation& operation) const
     }
     auto locksExtension = [&](LayoutID layout) {
         std::optional<FieldIndex> field = m_plan.slots().findField(m_program, layout, operation.key());
-        return !field || m_plan.slots().layout(layout).slots[*field].isOutOfLine();
+        return !field || m_plan.slots().slot(layout, *field).isOutOfLine();
     };
     if (operation.opcode == Opcode::PutSlot && std::ranges::any_of(membersOf(m_types, operation.receivers()), locksExtension))
         return true;

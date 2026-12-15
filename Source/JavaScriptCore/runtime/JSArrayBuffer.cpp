@@ -115,7 +115,7 @@ JSWebAssemblyMemory* JSArrayBuffer::associatedWasmMemoryWrapper() const
 
 void JSArrayBuffer::setAssociatedWasmMemoryWrapper(VM& vm, JSWebAssemblyMemory* wrapper)
 {
-    ASSERT(impl()->isWasmMemory() && impl()->isResizableNonShared());
+    ASSERT(impl()->isWasmMemory() && (impl()->isResizableNonShared() || (threadsEnabled() && !impl()->isShared())));
     m_associatedWasmMemoryWrapper.set(vm, this, wrapper);
 }
 

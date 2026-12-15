@@ -18,6 +18,7 @@ namespace JSC::AOT::Ownership {
 #define AOT_OWNERSHIP_WORD(member) CCallHelpers::Address(instanceGPR, AOT_INSTANCE_OFFSET(ownership) + offsetof(OwnershipWords, member))
 
 void emitBeginSection(CCallHelpers&, GPRReg cell);
+void emitBeginSection(CCallHelpers&, GPRReg cell, GPRReg secondCell, GPRReg scratch);
 void emitEndSection(CCallHelpers&);
 
 enum class Owned : uint8_t { Cell, ReadableCell, Contiguous, Int32OrContiguous, Doubles };

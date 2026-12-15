@@ -576,8 +576,17 @@ void AccessEmitter::generateSuperGet(const ValueContext& value)
     bool standsInRareBlock = m_code.at(value.block()).frequency == BlockFrequency::Rare;
     bool isRepeated = m_generator.isInLoop(value.block());
     if (!keyIsThreadLocal && value->isShared()) {
+        LBasicBlock slowPath = newBlock();
+        Join<Boxed> join(m_out);
+        // The stub answers for the getters of a view, which have to be given the receiver.
+        branchUnless(isCell(base), slowPath);
+        branchUnless(logicalNot(hasCellTypeIn(unboxCell(base), { static_cast<JSType>(FirstTypedArrayType), static_cast<JSType>(LastTypedArrayType) })), slowPath);
         Boxed found(callStub(value, findSharedById(), { base.value() }, { .numberedImmediate = NumberedImmediate { name } }).first);
-        define(value, either<Boxed>(isNotEmpty(found), [&] { return found; }, [&] { return readByOperation(true); }));
+        branchUnless(isNotEmpty(found), slowPath);
+        join.add(found);
+        m_out.appendTo(slowPath);
+        join.add(readByOperation(true));
+        define(value, join.finish());
         return;
     }
     if (keyIsThreadLocal || (standsInRareBlock && !isRepeated)) {

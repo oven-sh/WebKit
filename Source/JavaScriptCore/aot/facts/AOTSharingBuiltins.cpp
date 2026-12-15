@@ -1434,7 +1434,7 @@ bool Flow::callReflectionBuiltin(BuiltinID id, BuiltinCallMode mode, const Call&
     case Builtins::FunctionPrototypeSymbolHasInstance.position():
         has(step, first, Slot::Prototype);
         get(step, self, BuiltinNames::prototype);
-        invoke(step, load(step, select(step, self, [](auto& data) { return data.kind == ObjectKind::BoundFunction; }), Slot::Target, AccessKind::Hold), BuiltinNames::hasInstanceSymbol, { first });
+        invoke(step, load(step, select(step, self, [](auto& data) { return data.kind == ObjectKind::BoundFunction || data.kind == ObjectKind::Unknown; }), Slot::Target, AccessKind::Hold), BuiltinNames::hasInstanceSymbol, { first });
         return answer(m_number);
     case Builtins::FunctionPrototypeToString.position():
         return answer(m_string);
@@ -1650,6 +1650,11 @@ bool Flow::callPromiseBuiltin(BuiltinID id, const Call& call)
         handle(id == Builtins::PromisePrototypeCatch ? Node() : first, Slot::Value, results);
         handle(id == Builtins::PromisePrototypeThen ? call.argument(1) : first, Slot::Reason, at(job).thrown);
         resolve(job, promise, results);
+        // It passes the value on in the job that waits for a promise from the handler, and asks it for `then` there.
+        if (id == Builtins::PromisePrototypeFinally) {
+            Step later = jobOf(job);
+            thenablesIn(later, keepFor(later, load(job, source, Slot::Value)), newNode(later));
+        }
         reject(job, promise, at(job).thrown);
         return true;
     }
@@ -1702,13 +1707,15 @@ bool Flow::callThreadBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& cal
         Node result = stale(this->call(keepFor(job, first), entry));
         flow(result, willStoreIn(outcome, Slot::Value));
         flow(at(job).thrown, willStoreIn(outcome, Slot::Reason));
+        // JSThread::keepPromiseForJoiner() adds a reaction to a promise that is returned, and join() changes its flags.
+        touch(job, select(job, result, [](auto& data) { return data.is(BuiltinClasses::Promise) || data.kind == ObjectKind::Unknown; }), AccessKind::Write);
         // The listeners get it on the main thread. If this thread has jobs left by then, those count as running unknown code.
         handToListeners(Side::Thread, at(job).thrown);
         flow(m_hasListeners, m_runsLocalCode);
         // Without one the main thread prints it, while those jobs may run.
         Node promise = select(job, result, [](auto& data) { return data.is(BuiltinClasses::Promise); });
         Node failure = join(job, { at(job).thrown, load(job, promise, Slot::Reason, AccessKind::Hold) });
-        // One object stands for all errors of the engine, in every catch block. It is left out if it can be, or all of those would be shared.
+        // One object stands for all errors of the engine, in every catch block. It is left out unless a thread changes it, or all of those would be shared.
         Node ofEngine = m_errorsOfEngine[static_cast<size_t>(Side::Thread)];
         // So is the Local object, for the errors of the library. What callbacks throw comes back in its place, as do errors that it was given.
         // ThreadScheduler::willPrintFatalError() protects whatever else it leads to.
@@ -1724,7 +1731,6 @@ bool Flow::callThreadBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& cal
             else if (object != objectsOf(ofEngine)[0] && object != localObject)
                 add(ofProgram, object);
         });
-        whenFilled(m_threadsChangeErrorsOfEngine, [=, this] { flow(ofEngine, ofProgram); });
         failuresOfThreads.append({ job, ofProgram });
         mayPrintLater(unknownStep, failure);
         return answer(thread);
@@ -1745,18 +1751,21 @@ bool Flow::callThreadBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& cal
         return answer(m_number);
     case Builtins::ThreadPrototypeJoin.position(): {
         Node outcome = load(step, self, Slot::Target, AccessKind::Hold);
+        joinedOutcomes.append(outcome);
         flow(load(step, outcome, Slot::Reason, AccessKind::Hold), at(step).thrown);
         return answer(load(step, outcome, Slot::Value, AccessKind::Hold));
     }
     case Builtins::ThreadPrototypeAsyncJoin.position(): {
         Step job = jobOf(step);
+        // If the thread has finished, its result is asked for `then` at once.
+        addEdge(step, at(job).activation, EdgeKind::Call);
         Node promise = keepFor(job, newInstance(step, BuiltinClasses::Promise));
         Node outcome = load(job, keepFor(job, self), Slot::Target, AccessKind::Hold);
         // It is settled on this thread, whichever settles a promise that the function has returned.
         Node values = newNode(job);
         Node adopted = thenablesIn(job, load(job, outcome, Slot::Value, AccessKind::Hold), values);
         touch(job, adopted, AccessKind::Write);
-        store(job, promise, Slot::Value, join(job, { values, load(job, adopted, Slot::Value) }));
+        store(job, promise, Slot::Value, join(job, { values, adoptValuesOf(job, adopted) }));
         reject(job, promise, join(job, { load(job, outcome, Slot::Reason, AccessKind::Hold), load(job, adopted, Slot::Reason) }));
         return answer(promise);
     }

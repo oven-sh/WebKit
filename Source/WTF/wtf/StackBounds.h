@@ -114,6 +114,12 @@ public:
         return StackBounds(origin, m_bound);
     }
 
+    StackBounds withSoftEnd(void* end) const
+    {
+        ASSERT(end == m_bound || contains(end));
+        return StackBounds(m_origin, end);
+    }
+
 #if USE(BUN_JSC_ADDITIONS)
     // Bun computes the bounds once per thread (Bun__StackCheck__initialize) for threads that are not
     // WTF threads, which is the once-per-thread use currentThreadStackBounds() is meant for.

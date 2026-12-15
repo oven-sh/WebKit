@@ -192,6 +192,7 @@ void JSThreadLock::Waiters::visitChildrenImpl(JSCell* cell, Visitor& visitor)
             visitor.appendUnbarriered(request.promise);
             visitor.appendUnbarriered(request.function);
             visitor.appendUnbarriered(request.asyncContext);
+            visitor.appendUnbarriered(request.notifiedBy);
         }
     }
 }
@@ -538,15 +539,34 @@ auto JSThreadLock::newAsyncHolder(VM& vm) -> Holder
     return waiters.async->lastHolder += 2;
 }
 
+static JSValue asyncContextOfLockRequest([[maybe_unused]] JSGlobalObject* globalObject)
+{
+#if USE(BUN_JSC_ADDITIONS)
+    return globalObject->asyncContextData()->getInternalField(0);
+#else
+    return jsUndefined();
+#endif
+}
+
+static bool isLockRequestDropped(JSGlobalObject* globalObject, JSValue asyncContext)
+{
+    return asyncContext.isCell() && globalObject->vm().group()->scheduler().client().dropsWorkOf(globalObject, asyncContext);
+}
+
+// Others wait behind it, so its continuation has to run even when the request has been dropped.
+static Ref<ThreadWaiter> createWaiterForLockRequest(VM& vm, JSPromise* promise, Vector<JSCell*>&& cells, ThreadWaiter::Continuation&& continuation)
+{
+#if USE(BUN_JSC_ADDITIONS)
+    AsyncContextSwapScope noAsyncContext(vm, promise->realm(), jsUndefined());
+#endif
+    return ThreadWaiter::createAsync(vm, promise, WTF::move(cells), WTF::move(continuation));
+}
+
 JSPromise* JSThreadLock::asyncHold(JSGlobalObject* globalObject, JSValue function)
 {
     VM& vm = globalObject->vm();
     JSPromise* promise = JSPromise::create(vm, globalObject->promiseStructure());
-    JSValue asyncContext = jsUndefined();
-#if USE(BUN_JSC_ADDITIONS)
-    asyncContext = globalObject->asyncContextData()->getInternalField(0);
-#endif
-    enqueue(vm, { newAsyncHolder(vm), promise, function, asyncContext });
+    enqueue(vm, { newAsyncHolder(vm), promise, function, asyncContextOfLockRequest(globalObject) });
     return promise;
 }
 
@@ -569,7 +589,7 @@ void JSThreadLock::enqueue(VM& vm, const AsyncRequest& request)
 
 void JSThreadLock::awaitTurn(VM& vm, Holder thread, JSPromise* promise)
 {
-    RefPtr waiter = ThreadWaiter::createAsync(vm, promise, { this }, [this, thread](JSGlobalObject* globalObject, JSPromise*) {
+    RefPtr waiter = createWaiterForLockRequest(vm, promise, { this }, [this, thread](JSGlobalObject* globalObject, JSPromise*) {
         takeTurn(globalObject, thread);
     });
     {
@@ -635,6 +655,13 @@ void JSThreadLock::didAcquireAsync(JSGlobalObject* globalObject, const AsyncRequ
     vm.didSynchronizeWithOtherThreads();
     vm.didReachSynchronizationPoint();
     Holder holder = request.holder;
+
+    if (isLockRequestDropped(globalObject, request.asyncContext)) [[unlikely]] {
+        release(vm, holder);
+        if (request.notifiedBy)
+            uncheckedDowncast<JSThreadCondition>(request.notifiedBy)->notify(vm, 1);
+        return;
+    }
 
     if (request.function.isUndefined()) {
         auto* releaseFunction = JSNativeStdFunction::create(vm, globalObject, 0, "release"_s, [this, holder](JSGlobalObject* globalObject, CallFrame*) {
@@ -769,8 +796,15 @@ JSPromise* JSThreadCondition::asyncWait(JSGlobalObject* globalObject, JSThreadLo
     // An asynchronous hold goes on afterwards, so whatever was going to end it still does.
     auto nextHolder = JSThreadLock::isAsync(holder) ? holder : lock->newAsyncHolder(vm);
     JSPromise* promise = JSPromise::create(vm, globalObject->promiseStructure());
-    Ref waiter = ThreadWaiter::createAsync(vm, promise, { this, lock }, [lock, nextHolder](JSGlobalObject* globalObject, JSPromise* promise) {
-        lock->enqueue(globalObject->vm(), { nextHolder, promise, jsUndefined(), jsUndefined() });
+    JSValue asyncContext = asyncContextOfLockRequest(globalObject);
+    Vector<JSCell*> cells { this, lock };
+    if (asyncContext.isCell())
+        cells.append(asyncContext.asCell());
+    Ref waiter = createWaiterForLockRequest(vm, promise, WTF::move(cells), [this, lock, nextHolder, asyncContext](JSGlobalObject* globalObject, JSPromise* promise) {
+        if (isLockRequestDropped(globalObject, asyncContext)) [[unlikely]]
+            notify(globalObject->vm(), 1);
+        else
+            lock->enqueue(globalObject->vm(), { nextHolder, promise, jsUndefined(), asyncContext, this });
     });
     auto* entry = new AsyncConditionWaiter(WTF::move(waiter));
     {

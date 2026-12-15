@@ -191,7 +191,7 @@ void Flow::followModules()
                 exposeModule(entry.module);
         }
     }
-    bool mayStartWorker = !facts.workerEntries().empty() || !facts.workerStartsWithoutName().isEmpty() || !facts.tables().program.workerStartsFromURLs.isEmpty();
+    bool mayStartWorker = isSeenToStartWorker();
     BitVector runsUnseenCode;
     for (const UnseenCodeRecord& record : facts.unseenCode()) {
         if (record.witness.function != Wire::none)
@@ -680,6 +680,10 @@ Node BodyFollower::followCall(const BodyValue& value, ValueID calleeValue, bool 
         flow.at(call.result).isNeverNullish = true;
         return flow.call(callee, call);
     }
+
+    // The walk may build this as a step of an async generator, even if the flow has only an unknown receiver.
+    if (isAsync() && value.calleeKey() == m_program.keyOf(BuiltinNames::next))
+        flow.access({ m_step, call.thisValue, Slot::Sent, AccessKind::Hold, false, { }, { } });
 
     BodyValue read = m_body.value(identityOf(calleeValue));
     bool isRead = read.opcode() == Opcode::PropGet || read.opcode() == Opcode::ElemGet;

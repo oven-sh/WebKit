@@ -1,25 +1,17 @@
 # function areas(shape: Shape, turns: number) { let total = 0; for (let i = 0; i < turns; i++) total += shape.area(); return total; }     class Square extends Shape, class Rect extends Shape
-# The loop is built once for a Square and once for a Rect, behind a test of the shape. In such a build every test of a turn that fails begins the turn again in the closed build, so the turn runs no other code.
-# The look that knows this was refused: a second copy of a loop pays only where something leaves the turns. But here the closed build stands already and a typed one costs nothing more.
-# So the fields were read and the area was worked out in every turn, with up to four tests and a box: 19 instructions a turn for one.
+# The total is a number from the first turn on in the second build, and the counter is an integer. Each turn asks which of the two classes it has and reads the fields of that one.
 # RUN: walk f1 mechanisms=all
 # CHECK-LABEL: code f1:Body
-# CHECK: = ShapeTest
-# CHECK: = ShapeTest
-# CHECK: frequency=Rare isLoopHead=true
 # CHECK: isInLoop=true isLoopHead=true
-# CHECK: = NarrowInteger
-# CHECK-NEXT: = Unbox
-# CHECK-NEXT: = GetSlot {{*}}key="side"
-# CHECK: () isInLoop=true
-# CHECK-NOT: = GetSlot
+# CHECK: (v{{*}}: int|whole @Double, v{{*}}: int[0, 2147483647] @Int32) isInLoop=true isLoopHead=true:
+# CHECK: = ShapeTest {{*}}layouts=[L1]
+# CHECK: = GetSlot {{*}}key="side"
+# CHECK-NOT: = TypeTest
 # CHECK: = Add {{*}}form=Numbers
-# CHECK: isInLoop=true isLoopHead=true
-# CHECK: = NarrowInteger
-# CHECK-NEXT: = Unbox
-# CHECK-NEXT: = GetSlot {{*}}key="w"
-# CHECK: () isInLoop=true
-# CHECK-NOT: = GetSlot
+# CHECK: = ShapeTest {{*}}layouts=[L2]
+# CHECK: = GetSlot {{*}}key="w"
+# CHECK-NEXT: = GetSlot {{*}}key="h"
+# CHECK-NOT: = TypeTest
 # CHECK: = Add {{*}}form=Numbers
 # RUN(SHELL): run-in-shell globalThis.hidden = () => 3; globalThis.sink = sum => { print(String(sum)); };
 # SHELL: 60

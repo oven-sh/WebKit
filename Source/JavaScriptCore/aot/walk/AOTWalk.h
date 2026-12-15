@@ -211,7 +211,6 @@ Reference findCaptureAtHand(Walker&, FunctionID callee, uint32_t capture, Refere
 Reference valueOfStableBinding(Walker&, const BodyValue& read);
 Reference valueOfStableBinding(Walker&, const BodyValue& read, Reference environment);
 bool isLoopInvariantScope(const Program&, const BodyIndex&, ValueID scope, uint32_t firstValueOfLoop);
-bool isSameScope(const Program&, const BodyIndex&, ValueID, ValueID);
 Reference loopInvariantScope(Walker&, const BodyIndex&, ValueID scope, uint32_t firstValueOfLoop);
 Draft draftScopeRead(Walker&, const BodyValue& read, Reference environment);
 void hoistModuleLinks(Walker&, BlockID inputHead);
@@ -2544,7 +2543,6 @@ public:
     Reference& receiverOfLargerMethod() { return m_receiverOfLargerMethod; }
     bool wasAskedForStorageOfNumbersInVain(Reference list) const { return list && list == m_listAskedForStorageOfNumbersInVain; }
     bool walksCopyOverBoxedList() const { return !!m_listAskedForStorageOfNumbersInVain; }
-    bool walksNumericListCopy() const { return m_walksNumericListCopy; }
     bool walksOtherKindOf(BlockID inputHead) const { return m_walksCopyForAnotherKindOfStorage && m_loopOfOtherKind == std::pair { static_cast<uint32_t>(m_frames.size()), inputHead }; }
     bool walksLoopOverBoxedNumbers(BlockID inputHead) const { return m_walksLoopOverBoxedNumbers && walksOtherKindOf(inputHead); }
     ArrayStorage requestedLiteralStorage() const { return m_requestedLiteralStorage; }
@@ -2572,18 +2570,6 @@ public:
     bool isBuildingInPlace() const { return m_isBuildingInPlace; }
     Reference buildAgain(Draft&&);
     bool standsInCopyOfLoopBuiltForEachMember() const { return !m_sharedGenericVersions.isEmpty(); }
-    struct RowFoundUnderKey {
-        Reference holder;
-        Reference key;
-        Reference row;
-        VariableID variableOfHolder;
-        VariableID variableOfKey;
-        ValueID holderField;
-        Reference fieldHolder;
-        const BodyIndex* body { nullptr };
-        size_t frameIndex { 0 };
-    };
-    const RowFoundUnderKey& rowOfCopyFoundUnderKey() const { return m_rowOfCopyFoundUnderKey; }
     bool isBuiltInRestartableIteration(Reference) const;
     bool isAllocatedInRestartableIteration(Reference object) const;
     enum class GuardedIterations : uint8_t { All, AllBesideCopy, Some, SomeWithUnguardedVersion };
@@ -4288,6 +4274,7 @@ private:
         mutable bool hasFoundExitDominator { false };
         bool hasEntryTestInPreheader { false };
         bool hasImplicitExit { false };
+        bool keepsAccessesInTurns { false }; // See SharedAccesses::willInline().
         uint32_t implicitExitScanEnd { 0 };
         bool hasVisibleWork { false };
         uint32_t visibleWorkScanEnd { 0 };
@@ -4505,7 +4492,6 @@ private:
     };
     Vector<SharedGenericVersion, 2> m_sharedGenericVersions;
     Reference m_listAskedForStorageOfNumbersInVain;
-    bool m_walksNumericListCopy { false };
     std::pair<uint32_t, BlockID> m_loopOfOtherKind;
     Reference m_receiverOfLargerMethod;
     ArrayStorage m_requestedLiteralStorage { ArrayStorage::Other };
@@ -4823,7 +4809,7 @@ private:
     Reference resumptionOfGenerator(Reference sent, ResumeMode, Origin);
     void carryValuesRoundLoopOfGenerator(BlockID inputHead, BlockID head, Vector<Reference, 8>& entering, Vector<ValueID, 8>& parameters);
     void appendCarriedValuesThatComeRound(BlockID head, Vector<Reference, 8>& arguments);
-    bool takeCarriedValuesOntoHandlerEdge(size_t frameIndex, Vector<std::pair<ValueID, Reference>, 2>& names);
+    bool takeCarriedValuesOntoHandlerEdge(size_t frameIndex, const OpenLoop* loopLeft, Vector<std::pair<ValueID, Reference>, 2>& names);
     bool boxValuesThatHandlerOutsideLoopReads(size_t frameIndex, BlockID handler, const OpenLoop* loopLeft, Vector<std::pair<ValueID, Reference>, 2>& names);
     const OpenLoop* loopLeftByHoisting(size_t frameIndex) const;
     Reference valueEnteringLoop(const OpenLoop&, Reference) const;
@@ -5385,7 +5371,6 @@ private:
     Vector<uint32_t>& m_preheaderDepths;
     uint32_t m_numberOfLoopsThatMayBeLeft { UINT32_MAX };
     bool m_isBuildingInPlace { false };
-    RowFoundUnderKey m_rowOfCopyFoundUnderKey;
     bool m_hasHoistedFields { false };
     uint32_t m_numberOfLoopsAroundEdgeBeingLed { UINT32_MAX };
     uint32_t m_numberOfScopesWhereProofsHoldEverywhere { 0 };
@@ -5428,7 +5413,6 @@ private:
         std::span<const ValueID> names;
         Reference value;
         size_t frameIndex { 0 };
-        ValueID readOfVariableInLoop;
     };
     HolderThatIsNoBuiltin m_holderThatIsNoBuiltin;
     Vector<std::pair<size_t, BlockID>, 2> m_genericVersionsInsideSpecialized;
@@ -5941,28 +5925,6 @@ bool mayAllBeInStretchOfArms(Walker&, uint32_t begin, uint32_t end);
 bool isSmallLeaf(const Walker&, FunctionID callee, size_t numberOfArguments);
 uint32_t findArmStretchEnd(Walker&, const BodyValue& call, uint32_t begin, uint32_t limit, Reference told, const ScopedLambda<bool(const BodyValue&)>& mayTake);
 
-struct SlotThatFindsHolderOfSlotReadInLoop {
-    ValueID read;
-    TypeID testedOfHolder;
-    LayoutSetID layoutsOfHolder;
-    FieldReference field;
-    bool holderIsProven { false };
-    bool holderIsAskedWhetherItIsFilled { false };
-};
-
-struct SlotReadInLoopOffHolderInFront {
-    ValueID read;
-    ValueID holder;
-    Reference nameOfHolder;
-    bool holderIsReadOffVariableInLoop { false };
-    bool holderIsAskedWhetherItIsFilled { false };
-    TypeID testedOfHolder;
-    LayoutSetID layoutsOfHolder;
-    FieldReference field;
-    bool holderIsProven { false };
-    Vector<SlotThatFindsHolderOfSlotReadInLoop, 1> slotsThatFindHolder { };
-};
-
 OtherClassBelowMixin findOtherClassBelowMixin(Walker&, BlockID inputHead);
 bool callersComputeNumbers(Walker&, const BodyValue& read);
 struct HoistedSpeculation {
@@ -5972,20 +5934,21 @@ struct HoistedSpeculation {
     Vector<ValueID, 2> names;
     bool nothingWasExpected { false };
     ValueID readOfVariableInLoop;
-    std::optional<SlotReadInLoopOffHolderInFront> slotReadInLoop { };
-    ValueID readOfRowInLoop;
-    bool restIsWalkedAsWithoutGuess { false };
     struct FieldInPreheader {
         Reference holder;
         PropertyKeyID key;
+        ValueID name { };
+        FieldReference field { };
+        LayoutSetID layouts { };
+        TypeID tested { };
     };
     std::optional<FieldInPreheader> fieldInPreheader { };
     bool isTermOfKey { false };
     bool isOnlyReckonedWith { false };
-    ValueID fieldReadInLoop { };
     bool isReceiverOfInnerLoop { false };
     bool isConvertedToInteger { false };
     std::optional<FieldInPreheader> unknownFieldInPreheader { };
+    bool isStoredIntoInLoop { false };
 };
 Vector<HoistedSpeculation, 4> findHoistedSpeculations(Walker&, BlockID inputHead, const LoopPreview&);
 struct ArrayKindsOfParameters {
@@ -5998,12 +5961,10 @@ std::optional<HoistedSpeculation> speculateArrayKind(Walker&, Reference, TypeID 
 std::optional<HoistedSpeculation> guessAtShapeOfHolderReadByName(Walker&, const BodyValue& read);
 Reference buildTestOfSlotFilledBehindShape(Walker&, const HoistedSpeculation&, Reference shaped, const BodyValue& read);
 void readSlotFilledBehindShape(Walker&, const HoistedSpeculation&, Reference shaped, const BodyValue& read);
-bool wordOfFieldThatFindsValueIsDrawnFromUseForGuesses(Walker&, ValueID operand);
 bool otherHolderOfLoopMayBeListForGuesses(Walker&, BlockID inputHead, Reference list);
 ValueID findUnknownStoredInto(Walker&, BlockID inputHead, Reference list);
 Vector<Reference, 2> findOtherTargetsOfMoves(Walker&, BlockID inputHead, Reference list);
 bool headOnlyMeasuresConstantOfFileForGuesses(Walker&, BlockID inputHead, Reference list);
-bool readFindsListThatTurnsReckonWithForGuesses(Walker&, ValueID read);
 bool turnsOfLoopCallForGuesses(const BodyIndex&, LoopID);
 Vector<ValueID, 2> findOtherHoldersWalkedInStepThatMayBeBytesForGuesses(Walker&, BlockID inputHead, Reference holder, bool alsoThoseWithWordOfList = false);
 Vector<ValueID, 2> findOtherHoldersExpectedOfClassOfFirstForGuesses(Walker&, BlockID inputHead, Reference holder, TypeID tested, bool alsoThoseWithWordOfList = false);
@@ -6015,27 +5976,15 @@ struct HoistedUnknownField {
     Reference holder;
     Reference value;
 };
-Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker&, BlockID inputHead, const LoopPreview&, std::span<const HoistedUnknownField> = { });
-Vector<ValueID, 2> findUnknownListFields(Walker&, BlockID inputHead, const LoopPreview&);
+Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker&, BlockID inputHead, const LoopPreview&);
 bool copyElementsBeforeLoop(Walker&, BlockID inputHead, Vector<Reference, 8>& entering);
 bool movesElementsBeforeLoop(Walker&, BlockID inputHead);
 Reference hoistUnknownField(Walker&, ValueID read, BlockID fieldIsAbsent, Vector<HoistedUnknownField, 4>&);
 bool isFieldReadInLoop(const BodyIndex&, ValueID, uint32_t firstValueOfLoop);
 bool readsSameField(const BodyIndex&, ValueID, const BodyValue& field, uint32_t firstValueOfLoop);
 Reference findHoistedUnknownField(Walker&, PropertyKeyID, Reference holder);
-ValueID findRowThatHeadReadsOffListInFront(Walker&, BlockID inputHead, const LoopPreview&);
-Reference readRowInFrontOfLoop(Walker&, const BodyValue& read, BlockID whereRowIsNotFound, Origin);
-void noteRowReadInFrontOfLoop(Walker&, const BodyValue& read, Reference row);
-bool mayHoistUnknownField(Walker&, ValueID field);
-Reference readUnknownFieldAtSite(Walker&, const BodyValue& read);
 void noteHoistedUnknownField(Walker&, PropertyKeyID, Reference holder, Reference value);
 bool takeHoistedUnknownField(Walker&, const BodyValue& read);
-Reference rowFoundUnderKeyInFrontOfLoop(Walker&, const BodyValue& read);
-Walker::RowFoundUnderKey readVariablesOfRowInFrontOfLoop(Walker&, const BodyValue& read, BlockID whereRowIsNotFound, Origin);
-Reference rowRememberedOfReadBeingWalked(Walker&, const BodyValue& read);
-bool readsRowOfCopy(Walker&, const BodyValue& read);
-bool holdRowRememberedAgainstReadInTurn(Walker&, const BodyValue& read, Reference row);
-bool readRowOfCopyAgainInTurn(Walker&, const BodyValue& read);
 static constexpr size_t mostTextsToldApart = 4;
 static constexpr size_t mostTextsOfPassedKey = 16;
 static constexpr size_t maxDistinguishedCallees = 16;

@@ -170,6 +170,7 @@ struct ObjectData {
     FunctionID function;
     LayoutID layout;
     LayoutID layoutOfInstances; // Of a prototype.
+    Activation maker;
     Activation coroutine;
     Node self;
     Node givenConstructor; // Filled once the program stores under that name. A prototype has one from the start that is not enumerable.
@@ -358,9 +359,11 @@ public:
     Vector<Step> callersOfUnknownCode; // As they were found, so causes come before their consequences.
     Vector<Step> uncaught;
     Vector<NodeAtStep> failuresOfThreads;
+    Vector<NodeAtStep> changesOfErrorsOfEngine; // Of those of the thread side. Also reads of what is added to them when they are printed.
     Vector<NodeAtStep> timers;
     Vector<NodeAtStep> changesOfHostState;
     Vector<NodeAtStep> changesOfStorage;
+    Vector<Node> joinedOutcomes; // Not by asyncJoin().
     Vector<Node> restricted;
     Vector<Node> operandsOfDelete;
     Vector<NodeAtStep> operandsOfAtomics;
@@ -508,7 +511,7 @@ private:
     void handToListeners(Side, Node);
     void mayPrintLater(Step, Node);
     void mayPrintWhatIsAddedTo(Step, Object builtin);
-    Step printerOf(Object, Step creator);
+    Step printerOf(Object, Side, Step creator);
 
     // Properties.
     void access(const AccessData&);
@@ -555,12 +558,14 @@ private:
     Node invoke(Step, Node receiver, BuiltinName, std::initializer_list<Node> arguments = { });
     Node resume(Step, Node generator, Node sent);
     Node thenablesIn(Step, Node value, Node others);
+    Node adoptValuesOf(Step job, Node promises);
     Node await(Step, Node);
     void resolve(Step, Node promise, Node value);
     void reject(Step, Node promise, Node reason);
     void react(Step, Node promise, Step job);
 
     // AOTSharingOperations.cpp
+    bool isSeenToStartWorker() const { return !facts.workerEntries().empty() || !facts.workerStartsWithoutName().isEmpty() || !facts.tables().program.workerStartsFromURLs.isEmpty(); }
     void followModules();
     bool followModulesThatNothingLoads();
     void followBody(Activation);
@@ -698,7 +703,6 @@ private:
     Node m_climbsFromUnknown;
     Node m_leaksWayToThreads;
     Node m_hooksStackTraces;
-    Node m_threadsChangeErrorsOfEngine; // Or read what is added to them when they are printed.
     Node m_mayFindThreadUnseen;
     Node m_showsCurrentThread;
     MapOfWords<Node> m_membersThatMayStayOpen; // By index.

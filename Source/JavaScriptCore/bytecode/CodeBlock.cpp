@@ -2735,7 +2735,7 @@ void CodeBlock::shrinkToFit(const ConcurrentJSLocker&, ShrinkMode shrinkMode)
 
 void CodeBlock::linkIncomingCall(JSCell* caller, CallLinkInfoBase* incoming)
 {
-    // With threads a function never gets other code.
+    // With threads a function gets other code only when all of its callers do (VM::deleteAllCodeToGenerateItAgain()).
     if (threadsEnabled()) [[unlikely]]
         return;
     if (caller)
@@ -4287,6 +4287,10 @@ void CodeBlock::insertBasicBlockBoundariesForControlFlowProfiler()
 #if ENABLE(JIT)
 std::optional<CodeOrigin> CodeBlock::findPC(void* pc)
 {
+    // The sampling profiler can read a stale stack slot that holds a CodeBlock whose compilation has not finished.
+    if (!m_jitCode)
+        return std::nullopt;
+
     if (auto* pcToCodeOriginMap = m_jitCode->pcToCodeOriginMap()) {
         if (std::optional<CodeOrigin> codeOrigin = pcToCodeOriginMap->findPC(pc))
             return codeOrigin;

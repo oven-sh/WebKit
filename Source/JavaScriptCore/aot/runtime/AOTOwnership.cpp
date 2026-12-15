@@ -123,12 +123,25 @@ static void clearWordsThatHaveFired(std::span<Carrier> carriers)
     }
 }
 
-static bool anySection(std::span<Carrier> carriers, NOESCAPE const Invocable<bool(uintptr_t)> auto& matches)
+static uintptr_t sectionOf(OwnershipWords& words)
+{
+    return std::bit_cast<uintptr_t>(WTF::atomicLoad<MemoryOrder::Acquire>(&words.section));
+}
+
+// If the second word is from a later section than the first, the earlier section has ended.
+static bool sectionNames(OwnershipWords& words, JSCell* cell)
+{
+    uintptr_t section = sectionOf(words);
+    if ((section & ~sectionHasSecondCell) == std::bit_cast<uintptr_t>(cell))
+        return true;
+    return section & sectionHasSecondCell && WTF::atomicLoad<MemoryOrder::Acquire>(&words.secondCellOfSection) == cell;
+}
+
+static std::span<Carrier> fromFirstThatMatches(std::span<Carrier> carriers, NOESCAPE const Invocable<bool(OwnershipWords&)> auto& matches)
 {
     Locker locker { s_lock };
-    return std::ranges::any_of(carriers, [&](Carrier& carrier) {
-        return carrier.instance && matches(std::bit_cast<uintptr_t>(WTF::atomicLoad<MemoryOrder::Acquire>(&carrier.instance->ownership.section)));
-    });
+    auto first = std::ranges::find_if(carriers, [&](Carrier& carrier) { return carrier.instance && matches(carrier.instance->ownership); });
+    return carriers.subspan(first - carriers.begin());
 }
 
 static void fenceThreadsOf(std::span<Carrier> carriers)
@@ -193,14 +206,18 @@ static void waitUntilSeen(DataWatchpoint& watchpoint, std::span<Carrier> carrier
             fenceThreadsOf(carriers);
             watchpoint.charge(start);
         }
-        if (watchpoint.hasFired && !anySection(carriers, [](uintptr_t section) { return !!section; })) {
+        if (watchpoint.hasFired && fromFirstThatMatches(carriers, [](OwnershipWords& words) { return !!sectionOf(words); }).empty()) {
             fenceBehindSections(watchpoint, carriers);
             watchpoint.isQuiet = true;
             return;
         }
     }
-    auto mayUseCell = [&](uintptr_t section) { return section == std::bit_cast<uintptr_t>(cell) || section & sectionUsesOtherCells; };
-    for (unsigned round = 0; anySection(carriers, mayUseCell); ++round) {
+    // A section that names the cell after the fence fails its test, so each carrier has to be seen without the cell only once.
+    std::span<Carrier> remaining = carriers;
+    for (unsigned round = 0;; ++round) {
+        remaining = fromFirstThatMatches(remaining, [&](OwnershipWords& words) { return sectionNames(words, cell); });
+        if (remaining.empty())
+            break;
         if (round < 100)
             spinLoopPause(4);
         else

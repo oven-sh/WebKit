@@ -344,16 +344,23 @@ void PassingGuard::remove(const Stack& stack)
 }
 
 #if OS(LINUX)
-// Each call interrupts the other cores. Since Linux 6.15 one can do many ranges, of less than 2 GB together.
-static long tryReleaseAtOnce([[maybe_unused]] std::span<iovec> ranges)
+bool hasSystemCallFilter()
 {
 #if OS(ANDROID)
-    return -1;
+    return true;
 #else
+    return prctl(PR_GET_SECCOMP);
+#endif
+}
+
+// Each call interrupts the other cores. Since Linux 6.15 one can do many ranges, of less than 2 GB together.
+static long tryReleaseAtOnce(std::span<iovec> ranges)
+{
+    if (hasSystemCallFilter())
+        return -1;
     constexpr int pidfdOfSelf = -10000;
     constexpr long processMadvise = 440;
     return syscall(processMadvise, pidfdOfSelf, ranges.data(), std::min<size_t>(ranges.size(), 256), MADV_DONTNEED, 0);
-#endif
 }
 
 void releaseStacks(std::span<std::span<uint8_t>> stacks)
@@ -819,12 +826,6 @@ bool tryFenceThread(Thread&)
 #endif // OS(DARWIN)
 
 #if OS(LINUX) && !OS(ANDROID)
-
-// One may end the process at sched_setaffinity(), as systemd's ~@resources does.
-static bool hasSystemCallFilter()
-{
-    return prctl(PR_GET_SECCOMP);
-}
 
 int currentCore()
 {

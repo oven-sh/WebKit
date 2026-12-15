@@ -579,30 +579,6 @@ Reference codePointOfCharacterInSight(Walker& walker, Reference character)
     return notesOfStrings(walker).codePointsBesideCharacters.get(root.id().index());
 }
 
-Reference buildOnlyCharacter(Walker& walker, Reference string, Origin origin)
-{
-    Reference codeUnit = buildCodeUnitOfString(walker, string, integerForStrings(walker, 0), origin);
-    const BuiltinTable& table = walker.program().builtins();
-    for (BuiltinOverloadID id : table.overloadIDsOf(table.canonicalID(Builtins::StringFromCharCode))) {
-        const BuiltinOverload& overload = table.at(id);
-        if (overload.mode != BuiltinCallMode::Call || overload.code.implementation.inlineBuiltin != InlineBuiltin::StringFromCharCode)
-            continue;
-        if (!codeUnit || !codeUnit.isValue() || walker.isUnreachable() || walker.hasFailed())
-            return { };
-        Draft call(Opcode::CallInline, origin);
-        call.setInlineBuiltin(InlineBuiltin::StringFromCharCode);
-        call.setOverload(id);
-        call.setArgumentsOperands(std::array { codeUnit });
-        walker.chooseConservativeFields(call);
-        Effects ofPiece = declaredBoundInTable(Opcode::Substring);
-        Reference character = walker.build(WTF::move(call), &ofPiece);
-        if (character && character.isValue())
-            noteCodePointBesideCharacter(walker, character, codeUnit);
-        return character;
-    }
-    return { };
-}
-
 static constexpr size_t maxStringsMeasuredPerJoin = 2;
 static constexpr size_t mostIntegersMeasuredForOneJoin = 4;
 static constexpr int64_t greatestIntegerMeasuredForJoin = 99999;

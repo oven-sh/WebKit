@@ -790,7 +790,9 @@ void VMGroup::stopOtherThreads(VM& vm, uint8_t wanted) WTF_IGNORES_THREAD_SAFETY
         RELEASE_ASSERT(&vm == s_currentVM && isRunning(vm));
         SuspendLocksScope suspendLocks;
         // Whatever the caller is in the middle of, it has to let those go first that are ahead of it.
-        whileStopped(vm, whatMayBeDoneHere(vm, WhileBlocked::Collect) | stoppedForAnyChange, [&]() WTF_IGNORES_THREAD_SAFETY_ANALYSIS {
+        // One that wants both goes on to wait for the collector even if it has deferred collections, so it allows what it asks for.
+        uint8_t stopped = wanted == wantedForBoth ? stoppedBits : whatMayBeDoneHere(vm, WhileBlocked::Collect) | stoppedForAnyChange;
+        whileStopped(vm, stopped, [&]() WTF_IGNORES_THREAD_SAFETY_ANALYSIS {
             for (;;) {
                 ++m_numberOfWaitingStoppers;
                 m_stopperLock.lock();

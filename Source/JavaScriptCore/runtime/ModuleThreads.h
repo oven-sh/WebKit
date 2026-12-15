@@ -22,6 +22,7 @@ class CyclicModuleRecord;
 class Identifier;
 class JSModuleLoader;
 class JSPromise;
+class JSScope;
 class JSThread;
 class ScriptFetcher;
 class ThreadWaiter;
@@ -80,6 +81,10 @@ public:
             acquire(vm, path);
     }
     JS_EXPORT_PRIVATE void acquire(VM&, const Identifier& path);
+
+    // The path to claim for a key, under which each loader has a module of its own. JSModuleLoader::moduleScope() stands for
+    // the loader, because a realm makes its own on demand.
+    JS_EXPORT_PRIVATE static Identifier pathIn(VM&, JSScope* moduleScope, const Identifier& key);
 
     // For a record whose status already says that its evaluation is this thread's. Does not wait.
     ALWAYS_INLINE void take(VM& vm, CyclicModuleRecord* module)

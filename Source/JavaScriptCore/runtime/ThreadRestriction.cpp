@@ -6,6 +6,7 @@
 #include "config.h"
 #include "ThreadRestriction.h"
 
+#include "AOTClassPrototype.h"
 #include "AOTObject.h"
 #include "DateInstance.h"
 #include "ErrorInstance.h"
@@ -21,6 +22,7 @@
 #include "ObjectConstructor.h"
 #include "ProxyObject.h"
 #include "RegExpObject.h"
+#include "ThreadScheduler.h"
 #include "VMGroup.h"
 #include <wtf/NeverDestroyed.h>
 
@@ -38,10 +40,17 @@ static PropertyName ownerName()
     return PropertyName(&static_cast<SymbolImpl&>(symbol));
 }
 
+// A Thread that runs the callbacks of one that has ended acts as that one.
+static uint64_t ownerOfNewRestrictions(VM& vm)
+{
+    return (vm.isThreadVM() ? vm.group()->scheduler().client().inheritedOwner(vm) : 0) ?: JSThread::currentID(vm);
+}
+
 static bool isOnOwningThread(VM& vm, JSCell* cell)
 {
     SharedCellLocker locker { cell };
-    return asObject(cell)->getDirect(vm, ownerName()).asNumber() == JSThread::currentID(vm);
+    double owner = asObject(cell)->getDirect(vm, ownerName()).asNumber();
+    return owner == JSThread::currentID(vm) || owner == ownerOfNewRestrictions(vm);
 }
 
 static void throwAccessError(JSGlobalObject* globalObject, ThrowScope& scope)
@@ -172,6 +181,7 @@ void JSObject::restrictToCurrentThread(JSGlobalObject* globalObject)
 #if ENABLE(AOT)
     if (AOT::Object* compiled = AOT::compiledObjectOrNull(this))
         return compiled->restrictToCurrentThread(globalObject);
+    AOT::ClassPrototype::ensureMembers(this);
 #endif
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -206,7 +216,7 @@ void JSObject::restrictToCurrentThread(JSGlobalObject* globalObject)
 
     // Elements in a vector, and that there are none, are told by the indexing type alone.
     ensureArrayStorageExistsAndEnterDictionaryIndexingMode(vm);
-    putDirect(vm, ThreadRestriction::ownerName(), jsNumber(JSThread::currentID(vm)), PropertyAttribute::ReadOnly | PropertyAttribute::DontEnum | PropertyAttribute::DontDelete);
+    putDirect(vm, ThreadRestriction::ownerName(), jsNumber(ThreadRestriction::ownerOfNewRestrictions(vm)), PropertyAttribute::ReadOnly | PropertyAttribute::DontEnum | PropertyAttribute::DontDelete);
 
     Structure* oldStructure = structure();
     // Compiled code tells classes apart by the type of the cell, and never asks twice.

@@ -34,7 +34,7 @@ Flow::Flow(const Facts& facts, const Limits& limits)
     m_primitives = newConstant({ numberObject, stringObject, symbolObject });
     m_unknown = newConstant({ unknownObject });
     m_localValue = newConstant({ localObject });
-    for (Node* node : { &m_escaped, &m_exposed, &m_threads, &m_errors, &m_climbsFromUnknown, &m_takesAnyNameFromUnknown, &m_leaksWayToThreads, &m_hooksStackTraces, &m_threadsChangeErrorsOfEngine, &m_mayFindThreadUnseen, &m_showsCurrentThread, &m_threadsRunAnywhere })
+    for (Node* node : { &m_escaped, &m_exposed, &m_threads, &m_errors, &m_climbsFromUnknown, &m_takesAnyNameFromUnknown, &m_leaksWayToThreads, &m_hooksStackTraces, &m_mayFindThreadUnseen, &m_showsCurrentThread, &m_threadsRunAnywhere })
         *node = newUnboundedNode();
     for (Object* object : { &m_writesToUnknown, &m_writesToPrototypes, &m_writesOfLibrary, &m_takenFromUnknown, &m_deletedFrom, &m_aboveUnknown, &m_maybeAboveUnknown })
         *object = newObject(ObjectKind::Plain);
@@ -109,8 +109,8 @@ Flow::Flow(const Facts& facts, const Limits& limits)
         const BuiltinUseRecord* use = findFactRow(facts.builtinUses(), entry.builtin.index(), &BuiltinUseRecord::builtin);
         mayListenForUncaught |= use && hasFlag(use->uses, BuiltinUse::Called);
     }
-    // With --unhandled-rejections the library warns of them.
-    bool warnsOfRejections =  std::ranges::any_of(program.builtinsUsedAtStart, [&](auto& use) { return builtins.tokenOf(use.builtin) == "WarningsOfRejections"_s; });
+    // With --unhandled-rejections the library warns of them. A Worker calls custom inspect methods, which printerOf() does not follow.
+    bool hostListens = isSeenToStartWorker() || std::ranges::any_of(program.builtinsUsedAtStart, [&](auto& use) { return builtins.tokenOf(use.builtin) == "WarningsOfRejections"_s; });
     whenFilled(m_climbsFromUnknown, [this] {
         watch(storedKeysOf(m_writesToUnknown), [this](Object place) { add(willStoreIn(m_writesToPrototypes, places[place.index()].key), unknownProperty); });
     });
@@ -125,13 +125,13 @@ Flow::Flow(const Facts& facts, const Limits& limits)
                 letThreadsSeeEscapeOf(error);
         });
     });
-    mayListenForUncaught |= warnsOfRejections || facts.unseenCodeCanRun();
+    mayListenForUncaught |= hostListens || facts.unseenCodeCanRun();
     for (const Module& module : program.modules) {
         BuiltinID entry = module.runtimeModule ? builtins.namespaceOf(module.runtimeModule) : BuiltinID();
         mayHookModulesForThreads |= entry && builtins.has(BuiltinMark::HooksModulesForThreads, entry) && (!module.body || facts.mayBeReached(module.body));
     }
     prepareLocalCode();
-    if (warnsOfRejections)
+    if (hostListens)
         raise(m_hasListeners);
     if (facts.unseenCodeCanRun()) {
         add(m_hooksStackTraces, unknownObject);
@@ -301,7 +301,10 @@ void Flow::addToSet(uint32_t index, Object object)
     if (isFull && data.kind > ObjectKind::UnknownProperty && !set.isUnbounded) {
         m_cannotFollow |= m_limits.givesUpOnFullSet && !set.isCoarse;
         add(m_escaped, object);
-        addToSet(index, data.isAccessor() ? unknownProperty : unknownObject);
+        // Only the Unknown object publishes what it hides.
+        addToSet(index, unknownObject);
+        if (data.isAccessor())
+            addToSet(index, unknownProperty);
         return;
     }
     set.numberMadeByProgram += data.isMadeByProgram();
@@ -364,6 +367,7 @@ Object Flow::newObject(ObjectKind kind, Activation maker)
     ObjectData data;
     data.kind = kind;
     if (maker) {
+        data.maker = maker;
         data.side = at(maker).side;
         data.isCoarse = at(maker).isCoarse;
     }
@@ -541,7 +545,7 @@ uint32_t Flow::placeOf(Object object, Key key)
     ObjectData& data = at(object);
     Place place;
     place.key = key;
-    place.stored = data.kind == ObjectKind::Frame ? newUnboundedNode() : newNode({ }, data.isCoarse);
+    place.stored = data.kind == ObjectKind::Frame || data.kind == ObjectKind::Outcome ? newUnboundedNode() : newNode({ }, data.isCoarse);
     places.append(place);
     data.places.append(index);
 
@@ -551,6 +555,7 @@ uint32_t Flow::placeOf(Object object, Key key)
         if (isGenerator || (function.kind == FunctionKind::Plain && !function.has(FunctionFlags::IsAsync))) {
             Object prototype = newObject(ObjectKind::Plain);
             at(prototype).isFirstPrototypeOfFunction = true;
+            at(prototype).maker = data.maker;
             at(prototype).side = data.side;
             at(prototype).layoutOfInstances = function.constructedClass;
             BuiltinID parent = Builtins::ObjectPrototype;
@@ -1357,8 +1362,8 @@ void Flow::access(const AccessData& data)
             // Unknown code may have set a hook under a name that the program does not spell.
             if (!m_limits.assumesNothingAdded && !isPrinted && (!key || isAddedLate()))
                 escape(step, nodeOf(object));
-            if (sideOf(step) == Side::Thread && nodeOf(object) == errorOfEngine(step) && (kind != AccessKind::Read || isAddedLate()))
-                add(m_threadsChangeErrorsOfEngine, unknownObject);
+            if (nodeOf(object) == m_errorsOfEngine[static_cast<size_t>(Side::Thread)] && (kind != AccessKind::Read || isAddedLate()))
+                changesOfErrorsOfEngine.append({ step, nodeOf(object) });
         }
     });
 }
@@ -2044,6 +2049,11 @@ void Flow::callMethod(Node callee, Key key, const Call& call)
         if (receiver == m_aboveUnknown || receiver == m_maybeAboveUnknown || at(receiver).entry)
             willCallMethodOfCommonObject(receiver, key);
     });
+    // The lookup below still finds a closure that a full set hides, but `callee` then has no age for it.
+    watch(callee, [this, step = call.step](Object object) {
+        if (object == unknownObject)
+            didRunUnknownCode(step);
+    });
     Handler callFound = groupReceivers(call.step, call.thisValue, [this, callee, key, call](Object found, Node group) {
         Call narrowed = call;
         narrowed.thisValue = at(found).entry ? select(call.step, group, [](auto& data) { return !data.entry || data.part == PartOfEntry::Prototype; }) : group;
@@ -2113,6 +2123,14 @@ Node Flow::thenablesIn(Step step, Node value, Node others)
     return promises;
 }
 
+// Unlike an await, this asks each value for `then` again. What that leads to is added to `promises`.
+Node Flow::adoptValuesOf(Step job, Node promises)
+{
+    Node values = load(job, promises, Slot::Value);
+    flow(thenablesIn(job, values, newNode(job)), promises);
+    return values;
+}
+
 void Flow::react(Step step, Node promise, Step job)
 {
     touch(step, promise, AccessKind::Write);
@@ -2140,7 +2158,7 @@ void Flow::resolve(Step step, Node promise, Node value)
         react(step, promises, job);
         Node adopted = keepFor(job, promises);
         Node target = keepFor(job, promise);
-        store(job, target, Slot::Value, load(job, adopted, Slot::Value));
+        store(job, target, Slot::Value, adoptValuesOf(job, adopted));
         reject(job, target, load(job, adopted, Slot::Reason));
     });
 }
@@ -2166,9 +2184,15 @@ void Flow::mayPrintLater(Step step, Node values)
     if (!followsPrinting())
         return;
     watch(values, [this, step](Object object) {
-        if (isUnknown(object) || (at(object).isMadeByProgram() && !at(object).isAccessor()))
-            addEdge(step, at(printerOf(object, step)).activation, EdgeKind::Later);
-        else if (at(object).mayHaveLazyMembers)
+        auto printOn = [&](Side side) { addEdge(step, at(printerOf(object, side, step)).activation, EdgeKind::Later); };
+        if (isUnknown(object))
+            printOn(object == unknownObject ? Side::Main : Side::Thread);
+        else if (at(object).isMadeByProgram() && !at(object).isAccessor()) {
+            printOn(at(object).side);
+            // On the thread side its getters do not see what has escaped after a join.
+            if (sideOf(step) == Side::Main)
+                printOn(Side::Main);
+        } else if (at(object).mayHaveLazyMembers)
             didRunLibrary(step);
         mayPrintWhatIsAddedTo(step, object);
     });
@@ -2183,13 +2207,14 @@ void Flow::mayPrintWhatIsAddedTo(Step step, Object builtin)
 }
 
 // Each object has a job of its own, so that a thread is taken to read only what its own errors lead to.
-Step Flow::printerOf(Object object, Step creator)
+Step Flow::printerOf(Object object, Side side, Step creator)
 {
-    if (Step known = m_printers.get(object.index()))
+    uint64_t word = wordOf(object.index(), static_cast<uint32_t>(side));
+    if (Step known = m_printers.get(word))
         return known;
     const ObjectData& data = at(object);
-    Step step = newStep(newActivation({ }, isUnknown(object) && object != unknownObject ? Side::Thread : data.side, creator), { }, 0, newUnboundedNode());
-    m_printers.add(object.index(), step);
+    Step step = newStep(newActivation({ }, side, creator), { }, 0, newUnboundedNode());
+    m_printers.add(word, step);
     if (isUnknown(object)) {
         if (object == unknownObject)
             callersOfUnknownCode.append(step);
@@ -2200,7 +2225,7 @@ Step Flow::printerOf(Object object, Step creator)
 
     Node shown = at(step).thrown;
     mayPrintLater(step, shown);
-    watch(changesByUnknownCode(object, data.side), [=, this](Object property) { add(shown, worldOf(step, property)); });
+    watch(changesByUnknownCode(object, side), [=, this](Object property) { add(shown, worldOf(step, property)); });
     Node printed = born(step, object);
     at(printed).isPrinted = true;
     access({ step, printed, { }, AccessKind::Read, true, { }, { } });

@@ -534,6 +534,15 @@ static bool mallocHasRoomForCarriers([[maybe_unused]] VM& rootVM, unsigned numbe
 }
 #endif
 
+COLD void ThreadCarrierPool::didFailToGrow()
+{
+    assertIsHeld(m_lock);
+    if (m_numberOfStartingCarriers)
+        return;
+    for (ThreadCarrier* carrier : carriers())
+        carrier->m_unstartedToRefuse = carrier->m_unstartedAtLastTryToGrow;
+}
+
 COLD bool ThreadCarrierPool::tryAddCarrier(uint32_t requests)
 {
     assertIsHeld(m_lock);
@@ -541,21 +550,28 @@ COLD bool ThreadCarrierPool::tryAddCarrier(uint32_t requests)
     unsigned index = m_numberOfCarriers;
     if (tryTakeCarrierIntoUse(requests))
         return true;
+    // Tries that overlap count as the first of them.
+    if (!m_numberOfStartingCarriers) {
+        for (ThreadCarrier* each : carriers())
+            each->m_unstartedAtLastTryToGrow = each->m_unstarted.size();
+    }
+    auto failure = makeScopeExit([&] { didFailToGrow(); });
     if (!m_realm || index >= UINT16_MAX || index - m_numberOfRetiredCarriers > Options::maxJSThreads() || !cageHasRoomForThread(rootVM, false))
         return false;
 #if BUSE(HARDENED_MALLOC)
     if (!mallocHasRoomForCarriers(rootVM, m_numberOfStartingCarriers + 1, index + 1 - m_numberOfEndedCarriers))
         return false;
 #endif
-    std::unique_ptr<ThreadCarrier> carrier { new ThreadCarrier(*this, index) };
+    std::unique_ptr<ThreadCarrier> newCarrier { m_carriersThatFailedToStart.isEmpty() ? new ThreadCarrier(*this, index) : nullptr };
+    ThreadCarrier* carrier = newCarrier ? newCarrier.get() : m_carriersThatFailedToStart.last();
     RoomForVMOfThread room { m_instanceOfRealm };
-    if (!carrier->tryAddSharedStack() || !room.tryReserve(rootVM, index + 1 - m_numberOfEndedCarriers))
+    if ((newCarrier && !carrier->tryAddSharedStack()) || !room.tryReserve(rootVM, index + 1 - m_numberOfEndedCarriers))
         return false;
     carrier->m_client = &m_scheduler.client();
     carrier->m_realmToStartIn = m_realm;
     carrier->m_requests.store(requests);
 
-    auto entry = [this, room, carrier = carrier.get(), startedByRoot = m_root.m_numberOfStartedThreads.get()] {
+    auto entry = [this, room, carrier] {
         ThreadMemory::didStartNativeThread();
         carrier->m_nativeStack.setBounds(ThreadPlatform::adoptNativeStack());
         bool didRun = false;
@@ -574,9 +590,10 @@ COLD bool ThreadCarrierPool::tryAddCarrier(uint32_t requests)
         Locker locker { m_lock };
         carrier->m_realmToStartIn = nullptr;
         m_timeToTryGrowing = MonotonicTime::now() + 100_ms;
-        // A Thread is not failed for what was missing before it was made.
-        m_cannotGrow = m_root.m_numberOfStartedThreads == startedByRoot || !m_mayTryAgainAtOnce.exchange(false);
+        m_cannotGrow = true;
+        m_carriersThatFailedToStart.append(carrier);
         --m_numberOfStartingCarriers;
+        didFailToGrow();
         ++m_numberOfRetiredCarriers;
         ++m_numberOfEndedCarriers;
         m_didChangeState.notifyAll();
@@ -584,10 +601,21 @@ COLD bool ThreadCarrierPool::tryAddCarrier(uint32_t requests)
     };
     // Too small for a huge page, even with the thread-local storage that musl adds. It writes there before the thread can refuse one.
     constexpr size_t sizeOfNativeStack = 2 * MB - 256 * KB;
-    carrier->m_nativeThread = Thread::tryCreate("JS Thread"_s, WTF::move(entry), ThreadType::JavaScript, Thread::defaultQOS, Thread::defaultSchedulingPolicy, StackAllocationSpecification::RequestCommittedSize(sizeOfNativeStack));
-    if (!carrier->m_nativeThread) {
+    RefPtr nativeThread = Thread::tryCreate("JS Thread"_s, WTF::move(entry), ThreadType::JavaScript, Thread::defaultQOS, Thread::defaultSchedulingPolicy, StackAllocationSpecification::RequestCommittedSize(sizeOfNativeStack));
+    if (!nativeThread) {
+        carrier->m_realmToStartIn = nullptr;
         room.release();
         return false;
+    }
+    failure.release();
+    ++m_numberOfStartingCarriers;
+    if (RefPtr failedThread = std::exchange(carrier->m_nativeThread, WTF::move(nativeThread))) {
+        // It has let go of the lock, and has only to exit.
+        failedThread->waitForCompletion();
+        m_carriersThatFailedToStart.removeLast();
+        --m_numberOfRetiredCarriers;
+        --m_numberOfEndedCarriers;
+        return true;
     }
 
     // Workers may still be reading the earlier lists.
@@ -597,10 +625,9 @@ COLD bool ThreadCarrierPool::tryAddCarrier(uint32_t requests)
         m_carriers = list.begin();
         m_listsOfCarriers.append(WTF::move(list));
     }
-    m_carriers.get()[index] = carrier.release();
+    m_carriers.get()[index] = newCarrier.release();
     ++m_numberOfCarriers;
     ++m_numberOfCarriersInUse;
-    ++m_numberOfStartingCarriers;
     return true;
 }
 
@@ -630,6 +657,10 @@ NEVER_INLINE void ThreadCarrierPool::runNativeThread(ThreadCarrier& carrier, con
             carrier.m_realmToStartIn = nullptr;
             carrier.m_hasVM = true;
             carrier.m_isOpen = true;
+            for (ThreadCarrier* each : carriers()) {
+                each->m_unstartedAtLastTryToGrow = 0;
+                each->m_unstartedToRefuse = 0;
+            }
             if (isExtra(carrier)) {
                 // Other processes may share the limits.
                 if (!(++m_numberOfExtraCarriers % 8) && m_mostThreadsKeptApart)
@@ -757,6 +788,7 @@ bool ThreadCarrierPool::tryActivate(ThreadCarrier& starter, JSGlobalObject* real
         m_cannotGrow = false;
         if (!tryAddCarrier())
             return false;
+        ++starter.m_unstartedAtLastTryToGrow;
     }
     ++starter.m_numberOfStartedThreads;
     didActivate = !m_isActive.exchange(true);
@@ -936,7 +968,8 @@ COLD void ThreadCarrierPool::startOverdueThreads(const Survey& survey, Monotonic
     m_overdueVictim.store(victim);
 
     unsigned limit = std::max(m_targetSize + std::min(m_targetSize, Options::jsThreadSpareCarriers()), m_keepsThreadsApart ? m_mostThreadsKeptApart.get() : 0);
-    for (unsigned count = std::min(m_numberOfOverdueStarts, victim->m_unstarted.size() + std::max<unsigned>(victim->m_released.numberOfOffers, stalledOffers)); count--;) {
+    unsigned waiting = victim->m_unstarted.size() + std::max<unsigned>(victim->m_released.numberOfOffers, stalledOffers);
+    for (unsigned count = std::min(m_numberOfOverdueStarts, waiting); count--;) {
         auto load = [&](ThreadCarrier* carrier) -> uint64_t {
             if (!carrier->takesThreads() || carrier->m_isStuck || isStalled(carrier) || (carrier->m_requests.load() & ThreadCarrier::StartOverdue))
                 return UINT64_MAX;
@@ -944,6 +977,13 @@ COLD void ThreadCarrierPool::startOverdueThreads(const Survey& survey, Monotonic
         };
         auto all = carriersInUse(m_root);
         ThreadCarrier* host = *std::ranges::min_element(all, { }, load);
+        // An empty carrier that is not idle, or has been asked already, is sweeping or waits for a collection or a core. So would a new one.
+        if (m_keepsThreadsApart && survey.numberOfEmpty >= waiting && load(host) > UINT32_MAX) {
+            if (load(host) == UINT64_MAX || host->m_numberOfFibers)
+                break;
+            host->request(ThreadCarrier::StartOverdue);
+            continue;
+        }
         if (load(host) > UINT32_MAX && tryTakeCarrierIntoUse(ThreadCarrier::StartOverdue))
             continue;
         if (load(host) && !(m_keepsThreadsApart && load(host) <= UINT32_MAX) && survey.numberOfOpen + m_numberOfStartingCarriers < limit) {
@@ -1017,7 +1057,7 @@ void ThreadCarrierPool::runMonitor()
             m_lookouts &= ~monitorLooksBit;
         }
         MonotonicTime now = MonotonicTime::now();
-        MonotonicTime next = MonotonicTime::infinity();
+        MonotonicTime next = m_scheduler.askRootToLookAtFailures(now, m_isActive.load());
         bool isBusy = m_lookouts.load() & ~monitorLooksBit;
         bool isAnyEngrossed = false;
         for (ThreadCarrier* carrier : carriers()) {
@@ -1172,14 +1212,22 @@ void ThreadCarrierPool::wakeWaitersForAllThreads()
     m_waitersForAllThreads.wake();
 }
 
-bool ThreadCarrierPool::areOtherThreadsBlocked(ThreadCarrier& own)
+COLD uint32_t ThreadCarrierPool::numberOfSwitchesOfThreads()
+{
+    uint32_t switches = 0;
+    for (ThreadCarrier* carrier : carriers().subspan(1))
+        switches += carrier->m_numberOfSwitches;
+    return switches;
+}
+
+COLD bool ThreadCarrierPool::areOtherThreadsBlocked(ThreadCarrier& own, bool otherGroupsMayNotify)
 {
     auto look = [&]() -> std::optional<uint64_t> {
         uint64_t entries = 0;
         for (ThreadCarrier* carrier : carriers()) {
             entries += carrier->m_numberOfEntries;
             uintptr_t inbox = carrier->m_inbox.load();
-            if (carrier->m_unstarted.size() || carrier->numberOfOpenWaits > 0 || (inbox & ~ThreadCarrier::inboxBits) || carrier->hasReadyFiber())
+            if (carrier->m_unstarted.size() || carrier->numberOfOpenWaits > (otherGroupsMayNotify ? 0 : carrier->numberOfWaitsOnBuffers.get()) || (inbox & ~ThreadCarrier::inboxBits) || carrier->hasReadyFiber())
                 return std::nullopt;
             if (carrier != &own && carrier->m_hasVM && (!(inbox & ThreadCarrier::isIdleBit) || (carrier->m_requests.load() & (ThreadCarrier::Resume | ThreadCarrier::StartRequested))))
                 return std::nullopt;

@@ -136,6 +136,18 @@ static NEVER_INLINE Structure* tryCopyStructureOfDictionary(VM& vm, Structure* s
     return isCopiedAsDictionary(structure) ? Structure::toCacheableDictionaryTransition(vm, structure) : nullptr;
 }
 
+// Into storage that has a first copy. The source can change while this waits for its lock, so it may no longer fit.
+static NEVER_INLINE bool tryCopyVectorAgainWithThreads(JSObject* source, Butterfly* copy)
+{
+    Structure* structure = source->structure();
+    CellLocker locker { source };
+    if (source->structure() != structure || source->butterfly()->vectorLength() != copy->vectorLength())
+        return false;
+    size_t capacity = structure->outOfLineCapacity();
+    copyWholeElements(copy->propertyStorage() - capacity, source->butterfly()->propertyStorage() - capacity, capacity + sizeof(IndexingHeader) / sizeof(EncodedJSValue) + copy->vectorLength());
+    return true;
+}
+
 JSFinalObject* tryCopyWithElements(VM& vm, JSObject* source)
 {
     Structure* structure = source->structure();
@@ -175,7 +187,16 @@ JSFinalObject* tryCopyWithElements(VM& vm, JSObject* source)
     Butterfly* butterfly = Butterfly::tryCreateUninitialized(vm, nullptr, 0, capacity, true, bytesOfElements);
     if (!butterfly)
         return nullptr;
-    copyWholeElements(butterfly->propertyStorage() - capacity, elements->propertyStorage() - capacity, capacity + (sizeof(IndexingHeader) + bytesOfElements) / sizeof(EncodedJSValue));
+    auto copyStorage = [&]() ALWAYS_INLINE_LAMBDA {
+        copyWholeElements(butterfly->propertyStorage() - capacity, elements->propertyStorage() - capacity, capacity + (sizeof(IndexingHeader) + bytesOfElements) / sizeof(EncodedJSValue));
+    };
+    if (threadsEnabled()) [[unlikely]] {
+        unsigned count = recountElementsWithThreads(source, elements->publicLength());
+        copyStorage();
+        if (mayHaveMissedElements(source, count) && !tryCopyVectorAgainWithThreads(source, butterfly))
+            return nullptr;
+    } else
+        copyStorage();
     if (!hasVector) {
         butterfly->arrayStorage()->m_indexBias = 0;
         butterfly->arrayStorage()->m_sparseMap.clear();
@@ -1644,7 +1665,7 @@ static NEVER_INLINE void offerCopyWithoutFrame(VM& vm, State& state, AssignmentP
 {
     static constexpr uint8_t maxNumberOfCopiesInVain = 8;
     if (!plan.copyWithoutFrame) {
-        auto copy = makeUniqueWithoutFastMallocCheck<MappedCopy>();
+        auto copy = makeUnique<MappedCopy>();
         plan.mayCopyWithoutFrame = !source.compiledObject && !source.object->butterfly() && tryDescribeCopyOutOfOrdinaryObject(vm, state, plan, *copy, target, excludedRunNumberPlusOne);
         if (!plan.mayCopyWithoutFrame) {
             *copy = { };

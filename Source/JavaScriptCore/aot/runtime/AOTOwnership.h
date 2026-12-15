@@ -32,8 +32,8 @@ constexpr uint32_t lockBits = ThreadLocks::heldBit | ThreadLocks::sharedBit;
 enum class Use : uint8_t { Read, ReadElement, Write, StoreElement };
 constexpr bool onlyReads(Use use) { return use <= Use::ReadElement; }
 
-// Added to the cell of a section. The others are the thread's own.
-constexpr uintptr_t sectionUsesOtherCells = 1;
+// Added to the cell of a section that also uses OwnershipWords::secondCellOfSection.
+constexpr uintptr_t sectionHasSecondCell = 1;
 
 ALWAYS_INLINE std::atomic<uint32_t>& headerOf(ThreadLocks::Word& word) { return *std::bit_cast<std::atomic<uint32_t>*>(&word); }
 ALWAYS_INLINE JSCell* cellOf(ThreadLocks::Word& word) { return std::bit_cast<JSCell*>(std::bit_cast<uintptr_t>(&word) - ThreadLocks::offsetOfWordInCell); }

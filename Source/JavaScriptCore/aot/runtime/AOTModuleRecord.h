@@ -89,6 +89,7 @@ public:
         AbstractModuleRecord::forgetRequests();
         m_compiledRequests.clear();
         m_nextCompiledRequest = 0;
+        m_nextKeyOfCompiledRequest = 0;
     }
     void setIsHeldByLoader(bool isHeldByLoader) { m_isHeldByLoader = isHeldByLoader; }
 
@@ -177,6 +178,7 @@ public:
     static void didLoadForUncompiledReferrer(JSGlobalObject*, uint8_t flagsBefore);
     static void checkAccessFromUncompiledReferrer(JSGlobalObject*, const Identifier& key, const Identifier& requesterKey);
     static void checkAccessOnRegistryHit(JSGlobalObject*, const Identifier& key, const String& requesterPath);
+    bool takeKeyOfCompiledRequest(const Identifier& key);
     AbstractModuleRecord* nextRequestedRecord(JSGlobalObject*, const Identifier& key);
     AbstractModuleRecord* findRequestedRecord(const Identifier& key);
     bool tryDeferFetchFulfillment(JSPromise* fetched, AbstractModuleRecord* requested);
@@ -236,6 +238,7 @@ private:
     Vector<UniquedStringImpl*, 2> m_resolveSet;
     Vector<std::pair<UniquedStringImpl*, ModuleID>, 2> m_compiledRequests;
     unsigned m_nextCompiledRequest { 0 };
+    unsigned m_nextKeyOfCompiledRequest { 0 };
     ModuleGraphLoadingState* m_reentrantlyResumedLoad { nullptr };
     uint32_t m_extraLoadSteps { 0 };
     std::optional<uint32_t> m_momentFetched;

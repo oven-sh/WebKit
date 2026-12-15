@@ -1896,6 +1896,7 @@ bool SharedAccesses::walkThroughChain(Walker& walker, const BodyValue& value)
         SharedAccessScope::note(walker, { .kind = SharingLedger::Entry::Kind::TurnOfBurst, .opcode = value.opcode(), .block = walker.m_block });
         return false;
     }
+    noteObjectsHandedOn(walker, value);
     return SharedAccessScope(walker, sharingSiteOf(walker.currentFunction(), value.id())).walk(value);
 }
 
@@ -2125,6 +2126,7 @@ uint32_t SharedAccesses::beginStretch(Walker& walker)
 
 void SharedAccesses::didPass(Walker& walker, ValueID input, uint32_t stretch)
 {
+    noteObjectsHandedOn(walker, walker.currentBodyIndex().value(input));
     const SharingLedger& ledger = *walker.m_sharing.ledger;
     bool isShared = isSharedOperation(walker, input);
     if (walker.isUnreachable() || walker.hasFailed() || (!isShared && !ledger.hasSharedOperands) || ledger.lastVisits.get(sharingSiteOf(walker.currentFunction(), input)) > stretch)
@@ -2272,6 +2274,13 @@ void SharedAccesses::willBuild(Walker& walker, TerminatorDraft& draft, const Eff
 
 void SharedAccesses::didBuild(Walker& walker, const Draft& draft, const Effects& effects)
 {
+    uint32_t place = walker.m_block.index() < walker.m_preheaderDepths.size() ? walker.m_preheaderDepths[walker.m_block.index()] : 0;
+    if (place && place <= walker.m_openLoops.size() && walker.m_openLoops[place - 1].keepsAccessesInTurns && !locationsOfStrayAccess(effects, Bursts::heapsThatThreadsChange).isEmpty()) {
+        const Walker::OpenLoop& left = walker.m_openLoops[place - 1];
+        const Walker::Frame& frame = walker.m_frames[left.frame];
+        SharingSite loop = sharingSiteOf(frame.function, frame.index->loop(left.loop).head);
+        SharedAccessScope::note(walker, { .kind = SharingLedger::Entry::Kind::Fault, .opcode = draft.opcode, .site = loop, .restraint = walker.m_sharing.ledger->restraints.get(loop) });
+    }
     if (walker.m_sharing.ledger->readsForGuess)
         return;
     SharedAccessScope::didBuild(walker, draft, effects);
@@ -2317,6 +2326,110 @@ std::optional<uint32_t> SharedAccesses::limitHoisting(Walker& walker, const Draf
         return loop;
     std::optional<uint32_t> innermost = walker.innermostOpenLoop();
     return innermost && hasScope(*innermost) ? innermost : std::nullopt;
+}
+
+// The operand of the call whose type leaves no other callee. Wherever its value is at hand, the analysis has seen that value and has followed the call.
+static ValueID operandThatSettlesCallee(Walker& walker, const BodyValue& call, FunctionID callee, NOESCAPE const ScopedLambda<bool(ValueID)>& isAtHand)
+{
+    const BodyIndex& index = walker.currentBodyIndex();
+    ValueID called = call.opcode() == Opcode::Call ? index.stripCasts(call.calleeOperand()) : ValueID();
+    if (!called)
+        return { };
+    auto typeOf = [&](ValueID input) {
+        Reference name = isAtHand(input) ? walker.referenceOf(input) : Reference();
+        // A constant may stand for what a turn has loaded or tested.
+        bool isOwnName = name && (!name.isConstant() || (index.isParameter(input) && index.blockOf(input) == entryBlock && name == walker.referenceBoundTo(input)));
+        TypeID type = !isOwnName ? TypeID() : name.isRecord() ? walker.ownTypeOf(name) : walker.typeOf(name);
+        return type && !walker.types().at(type).primitives ? type : TypeID();
+    };
+    if (!index.isParameter(called) && index.opcodeOf(called) == Opcode::PropGet && call.thisValueOperand()) {
+        ValueID receiver = index.stripCasts(call.thisValueOperand());
+        TypeID type = typeOf(receiver);
+        auto layouts = type && walker.types().at(type).hasOnlyLayouts() ? membersOf(walker.types(), walker.types().at(type).layouts) : std::span<const LayoutID>();
+        if (layouts.size() != 1)
+            return { };
+        if (!walker.plan().slots().findField(walker.program(), layouts[0], index.value(called).key()))
+            return receiver;
+    }
+    TypeID type = typeOf(called);
+    return type && singleFunctionOf(walker.types(), walker.types().at(type)) == callee ? called : ValueID();
+}
+
+uint32_t SharedAccesses::numberOfLoopsThatChooseCallee(Walker& walker, const BodyValue& call, FunctionID callee)
+{
+    const SharingFacts& sharing = walker.facts().sharing();
+    uint32_t count = walker.m_openLoops.size();
+    if (!count || sharing.standsForBuiltin(callee))
+        return 0;
+
+    // To the analysis, a callback is called by the operation that calls the built-in.
+    const size_t top = walker.m_frames.size() - 1;
+    size_t caller = top;
+    ValueID site = call.id();
+    while (walker.m_frames[caller].callCopied && sharing.standsForBuiltin(walker.m_frames[caller].function))
+        site = walker.m_frames[caller--].callCopied;
+    FollowedCall followed = sharing.hasFollowed(walker.m_frames[caller].function, *walker.m_frames[caller].index, site, callee);
+    if (followed == FollowedCall::Always)
+        return 0;
+    if (followed == FollowedCall::ForSomeReceivers) {
+        ValueID input = caller == top ? receiverOfFollowedCall(call) : ValueID();
+        Reference receiver = input ? walker.referenceOf(input) : Reference();
+        if (!input || (receiver && (!receiver.isRecord() || !walker.isInvariantInLoop(count - 1, cellOfSharedAccess(walker, receiver)))))
+            return 0;
+    }
+
+    ValueID operand = operandThatSettlesCallee(walker, call, callee, [](ValueID) { return true; });
+    Reference settling = operand ? walker.referenceOf(operand) : Reference();
+    size_t firstFrame = settling.isConstant() ? top : caller == top ? 0 : caller + 1;
+    while (settling && count && walker.m_openLoops[count - 1].frame >= firstFrame && (!settling.isValue() || walker.isInvariantInLoop(count - 1, settling)))
+        --count;
+    return count;
+}
+
+void SharedAccesses::willInline(Walker& walker, const BodyValue& call, FunctionID callee)
+{
+    for (uint32_t loop = numberOfLoopsThatChooseCallee(walker, call, callee); loop--;) {
+        if (!walker.m_openLoops[loop].keepsAccessesInTurns)
+            walker.m_openLoops.changeable(loop).keepsAccessesInTurns = true;
+    }
+}
+
+void SharedAccesses::noteObjectsHandedOn(Walker& walker, const BodyValue& value)
+{
+    static constexpr OpcodeSet calls { Opcode::Call, Opcode::CallList, Opcode::Construct, Opcode::ConstructList };
+    if (walker.m_openLoops.isEmpty() || !(calls | accessesOfOneSharedObject).contains(value.opcode()) || walker.isUnreachable() || walker.hasFailed())
+        return;
+    ValueID callee = calls.contains(value.opcode()) ? value.calleeOperand() : ValueID();
+    ValueID receiver = callee ? receiverOfFollowedCall(value) : value.objectOperand();
+    ValueID taker = receiver && mayBeObjectForSharedAccess(walker, walker.referenceOf(receiver)) ? receiver : callee;
+    if (!taker)
+        return;
+    const BodyIndex& index = walker.currentBodyIndex();
+    Reference name = walker.referenceOf(taker);
+    TypeID type = walker.ownTypeOf(name);
+    // No table tells which built-ins a call was followed into.
+    bool mayPickBuiltin = callee && type && walker.types().at(type).traitsOfNamed.contains(ObjectTrait::IsBuiltin) && (walker.referenceBoundTo(taker).isValue() || index.isParameter(index.stripCasts(taker)));
+    if (!mayPickBuiltin && !walker.facts().sharing().lacksObjectsSomewhere(walker.currentFunction(), index, taker))
+        return;
+    bool isObject = !mayPickBuiltin && name.isValue() && type && !walker.types().at(type).primitives;
+    value.forEachOperand([&](ValueID operand, uint32_t) {
+        Reference handed = operand && operand != callee && operand != receiver ? walker.referenceOf(operand) : Reference();
+        for (uint32_t loop = handed && mayBeObjectForSharedAccess(walker, handed) ? walker.m_openLoops.size() : 0; loop--;) {
+            if (!walker.m_openLoops[loop].keepsAccessesInTurns && !(isObject && walker.isInvariantInLoop(loop, name)))
+                walker.m_openLoops.changeable(loop).keepsAccessesInTurns = true;
+        }
+    });
+}
+
+bool SharedAccesses::mayLookAheadInto(Walker& walker, const BodyValue& call, FunctionID callee)
+{
+    const SharingFacts& sharing = walker.facts().sharing();
+    const BodyIndex& index = walker.currentBodyIndex();
+    if (sharing.standsForBuiltin(callee) || sharing.hasFollowed(walker.currentFunction(), index, call.id(), callee) == FollowedCall::Always)
+        return true;
+    BlockID here = walker.m_frames.last().block;
+    auto isAtHand = [&](ValueID input) { return index.blockOf(input) != here && index.dominates(index.blockOf(input), here); };
+    return operandThatSettlesCallee(walker, call, callee, isAtHand) && !numberOfLoopsThatChooseCallee(walker, call, callee);
 }
 
 bool SharedAccesses::mayAskOnlyForLayoutHere(Walker& walker)

@@ -181,14 +181,6 @@ CagedAlignedMemoryAllocator::CagedAlignedMemoryAllocator(MarkedBlockCage* cageOf
 
 CagedAlignedMemoryAllocator::~CagedAlignedMemoryAllocator() = default;
 
-#if BUSE(HARDENED_MALLOC)
-void CagedAlignedMemoryAllocator::releaseRetiredMemory(MarkedSpace& space)
-{
-    while (void* blockSpace = m_retiredBlocksOfIsoSubspaces.tryTake(space))
-        freeAlignedMemory(blockSpace);
-}
-#endif
-
 void* CagedAlignedMemoryAllocator::tryAllocateBlockToFill()
 {
     // A helper for each of the threads would only take their cores.

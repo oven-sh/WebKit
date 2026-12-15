@@ -28,6 +28,7 @@
 #include "AOTWalkLoopsOverGenerators.h"
 #include "AOTWalkLoopsOverGeneratorsBuilder.h"
 #include "AOTWalkResultsInParts.h"
+#include "AOTWalkSharing.h"
 #include "AOTWalkStringFolds.h"
 #include <algorithm>
 #include <array>
@@ -2652,6 +2653,8 @@ bool Walker::takeGeneratorForConsumer(const BodyValue& call)
     m_generatorsTakenByConsumers.removeAllMatching([&](const GeneratorTakenByConsumer& earlier) {
         return earlier.inlineFrame == taken.inlineFrame && earlier.taker == taken.taker;
     });
+    if (hasThreads()) [[unlikely]]
+        SharedAccesses::willInline(*this, call, taken.function);
     m_generatorsTakenByConsumers.append(WTF::move(taken));
     if (stepsPassed) {
         m_hasTakenGeneratorsSteppedByHand = true;
@@ -3862,11 +3865,13 @@ void Walker::appendCarriedValuesThatComeRound(BlockID head, Vector<Reference, 8>
     arguments.appendVector(carriedValuesInFrame(m_frames.size() - 1));
 }
 
-bool Walker::takeCarriedValuesOntoHandlerEdge(size_t frameIndex, Vector<std::pair<ValueID, Reference>, 2>& names)
+bool Walker::takeCarriedValuesOntoHandlerEdge(size_t frameIndex, const OpenLoop* loopLeft, Vector<std::pair<ValueID, Reference>, 2>& names)
 {
     const Frame& frame = m_frames[frameIndex];
     for (uint32_t value = frame.index->numberOfValues(); value < frame.references.size(); ++value) {
         Reference reference = m_frames[frameIndex].references[value];
+        if (loopLeft)
+            reference = valueEnteringLoop(*loopLeft, reference);
         TypeID type = ownTypeOf(reference);
         if (!type) {
             fail("a handler edge hands on a carried value that nothing was built for"_s);

@@ -56,7 +56,9 @@ StreamingCompiler::StreamingCompiler(VM& vm, CompilerMode compilerMode, JSGlobal
     dependencies.append(globalObject);
     if (importObject)
         dependencies.append(importObject);
-    m_ticket = vm.deferredWorkTimer->addPendingWork(DeferredWorkTimer::WorkType::AtSomePoint, vm, promise, WTF::move(dependencies));
+    // A Thread has to stay for the result, since no other can use its imports.
+    auto workType = vm.isThreadVM() ? DeferredWorkTimer::WorkType::ImminentlyScheduled : DeferredWorkTimer::WorkType::AtSomePoint;
+    m_ticket = vm.deferredWorkTimer->addPendingWork(workType, vm, promise, WTF::move(dependencies));
 #if ASSERT_ENABLED && !defined(BUN_SKIP_FAILING_ASSERTIONS)
     RefPtr ticket = m_ticket.get();
     ASSERT(ticket);

@@ -25,6 +25,12 @@ extern "C" void SYSV_ABI jscSwitchStacks(void** savedStackPointer, void* stackPo
 // All that threads need to know of the processor and the system. See "Platforms" in docs/Threads.md.
 namespace JSC::ThreadPlatform {
 
+#if OS(LINUX)
+// One may end the process at a call that it does not list. systemd's @system-service has no mincore(), an older one has no
+// process_madvise(), and ~@resources takes sched_setaffinity() away.
+bool hasSystemCallFilter();
+#endif
+
 // Stacks.
 
 constexpr size_t sizeOfStackGuard = 64 * KB;

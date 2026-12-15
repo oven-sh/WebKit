@@ -307,6 +307,8 @@ public:
 
     // Those that can end although every thread of the group is waiting.
     Published<int> numberOfOpenWaits;
+    // Of those, the ones that only another group can end.
+    Published<int> numberOfWaitsOnBuffers;
 
     // For ModuleClaim.
     static inline constinit std::atomic<unsigned> numberOfWaitsForModules;
@@ -640,6 +642,9 @@ private:
 
     alignas(64) UnstartedThreads m_unstarted;
     Published<uint64_t> m_numberOfStartedThreads;
+    // Less those that have been refused since. Both change under the pool's lock.
+    size_t m_unstartedAtLastTryToGrow { 0 };
+    Published<size_t> m_unstartedToRefuse; // The same for the last try that failed, since another may always be under way.
 
     // When a count was first seen to have its value. Racing observers can only get the time wrong.
     struct Sighting {
@@ -699,7 +704,9 @@ public:
     // False if no thread is left.
     bool addWaiterForAllThreads(ThreadWaiter&);
     void wakeWaitersForAllThreads();
-    bool areOtherThreadsBlocked(ThreadCarrier&);
+    bool areOtherThreadsBlocked(ThreadCarrier&, bool otherGroupsMayNotify = true);
+    // Changes when a Thread has run.
+    uint32_t numberOfSwitchesOfThreads();
     void wakeMonitorIfAsleep();
     void shutDown();
     void destroyVMs();
@@ -772,6 +779,7 @@ private:
     bool tryReserveStack();
     std::unique_ptr<ThreadStacks> takeReservedStack();
     bool tryActivate(ThreadCarrier&, JSGlobalObject*);
+    void didFailToGrow();
     bool tryAddCarrier(uint32_t requests = 0);
     void runNativeThread(ThreadCarrier&, const ScopedLambda<void(VM&, JSGlobalObject*)>& didCreateVM);
     uint64_t numberOfLiveThreads() const;
@@ -825,7 +833,6 @@ private:
     std::atomic<ThreadCarrier*> m_watcherOfRetiredPages { nullptr };
 #endif
     Published<bool> m_cannotGrow;
-    std::atomic<bool> m_mayTryAgainAtOnce { false };
 
     // Work that is left for later needs somebody who is going to look for it.
     static constexpr uint32_t workerNapsBit = 1;
@@ -855,6 +862,7 @@ private:
     Published<unsigned> m_numberOfStartingCarriers;
     unsigned m_numberOfRetiredCarriers { 0 };
     unsigned m_numberOfEndedCarriers { 0 };
+    Vector<ThreadCarrier*> m_carriersThatFailedToStart; // They count as retired and ended until they are tried again.
     bool m_isShuttingDown { false };
     bool m_destroysVMs { false };
     ThreadWaiterQueue m_waitersForAllThreads;

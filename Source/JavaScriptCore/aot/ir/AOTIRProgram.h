@@ -400,6 +400,7 @@ bool reachesModuleObjects(const Program&);
 bool namesModuleObjects(const Program&);
 BuiltinID hostRequireFunctionFor(const Module&);
 bool loaderEntersBodyAtMostOnce(const Module&);
+bool hasTemplateObjectsOfEachRun(const Module&);
 bool isBodyWrittenInAnotherFile(const Program&, FunctionID);
 bool importMayAnswerWithMock(const Module&);
 bool requireMayAnswerWithMock(const Program&, const Module&);

@@ -41,3 +41,39 @@ inParallel(2, () => {
         shouldBe("aé€"[i - 1], [undefined, "a", "é", "€"][i]);
     }
 });
+
+// The locals make the operands narrow, wide16 and wide32.
+for (const locals of [1, 200, 33000]) {
+    const names = Array.from({ length: locals }, (_, i) => "v" + i);
+    const [isInstance, lengthOf, xOf] = ["a instanceof b", "a.length", "a.x"].map(text => new Function("a", "b", `var ${names}; return ${text};`));
+    inParallel(2, () => {
+        function Base() { }
+        class Derived extends Base { }
+        class Even { static [Symbol.hasInstance](value) { return !(value % 2); } }
+        const base = new Base;
+        const check = (value, constructor, expected) => {
+            for (let i = 0; i < 5; ++i)
+                shouldBe(isInstance(value, constructor), expected);
+        };
+        check(new Derived, Base, true);
+        check(base, Derived, false);
+        check(1, Base, false);
+        check(2, Even, true);
+        check(3, Even, false);
+        check(base, Base.bind(null), true);
+        check(base, Base, true);
+        Base.prototype = { };
+        check(base, Base, false);
+        Object.defineProperty(Base, Symbol.hasInstance, { value: () => true });
+        check(base, Base, true);
+        shouldKeepThrowing(() => isInstance(base, 1), TypeError);
+        shouldKeepThrowing(() => isInstance(base, () => { }), TypeError);
+        shouldKeepThrowing(() => isInstance(base, { get [Symbol.hasInstance]() { throw new SyntaxError; } }), SyntaxError);
+
+        for (const read of [lengthOf, xOf]) {
+            shouldBe(read(new Proxy({ }, { get: () => 7 })), 7);
+            shouldBe(read(1), undefined);
+            shouldKeepThrowing(() => read(null), TypeError);
+        }
+    });
+}

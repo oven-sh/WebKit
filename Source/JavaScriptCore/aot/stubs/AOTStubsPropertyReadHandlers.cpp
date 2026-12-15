@@ -26,6 +26,7 @@
 #include "JSArrayBufferView.h"
 #include "JSObject.h"
 #include "JSString.h"
+#include "OrderingAssembler.h"
 #include "ProxyObject.h"
 #include "RegExpObject.h"
 #include "VM.h"
@@ -622,6 +623,7 @@ void generateThroughProxy(StubAssembler& jit)
             callOperation(Entry::operationAOTGetSharedById);
             isDone.append(jit.branchTestPtr(CCallHelpers::NonZero, GPRInfo::returnValueGPR2));
             isFound.link(&jit);
+            Ordering::fenceLoads(jit); // See BarrierEmitter::fenceAfterSubscription().
         } else
             jit.callStub(getByIdOfCell().withCallerFrame(CallerFrame::StubFrame));
         isNoFunction.append(jit.branchIfNotCell(R0));
@@ -694,6 +696,9 @@ void generateThroughProxy(StubAssembler& jit)
         loadExtraPropertiesByStructure(jit, target, scratch, handler, extraProperties, runTimeFinishes);
         runTimeFinishes.append(jit.branchIfNotType(extraProperties, FinalObjectType));
         loadStructure(jit, extraProperties, scratch);
+        // Another thread may be growing their storage. Structures are aligned, so the bit of the ID shows in the address.
+        if (jit.options().usesThreads)
+            runTimeFinishes.append(jit.branchTest32(CCallHelpers::NonZero, scratch, TrustedImm32(StructureID::nukedStructureIDBit)));
         bindsNothing.append(jit.branchTest32(CCallHelpers::Zero, Address(scratch, Structure::bitFieldOffset()), TrustedImm32(Structure::s_hasNonConfigurablePropertiesBits)));
         runTimeFinishes.append(jit.jump());
 
