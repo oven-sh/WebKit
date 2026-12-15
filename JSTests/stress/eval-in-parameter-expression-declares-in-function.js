@@ -43,6 +43,30 @@ function* ofGenerator(a = eval("var inGenerator = 5")) {
     yield inGenerator;
 }
 
+function inBodyBesideParameter(a = 1, read = () => a) {
+    eval("var a = 5");
+    let before = a * 10 + read();
+    a = 6;
+    return before * 100 + a * 10 + read();
+}
+
+function inBodyBesidePattern({ a }) {
+    eval("var a = 5; function b() { return a }");
+    return a + b();
+}
+
+function inBodyBesideArguments(a = 1) {
+    eval("var arguments = 5");
+    return arguments;
+}
+
+function inBodyAfterClosure(a = 1) {
+    let read = () => a;
+    let before = read();
+    eval("var a = 5");
+    return before * 10 + read();
+}
+
 let fromAsync = [];
 async function ofAsync(a = eval("var inAsync = 7")) {
     await 1;
@@ -92,6 +116,10 @@ for (let i = 0; i < testLoopCount; ++i) {
     shouldBe(ofOuter(), "1undefined");
     shouldBe(shadowing(), "innerinnerbodyouter");
     shouldBe(ofStrict(), "undefined");
+    shouldBe(inBodyBesideParameter(), 5161);
+    shouldBe(inBodyBesidePattern({ a: 1 }), 10);
+    shouldBe(inBodyBesideArguments(), 5);
+    shouldBe(inBodyAfterClosure(), 15);
     shouldThrow(conflicting, SyntaxError);
     shouldThrow(withoutParameter, TypeError);
 }

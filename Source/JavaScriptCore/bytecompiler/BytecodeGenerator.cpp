@@ -2681,6 +2681,8 @@ Variable BytecodeGenerator::variable(UniquedStringImpl* property, ThisResolution
         SymbolTableEntry::Fast symbolTableEntry = symbolTable->get(NoLockingNecessary, property);
         if (symbolTableEntry.isNull())
             continue;
+        if (isOutsideOfVarScopeOfSloppyEval(i) && !property->isSymbol())
+            return Variable(property);
         bool resultIsCallee = false;
         if (symbolTable->scopeType() == SymbolTable::ScopeType::FunctionNameScope) {
             if (m_usesSloppyEval) {
@@ -2780,6 +2782,15 @@ std::optional<Variable> BytecodeGenerator::tryResolveVariable(ExpressionNode* ex
 
 // Indicates the least upper bound of resolve type based on local scope. The bytecode linker
 // will start with this ResolveType and compute the least upper bound including intercepting scopes.
+ResolveType BytecodeGenerator::resolveType(const Variable& variable)
+{
+    for (unsigned i = m_lexicalScopeStack.size(); i--; ) {
+        if (isOutsideOfVarScopeOfSloppyEval(i) && m_lexicalScopeStack[i].m_symbolTable->contains(NoLockingNecessary, variable.ident()))
+            return Dynamic;
+    }
+    return resolveType();
+}
+
 ResolveType BytecodeGenerator::resolveType()
 {
     for (unsigned i = m_lexicalScopeStack.size(); i--; ) {
@@ -2850,7 +2861,7 @@ RegisterID* BytecodeGenerator::emitResolveScope(RegisterID* dst, const Variable&
         // Indicates non-local resolution.
         
         dst = tempDestination(dst);
-        OpResolveScope::emit(this, kill(dst), scopeRegister(), addConstant(variable.ident()), resolveType(), localScopeDepth());
+        OpResolveScope::emit(this, kill(dst), scopeRegister(), addConstant(variable.ident()), resolveType(variable), localScopeDepth());
         return dst;
     }
     
@@ -2885,7 +2896,7 @@ RegisterID* BytecodeGenerator::emitGetFromScope(RegisterID* dst, RegisterID* sco
             kill(dst),
             scope,
             addConstant(variable.ident()),
-            GetPutInfo(resolveMode, variable.offset().isScope() ? (isLazyModuleFunctionDeclaration(variable) ? ResolvedLazyClosureVar : ResolvedClosureVar) : resolveType(), InitializationMode::NotInitialization, ecmaMode()),
+            GetPutInfo(resolveMode, variable.offset().isScope() ? (isLazyModuleFunctionDeclaration(variable) ? ResolvedLazyClosureVar : ResolvedClosureVar) : resolveType(variable), InitializationMode::NotInitialization, ecmaMode()),
             localScopeDepth(),
             variable.offset().isScope() ? variable.offset().scopeOffset().offset() : 0,
             nextValueProfileIndex());
@@ -2917,7 +2928,7 @@ RegisterID* BytecodeGenerator::emitPutToScope(RegisterID* scope, const Variable&
             symbolTableOrScopeDepth = SymbolTableOrScopeDepth::symbolTable(VirtualRegister { variable.symbolTableConstantIndex() });
         } else {
             ASSERT(resolveType() != ResolvedClosureVar);
-            getPutInfo = GetPutInfo(resolveMode, resolveType(), initializationMode, ecmaMode());
+            getPutInfo = GetPutInfo(resolveMode, resolveType(variable), initializationMode, ecmaMode());
             symbolTableOrScopeDepth = SymbolTableOrScopeDepth::scopeDepth(localScopeDepth());
         }
         OpPutToScope::emit(this, scope, addConstant(variable.ident()), value, getPutInfo, symbolTableOrScopeDepth, !!offset ? offset.offset() : 0);

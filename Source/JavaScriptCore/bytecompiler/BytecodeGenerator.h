@@ -984,6 +984,8 @@ namespace JSC {
         RegisterID* emitToPropertyKeyOrNumber(RegisterID* dst, RegisterID* src);
 
         NODELETE ResolveType resolveType();
+        ResolveType resolveType(const Variable&);
+        bool isOutsideOfVarScopeOfSloppyEval(unsigned lexicalScopeIndex) const { return m_usesSloppyEval && m_varScopeLexicalScopeStackIndex && lexicalScopeIndex < *m_varScopeLexicalScopeStackIndex; }
         RegisterID* emitResolveConstantLocal(RegisterID* dst, const Variable&);
         RegisterID* emitResolveScope(RegisterID* dst, const Variable&);
         RegisterID* emitGetFromScope(RegisterID* dst, RegisterID* scope, const Variable&, ResolveMode);
