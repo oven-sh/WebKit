@@ -4339,17 +4339,16 @@ static void startTimeoutThreadIfNeeded(VM& vm)
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 #if ENABLE(BRANCH_TARGET_IDENTIFICATION)
-// shell/UnmarkedCode.ld
-extern "C" char startOfMarkedCode[];
-extern "C" char startOfUnmarkedCode[];
+// shell/UnmarkedCode.ld. Weak, because an embedder may link this object without such a script.
+extern "C" __attribute__((weak)) char startOfMarkedCode[];
+extern "C" __attribute__((weak)) char startOfUnmarkedCode[];
 
 static void guardMarkedCode()
 {
-    int protection = protectionOfCodeWithMarkedBranchTargets();
-    if (protection == (PROT_READ | PROT_EXEC))
+    if (!startOfMarkedCode)
         return;
     char* start = WTF::roundDownToMultipleOf(pageSize(), startOfMarkedCode);
-    RELEASE_ASSERT(!mprotect(start, startOfUnmarkedCode - start, protection));
+    mprotect(start, startOfUnmarkedCode - start, protectionOfCodeWithMarkedBranchTargets());
 }
 #endif
 
