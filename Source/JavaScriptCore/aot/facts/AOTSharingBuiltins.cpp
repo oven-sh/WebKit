@@ -1434,7 +1434,7 @@ bool Flow::callReflectionBuiltin(BuiltinID id, BuiltinCallMode mode, const Call&
     case Builtins::FunctionPrototypeSymbolHasInstance.position():
         has(step, first, Slot::Prototype);
         get(step, self, BuiltinNames::prototype);
-        invoke(step, load(step, select(step, self, [](auto& data) { return data.kind == ObjectKind::BoundFunction; }), Slot::Target, AccessKind::Hold), BuiltinNames::hasInstanceSymbol, { first });
+        invoke(step, load(step, select(step, self, [](auto& data) { return data.kind == ObjectKind::BoundFunction || data.kind == ObjectKind::Unknown; }), Slot::Target, AccessKind::Hold), BuiltinNames::hasInstanceSymbol, { first });
         return answer(m_number);
     case Builtins::FunctionPrototypeToString.position():
         return answer(m_string);
@@ -1650,6 +1650,11 @@ bool Flow::callPromiseBuiltin(BuiltinID id, const Call& call)
         handle(id == Builtins::PromisePrototypeCatch ? Node() : first, Slot::Value, results);
         handle(id == Builtins::PromisePrototypeThen ? call.argument(1) : first, Slot::Reason, at(job).thrown);
         resolve(job, promise, results);
+        // It passes the value on in the job that waits for a promise from the handler, and asks it for `then` there.
+        if (id == Builtins::PromisePrototypeFinally) {
+            Step later = jobOf(job);
+            thenablesIn(later, keepFor(later, load(job, source, Slot::Value)), newNode(later));
+        }
         reject(job, promise, at(job).thrown);
         return true;
     }
@@ -1753,6 +1758,8 @@ bool Flow::callThreadBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& cal
     }
     case Builtins::ThreadPrototypeAsyncJoin.position(): {
         Step job = jobOf(step);
+        // If the thread has finished, its result is asked for `then` at once.
+        addEdge(step, at(job).activation, EdgeKind::Call);
         Node promise = keepFor(job, newInstance(step, BuiltinClasses::Promise));
         Node outcome = load(job, keepFor(job, self), Slot::Target, AccessKind::Hold);
         // It is settled on this thread, whichever settles a promise that the function has returned.
