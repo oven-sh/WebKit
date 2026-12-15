@@ -504,6 +504,35 @@ COLD NEVER_INLINE bool ThreadScheduler::forgetHandledFailures()
     return isAnyLeft;
 }
 
+// Returns whether any is left.
+COLD NEVER_INLINE bool ThreadScheduler::forgetFinishedFailures(JSThread* reported)
+{
+    bool isAnyLeft = false;
+    for (auto& failure : m_unfinishedFailures) {
+        if (failure.thread && (failure.thread == reported || failure.thread->isFinished()))
+            failure = { };
+        isAnyLeft |= !!failure.thread;
+    }
+    return isAnyLeft;
+}
+
+COLD void ThreadScheduler::watchUnfinishedFailure(JSThread* thread)
+{
+    if (m_pool->isTerminating())
+        return;
+    MonotonicTime now = MonotonicTime::now();
+    {
+        Locker locker { m_lock };
+        forgetFinishedFailures();
+        if (auto free = std::ranges::find(m_unfinishedFailures, nullptr, &UnfinishedFailure::thread); free != m_unfinishedFailures.end())
+            *free = { thread, now + 5_s };
+        if (m_timeToLookAtFailures.load())
+            return;
+        m_timeToLookAtFailures.store(now + periodOfLooksAtFailures);
+    }
+    m_pool->wakeMonitorIfAsleep();
+}
+
 // A null thread stands for a free place.
 COLD NEVER_INLINE void ThreadScheduler::replaceWatchedFailure(JSThread* thread, const WatchedFailure& replacement)
 {
@@ -511,16 +540,23 @@ COLD NEVER_INLINE void ThreadScheduler::replaceWatchedFailure(JSThread* thread, 
         *found = replacement;
 }
 
-MonotonicTime ThreadScheduler::askRootToLookAtFailures(MonotonicTime now)
+MonotonicTime ThreadScheduler::askRootToLookAtFailures(MonotonicTime now, bool threadsKeepRootAlive)
 {
     MonotonicTime time = m_timeToLookAtFailures.load();
     if (!time || now < time)
         return time ? time : MonotonicTime::infinity();
-    // The root may have found meanwhile that none is left.
-    m_timeToLookAtFailures.compare_exchange_strong(time, now + periodOfLooksAtFailures);
+    {
+        Locker locker { m_lock };
+        if (!forgetFinishedFailures() && std::ranges::none_of(m_watchedFailures, &Failure::thread)) {
+            m_timeToLookAtFailures.store({ });
+            return MonotonicTime::infinity();
+        }
+        m_timeToLookAtFailures.store(now + periodOfLooksAtFailures);
+    }
     m_isAskedToLookAtFailures.store(true);
     ThreadCarrier::of(m_group.rootVM()).request(ThreadCarrier::Interrupt);
-    if (!m_hasTaskToLookAtFailures.exchange(true)) {
+    // A task would revive an event loop that has run out of work. Without threads, each failure has its own task there.
+    if (threadsKeepRootAlive && !m_hasTaskToLookAtFailures.exchange(true)) {
         m_client->postTask(m_group.rootVM(), [](VM& vm) {
             vm.group()->scheduler().m_hasTaskToLookAtFailures.store(false);
             vm.group()->scheduler().lookAtFailuresIfAsked(vm, false);
@@ -529,8 +565,8 @@ MonotonicTime ThreadScheduler::askRootToLookAtFailures(MonotonicTime now)
     return now + periodOfLooksAtFailures;
 }
 
-// Runs no JavaScript, and leaves `stack` to be made by whoever reads it.
-static COLD void warnOfFailedThread(VM& vm, JSThread* thread)
+// Runs no JavaScript, and leaves `stack` to be made by whoever reads it. Compiled code allows for the root to read a failure while threads run.
+static COLD void warnOfFailedThread(VM& vm, JSThread* thread, ASCIILiteral obstacle)
 {
     DeferTerminationForAWhile deferTermination(vm);
     DeferGCForAWhile deferGC(vm);
@@ -552,7 +588,7 @@ static COLD void warnOfFailedThread(VM& vm, JSThread* thread)
     }
 #endif
     locker.unlockEarly();
-    dataLogLn("warn: Thread ", thread->id(), " has failed, and the thread that would report it is blocked:\n", text, frames);
+    dataLogLn("warn: Thread ", thread->id(), " has failed, ", obstacle, ":\n", text, frames);
 }
 
 COLD void ThreadScheduler::lookAtFailuresIfAsked(VM& vm, bool rootWaitsWithoutEnd)
@@ -560,7 +596,7 @@ COLD void ThreadScheduler::lookAtFailuresIfAsked(VM& vm, bool rootWaitsWithoutEn
     if (!m_isAskedToLookAtFailures.load() || ThreadLocks::holdsAny() || vm.hasPendingTermination() || vm.executionForbidden())
         return;
     m_isAskedToLookAtFailures.store(false);
-    // While any Thread can go on, the program may yet join the failed one. That none runs also makes it safe to read the error.
+    // While any Thread can go on, the program may yet join the failed one.
     bool isQuiet = m_pool->areOtherThreadsBlocked(ThreadCarrier::of(vm), s_numberOfThreadSchedulers.load() > 1);
     uint32_t switches = m_pool->numberOfSwitchesOfThreads();
     m_numberOfQuietLooks = std::exchange(m_switchesAtLastLook, switches) == switches && isQuiet ? m_numberOfQuietLooks + 1 : 0;
@@ -568,9 +604,11 @@ COLD void ThreadScheduler::lookAtFailuresIfAsked(VM& vm, bool rootWaitsWithoutEn
     bool isOverdue = m_numberOfQuietLooks * periodOfLooksAtFailures >= (rootWaitsWithoutEnd ? 500_ms : 5_s);
 
     JSThread* thread = nullptr;
+    ASCIILiteral obstacle = "and the thread that would report it is blocked"_s;
     {
         Locker locker { m_lock };
-        if (!forgetHandledFailures()) {
+        bool isAnyUnfinished = forgetFinishedFailures();
+        if (!forgetHandledFailures() && !isAnyUnfinished) {
             m_timeToLookAtFailures.store({ });
             m_numberOfQuietLooks = 0;
         }
@@ -578,9 +616,21 @@ COLD void ThreadScheduler::lookAtFailuresIfAsked(VM& vm, bool rootWaitsWithoutEn
             if (isOverdue && !thread && (rootWaitsWithoutEnd || !failure.starter || !failure.starter->joined()))
                 thread = std::exchange(failure, { }).thread;
         }
+        for (auto& failure : m_unfinishedFailures) {
+            if (thread || !failure.thread || failure.timeToWarn > MonotonicTime::now())
+                continue;
+            // Otherwise the program has handled the rejection, and nothing waits. One that has been made uncaught looks handled.
+            JSThread* failed = std::exchange(failure, { }).thread;
+            if (failed->hasJoiner() || failed->isFailureUnhandled() || std::ranges::contains(m_watchedFailures, failed, &Failure::thread)) {
+                thread = failed;
+                obstacle = "but a join waits for its timers, servers and other work"_s;
+                replaceWatchedFailure(thread, { });
+            }
+        }
+        forgetFinishedFailures(thread);
     }
     if (thread)
-        warnOfFailedThread(vm, thread);
+        warnOfFailedThread(vm, thread, obstacle);
 }
 
 void ThreadScheduler::threadDidFail(JSThread* thread)
@@ -635,6 +685,10 @@ bool ThreadScheduler::checkFailedThread(VM& vm)
     if (!failure.isUncaught && !failure.thread->tryMakeFailureUncaught())
         return true;
     EnsureStillAliveScope keepsThread { failure.thread };
+    {
+        Locker locker { m_lock };
+        forgetFinishedFailures(failure.thread);
+    }
     SetForScope reportedThread { m_reportedThread, failure.thread };
     m_client->reportUncaughtException(failure.thread->realm(), failure.thread->uncaughtException(vm));
     return true;
@@ -784,6 +838,9 @@ void ThreadScheduler::visitAggregateImpl(Visitor& visitor)
         visitor.appendUnbarriered(failure.thread);
         visitor.appendUnbarriered(failure.starter);
     }
+#pragma clang loop unroll(disable)
+    for (auto& failure : m_unfinishedFailures)
+        visitor.appendUnbarriered(failure.thread);
 }
 
 DEFINE_VISIT_AGGREGATE(ThreadScheduler);

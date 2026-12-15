@@ -329,10 +329,11 @@ void JSThread::didReject(VM& vm, JSValue reason)
 
 void JSThread::didFail(VM& vm, Exception* exception)
 {
-    if (m_hasJoiner.load())
-        return;
     this->exception().set(vm, this, exception);
-    vm.group()->scheduler().threadDidFail(this);
+    if (!isFinished())
+        vm.group()->scheduler().watchUnfinishedFailure(this);
+    if (!m_hasJoiner.load())
+        vm.group()->scheduler().threadDidFail(this);
 }
 
 static void givePromiseToJoiner(VM& vm, JSPromise* promise)
