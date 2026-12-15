@@ -750,17 +750,6 @@ namespace JSC {
                 emitProfileControlFlow(textOffset, textEndOffset);
         }
         bool& isInCaseTest() { return m_isInCaseTest; }
-        // For the condition, the increment or the left side in a loop header. A loop emits its condition twice, with one counter.
-        void emitProfileControlFlowForLoopHeader(int textOffset, int textEndOffset)
-        {
-            if (shouldEmitControlFlowProfilerHooks()) [[unlikely]]
-                emitProfileControlFlowSlow(textOffset, textEndOffset, true);
-        }
-        void emitProfileControlFlowForLoopHeader(ExpressionNode* conditionOrIncrement)
-        {
-            if (conditionOrIncrement)
-                emitProfileControlFlowForLoopHeader(startOffsetOfBasicBlock(conditionOrIncrement), conditionOrIncrement->endOffset());
-        }
         // For what is after a statement that control flow can leave, up to the end of the statements it is one of.
         // Nothing is after the last of them: what is left of the text has the count of the basic block they are in.
         bool emitProfileControlFlowAfter(StatementNode* statement)
@@ -1188,7 +1177,7 @@ namespace JSC {
         bool shouldEmitDebugHooks() const { return m_codeGenerationMode.contains(CodeGenerationMode::Debugger) && !isPrivateBuiltinFunction(); }
         bool shouldEmitTypeProfilerHooks() const { return m_codeGenerationMode.contains(CodeGenerationMode::TypeProfiler); }
         bool shouldEmitControlFlowProfilerHooks() const { return m_codeGenerationMode.contains(CodeGenerationMode::ControlFlowProfiler); }
-        void emitProfileControlFlowSlow(int textOffset, int textEndOffset, bool isInLoopHeader = false);
+        void emitProfileControlFlowSlow(int textOffset, int textEndOffset);
         bool emitProfileControlFlowAfterSlow(StatementNode*);
         bool shouldRunBytecodeOptimizer() const { return m_optimizeBytecode; }
         

@@ -243,12 +243,6 @@ void ModuleEmitter::generateHasNameInMock(const ValueContext& value)
     defineTest(value, callOperation<Condition>(value, RuntimeOperation::HasNameInMock, { in<Boxed>(value->wordOperand()), identifierNumber(value->key()), word32(value->outsideCycles()) }));
 }
 
-void ModuleEmitter::generateCountExecution(const ValueContext& value)
-{
-    Operand arguments[] { moduleIndex(value->module()), numberOf(m_mentions.add(NumberSpace::String, value->description())), word32(static_cast<int32_t>(value->counter())) };
-    callWithoutSite(RuntimeOperation::CountExecution, arguments, Representation::Void, { });
-}
-
 void ModuleEmitter::generateResolveModule(const ValueContext& value)
 {
     Word32 specifier = numberOf(m_mentions.add(NumberSpace::String, value->specifier()));

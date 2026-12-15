@@ -283,13 +283,6 @@ void BodyVerifier::verifyRuleOfOpcode(const BodyBlock& block, uint32_t indexInBl
         return;
     }
 
-    case Opcode::CountExecution: {
-        auto counter = value.as<Opcode::CountExecution>();
-        if (requireRecordOfVerifiedOperation(*this, block, value.id(), counter.module()))
-            requireRecordOfVerifiedOperation(*this, block, value.id(), counter.description());
-        return;
-    }
-
     case Opcode::Upcast: case Opcode::NarrowByField: case Opcode::Check: case Opcode::CheckInitialized: case Opcode::RequireObjectCoercible: case Opcode::RequireObject: case Opcode::TypeTest: case Opcode::IsUnlockedInstance:
     case Opcode::Undefined: case Opcode::Null: case Opcode::Absent: case Opcode::Boolean: case Opcode::Integer: case Opcode::Double: case Opcode::String: case Opcode::BigInt: case Opcode::Data:
     case Opcode::GetModuleVariable: case Opcode::PutModuleVariable: case Opcode::ScopeHasBinding:
