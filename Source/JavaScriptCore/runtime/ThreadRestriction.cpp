@@ -169,6 +169,8 @@ bool isClassOfRestrictedObjects(const ClassInfo* classInfo)
 
 bool isRestrictedToThreadSlow(const JSCell* cell)
 {
+    if (!(cell->inlineTypeFlags() & OverridesGetPrototype)) [[likely]]
+        return false;
 #if ENABLE(AOT)
     if (AOT::Object* compiled = AOT::compiledObjectOrNull(cell))
         return compiled->isRestricted();

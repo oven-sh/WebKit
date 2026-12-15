@@ -859,13 +859,26 @@ static JSArray* createArrayFromSplitSpans(JSGlobalObject* globalObject, VM& vm, 
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     unsigned resultLength = splitSpanCount(spans);
+    auto pieceAt = [&](unsigned i) ALWAYS_INLINE_LAMBDA -> JSValue {
+        unsigned start = spans[i * 2];
+        unsigned length = spans[i * 2 + 1];
+        return start == undefinedSplitSpanStart ? jsUndefined() : jsSubstringOfResolved(vm, inputString, start, length);
+    };
+
+    // No other thread can reach the array yet, and putDirectIndex() would lock it for each piece.
+    if (threadsEnabled() && !globalObject->isHavingABadTime() && resultLength < MIN_SPARSE_ARRAY_INDEX) [[unlikely]] {
+        if (JSArray* result = JSArray::tryCreate(vm, globalObject->originalArrayStructureForIndexingType(ArrayWithContiguous), resultLength)) [[likely]] {
+            for (unsigned i = 0; i < resultLength; ++i)
+                result->butterfly()->contiguous().at(result, i).set(vm, result, pieceAt(i));
+            return result;
+        }
+    }
+
     JSArray* result = constructEmptyArray(globalObject, static_cast<ArrayAllocationProfile*>(nullptr), resultLength);
     RETURN_IF_EXCEPTION(scope, nullptr);
 
     for (unsigned i = 0; i < resultLength; ++i) {
-        unsigned start = spans[i * 2];
-        unsigned length = spans[i * 2 + 1];
-        result->putDirectIndex(globalObject, i, start == undefinedSplitSpanStart ? jsUndefined() : jsSubstringOfResolved(vm, inputString, start, length));
+        result->putDirectIndex(globalObject, i, pieceAt(i));
         RETURN_IF_EXCEPTION(scope, nullptr);
     }
     return result;

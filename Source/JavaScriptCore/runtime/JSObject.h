@@ -217,6 +217,11 @@ public:
     {
         if (threadsEnabled()) [[unlikely]]
             return getArrayLengthWithThreads();
+        return getArrayLengthUnderLock();
+    }
+
+    unsigned getArrayLengthUnderLock() const
+    {
         if (!hasIndexedProperties(indexingType()))
             return 0;
         return butterfly()->publicLength();
@@ -296,6 +301,7 @@ public:
 
     // Uses the (optional) array profile to set the m_mayBeLargeTypedArray bit when relevant
     JSValue tryGetIndexQuickly(unsigned i, ArrayProfile* arrayProfile = nullptr) const; // Defined in JSObjectInlines.h
+    JSValue tryGetIndexQuicklyUnderLock(unsigned i) const { return tryGetIndexQuicklyImpl(i, nullptr); }
 
     JSValue tryGetIndexQuickly(uint64_t i) const; // Defined in JSObjectInlines.h
 
