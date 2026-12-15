@@ -1,6 +1,9 @@
 //@ runDefault
 //@ runDefault("--useRegExpJIT=0")
 //@ runDefault("--useRegExpJIT=0", "--validateRegExpFlatProgram=1")
+//@ runRegExpBacktrackingOnly
+//@ runRegExpBacktrackingOnly("--useRegExpJIT=0")
+//@ runRegExpBacktrackingOnly("--useRegExpJIT=0", "--validateRegExpFlatProgram=1")
 
 // Groups that are repeated a fixed number of times, one inside the other, thousands deep. The bytecode compiler takes a time in proportion to the depth for them, as it does for groups that are repeated
 // lazily: it walks the groups below a group once, not once for each group above them. The count that no JIT takes keeps the pattern out of the JIT.

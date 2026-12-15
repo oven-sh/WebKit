@@ -42,6 +42,8 @@
 
 namespace JSC { namespace Yarr {
 
+class MatchingContextHolder;
+
 #define FOR_EACH_FLAT_OP_PUSHING_FRAME(macro) \
     macro(Choice) \
     macro(ChoiceByFirst) \
@@ -320,7 +322,7 @@ public:
     // Whether the JIT takes turns off matchLimit for this pattern, and so can give a match up.
     bool jitCountsTurns { false };
     bool countsTurns { false };
-    // A fast program that has a table to start over with, or something behind it that counts turns, stops at this many steps back for each character of the subject and 32 more: see FlatMatchPolicy.
+    // A fast program that has a table to start over with, or something behind it that counts turns, stops at this many steps back for each character of the subject and 32 more: see matchFlatProgram().
     // What counts turns takes longer over a step, so it pays later. 0: it does not stop early.
     uint8_t stepsPerCharacterBeforeStopping { 0 };
     // A lookbehind with a group, a run or a reference is read backward, a surrogate pair is taken as one character, and the table is kept beside references, by a machine of its own,
@@ -407,6 +409,9 @@ public:
     static constexpr uint32_t enclosureDotMatchesAll = 8;
     // FlatProgramForm::CountsTurns: whoever starts a match sets this to matchLimit, and keeps every other thread from starting one.
     mutable unsigned remainingTurns { 0 };
+    // The work between two polls of the non-backtracking engine is counted in units read, and a step is worth several. See LinearEngine.md.
+    static constexpr unsigned unitsPerStep = 8;
+    unsigned unitsPerSlice { 512 * unitsPerStep };
 };
 
 // Fast: leaves out every part of the search that it can tell will fail. It gives up at matchLimit steps, which says nothing about where the JIT gives up.
@@ -415,13 +420,6 @@ public:
 // FindsEndsOfRuns: Fast, but for a run in front of a back reference: see FlatProgramBuilder::tryEmitRunBeforeReference(). It needs the full machine, which costs a short search more than the form saves.
 // DropsEmptyTurnFrames: Fast, but a loop at the end of the pattern whose turns may take nothing keeps no frames for the turns it has made. It takes more ops a turn, so it is for a match that Fast has given up for want of frames.
 enum class FlatProgramForm : uint8_t { Fast, CountsTurns, FindsEndsOfRuns, DropsEmptyTurnFrames };
-
-// A search that goes back far more often than its subject is long is making the same searches again. From an op that has a memoRow the search depends on the position alone, so where it has failed once
-// it fails again: a table of rows by positions says where, and how many turns the failed search began. With the table a match takes time in proportion to ops times positions.
-// A program that counts turns keeps the table from the start: it takes the turns of a search that it leaves out off matchLimit, and so gives up exactly where it would without the table.
-// A fast program of a pattern whose turns the JIT does not count starts over with the table. Any other fast program gives up, since with the table its steps would say nothing about the JIT's turns:
-// HandsOverEarly. RemembersFromStart is for the checking mode.
-enum class FlatMatchPolicy : uint8_t { HandsOverEarly, RemembersFromStart };
 
 enum class FlatProgramDecline : uint8_t {
     ClassWithStrings,
@@ -449,12 +447,20 @@ bool jitCountsTurnsOf(const PatternTerm&, KnownBacktrackableContent&);
 void removeUnneededLogging(FlatProgram&);
 // For ops that run with nothing to undo: each becomes the form that pushes no undo frame.
 void removeLogging(std::span<FlatOp>);
-JSRegExpResult matchFlatProgram(const FlatProgram&, StringView input, unsigned start, unsigned* output, FlatMatchPolicy = FlatMatchPolicy::HandsOverEarly);
-JS_EXPORT_PRIVATE JSRegExpResult matchFlatProgram(const FlatProgram&, std::span<const Latin1Character> input, unsigned start, unsigned* output, FlatMatchPolicy = FlatMatchPolicy::HandsOverEarly);
+// The result of a match whose answer LinearFallback has. Without a context there is no such match.
+constexpr JSRegExpResult endedByPoll = JSRegExpResult::ErrorInternal;
+// A search that goes back far more often than its subject is long is making the same searches again. From an op that has a memoRow the search depends on the position alone, so where it has failed once
+// it fails again: a table of rows by positions says where, and how many turns the failed search began. With the table a match takes time in proportion to ops times positions.
+// A program that counts turns keeps the table from the start: it takes the turns of a search that it leaves out off matchLimit, and so gives up exactly where it would without the table.
+// A fast program of a pattern whose turns the JIT does not count starts over with the table. Any other fast program gives up, since with the table its steps would say nothing about the JIT's turns.
+JSRegExpResult matchFlatProgram(const FlatProgram&, StringView input, unsigned start, unsigned* output, MatchingContextHolder*);
+JS_EXPORT_PRIVATE JSRegExpResult matchFlatProgram(const FlatProgram&, std::span<const Latin1Character> input, unsigned start, unsigned* output, MatchingContextHolder*);
 // Of a program with isOneSetOrRun: the start and end of every match, as a global search finds them. False: out of memory.
 bool collectMatchesOfOneSetOrRun(const FlatProgram&, StringView input, Vector<unsigned, 128>& matches);
 // For a match that matchFlatProgram() has given up with JSRegExpResult::JITCodeFailure: see FlatProgram::decodesSurrogatePairs.
-JSRegExpResult matchFlatProgramBehindSurrogate(const FlatProgram&, StringView input, unsigned start, unsigned* output, FlatMatchPolicy = FlatMatchPolicy::HandsOverEarly);
+JSRegExpResult matchFlatProgramBehindSurrogate(const FlatProgram&, StringView input, unsigned start, unsigned* output, MatchingContextHolder*);
+// For the checking mode.
+JSRegExpResult matchFlatProgramRememberingFromStart(const FlatProgram&, StringView input, unsigned start, unsigned* output);
 void validateFlatProgramResult(const FlatProgram&, StringView input, unsigned start, RegExpMatchOutcome flatProgramOutcome, RegExpMatchOutcome interpreterOutcome);
 ASCIILiteral description(FlatProgramDecline);
 

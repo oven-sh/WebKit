@@ -1,0 +1,31 @@
+# Once a pattern has a flat program, a stub runs that. It polls as one match, and goes on or takes the answer of the non-backtracking engine.
+# register((source, s) => new RegExp(source).exec(s));
+# RUN: run-in-shell --useDollarVM=1 --useRegExpLinearEngineClock=0 const counts = $vm.regExpLinearEngineCounts; globalThis.register = exec => { for (const length of [1, 120, 50000]) for (const tail of ["", "\u3042"]) { const before = counts(), match = exec("(a*)[bc]|(d)", "a".repeat(length) + "d" + tail), after = counts(); print(match.index, match, after.overBudget - before.overBudget, after.answeredByLinearEngine - before.answeredByLinearEngine); } };
+# DIAGNOSTIC: RegExpPatternNotConstant
+# CHECK: 1 d,,d 0 0
+# CHECK-NEXT: 1 d,,d 0 0
+# CHECK-NEXT: 120 d,,d 1 0
+# CHECK-NEXT: 120 d,,d 1 0
+# CHECK-NEXT: 50000 d,,d 1 1
+# CHECK-NEXT: 50000 d,,d 1 1
+# CHECK-NEXT: exited with 0
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="register" [isFreeName] @0
+    v2 = NewClosure function=f1
+    v3 = Call v1, -, v2 @0
+    v4 = Undefined
+    Return v4
+}
+function f1 name="f" module=m0 position=10 length=2 thisType={type=anything} parameters=[{type=string}, {type=string}] results=[{type=anything}] {
+  b0(v0: string, v1: string):
+    v2 = Builtin builtin=RegExp
+    v3 = Construct v2, -, v0 @24
+    v4 = PropGet v3 key="exec" @43
+    v5 = Call v4, v3, v1 calleeKey="exec" calleeName="exec" @43
+    Return v5
+}

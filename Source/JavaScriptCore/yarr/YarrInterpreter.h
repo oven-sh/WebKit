@@ -41,6 +41,7 @@ using WTF::BumpPointerAllocator;
 namespace JSC::Yarr {
 
 class ByteDisjunction;
+class MatchingContextHolder;
 
 struct ByteTerm {
     union {
@@ -613,7 +614,8 @@ private:
 };
 
 JS_EXPORT_PRIVATE std::unique_ptr<BytecodePattern> byteCompile(YarrPattern&, BumpPointerAllocator*, ErrorCode&, ConcurrentJSLock* = nullptr, const String& source = { });
-JS_EXPORT_PRIVATE unsigned interpret(BytecodePattern*, StringView input, unsigned start, unsigned* output);
+// With a context, a long match polls the non-backtracking engine. See LinearEngine.md.
+JS_EXPORT_PRIVATE unsigned interpret(BytecodePattern*, StringView input, unsigned start, unsigned* output, MatchingContextHolder* = nullptr);
 bool collectMatchesOfOneSetOrRun(BytecodePattern*, StringView input, Vector<unsigned, 128>& matches);
 
 } // namespace JSC::Yarr

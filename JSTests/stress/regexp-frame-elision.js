@@ -2,6 +2,10 @@
 //@ runDefault("--useRegExpImageMode=1")
 //@ runDefault("--useRegExpJIT=0")
 //@ runDefault("--useRegExpJIT=0", "--validateRegExpFlatProgram=1")
+//@ runRegExpBacktrackingOnly
+//@ runRegExpBacktrackingOnly("--useRegExpImageMode=1")
+//@ runRegExpBacktrackingOnly("--useRegExpJIT=0")
+//@ runRegExpBacktrackingOnly("--useRegExpJIT=0", "--validateRegExpFlatProgram=1")
 
 load("./resources/regexp-reference-matcher.js", "caller relative");
 

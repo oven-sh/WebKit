@@ -26,6 +26,7 @@
 #include "config.h"
 #include "YarrFlatProgram.h"
 
+#include "Options.h"
 #include <algorithm>
 #include <bit>
 #include <limits>
@@ -75,6 +76,8 @@ public:
         program->decodesSurrogatePairs = m_decodesSurrogatePairs;
         program->isInUnicodeMode = m_pattern.eitherUnicode();
         program->countsTurns = m_countsTurns;
+        if (unsigned steps = Options::regExpStepsPerSliceForTesting()) [[unlikely]]
+            program->unitsPerSlice = steps;
 
         auto& alternatives = m_pattern.m_body->m_alternatives;
         unsigned count = alternatives.size();
@@ -2675,7 +2678,7 @@ private:
             case PatternTerm::Type::DotStarEnclosure:
                 // Under /m whether a leading ^ holds depends on the line that the attempt began in.
                 m_searchDependsOnMoreThanPosition |= term.anchors.bolAnchor && term.multiline();
-                emitWithSet(Kind::DotStarEnclosure, newlineSet(), (term.anchors.bolAnchor ? FlatProgram::enclosureBeginsLine : 0) | (term.anchors.eolAnchor ? FlatProgram::enclosureEndsLine : 0)
+                emit(Kind::DotStarEnclosure, (term.anchors.bolAnchor ? FlatProgram::enclosureBeginsLine : 0) | (term.anchors.eolAnchor ? FlatProgram::enclosureEndsLine : 0)
                     | (term.multiline() ? FlatProgram::enclosureIsMultiline : 0) | (term.dotAll() ? FlatProgram::enclosureDotMatchesAll : 0));
                 break;
             }

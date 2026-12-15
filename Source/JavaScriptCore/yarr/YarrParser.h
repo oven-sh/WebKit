@@ -206,9 +206,9 @@ private:
         // Names seen in the whole expression up to this point.
         GroupNameHashSet m_captureGroupNames;
         // All active names from prior alternatives at this nesting level.
-        Vector<GroupNameHashSet, 1> m_nestedCaptureGroupNames;
+        Vector<GroupNameHashSet, 8> m_nestedCaptureGroupNames;
         // Names seen in containing disjunction / alternative and the current alternative.
-        Vector<GroupNameHashSet, 1> m_activeCaptureGroupNames;
+        Vector<GroupNameHashSet, 8> m_activeCaptureGroupNames;
     };
 
     /*

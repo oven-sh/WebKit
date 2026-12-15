@@ -330,7 +330,7 @@ template<typename T> T ResolvedCallEmitter::matchInPlace(const OperationContext&
     const bool usesLastIndex = match.usesLastIndex();
     const TypedPointer lastIndexOfObject = match.regExpObject ? m_out.address(m_heaps.entire(AbstractHeap::RegExpState), match.regExpObject.value(), RegExpObject::offsetOfLastIndex()) : TypedPointer();
     CharacterView view = viewOfSubject(context, match, loaded, calls);
-    RegExpMatchEmitter matcher(m_generator, plan, view.characters, view.length, keepsGroups ? RegExpMatchEmitter::Groups::Kept : RegExpMatchEmitter::Groups::Ignored);
+    RegExpMatchEmitter matcher(m_generator, plan, match.pattern, toYarrFlags(match.flags), view.characters, view.length, keepsGroups ? RegExpMatchEmitter::Groups::Kept : RegExpMatchEmitter::Groups::Ignored);
     LValue first { nullptr };
     RegExpMatchEmitter::Begin begin = beginOfMatch(match, matcher, view, calls, first);
     RegExpMatchEmitter::Bounds bounds = matcher.match(misses, begin, first);
@@ -672,7 +672,7 @@ void ResolvedCallEmitter::generateMatchRegExpIntoFrame(const ValueContext& value
     Join<Pointer> join(m_out);
     ScopeFork fork = m_out.forkScope();
     CharacterView view = viewOfSubject(value, match, std::nullopt, calls);
-    RegExpMatchEmitter matcher(m_generator, *plan, view.characters, view.length, RegExpMatchEmitter::Groups::Kept);
+    RegExpMatchEmitter matcher(m_generator, *plan, match.pattern, toYarrFlags(match.flags), view.characters, view.length, RegExpMatchEmitter::Groups::Kept);
     LValue first { nullptr };
     RegExpMatchEmitter::Begin begin = beginOfMatch(match, matcher, view, calls, first);
     RegExpMatchEmitter::Bounds bounds = matcher.match(misses, begin, first);

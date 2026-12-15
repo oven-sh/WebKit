@@ -1,6 +1,9 @@
 //@ runDefault("--useRegExpJIT=0", "--validateRegExpFlatProgram=1")
 //@ runDefault("--useRegExpImageMode=1")
 //@ runDefault
+//@ runRegExpBacktrackingOnly("--useRegExpJIT=0", "--validateRegExpFlatProgram=1")
+//@ runRegExpBacktrackingOnly("--useRegExpImageMode=1")
+//@ runRegExpBacktrackingOnly
 
 // Where a pattern has references, what is left of a search depends on what the referenced groups hold as well as on the position. The table of failed searches has an entry for each set of their bounds,
 // so a search that comes to one place again and again with a few different captures is made once for each. The validation runs the flat programs beside the bytecode on every match, with the table from

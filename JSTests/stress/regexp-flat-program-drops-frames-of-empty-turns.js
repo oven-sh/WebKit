@@ -1,6 +1,9 @@
 //@ runDefault("--useRegExpJIT=0", "--validateRegExpFlatProgram=1", "--maxRegExpStackSize=65536")
 //@ runDefault("--useRegExpJIT=0", "--validateRegExpFlatProgram=1")
 //@ runDefault
+//@ runRegExpBacktrackingOnly("--useRegExpJIT=0", "--validateRegExpFlatProgram=1", "--maxRegExpStackSize=65536")
+//@ runRegExpBacktrackingOnly("--useRegExpJIT=0", "--validateRegExpFlatProgram=1")
+//@ runRegExpBacktrackingOnly
 
 // A loop at the end of a pattern whose turns may take nothing keeps frames for each of its turns, and gives up where it may not have more (here: 4096). The match is made again on a flat program that drops
 // the frames of the turns it has made. A turn that took nothing is made otherwise, as it is in the program that keeps them.

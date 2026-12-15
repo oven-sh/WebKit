@@ -1,5 +1,8 @@
 //@ runDefault("--useRegExpJIT=true")
 //@ runNoJIT("--useRegExpJIT=false")
+// Bun: upstream lacks the run without the non-backtracking engine, which would hide that this one is slow or out of memory (A14).
+//@ runRegExpBacktrackingOnly("--useRegExpJIT=true")
+//@ runRegExpBacktrackingOnly("--useRegExpJIT=false")
 
 // Lookbehind assertions compiled by the Yarr JIT (mirrored bodies matched
 // right-to-left) must produce results identical to the interpreter.

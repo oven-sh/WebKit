@@ -144,14 +144,15 @@ runtime TryResolveRope : size_t (JSCell* string) ; reads(all) writes(StringStora
 effects RuntimeMatchesRegExp = reads(all) writes(RegExpState, StringStorage, AllocatorState, RuntimeState) throws collects
 runtime RegExpExec : EncodedJSValue (JSCell* regExp, JSCell* string) ; unknownCode
 runtime RegExpTest : size_t (JSCell* regExp, JSCell* string) ; unknownCode
-runtime RegExpMatchFlatProgram8 : int64_t (void* program, const Latin1Character* characters, uint32_t length, uint32_t* output, void* instance) ; none ; leaf
-runtime RegExpMatchFlatProgram16 : int64_t (void* program, const char16_t* characters, uint32_t length, uint32_t* output, void* instance) ; none ; leaf
+runtime RegExpMatchFlatProgram8 : int64_t (void* program, const Latin1Character* characters, uint32_t length, uint32_t* output, void* context) ; none ; leaf
+runtime RegExpMatchFlatProgram16 : int64_t (void* program, const char16_t* characters, uint32_t length, uint32_t* output, void* context) ; none ; leaf
 runtime RegExpTestBoxed : EncodedJSValue (JSCell* regExp, JSCell* string) ; unknownCode
 runtime RegExpTestOfObject : EncodedJSValue (JSCell* regExp, JSCell* operand) ; unknownCode
 runtime RegExpMatchLiteral : EncodedJSValue (JSCell* regExp, JSCell* string, uint32_t regExpRecord, uint32_t form) ; RuntimeMatchesRegExp
 runtime RegExpMatchLiteralWithoutObject : EncodedJSValue (JSCell* string, uint32_t regExpRecord, uint32_t form) ; RuntimeMatchesRegExp
 runtime RegExpMatchArray : EncodedJSValue (JSCell* regExp, JSCell* string, void* record) ; RuntimeMatchesRegExp
 runtime CopyRegExpMatch : void* (uint32_t count) ; RuntimeMatchesRegExp
+runtime PollInRegExpMatch : size_t (uint32_t regExpRecord, const Latin1Character* characters, const Latin1Character* end, void* stepCount, uint32_t numberOfBounds) ; reads(all) writes(RegExpState, AllocatorState, RuntimeState)
 runtime RegExpMatchInParts : EncodedJSValue (JSCell* regExp, JSCell* string) ; unknownCode
 runtime NewRegExpLiteral : JSCell* (uint32_t regExpRecord, uint32_t flags, uint32_t staticsOffset) ; reads(all) writes(AllocatorState, RuntimeState) throws collects
 runtime SharedRegExpLiteral : JSCell* (uint32_t staticsOffset, uint32_t regExpRecord, uint32_t flags) ; RuntimeCreatesConstant

@@ -101,4 +101,9 @@ AOT_RUNTIME_FACT("the number of tables of a program", numberOfProgramTables)
 FOR_EACH_AOT_PROGRAM_TABLE(AOT_RUNTIME_FACT_OF_PROGRAM_TABLE)
 #undef AOT_RUNTIME_FACT_OF_PROGRAM_TABLE
 
+// What only the code that Yarr generates takes.
+AOT_RUNTIME_FACT("Yarr::MatchingContextHolder::offsetOfFreeList()", Yarr::MatchingContextHolder::offsetOfFreeList())
+AOT_RUNTIME_FACT("OBJECT_OFFSETOF(VM, m_regExpCache)", OBJECT_OFFSETOF(VM, m_regExpCache))
+AOT_RUNTIME_FACT("RegExpCache::offsetOfPollOperation()", RegExpCache::offsetOfPollOperation())
+
 #include "AOTRuntimeFactsOfLayouts.def"

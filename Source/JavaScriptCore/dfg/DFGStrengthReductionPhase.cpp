@@ -50,6 +50,7 @@
 #include "WasmCallingConvention.h"
 #include "WebAssemblyFunction.h"
 #include <cstdlib>
+#include <wtf/ApproximateTime.h>
 #include <wtf/text/StringBuilder.h>
 
 namespace JSC::DFG {
@@ -1395,7 +1396,14 @@ private:
             unsigned lastIndex = 0;
             unsigned startPosition = 0;
             bool ok = true;
+            // Only on the main thread do the matches of a search share what keeps their sum linear. See yarr/LinearEngine.md.
+            auto deadline = ApproximateTime::now() + 250_ms;
             do {
+                if (Options::useRegExpLinearFallback() && ApproximateTime::now() > deadline) {
+                    ok = false;
+                    break;
+                }
+
                 MatchResult result;
                 Vector<int> ovector(regExp->offsetVectorSize());
                 // Model which version of match() is called by the main thread.

@@ -3,6 +3,9 @@
 //@ runDefault
 //@ runDefault("--useExecutableAllocationFuzz=true", "--fireExecutableAllocationFuzzAtOrAfter=1")
 //@ runDefault("--useExecutableAllocationFuzz=true", "--fireExecutableAllocationFuzzRandomly=true")
+//@ runRegExpBacktrackingOnly("--useRegExpJIT=0", "--validateRegExpFlatProgram=1")
+//@ runRegExpBacktrackingOnly("--useRegExpJIT=0")
+//@ runRegExpBacktrackingOnly
 
 function describe(result) {
     if (result === null)

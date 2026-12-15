@@ -33,6 +33,11 @@ const CFG = {
     nodispatch:   { bin: REL,  args: [...common, "--useRegExpAlternationDispatch=0"] },
     nodfg:        { bin: REL,  args: [...common, "--useDFGJIT=0"] },
     eager:        { bin: REL,  args: [...common, "--thresholdForJITAfterWarmUp=5", "--thresholdForOptimizeAfterWarmUp=20", "--thresholdForFTLOptimizeAfterWarmUp=40", "--useConcurrentJIT=0"] },
+    // The non-backtracking engine (yarr/LinearEngine.md) otherwise sees only the matches that backtrack much, and hides the JIT's answers to them.
+    nolinear:     { bin: REL,  args: [...common, "--useRegExpLinearFallback=0"] },
+    linear:       { bin: REL,  args: [...common, "--forceRegExpLinearEngine=1"] },
+    table:        { bin: REL,  args: [...common, "--forceRegExpLinearEngine=1", "--useRegExpLinearAutomata=0"] },
+    turns:        { bin: REL,  args: [...common, "--regExpStepsPerSliceForTesting=1", "--regExpLinearEngineTimeShare=1", "--useRegExpLinearEngineClock=0"] },
     // Every load the RegExp JIT makes from the subject is bounds-checked (crashes on an out-of-bounds read that
     // ASAN cannot see because JIT code is not instrumented); slow, so pair it with a smaller --count.
     verifyreads:  { bin: REL,  args: [...common, "--verifyRegExpJITReads=1"] },
