@@ -29,7 +29,7 @@ static void forgetDecimalClass(DecimalWords& words)
     std::ranges::fill(words.methods, DecimalWords::noValue);
 }
 
-NEVER_INLINE void prepareDecimalWords(Instance& instance)
+__attribute__((minsize)) NEVER_INLINE void prepareDecimalWords(Instance& instance)
 {
     JSC_REMOVABLE_DEFINITION(Decimal, prepareDecimalWords);
     RELEASE_ASSERT(Decimal128::hasLayoutOfGeneratedCode());

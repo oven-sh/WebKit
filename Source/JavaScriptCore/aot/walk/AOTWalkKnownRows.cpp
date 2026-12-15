@@ -473,6 +473,9 @@ static bool buildArrayFilledWithDoubles(Walker& walker, const BodyValue& call, F
 }
 
 // What made an argument may have run other code.
+#if COMPILER(CLANG)
+__attribute__((minsize))
+#endif
 static NEVER_INLINE bool askAgainWhetherListIsAsMade(Walker& walker, const BodyValue& call, Reference list)
 {
     NotesOfStrings& notes = notesOfStrings(walker);

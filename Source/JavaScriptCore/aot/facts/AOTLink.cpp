@@ -6091,6 +6091,9 @@ static void collectClassFieldNames(const Program& program, const LinkFlow& flow,
     }
 }
 
+#if COMPILER(CLANG)
+__attribute__((minsize))
+#endif
 static bool decimalsMayBeWhatIsAsked(const Program& program, const LinkTables& held, std::span<const PropertyKeyID> names)
 {
     return !held.decimals.calls.isEmpty() && std::ranges::all_of(names, [&](PropertyKeyID name) { return program.decimalsAnswerTo(name); });

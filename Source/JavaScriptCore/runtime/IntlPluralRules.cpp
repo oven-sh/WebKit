@@ -369,7 +369,7 @@ JSValue IntlPluralRules::selectRange(JSGlobalObject* globalObject, IntlMathemati
 //
 // The category of a range whose ends are written the same is that of the ends. uplrules_selectForRange does not have that step.
 // FIXME: selectRange() lacks it for values that are not Decimals.
-JSValue IntlPluralRules::selectRangeOfDecimals(JSGlobalObject* globalObject, IntlMathematicalValue&& start, IntlMathematicalValue&& end) const
+__attribute__((minsize)) JSValue IntlPluralRules::selectRangeOfDecimals(JSGlobalObject* globalObject, IntlMathematicalValue&& start, IntlMathematicalValue&& end) const
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);

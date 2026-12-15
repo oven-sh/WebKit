@@ -157,7 +157,7 @@ void DesiredWatchpoints::addLoadedProperty(JSObject* object, Structure* structur
 }
 
 // The compiler's thread may see the pointer to a new object ahead of the stores that fill it, and read what the memory held before.
-std::optional<std::array<uint64_t, 2>> DesiredWatchpoints::tryLoadWordsOfDecimal(DecimalObject* object)
+__attribute__((minsize)) std::optional<std::array<uint64_t, 2>> DesiredWatchpoints::tryLoadWordsOfDecimal(DecimalObject* object)
 {
     if (auto words = m_loadedDecimals.getOptional(object))
         return words;

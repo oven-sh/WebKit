@@ -10,6 +10,8 @@
 
 namespace JSC {
 
+#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
+
 // The usual cases of the operations on Decimals, for the compilers that build SSA: coefficients of 64 bits. Each goes on in the slow case
 // with anything else.
 //
@@ -416,5 +418,7 @@ private:
 
     Generator& m_generator;
 };
+
+#pragma clang attribute pop
 
 } // namespace JSC

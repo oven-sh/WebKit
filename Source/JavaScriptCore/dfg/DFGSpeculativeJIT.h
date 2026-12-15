@@ -1692,6 +1692,7 @@ public:
     void compileNewDecimal(Node*);
     void emitDecimalCompare(Node*);
     void decimalResult(GPRReg low, GPRReg upper, Node*);
+    void callDecimalOperationWithArgumentsInPlace(Node*, CodePtr<OperationPtrTag>);
     template<typename OperationType, typename... Arguments> void callDecimalOperation(Node*, OperationType, Arguments...);
     void compileToPrimitive(Node*);
     void compileToPropertyKey(Node*);

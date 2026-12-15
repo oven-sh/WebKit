@@ -475,6 +475,9 @@ static bool holdsPositions(const Program& program, const LinkTables& linked, con
     return isPosition || linked.fieldsReadAsIntegers.names(program, declaration.layout, key) || linked.fieldsStoredCounts.names(program, declaration.layout, key);
 }
 
+#if COMPILER(CLANG)
+__attribute__((minsize))
+#endif
 static NEVER_INLINE bool holdsDecimalsInPlaceOfObjects(const Program& program, const LinkTables& held, TypeArena& types, FieldReference field, PropertyKeyID key, TypeID type)
 {
     size_t numberDeclared = program.at(field.layout).fields.size();

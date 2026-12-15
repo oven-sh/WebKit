@@ -88,7 +88,7 @@ DecimalPrototype::DecimalPrototype(VM& vm, Structure* structure)
 {
 }
 
-DecimalPrototype* DecimalPrototype::create(VM& vm, Structure* structure)
+__attribute__((minsize)) DecimalPrototype* DecimalPrototype::create(VM& vm, Structure* structure)
 {
     auto* prototype = new (NotNull, allocateCell<DecimalPrototype>(vm)) DecimalPrototype(vm, structure);
     prototype->finishCreation(vm);
@@ -281,11 +281,18 @@ JSC_DEFINE_HOST_FUNCTION(decimalProtoFuncGreaterThanOrEqual, (JSGlobalObject* gl
     return comparison(globalObject, callFrame, [](std::partial_ordering order) { return order >= 0; });
 }
 
+static NEVER_INLINE std::optional<Decimal128::RoundingMode> roundingModeFromCharacters(JSGlobalObject* globalObject, JSString* string)
+{
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    auto view = string->view(globalObject);
+    RETURN_IF_EXCEPTION(scope, std::nullopt);
+    return Decimal128::roundingModeNamed(view);
+}
+
 // Null if it names none, or threw.
 static ALWAYS_INLINE std::optional<Decimal128::RoundingMode> roundingModeFromName(JSGlobalObject* globalObject, JSString* string)
 {
     VM& vm = globalObject->vm();
-    auto scope = DECLARE_THROW_SCOPE(vm);
     using Mode = Decimal128::RoundingMode;
     // The string of a literal is that of the identifier.
     auto* impl = string->tryGetValueImpl();
@@ -299,9 +306,7 @@ static ALWAYS_INLINE std::optional<Decimal128::RoundingMode> roundingModeFromNam
         return Mode::Trunc;
     if (impl == vm.propertyNames->halfEven.impl())
         return Mode::HalfEven;
-    auto view = string->view(globalObject);
-    RETURN_IF_EXCEPTION(scope, std::nullopt);
-    return Decimal128::roundingModeNamed(view);
+    return roundingModeFromCharacters(globalObject, string);
 }
 
 static ALWAYS_INLINE Decimal128::RoundingMode toRoundingMode(JSGlobalObject* globalObject, JSValue value)
@@ -337,6 +342,11 @@ static JSObject* toOptions(JSGlobalObject* globalObject, JSValue value)
     return asObject(value);
 }
 
+static NEVER_INLINE JSValue getOptionOfAnyObject(JSGlobalObject* globalObject, JSObject* options, const Identifier& name)
+{
+    return options->get(globalObject, name);
+}
+
 // Get(options, name), without the general lookup where every object on the way is ordinary and the property is a value.
 static ALWAYS_INLINE JSValue getOption(JSGlobalObject* globalObject, JSObject* options, const Identifier& name)
 {
@@ -358,7 +368,7 @@ static ALWAYS_INLINE JSValue getOption(JSGlobalObject* globalObject, JSObject* o
             return jsUndefined();
         object = asObject(prototype);
     }
-    return options->get(globalObject, name);
+    return getOptionOfAnyObject(globalObject, options, name);
 }
 
 static double toIntegerOption(JSGlobalObject* globalObject, JSValue value, double minimum, ASCIILiteral typeMessage, ASCIILiteral rangeMessage)
@@ -643,7 +653,7 @@ JSC_DEFINE_HOST_FUNCTION(decimalProtoFuncValueOf, (JSGlobalObject* globalObject,
 }
 
 // One intrinsic is enough: the function says which method it is.
-std::optional<DecimalOperation> decimalOperationOf(TaggedNativeFunction function)
+__attribute__((minsize)) std::optional<DecimalOperation> decimalOperationOf(TaggedNativeFunction function)
 {
 #define ANSWER(name, method) \
     if (function == TaggedNativeFunction { decimalProtoFunc##name }) \

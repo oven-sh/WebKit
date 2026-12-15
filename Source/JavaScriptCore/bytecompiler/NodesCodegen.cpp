@@ -199,7 +199,7 @@ RegisterID* RegExpNode::emit(BytecodeGenerator& generator, RegisterID* dst, Uniq
 
 // ------------------------------ DecimalNode ---------------------------------
 
-RefPtr<RegisterID> DecimalNode::emitBytecode(BytecodeGenerator& generator, RegisterID* dst)
+__attribute__((minsize)) RefPtr<RegisterID> DecimalNode::emitBytecode(BytecodeGenerator& generator, RegisterID* dst)
 {
     if (dst == generator.ignoredResult())
         return nullptr;
