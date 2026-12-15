@@ -277,7 +277,7 @@ private:
     Lock m_localAllocatorsLock;
 #if BUSE(HARDENED_MALLOC)
     RetiredMemory m_retiredBlocks { MarkedBlock::blockSize };
-    RetiredMemory* m_retiredBlocksOfKind { nullptr };
+    RetiredMemory* m_retiredBlocksOfKind { &m_retiredBlocks };
 #endif
     CellAttributes m_attributes;
 
