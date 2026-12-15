@@ -1,0 +1,52 @@
+# Behind an attack the RegExp asks the fallback before each match, so the stubs of replace() leave the first one to the runtime.
+# The two literals have one RegExp, and only the second is replaced just for the length.
+# const word = /(?:--?)+=|(\w)\w*/g;
+# register((s, by) => s.replace(word, by), s => `${s}`.replace(/(?:--?)+=|(\w)\w*/g, "").length, () => RegExp.lastMatch, word);
+# RUN: run-in-shell --useDollarVM=1 --regExpHeadStart=1000000 const answers = () => $vm.regExpLinearEngineCounts().answeredInHeadStart; globalThis.register = (replace, length, lastMatch, word) => { replace("a", ""); for (let i = 0; i < 100 && !answers(); ++i) replace("-".repeat(40) + " a b", ""); const tell = (f, s, by) => { const before = answers(); word.lastIndex = 3; print(f(s, by), lastMatch(), word.lastIndex, answers() > before); }; tell(replace, ",ab,cd;", "<$1>"); tell(replace, ",,ef,g", "_"); tell(replace, "hi,jk", ""); tell(replace, ",;", "_"); tell(length, ",lm,,nop;"); tell(length, ",;"); };
+# CHECK: ,<a>,<c>; cd 0 true
+# CHECK-NEXT: ,,_,_ g 0 true
+# CHECK-NEXT: , jk 0 true
+# CHECK-NEXT: ,; jk 0 true
+# CHECK-NEXT: 4 nop 3 true
+# CHECK-NEXT: 2 nop 3 true
+# CHECK-NEXT: exited with 0
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+variable g0 name="word" module=m0 declared={type=anything|absent} flags=[IsImmutable] place=2
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = NewRegExp pattern="(?:--?)+=|(\\w)\\w*" regExpFlags=[Global] @13
+    PutModuleVariable v0 variable=g0 @6
+    v2 = Builtin builtin=GlobalThis
+    v3 = PropGet v2 key="register" [isFreeName] @35
+    v4 = NewClosure function=f1
+    v5 = NewClosure function=f2
+    v6 = NewClosure function=f3
+    v7 = Call v3, -, v4, v5, v6, v0 @35
+    v8 = Undefined
+    Return v8
+}
+function f1 name="f" module=m0 position=44 length=2 thisType={type=anything} parameters=[{type=string}, {type=string}] results=[{type=anything}] {
+  b0(v0: string, v1: string):
+    v2 = PropGet v0 key="replace" @57
+    v3 = GetModuleVariable variable=g0 @65
+    v4 = Call v2, v0, v3, v1 calleeKey="replace" calleeName="replace" @57
+    Return v4
+}
+function f2 name="f" module=m0 position=76 length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] {
+  b0(v0: anything):
+    v1 = ToString v0 @81
+    v2 = PropGet v1 key="replace" @88
+    v3 = NewRegExp pattern="(?:--?)+=|(\\w)\\w*" regExpFlags=[Global] @96
+    v4 = String string=""
+    v5 = Call v2, v1, v3, v4 calleeKey="replace" calleeName="replace" @88
+    v6 = PropGet v5 key="length" @122
+    Return v6
+}
+function f3 name="f" module=m0 position=125 thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = Builtin builtin=RegExp
+    v1 = PropGet v0 key="lastMatch" @138
+    Return v1
+}
