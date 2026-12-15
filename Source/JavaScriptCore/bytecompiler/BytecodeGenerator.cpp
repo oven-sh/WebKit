@@ -1280,6 +1280,9 @@ void BytecodeGenerator::initializeDefaultParameterValuesAndSetupFunctionScopeSta
             if (captures(name))
                 addResult.iterator->value.setIsCaptured();
         }
+        if (m_usesSloppyEval)
+            pushVarScopeOfParameterExpressions();
+
         // This implements step 25 of section 9.2.12.
         pushLexicalScopeInternal(environment, TDZCheckOptimization::Optimize, NestedScopeType::IsNotNested, nullptr, TDZRequirement::UnderTDZ, ScopeType::LetConstScope, ScopeRegisterType::Block);
 
@@ -1462,6 +1465,23 @@ void BytecodeGenerator::initializeVarLexicalEnvironment(int symbolTableConstantI
     m_lexicalScopeStack.append({ functionSymbolTable, m_lexicalEnvironmentRegister, isWithScope, symbolTableConstantIndex });
     declaredNamesScopesChanged();
     m_varScopeLexicalScopeStackIndex = m_lexicalScopeStack.size() - 1;
+}
+
+void BytecodeGenerator::pushVarScopeOfParameterExpressions()
+{
+    SymbolTable* symbolTable = SymbolTable::create(m_vm);
+    symbolTable->setUsesSloppyEval(true);
+    int symbolTableConstantIndex = addConstantValue(symbolTable)->index();
+
+    RegisterID* newScope = newBlockScopeVariable();
+    newScope->ref();
+    OpCreateLexicalEnvironment::emit(this, newScope, scopeRegister(), VirtualRegister { symbolTableConstantIndex }, addConstantValue(jsUndefined()));
+    move(scopeRegister(), newScope);
+    pushLocalControlFlowScope();
+
+    bool isWithScope = false;
+    m_lexicalScopeStack.append({ symbolTable, newScope, isWithScope, symbolTableConstantIndex });
+    declaredNamesScopesChanged();
 }
 
 UniquedStringImpl* BytecodeGenerator::visibleNameForParameter(DestructuringPatternNode* pattern)
