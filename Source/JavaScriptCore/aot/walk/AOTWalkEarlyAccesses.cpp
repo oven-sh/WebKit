@@ -267,10 +267,14 @@ auto EarlyAccesses::estimateOfLoad(Walker& walker, const Operation& read, Side s
         if (VariableID variable = walker.plan().promotedEnvironments().variableOf(read.layout(), read.field()))
             return contentsOf(walker, variable, side);
         return under({ Key::Kind::Field, read.field() });
-    case Opcode::GetCapture:
-        if (Estimate captured = under({ Key::Kind::Capture, read.index() }))
+    case Opcode::GetCapture: {
+        Key key { Key::Kind::Capture, read.index() };
+        Estimate closure = estimate(walker, read.operand(0), side, stepsLeft);
+        if (Estimate captured = load(closure, key, side))
             return captured;
-        return load(anyOfForEarlyAccess(m_graph.closuresByFunction.get(read.function().index()), true), { Key::Kind::Capture, read.index() }, side);
+        bool isHandedOver = closure && m_graph.handsOverCaptures(*closure, side);
+        return load(anyOfForEarlyAccess(m_graph.closuresByFunction.get(read.function().index()), !isHandedOver), key, side);
+    }
     case Opcode::GetSlot:
         return under(m_graph.keyOf(read.key()));
     case Opcode::GetPropertyOfHeir:

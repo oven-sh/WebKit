@@ -46,13 +46,14 @@ std::optional<Graph::Referents> Graph::load(const Referents& holders, Key key, b
             for (Object object : part.contents)
                 add(object, isPublished ? anyAge : holder.age | part.age, isNeverHandedOver);
         }
+        // A full set hides objects behind the Unknown object without publishing them.
         if (Object unknown = data.addedByUnknownCode[side]; unknown && key.kind() != Key::Kind::Capture)
-            add(unknown, anyAge, false);
+            add(unknown, anyAge, holder.isNeverHandedOver);
     };
     for (const Referent& holder : holders) {
         const OfObject& data = objects[holder.object.index()];
         // What a closure has captured does not escape with it.
-        if (data.addedByUnknownCode[side] == holder.object && !key.isProperty() && key.kind() != Key::Kind::Private)
+        if (isUnknown(holder.object, side) && !key.isProperty() && key.kind() != Key::Kind::Private)
             return std::nullopt;
         search(holder);
         if (!asksPrototypes)
@@ -68,6 +69,15 @@ std::optional<Graph::Referents> Graph::load(const Referents& holders, Key key, b
     if (found.containsIf([&](const Referent& referent) { return objects[referent.object.index()].isAccessor; }))
         return std::nullopt;
     return found;
+}
+
+// If threads run unknown code, a closure that has escaped is published with all that it has captured.
+bool Graph::handsOverCaptures(const Referents& closures, Side side) const
+{
+    return std::ranges::all_of(closures, [&](const Referent& closure) {
+        const OfObject& data = objects[closure.object.index()];
+        return !hidesContentsInGraph(data, closure, side) && (closure.object == unknownObject ? data.passesOnContents : !isUnknown(closure.object, side));
+    });
 }
 
 Risk Graph::riskOfRead(const Referents& referents, Key key, bool asksPrototypes, Side side) const
