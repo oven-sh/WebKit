@@ -57,6 +57,13 @@ check(/(?<=a|cd)x/, "bdx", null);
 // The engines have to agree that nothing matches inside a surrogate pair.
 for (const regExp of [/^.*\B.*$/u, /^.*\B(?=.).*$/u, /^.*\B(?=.?).*$/u, /^.*\B(?!a).*$/u, /^.*\B(?<=.).*$/u])
     check(regExp, "a\u{1f600}b", null);
+check(/.*\B.*/su, "a\u{1f600}b", null);
+check(/.*\B.*/u, "a\u{1f600}b\ncd", ["cd"]);
+check(new RegExp(".*\\B" + "(?:x*|y*)".repeat(40) + ".*", "u"), "a\u{1f600}b\ncd", ["cd"]);
+// There is no pair without /u, next to a lone surrogate, or at the ends of a substring that cuts one.
+check(/.*\B.*/, "a\u{1f600}b", ["a\u{1f600}b"]);
+for (const subject of ["a-\ude00b", "a\ud83d-b", "\u{1f600}a-b-c-d-e-f-g-h".slice(1), "a-b-c-d-e-f-g-h\u{1f600}".slice(0, -1)])
+    check(/.*\B.*/u, subject, [subject]);
 
 // Patterns that it declines are still matched to the end.
 check(new RegExp(`(a+)+b|!${"(?=".repeat(9)}!${")".repeat(9)}`), a.slice(0, 14) + "!!", ["!", undefined]);

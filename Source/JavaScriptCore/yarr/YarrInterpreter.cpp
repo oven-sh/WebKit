@@ -1772,6 +1772,10 @@ public:
 
     bool matchDotStarEnclosure(ByteTerm& term, DisjunctionContext* context)
     {
+        // An empty match can be found inside a surrogate pair, and once it is widened nothing tells that it has to be dropped.
+        if (!input.atEnd() && input.reread(input.getPos()) == errorCodePoint)
+            return false;
+
         auto isNewline = [&](unsigned position) {
             return testCharacterClass(pattern->newlineCharacterClass, input.reread(position));
         };

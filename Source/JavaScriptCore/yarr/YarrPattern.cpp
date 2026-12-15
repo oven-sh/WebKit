@@ -3843,19 +3843,6 @@ public:
         return false;
     }
 
-    // Whether the terms have to match a character that begins where they do. None begins inside a surrogate pair.
-    bool alwaysReadsForward(std::span<const PatternTerm> terms)
-    {
-        return isSafeToRecurse() && std::ranges::any_of(terms, [&](const PatternTerm& term) {
-            if (!term.quantityMinCount)
-                return false;
-            bool isPositiveLookahead = term.type == PatternTerm::Type::ParentheticalAssertion && !term.invert() && term.matchDirection() == Forward;
-            if (term.type == PatternTerm::Type::ParenthesesSubpattern || isPositiveLookahead)
-                return std::ranges::all_of(term.parentheses.disjunction->m_alternatives, [&](auto& alternative) { return alwaysReadsForward(alternative->m_terms.span()); });
-            return term.type == PatternTerm::Type::PatternCharacter || term.type == PatternTerm::Type::CharacterClass;
-        });
-    }
-
     // This optimization identifies alternatives in the form of 
     // [^].*[?]<expression>.*[$] for expressions that don't have any 
     // capturing terms. The alternative is changed to <expression> 
@@ -3924,10 +3911,6 @@ public:
             // enclosure's first-occurrence-then-advance search also finds; keep those (validators
             // like /.*foo\s+bar.*$/) on the fast path.
             if (!dotAll() && !(endsWithEOL && !multiline()) && termsMayMatchNewline(alternative, firstExpressionTerm, endIndex))
-                return;
-
-            // An empty match can be found inside a surrogate pair, and once it is widened nothing tells that it has to be dropped.
-            if (m_pattern.eitherUnicode() && !alwaysReadsForward(terms.span()))
                 return;
 
             if (!containsCapturingTerms(alternative, firstExpressionTerm, endIndex)) {

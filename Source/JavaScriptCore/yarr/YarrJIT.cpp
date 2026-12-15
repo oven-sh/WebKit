@@ -6399,6 +6399,20 @@ class YarrGenerator final : public YarrJITInfo {
             matchCharacterClass(character, scratch, taken, m_pattern.newlineCharacterClass());
         };
 
+        // Fails inside a surrogate pair, as the interpreter's matchDotStarEnclosure does.
+        if (m_decodeSurrogatePairs && !m_pattern.m_body->m_minimumSize) {
+            MacroAssembler::JumpList notInsidePair;
+            notInsidePair.append(m_jit.branchTest32(MacroAssembler::Zero, m_regs.index));
+            notInsidePair.append(atEndOfInput());
+            readCodeUnit(0, character);
+            m_jit.and32(MacroAssembler::TrustedImm32(0xfc00), character);
+            notInsidePair.append(m_jit.branch32(MacroAssembler::NotEqual, character, MacroAssembler::TrustedImm32(0xdc00)));
+            readCodeUnit(1, character);
+            m_jit.and32(MacroAssembler::TrustedImm32(0xfc00), character);
+            op.m_jumps.append(m_jit.branch32(MacroAssembler::Equal, character, MacroAssembler::TrustedImm32(0xd800)));
+            notInsidePair.link(&m_jit);
+        }
+
         // Without /m a ^ rejected once stays rejected for the rest of this match (later
         // occurrences of the expression begin no earlier), which the noNewlineBefore slot records
         // as bolUnsatisfiable so that those fail at once instead of re-walking their line.

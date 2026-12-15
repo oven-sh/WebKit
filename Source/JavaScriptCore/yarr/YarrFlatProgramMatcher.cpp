@@ -797,6 +797,11 @@ struct Enclosure {
     NEVER_INLINE bool widen(const FlatProgram& program, const FlatOp& op, const CharType* characters, unsigned expressionBegin, unsigned expressionEnd, unsigned* output)
     {
         std::span input { characters, length };
+        if constexpr (sizeof(CharType) > 1) {
+            if (program.isInUnicodeMode && expressionEnd && expressionEnd < length && U16_IS_TRAIL(input[expressionEnd]) && U16_IS_LEAD(input[expressionEnd - 1]))
+                return false;
+        }
+
         const CharacterSetBits& newlines = program.characterSets[op.set];
         auto wideRanges = program.wideRanges.span();
         bool isMultiline = op.argument & FlatProgram::enclosureIsMultiline;
