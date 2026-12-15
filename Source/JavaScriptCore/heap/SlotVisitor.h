@@ -146,8 +146,6 @@ public:
     bool isMarked(PreciseAllocation&, HeapCell*) const final;
 
     NODELETE void didStartMarking(CollectionScope, HeapVersion markingVersion, bool isAnalyzingHeap, bool validatesCellVisits);
-    // Until reset(). See BatchMarkAppender.
-    void startDrainingInBatches();
     NODELETE void reset();
     void clearMarkStacks();
 
@@ -240,7 +238,6 @@ private:
     void visitChildrenThroughMethodTable(const JSCell*);
 
     template<bool drainsCollectorStack, bool mutatorsAreStopped, typename Budget> void drainStackWithAppender(MarkStackArray&, unsigned countdown, Budget&);
-    void drainStackInBatches(MarkStackArray&, unsigned countdown);
     template<typename Budget> void drainStack(MarkStackArray&, unsigned countdown, Budget&);
 
     void propagateExternalMemoryVisitedIfNecessary();
@@ -283,8 +280,7 @@ private:
     bool m_donatesWhileDraining { true };
     bool m_isInParallelMode { false };
 
-    enum class DrainMode : uint8_t { Plain, Validating, Batches };
-    DrainMode m_drainMode { DrainMode::Plain };
+    bool m_validatesCellVisits { false };
 
 #if ASSERT_ENABLED
     bool m_isCheckingForDefaultMarkViolation { false };

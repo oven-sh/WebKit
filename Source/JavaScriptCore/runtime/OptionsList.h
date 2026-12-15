@@ -528,8 +528,7 @@ bool hasCapacityToUseLargeGigacage();
     v(Unsigned, validateCellLocks, 0, Normal, "With useJSThreads and assertions, 1 logs and 2 crashes on a use of an object's storage without its lock."_s) \
     v(Bool, useGlobalGC, false, Normal, nullptr) \
     v(Bool, useJSThreads, false, Normal, "Expose Thread, Lock, Condition and ThreadLocal. Turns off the JIT tiers for JavaScript."_s) \
-    v(Unsigned, minBytesToMarkInBatches, 128 * MB, Normal, "a compiled program with threads marks in batches if a collection expects to visit this much"_s) \
-    v(Bool, useSoloMarking, true, Normal, "In a compiled program, mark without atomic instructions while no other thread can mark or mutate"_s) \
+    v(Bool, useSoloMarking, true, Normal, "In a compiled program, mark without atomic instructions while no other thread can mark or mutate. With threads, that marker also works beside others"_s) \
     v(Bool, verifySoloMarking, false, Normal, "verifyGC checks the result of solo marking, in place of each visit of the usual marker"_s) \
     v(Bool, useCollectionPacer, false, Normal, "In a compiled program, size eden by what it costs to collect, and run cheap full collections early"_s) \
     v(Unsigned, maxEdenSizePerJSThread, 32 * MB, Normal, "most bytes that each allocating thread adds to what is allocated between two collections"_s) \

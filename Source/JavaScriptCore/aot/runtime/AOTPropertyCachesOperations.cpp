@@ -1799,6 +1799,10 @@ JSC_DEFINE_JIT_OPERATION(operationAOTGetSharedByVal, EncodedJSValue, (Instance* 
     if (JSValue value = lookUpUnlessDueForFiling(instance, base, nameOfKeyOfSharedObject(property)).value)
         OPERATION_RETURN(scope, JSValue::encode(value));
     SharedCellLocker locker { cellToLock(base) };
+    if (base.isCell() && base.asCell()->type() == CompiledObjectType) {
+        if (JSValue element = tryGetSparseElement(*uncheckedDowncast<Object>(base.asCell()), property))
+            OPERATION_RETURN(scope, JSValue::encode(element));
+    }
     if ((property.isString() || property.isSymbol()) && isSharedDictionary(base)) {
         if (EncodedJSValue found = operationAOTGetByValGeneric(instance, base.asCell(), property.asCell()))
             OPERATION_RETURN(scope, found);

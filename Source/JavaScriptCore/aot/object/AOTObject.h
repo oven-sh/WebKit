@@ -406,6 +406,8 @@ private:
 static_assert(sizeof(Object) == offsetOfOrderWord);
 
 JSObject* extraPropertiesIfCreated(const Object&);
+// The caller has the object's lock. Empty unless the key is the index of an own element without attributes in an ArrayStorage.
+JSValue tryGetSparseElement(const Object&, JSValue key);
 
 class Extension {
 public:

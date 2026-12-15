@@ -646,12 +646,23 @@ JSC_DEFINE_JIT_OPERATION(operationAOTGetPropertyEnumerator, JSCell*, (Instance* 
     OPERATION_RETURN(scope, enumerator);
 }
 
+// A lookup of the key would lock the extra properties too.
+NEVER_INLINE EnumeratedKey findEnumeratedKeyWithThreads(JSGlobalObject* globalObject, JSPropertyNameEnumerator* enumerator, JSValue value, uint64_t position)
+{
+    assumeThreadsEnabledIs<true>();
+    SharedCellLocker locker { cellToLock(value) };
+    if (uint64_t index = position - enumerator->indexedLength(); index < enumerator->sizeOfPropertyNames() && value.isCell() && value.asCell()->type() == CompiledObjectType) {
+        if (JSString* key = enumerator->propertyNameAtIndex(static_cast<uint32_t>(index)); key && tryGetSparseElement(*uncheckedDowncast<Object>(value.asCell()), key))
+            return { key, position };
+    }
+    return findEnumeratedKey(globalObject, enumerator, value, position);
+}
+
 JSC_DEFINE_JIT_OPERATION(operationAOTEnumeratorNext, UGPRPair, (Instance* instance, JSCell* enumerator, EncodedJSValue object, uint64_t position))
 {
     constexpr Entry entry = Entry::operationAOTEnumeratorNext;
     AOT_OPERATION_BEGIN(instance, entry);
-    SharedCellLocker locker { cellToLock(JSValue::decode(object)) };
-    EnumeratedKey found = findEnumeratedKey(globalObject, cellArgument<JSPropertyNameEnumerator>(enumerator, entry), JSValue::decode(object), position);
+    EnumeratedKey found = lockAndFindEnumeratedKey(globalObject, cellArgument<JSPropertyNameEnumerator>(enumerator, entry), JSValue::decode(object), position);
     OPERATION_RETURN(scope, makeUGPRPair(std::bit_cast<UCPURegister>(found.key), found.position));
 }
 

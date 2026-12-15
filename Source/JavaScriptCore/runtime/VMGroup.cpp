@@ -80,13 +80,23 @@ void VMGroup::setOriginOfCurrentStack(void* origin)
     s_originOfStack = origin;
 }
 
-VM& vmOfCurrentThreadSlow(VM& vm)
+static ALWAYS_INLINE VM& currentVMInGroupOf(VM& vm)
 {
     VM* current = s_currentVM;
     // The root is the usual argument, and its thread keeps writing next to its group().
     if (current && &current->rootVM() == &vm) [[likely]]
         return *current;
     return current && (current == &vm || current->group() == vm.group()) ? *current : vm;
+}
+
+VM& vmOfCurrentThreadSlow(VM& vm)
+{
+    return currentVMInGroupOf(vm);
+}
+
+ThreadRealmState* JSGlobalObject::threadRealmStateSlow() const
+{
+    return currentVMInGroupOf(*m_vm).groupMember()->realmState.get();
 }
 
 #if ENABLE(AOT)
@@ -345,6 +355,7 @@ void VMGroup::helpWithPause(VMGroupMember& member)
             break;
     }
     member.offersHelpInPause.store(false, std::memory_order_relaxed);
+    m_numberOfThreadsThatHelp.fetch_sub(1, std::memory_order_relaxed);
 }
 
 static bool canActAsCollector(VM& vm)
@@ -359,6 +370,11 @@ void VMGroup::stopWhileWanted(VM& vm, uint8_t stopped)
     VMGroupMember& member = *vm.groupMember();
     bool helps = m_eachThreadHasCore.load(std::memory_order_relaxed) && !coresAreBusy()
         && Options::numberOfGCMarkers() > 1 && Options::useParallelMarkingConstraintSolver() && canActAsCollector(vm);
+    // One core is the conductor's.
+    if (helps && m_numberOfThreadsThatHelp.fetch_add(1, std::memory_order_relaxed) + 1 >= WTF::numberOfProcessorCores()) {
+        m_numberOfThreadsThatHelp.fetch_sub(1, std::memory_order_relaxed);
+        helps = false;
+    }
     member.offersHelpInPause.store(helps, std::memory_order_relaxed);
     sanitizeStackForVM(vm);
     whileStopped(vm, stopped, [&] {
@@ -641,11 +657,15 @@ void VMGroup::ask(const Members& members, uint8_t wanted)
 
     bool eachThreadHasCore = false;
     if (wanted == wantedForCollection) {
-        eachThreadHasCore = std::ranges::count_if(members, [](VMGroupMember* member) {
+        int running = std::ranges::count_if(members, [](VMGroupMember* member) {
             uint8_t state = member->m_state.load();
             return !(state & stoppedBits) || (state & waitsToRun);
-        }) < WTF::numberOfProcessorCores();
-        m_eachThreadHasCore.store(eachThreadHasCore, std::memory_order_relaxed);
+        });
+        int cores = WTF::numberOfProcessorCores();
+        eachThreadHasCore = running < cores;
+        // Counting the caller, as in a pool with a thread for each core while the main thread takes a result.
+        bool hasOneTooMany = running == cores && cores > 1;
+        m_eachThreadHasCore.store(eachThreadHasCore || hasOneTooMany, std::memory_order_relaxed);
     }
     for (VMGroupMember* member : members)
         member->m_state.exchangeOr(wanted);

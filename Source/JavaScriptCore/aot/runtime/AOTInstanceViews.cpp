@@ -409,7 +409,12 @@ VM* JIT_OPERATION_ATTRIBUTES findVMOfCurrentThread(VM* vm)
 Instance* JIT_OPERATION_ATTRIBUTES findInstanceToEnter(JSCell* callee)
 {
     subscriptionFence();
-    Instance* home = callee->structure()->realm()->aotHomeInstance();
+    JSGlobalObject* realm = callee->structure()->realm();
+    if (VM* current = VMGroup::currentVM()) [[likely]] {
+        if (Instance* only = current->aotState().onlyInstance; only && only->globalObject == realm) [[likely]]
+            return only;
+    }
+    Instance* home = realm->aotHomeInstance();
     VM& vm = vmOfCurrentThreadSlow(*home->vm);
     Instance* instance = instanceOfVM(vm, home);
     RELEASE_ASSERT(instance->vm == &vm);

@@ -63,7 +63,7 @@ No lane is built with `-DENABLE_AOT=0`, and Bun does not build against it. For a
 
 ## Collection
 
-While no other thread marks or mutates, as on one core, `SoloMarker` marks without atomic instructions and fences. It visits a compiled object from a plan that it makes of the layout, so a new place for a reference has to be known to `SoloMarker::makePlan()` as well as to `Object::visitFields()`. `verifyGC` checks it only together with `verifySoloMarking`.
+While no other thread marks or mutates, as on one core, `SoloMarker` marks without atomic instructions and fences. A program with threads uses it at other times too, with as many of those as it needs. It visits a compiled object from a plan that it makes of the layout, so a new place for a reference has to be known to `SoloMarker::makePlan()` as well as to `Object::visitFields()`. `verifyGC` checks it only together with `verifySoloMarking`.
 
 ## Signed return addresses
 

@@ -805,6 +805,7 @@ thread, `new Thread()` throws, and the root conducts whole collections where it 
 If there is a core for each, the threads that a pause interrupts spin and work for the conductor (`HelpingThreads`). Each runs the
 concurrent constraints of its own heap, marks from there, takes part in what marking is left, and resets its own allocators and
 the caches of its view, which therefore must not count on being alone in `removeDeadEntries()` or `clear()`.
+One thread too many still counts as a core for each, here and for the shares of eden. The last to stop then sleeps.
 One that gets no task sleeps within a millisecond, and the conductor does its part. The other weak tables
 and the epilogue are still done by the conductor, heap after heap. A thread that conducts or helps is a thread of the collector and
 has no current VM (`ActAsCollectorScope`), except that of the heap whose caches it finalizes.
@@ -818,9 +819,10 @@ so a collection ends however fast the threads dirty their tables. No other pause
 On fewer than four cores, `SpaceTimeMutatorScheduler` stops the program every other millisecond while the collector marks. A group with threads is
 spared that until it has allocated a quarter of what survived the last full collection (at least 8 MB), or used half of the headroom.
 
-In a compiled program, a collection that expects to visit `minBytesToMarkInBatches` takes 64 cells at a time, with one fence for all
-of them, and marks their children afterwards (`BatchMarkAppender`), so that its cache misses overlap. `verifyGC` checks the result of
-such a collection, but not each visit. Where `numberOfGCMarkers` defaults to eight (not on Apple silicon), it is raised to half of the
+A compiled program marks with `SoloMarker` in every phase. While threads run, it blackens a batch of cells, fences once, and only then reads
+them, their `StructureID`s included. It sets marks atomically unless `Collector::marksAloneBesideMutators()`, which it asks again whenever it has donated.
+
+Where `numberOfGCMarkers` defaults to eight (not on Apple silicon), it is raised to half of the
 cores, up to 16. Whatever it is, markers beyond the eighth are only started when there is a gigabyte to visit.
 
 A `WeakMap` with 256 buckets or more is scanned once in a pause, in pieces that the markers share (`LargeWeakMaps`). Later rounds

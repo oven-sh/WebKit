@@ -55,8 +55,6 @@ public:
     ALWAYS_INLINE MarkStackArray::Cursor& cursor() LIFETIME_BOUND { return m_cursor; }
 
 private:
-    friend class BatchMarkAppender;
-
     void appendCell(JSCell*);
     void markAndPush(JSCell*);
     void pushNewlyMarkedCell(JSCell*, MarkedBlock&);

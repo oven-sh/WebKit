@@ -19,13 +19,15 @@ static ALWAYS_INLINE void prefetch(const void* pointer, ptrdiff_t offset = 0)
     __builtin_prefetch(std::bit_cast<const void*>(std::bit_cast<uintptr_t>(pointer) + offset));
 }
 
-template<typename Word>
+template<typename Word, bool hasCompany>
 static ALWAYS_INLINE Word wordAt(const JSCell* cell, size_t offset)
 {
-    return *std::bit_cast<const Word*>(std::bit_cast<uintptr_t>(cell) + offset);
+    auto* word = std::bit_cast<Word*>(std::bit_cast<uintptr_t>(cell) + offset);
+    return hasCompany ? std::bit_cast<Atomic<Word>*>(word)->loadRelaxed() : *word;
 }
 
 // Holds what changes all the time. Its address must not escape, or that leaves the registers.
+template<bool hasCompany>
 class SoloMarker::Appender {
 public:
     ALWAYS_INLINE explicit Appender(SoloMarker& marker)
@@ -104,7 +106,7 @@ public:
         else
             mark(cell, [](size_t) { });
     }
-    // Making its plan has marked it.
+    // Making its plan has marked it. If the cell has changed Structure since, that is as if it had after its visit.
     ALWAYS_INLINE void appendStructure(Structure*) { }
 
     ALWAYS_INLINE void setCurrentCell(JSCell* cell) { m_currentCell = cell; }
@@ -134,17 +136,45 @@ private:
         m_bytes = m_marker.m_bytesMarkedInVM;
     }
 
+    ALWAYS_INLINE bool trySetMarkInCompany(HeapCell* cell, MarkedBlock::Header& header)
+    {
+        // Another marker clears the marks of a block, and then sets its version.
+        HeapVersion version;
+        Dependency dependency = Dependency::loadAndFence(&header.m_markingVersion, version);
+        if (version != m_markingVersion) [[unlikely]] {
+            prepareBlockOf(cell);
+            WTF::loadLoadFence();
+        }
+        uintptr_t atom = std::bit_cast<uintptr_t>(cell) / MarkedBlock::atomSize;
+        auto* word = std::bit_cast<Atomic<uint64_t>*>(dependency.consume(header.m_marks.storage().data() + atom % MarkedBlock::atomsPerBlock / 64));
+        uint64_t marks = word->loadRelaxed();
+        if (marks >> atom % 64 & 1)
+            return false;
+        if (m_marker.m_othersMark) {
+            uint64_t bit = 1ull << WTF::opaque(atom) % 64;
+            return !(word->exchangeOr<MemoryOrder::Relaxed>(bit) & bit);
+        }
+        // Mutators only read marks.
+        word->storeRelaxed(marks | 1ull << WTF::opaque(atom) % 64);
+        return true;
+    }
+
     ALWAYS_INLINE void mark(HeapCell* cell, const auto& didMark)
     {
         MarkedBlock& block = cell->markedBlock();
         MarkedBlock::Header& header = block.header();
-        if (header.m_markingVersion != m_markingVersion) [[unlikely]]
-            prepareBlockOf(cell);
-        uintptr_t atom = std::bit_cast<uintptr_t>(cell) / MarkedBlock::atomSize;
-        uint64_t& word = header.m_marks.storage().data()[atom % MarkedBlock::atomsPerBlock / 64];
-        if (word >> atom % 64 & 1)
-            return;
-        word |= 1ull << WTF::opaque(atom) % 64;
+        if constexpr (hasCompany) {
+            if (!trySetMarkInCompany(cell, header))
+                return;
+        } else {
+            if (header.m_markingVersion != m_markingVersion) [[unlikely]]
+                prepareBlockOf(cell);
+            uintptr_t atom = std::bit_cast<uintptr_t>(cell) / MarkedBlock::atomSize;
+            uint64_t& word = header.m_marks.storage().data()[atom % MarkedBlock::atomsPerBlock / 64];
+            if (word >> atom % 64 & 1)
+                return;
+            word |= 1ull << WTF::opaque(atom) % 64;
+        }
         if (header.m_vm != m_marker.m_vm) [[unlikely]]
             prepareBlockOf(cell);
         size_t size = header.m_cellSize;
@@ -177,13 +207,16 @@ SoloMarker::~SoloMarker()
     secureZeroSpan(std::span { m_batch });
 }
 
+ALWAYS_INLINE bool SoloMarker::isEnabledFor(SlotVisitor& visitor)
+{
+    if (visitor.m_validatesCellVisits && !Options::verifySoloMarking())
+        return false;
+    return Options::useSoloMarking() && !visitor.isAnalyzingHeap();
+}
+
 bool SoloMarker::canDrain(SlotVisitor& visitor)
 {
-    if (visitor.m_drainMode == SlotVisitor::DrainMode::Validating && !Options::verifySoloMarking())
-        return false;
-    if (visitor.m_drainMode == SlotVisitor::DrainMode::Batches && !Options::minBytesToMarkInBatches())
-        return false;
-    return Options::useSoloMarking() && !visitor.isAnalyzingHeap() && visitor.collector().marksAlone(visitor);
+    return isEnabledFor(visitor) && visitor.collector().marksAlone(visitor);
 }
 
 void SoloMarker::flushBytes()
@@ -220,10 +253,12 @@ NEVER_INLINE void SoloMarker::spill(size_t count)
 
 NEVER_INLINE void SoloMarker::makePlan(Plan& plan, JSCell* cell)
 {
-    Structure* structure = cell->structureID().decontaminate().decode();
+    // Read once, since a mutator can change it. A plan in the place of another is merely not found again.
+    uint32_t structureID = wordAt<uint32_t, true>(cell, JSCell::structureIDOffset());
+    Structure* structure = std::bit_cast<StructureID>(structureID).decontaminate().decode();
     m_visitor.appendHiddenUnbarriered(structure);
     plan = { };
-    plan.structureID = cell->structureID().bits();
+    plan.structureID = structureID;
     plan.kind = Plan::Kind::Other;
     // A load of the header would wait for the store of the cell's state.
     plan.offsetOfMore = sizeof(JSCell);
@@ -266,11 +301,19 @@ NEVER_INLINE void SoloMarker::makePlan(Plan& plan, JSCell* cell)
 #endif
 }
 
+template<bool hasCompany>
 NEVER_INLINE void SoloMarker::visitWithoutPlans(std::span<JSCell*> cells)
 {
-    Appender appender(*this);
+    Appender<hasCompany> appender(*this);
     m_bytesVisited -= cells.size() * usualCellSize;
+    size_t limit = m_bytesVisited + bytesBetweenLooksAtClock;
     for (JSCell* cell : cells) {
+        // A batch of large arrays would keep the other markers idle, and the threads stopped.
+        if (hasCompany && m_bytesVisited > limit) [[unlikely]] {
+            cell->setCellState(CellState::PossiblyGrey);
+            (m_visitor.isFirstVisit() ? m_visitor.collectorMarkStack() : m_visitor.mutatorMarkStack()).append(cell);
+            continue;
+        }
         Structure* structure = cell->structureID().decontaminate().decode();
         CellVisitKind kind = structure->cellVisitKind();
         m_bytesVisited += cell->isPreciseAllocation() ? cell->preciseAllocation().cellSize() : cell->markedBlock().header().m_cellSize;
@@ -283,9 +326,11 @@ NEVER_INLINE void SoloMarker::visitWithoutPlans(std::span<JSCell*> cells)
 }
 
 // Returns false once there is nothing left.
+template<bool hasCompany>
 NEVER_INLINE bool SoloMarker::drainUntil(MarkStackArray& stack, size_t bytesVisited)
 {
-    Appender appender(*this);
+    Appender<hasCompany> appender(*this);
+    bool mutatorsMayRun = hasCompany && !m_visitor.mutatorsAreStopped();
     while (m_bytesVisited < bytesVisited) {
         size_t size = m_visitor.isFirstVisit() ? std::min<size_t>(appender.top - m_stack.data(), batchSize) : 0;
         appender.top -= size;
@@ -299,29 +344,38 @@ NEVER_INLINE bool SoloMarker::drainUntil(MarkStackArray& stack, size_t bytesVisi
             return false;
         m_bytesVisited += size * usualCellSize;
 
+        if (mutatorsMayRun) {
+            // Marks, then states, then loads from the cells: the reverse of a write barrier.
+            WTF::storeStoreFence();
+            for (JSCell* cell : std::span { m_batch.data(), size })
+                cell->setCellState(CellState::PossiblyBlack);
+            WTF::storeLoadFence();
+        }
+
         // Those with storage of their own come last, when it has arrived.
         JSCell** endOfLater = m_batch.data();
         for (JSCell* cell : std::span { m_batch.data(), size }) {
-            uint32_t structureID = cell->structureID().bits();
+            uint32_t structureID = wordAt<uint32_t, hasCompany>(cell, JSCell::structureIDOffset());
             Plan& plan = m_plans[structureID / 32 % m_plans.size()];
             if (plan.structureID != structureID) [[unlikely]]
                 makePlan(plan, cell);
-            cell->setCellState(CellState::PossiblyBlack);
+            if (!mutatorsMayRun)
+                cell->setCellState(CellState::PossiblyBlack);
 
 #if ENABLE(AOT)
             if (plan.kind == Plan::Kind::Fields) [[likely]] {
-                if (uint64_t more = wordAt<uint64_t>(cell, plan.offsetOfMore) & plan.bitsOfMore) [[unlikely]] {
+                if (uint64_t more = wordAt<uint64_t, hasCompany>(cell, plan.offsetOfMore) & plan.bitsOfMore) [[unlikely]] {
                     // Usually that word is the narrow reference to an extension.
                     prefetch(MarkedBlockCage::decode(cageBaseOf(cell), static_cast<uint32_t>(more | more >> 32)), AOT::offsetOfEmptyExtensionInCage);
                     *endOfLater++ = cell;
                     continue;
                 }
                 for (uint64_t fields = plan.wideFields; fields; fields &= fields - 1) {
-                    if (uint64_t bits = wordAt<uint64_t>(cell, std::countr_zero(fields) * sizeof(uint64_t)); Appender::isCell(bits))
+                    if (uint64_t bits = wordAt<uint64_t, hasCompany>(cell, std::countr_zero(fields) * sizeof(uint64_t)); appender.isCell(bits))
                         appender.markAndPush(std::bit_cast<JSCell*>(bits));
                 }
                 for (uint64_t fields = plan.narrowFields; fields; fields &= fields - 1) {
-                    if (uint32_t index = wordAt<uint32_t>(cell, std::countr_zero(fields) * sizeof(uint32_t)); index >= MarkedBlockCage::minIndex)
+                    if (uint32_t index = wordAt<uint32_t, hasCompany>(cell, std::countr_zero(fields) * sizeof(uint32_t)); index >= MarkedBlockCage::minIndex)
                         appender.markAndPush(MarkedBlockCage::decode(cageBaseOf(cell), index));
                 }
                 appender.makeRoom();
@@ -346,7 +400,7 @@ NEVER_INLINE bool SoloMarker::drainUntil(MarkStackArray& stack, size_t bytesVisi
         }
         if (endOfLater != m_batch.data()) {
             appender.store();
-            visitWithoutPlans({ m_batch.data(), endOfLater });
+            visitWithoutPlans<hasCompany>({ m_batch.data(), endOfLater });
             appender.load();
         }
     }
@@ -356,12 +410,34 @@ NEVER_INLINE bool SoloMarker::drainUntil(MarkStackArray& stack, size_t bytesVisi
 size_t SoloMarker::drain(SlotVisitor& visitor, MarkStackArray& stack, size_t bytes, MonotonicTime timeout)
 {
     SoloMarker marker(visitor);
-    while (marker.drainUntil(stack, std::min(bytes, marker.m_bytesVisited + bytesBetweenLooksAtClock))) {
+    while (marker.drainUntil<false>(stack, std::min(bytes, marker.m_bytesVisited + bytesBetweenLooksAtClock))) {
         if (marker.m_bytesVisited >= bytes || hasElapsed(timeout))
             break;
     }
     dataLogIf(Options::verifySoloMarking() && Options::logGC(), "solo=", marker.m_bytesVisited, " ");
     return marker.m_bytesVisited;
+}
+
+NEVER_INLINE bool SoloMarker::tryDrainInCompany(SlotVisitor& visitor, MarkStackArray& stack, MonotonicTime timeout)
+{
+    if (!isEnabledFor(visitor))
+        return false;
+    constexpr size_t bytesBetweenDonations = 8 * KB;
+    SoloMarker marker(visitor);
+    for (;;) {
+        marker.m_othersMark = !visitor.collector().marksAloneBesideMutators(visitor);
+        if (!marker.drainUntil<true>(stack, marker.m_bytesVisited + bytesBetweenDonations) || hasElapsed(timeout))
+            break;
+        // What the mutators keep storing to is best left grey until the new cells are done.
+        if (!visitor.isFirstVisit() && !visitor.mutatorsAreStopped())
+            break;
+        if (Options::numberOfGCMarkers() > 1 && visitor.m_donatesWhileDraining && !visitor.correspondingGlobalStack(stack).size()) {
+            marker.spill(marker.m_top - marker.m_stack.data());
+            visitor.donateKnownParallel();
+        }
+    }
+    dataLogIf(Options::verifySoloMarking() && Options::logGC(), marker.m_othersMark ? "beside markers=" : "beside mutators=", marker.m_bytesVisited, " ");
+    return true;
 }
 
 } // namespace JSC
