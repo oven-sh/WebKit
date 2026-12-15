@@ -908,7 +908,13 @@ struct WaysOutOfFieldThatDifferenceNames {
     JumpList& isNotAsked;
 };
 
-static void readFieldThatDifferenceNames(StubAssembler& jit, const RegistersOfFieldThatDifferenceNames& registersAtSite, WaysOutOfFieldThatDifferenceNames ways, Jump isOwnNarrowReferenceByStructure, Jump isOwnInt32ByStructure, Jump isOwnFieldInExtensionByStructure)
+struct ReadsOfFieldByStructure {
+    Label narrowReference;
+    Label int32;
+    Label inExtension;
+};
+
+static ReadsOfFieldByStructure readFieldThatDifferenceNames(StubAssembler& jit, const RegistersOfFieldThatDifferenceNames& registersAtSite, WaysOutOfFieldThatDifferenceNames ways, Jump isOwnNarrowReferenceByStructure, Jump isOwnInt32ByStructure, Jump isOwnFieldInExtensionByStructure)
 {
     const GPRReg receiver = registersAtSite.receiver;
     const GPRReg difference = registersAtSite.difference;
@@ -927,8 +933,13 @@ static void readFieldThatDifferenceNames(StubAssembler& jit, const RegistersOfFi
         .numberScratch = jit.allocateScratch(FPRInfo::fpRegT1),
     };
     FieldReadExits exits;
+    ReadsOfFieldByStructure reads;
     auto readWhereDifferenceNames = [&](SlotRepresentation representation) {
         Jump isOfAnotherForm = jit.branch32(CCallHelpers::NotEqual, difference, TrustedImm32(static_cast<int32_t>(SiteAnswers::bitTurnedForSlotInCell(representation))));
+        if (representation == SlotRepresentation::OptionalCell32)
+            reads.narrowReference = jit.label();
+        if (representation == SlotRepresentation::OptionalInt32)
+            reads.int32 = jit.label();
         if (representation == SlotRepresentation::OptionalCell32 && isOwnNarrowReferenceByStructure.isSet())
             isOwnNarrowReferenceByStructure.link(&jit);
         if (representation == SlotRepresentation::OptionalInt32 && isOwnInt32ByStructure.isSet())
@@ -947,6 +958,7 @@ static void readFieldThatDifferenceNames(StubAssembler& jit, const RegistersOfFi
     readWhereDifferenceNames(SlotRepresentation::OptionalInt32);
     readWhereDifferenceNames(SlotRepresentation::OptionalCell32);
     Jump isNotInExtension = jit.branch32(CCallHelpers::NotEqual, difference, TrustedImm32(static_cast<int32_t>(SiteAnswers::bitTurnedForFieldInExtension)));
+    reads.inExtension = jit.label();
     if (isOwnFieldInExtensionByStructure.isSet())
         isOwnFieldInExtensionByStructure.link(&jit);
     jit.load32(Address(receiver, offsetOfFirstField), extension);
@@ -966,6 +978,7 @@ static void readFieldThatDifferenceNames(StubAssembler& jit, const RegistersOfFi
     ways.isNotAnswered.append(jit.jump());
     ways.slotIsEmpty.append(exits.isAbsent);
     ways.isNotAsked.append(exits.cannot);
+    return reads;
 }
 
 static void returnFieldUnlessSlotIsEmpty(StubAssembler& jit, GPRReg receiver, GPRReg offset, GPRReg value, GPRReg result, JumpList& slotIsEmpty)
@@ -1020,16 +1033,8 @@ struct ReadAtSiteInWork {
 
     void returnUndefined() const
     {
-        if (!asksTruth) {
-            jit.move(TrustedImm64(JSValue::ValueUndefined), result);
-            jit.returnToCaller();
-            return;
-        }
-        RELEASE_ASSERT(signatureOf(valueIsTruthy()).trueCondition == CCallHelpers::NonZero);
-        jit.move(TrustedImm32(0), result);
-        jit.goOnAtEveryReturnIn(std::nullopt);
-        jit.returnFlagsTest32(result, TrustedImm32(1));
-        jit.goOnAtEveryReturnIn(valueIsTruthy());
+        jit.move(TrustedImm64(JSValue::ValueUndefined), result);
+        jit.returnSmallValueToCaller();
     }
 
     void goOnBehindSite(WayBehindSite way) const
@@ -1261,7 +1266,7 @@ void generateReadAnswerAtSite(StubAssembler& jit)
         jit.load64(Address(receiver, JSArrayBufferView::offsetOfLength()), operand);
         isNotAsked.append(jit.branch64(CCallHelpers::Above, operand, TrustedImm32(std::numeric_limits<int32_t>::max())));
         boxInt32(jit, operand, result);
-        jit.returnToCaller();
+        jit.returnInt32ToCaller();
         break;
     case Form::GetterInStorageOfHolder: {
         const GPRReg index = loadStorageOfHolderAndIndex();
@@ -1290,14 +1295,10 @@ void generateReadAnswerAtSite(StubAssembler& jit)
         readTypedSlot(SlotRepresentation::OptionalInt32);
         break;
     case Form::OwnValueInStorage:
-        if (use == SiteUse::ReadUnderNameOfField) {
-            jit.loadPtr(Address(receiver, JSObject::butterflyOffset()), key);
-            jit.signExtend32ToPtr(operand, operand);
-            jit.load64(BaseIndex(key, operand, CCallHelpers::TimesEight), result);
-            jit.returnToCaller();
-            break;
-        }
-        read.goOnBehindSite(WayBehindSite::AfterMiss);
+        jit.loadPtr(Address(receiver, JSObject::butterflyOffset()), key);
+        jit.signExtend32ToPtr(operand, operand);
+        jit.load64(BaseIndex(key, operand, CCallHelpers::TimesEight), result);
+        jit.returnToCaller();
         break;
     case Form::Nothing: {
         const GPRReg object = gprOf(firstStubOperandRegister);
@@ -1763,6 +1764,13 @@ void generateReadAtSiteRunningNoCode(StubAssembler& jit)
         hasOtherName.link(&jit);
         isNoOwnValueInStorage.link(&jit);
     };
+    auto askFieldTable = [&] {
+        loadNameOfSiteOrMark(jit, distance, key, operand);
+        JumpList isNotInFieldTable;
+        isNotInFieldTable.append(jit.branch32(CCallHelpers::Above, key, TrustedImm32(RowDisplacementTable::maxColumn)));
+        returnFieldByTable(jit, { .receiver = receiver, .name = key, .index = difference, .table = cellOfFront, .nameHasColumn = true, .receiverIsCell = true, .receiverIsCompiledObject = true }, isNotInFieldTable);
+        isNotInFieldTable.link(&jit);
+    };
     auto branchIfOfForm = [&](Form asked) {
         return jit.branch32(CCallHelpers::Equal, key, TrustedImm32(static_cast<int32_t>(SiteAnswers::bitsOf(use, asked))));
     };
@@ -1829,7 +1837,7 @@ void generateReadAtSiteRunningNoCode(StubAssembler& jit)
         askAnswerByShape();
     isMiss.append(jit.branchTest32(CCallHelpers::NonZero, difference, TrustedImm32(static_cast<int32_t>(~SiteAnswers::bitsTurnedForAnswersByShape))));
     jit.load32(answers.word(offsetOfFirstAnswer + OBJECT_OFFSETOF(SiteAnswers::Answer, operand)), operand);
-    readFieldThatDifferenceNames(jit, { receiver, difference, operand, key, place, extension, result, result }, { isNoHit, isMiss, isNoHit }, isOwnNarrowReference, isOwnInt32, isOwnFieldInExtension);
+    const ReadsOfFieldByStructure readsTypedField = readFieldThatDifferenceNames(jit, { receiver, difference, operand, key, place, extension, result, result }, { isNoHit, isMiss, isNoHit }, isOwnNarrowReference, isOwnInt32, isOwnFieldInExtension);
 
     isMiss.link(&jit);
     static_assert(WideSiteAnswers::numberOfFurtherAnswers == 2 && !(WideSiteAnswers::numberOfStructuresThatLackName % 2));
@@ -1867,12 +1875,16 @@ void generateReadAtSiteRunningNoCode(StubAssembler& jit)
             hasFormAndOperand.append(jit.jump());
     }
     hasFormAndOperand.link(&jit);
-    static_assert(WideSiteAnswers::formsOfFurtherAnswers == std::array { Form::ExtraValueInCell, Form::OwnFieldInCell, Form::OwnValueInCell, Form::ExtraValueInStorage, Form::ValueInWordOfCage, Form::Nothing });
+    static_assert(WideSiteAnswers::formsOfFurtherAnswers == std::array { Form::ExtraValueInCell, Form::OwnFieldInCell, Form::OwnValueInCell, Form::ExtraValueInStorage, Form::ValueInWordOfCage, Form::Nothing, Form::OwnNarrowReferenceInCell, Form::OwnInt32InCell, Form::OwnFieldInExtension, Form::OwnValueInStorage });
     branchIfOfForm(Form::OwnFieldInCell).linkTo(readsOwnField, &jit);
+    branchIfOfForm(Form::OwnNarrowReferenceInCell).linkTo(readsTypedField.narrowReference, &jit);
+    branchIfOfForm(Form::OwnInt32InCell).linkTo(readsTypedField.int32, &jit);
+    branchIfOfForm(Form::OwnFieldInExtension).linkTo(readsTypedField.inExtension, &jit);
     branchIfOfForm(Form::OwnValueInCell).linkTo(readsOwnValueInCell, &jit);
     branchIfOfForm(Form::ValueInWordOfCage).linkTo(readsWordOfCage, &jit);
     Jump isExtraValueInStorage = branchIfOfForm(Form::ExtraValueInStorage);
     Jump isExtraValueInCell = branchIfOfForm(Form::ExtraValueInCell);
+    Jump isOwnValueInStorage = branchIfOfForm(Form::OwnValueInStorage);
     {
         Jump hasNoIndex = jit.branch32(CCallHelpers::BelowOrEqual, key, TrustedImm32(std::numeric_limits<uint8_t>::max()));
         jit.move(key, difference);
@@ -1887,6 +1899,12 @@ void generateReadAtSiteRunningNoCode(StubAssembler& jit)
         hasNoIndex.link(&jit);
     }
     isNoHit.append(jit.jump());
+    isOwnValueInStorage.link(&jit);
+    jit.loadPtr(Address(receiver, JSObject::butterflyOffset()), key);
+    jit.signExtend32ToPtr(operand, operand);
+    jit.load64(BaseIndex(key, operand, CCallHelpers::TimesEight), result);
+    jit.returnToCaller();
+
     isExtraValueInCell.link(&jit);
     isExtraValueInCellOfNarrowRecord.link(&jit);
     auto loadExtraProperties = [&] {
@@ -1919,6 +1937,7 @@ void generateReadAtSiteRunningNoCode(StubAssembler& jit)
     hasNoMoreAnswers.link(&jit);
     isMissOfWideRecord.link(&jit);
     jit.move(receiver, result);
+    Jump isCompiledObject = jit.branchTest8(CCallHelpers::NonZero, Address(result, offsetOfShapeWord + 3), TrustedImm32(compiledObjectShapeBit >> 24));
     isNoHit.append(jit.branchIfNotObject(result));
     jit.load16(BaseIndex(instanceGPR, distance, CCallHelpers::TimesOne), scratchOfMiss);
     Jump hasAnswers = jit.branchTest32(CCallHelpers::NonZero, scratchOfMiss);
@@ -1929,14 +1948,23 @@ void generateReadAtSiteRunningNoCode(StubAssembler& jit)
 
     hasAnswers.link(&jit);
     Jump hasAnswersOfItsOwn = jit.branch32(CCallHelpers::NotEqual, scratchOfMiss, TrustedImm32(indexOfSiteAnswersThatHoldNothing));
+    Label countsBeforeFront = jit.label();
     countMissAtSite(jit, result, distance, key, operand, use, whatStubDoes);
     askFrontOfTables();
     isNoHit.append(jit.jump());
 
     hasAnswersOfItsOwn.link(&jit);
+    const AnswersOfStub answersThatMissed = AnswersOfStub::atLoadedIndex(jit, scratchOfMiss);
+    jit.branchTest32(CCallHelpers::Zero, answersThatMissed.word(offsetOfSecondAnswer)).linkTo(countsBeforeFront, &jit);
     askFrontOfTables();
     jit.move(receiver, result);
     countMissAtSite(jit, result, distance, key, operand, use, whatStubDoes);
+    isNoHit.append(jit.jump());
+
+    isCompiledObject.link(&jit);
+    countMissAtSite(jit, result, distance, key, operand, use, whatStubDoes);
+    askFieldTable();
+    askFrontOfTables();
     isNoHit.link(&jit);
     jit.move(TrustedImm32(0), result);
     jit.returnToCaller();
@@ -2073,6 +2101,9 @@ void generateFindsNameAtSite(StubAssembler& jit)
         hasFurtherAnswer[index].link(&jit);
         static_assert(!OBJECT_OFFSETOF(WideSiteAnswers::FormOfFurtherAnswer, bits) && sizeof(WideSiteAnswers::FormOfFurtherAnswer::bits) == 1);
         jit.load8(answers.word(OBJECT_OFFSETOF(WideSiteAnswers, formsOfFurtherAnswersHeld) + index * sizeof(WideSiteAnswers::FormOfFurtherAnswer)), key);
+        Jump isNotInStorage = jit.branch32(CCallHelpers::NotEqual, key, TrustedImm32(static_cast<int32_t>(SiteAnswers::bitsOf(use, Form::OwnValueInStorage))));
+        answer(true);
+        isNotInStorage.link(&jit);
         jit.load32(answers.word(OBJECT_OFFSETOF(WideSiteAnswers, operandsOfFurtherAnswers) + index * sizeof(uint32_t)), operand);
         jit.jump().linkTo(asksFormAndOperand, &jit);
     }

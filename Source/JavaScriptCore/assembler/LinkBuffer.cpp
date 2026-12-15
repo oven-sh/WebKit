@@ -881,7 +881,7 @@ void LinkBuffer::takeRecords(MacroAssembler&) { RELEASE_ASSERT_NOT_REACHED(); }
 void LinkBuffer::finalizeRecords() { RELEASE_ASSERT_NOT_REACHED(); }
 void LinkBuffer::recordExternalLink(AssemblerLabel, const void*) { RELEASE_ASSERT_NOT_REACHED(); }
 void LinkBuffer::didLinkCall(Call, AssemblerLabel, const void*) { RELEASE_ASSERT_NOT_REACHED(); }
-void LinkBuffer::didLinkJump(Jump, AssemblerLabel, BranchEncoding, const void*) { RELEASE_ASSERT_NOT_REACHED(); }
+void LinkBuffer::didLinkJump(Jump, TypeOfJump, AssemblerLabel, BranchEncoding, const void*) { RELEASE_ASSERT_NOT_REACHED(); }
 
 #endif // CPU(X86_64) || CPU(ARM64)
 

@@ -24,6 +24,7 @@ static constexpr uint8_t lastByteOfPMOVSXDQ = 0x25;
 static constexpr uint8_t lastByteOfUNPCKLPD = 0x14;
 static constexpr uint8_t lastByteOfSQRTPD = 0x51;
 static constexpr uint8_t lastByteOfPMULLD = 0x40;
+static constexpr uint8_t lastByteOfPCMPGTD = 0x66;
 static constexpr uint8_t swapHalves = 0x4e;
 
 template<typename Functor>
@@ -343,6 +344,33 @@ LValue VectorOutput::shiftWords([[maybe_unused]] bool isLeft, LValue words, [[ma
         } else
             RELEASE_ASSERT_NOT_REACHED();
     });
+}
+
+LValue VectorOutput::compareWords(LValue left, LValue right)
+{
+    Machine::PatchOperation* result = m_out.patchpoint(Machine::Vector128);
+    result->appendSomeRegister(left);
+    result->appendSomeRegister(right);
+    result->effects = Machine::Effects::none();
+    result->setRunsWithoutFrame(true);
+    result->setGenerator([](CCallHelpers& jit, const Machine::PatchParameters& params) {
+        AllowMacroScratchRegisterUsage allowScratch(jit);
+        FPRReg destination = params[0].fpr();
+        FPRReg left = params[1].fpr();
+        FPRReg right = params[2].fpr();
+        if (isARM64()) {
+            jit.compareIntegerVector(CCallHelpers::GreaterThan, { SIMDLane::i32x4, SIMDSignMode::Signed }, left, right, destination);
+            return;
+        }
+        if (destination == right && destination != left) {
+            jit.moveVector(right, MacroAssembler::fpTempRegister);
+            right = MacroAssembler::fpTempRegister;
+        }
+        if (destination != left)
+            jit.moveVector(left, destination);
+        jit.x86Assembler().vectorOp_rr(true, false, lastByteOfPCMPGTD, right, destination);
+    });
+    return result;
 }
 
 LValue VectorOutput::reduceWords(Opcode opcode, LValue words)

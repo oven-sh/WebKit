@@ -97,6 +97,16 @@ public:
     Label moveSignedPCRelativeAddress(PCRelativeReach reach) { return as<MacroAssemblerARM64>().moveSignedPCRelativeAddress(reach); }
 #endif
 
+#if ENABLE(BRANCH_TARGET_IDENTIFICATION)
+    void emitIndirectCallTarget() { as<MacroAssemblerARM64>().emitIndirectCallTarget(); }
+    void emitIndirectJumpTarget() { as<MacroAssemblerARM64>().emitIndirectJumpTarget(); }
+    void emitIndirectCallOrJumpTarget() { as<MacroAssemblerARM64>().emitIndirectCallOrJumpTarget(); }
+#else
+    void emitIndirectCallTarget() { }
+    void emitIndirectJumpTarget() { }
+    void emitIndirectCallOrJumpTarget() { }
+#endif
+
     AssemblerBuffer& buffer() { return isForARM64() ? arm64Assembler().buffer() : x86Assembler().buffer(); }
     size_t codeSize() const { return const_cast<TargetAssembler*>(this)->buffer().codeSize(); }
     const AssemblerPolicy& policy() const { return as<AbstractMacroAssemblerBase>().policy(); }
@@ -150,6 +160,7 @@ public:
     Jump branch32(RelationalCondition, PlaceOperand, GPRReg right);
     Jump branch32(RelationalCondition, PlaceOperand, TrustedImm32);
     Jump branchPtr(RelationalCondition, PlaceOperand, GPRReg right);
+    Jump branchTest32(ResultCondition, PlaceOperand);
     void xor32(PlaceOperand, GPRReg dest);
     void load8(PlaceOperand, GPRReg dest);
     void load16(PlaceOperand, GPRReg dest);
@@ -192,6 +203,7 @@ private:
     macro(bool, hasBranchOutOfReach, (), ()) \
     macro(bool, hasProcessAddress, (), ()) \
     macro(const AssemblerPolicy&, policy, (), ()) \
+    macro(void*, debugAddress, (), ()) \
     macro(size_t, size, (), ()) \
     macro(uint32_t, offsetOf, (JSC::MacroAssemblerOperands::Label label), (label)) \
     macro(bool, link, (JSC::MacroAssemblerOperands::Label site, RelocationKind kind, JSC::MacroAssemblerOperands::Label target), (site, kind, target)) \

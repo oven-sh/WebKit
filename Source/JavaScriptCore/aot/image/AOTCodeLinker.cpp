@@ -433,9 +433,11 @@ struct CodeLinker {
                 continue;
             int32_t distance = static_cast<int32_t>(static_cast<uint32_t>(*target));
             bool isApplied;
-            if (std::is_same_v<MacroAssemblerType, MacroAssemblerARM64> && relocation.space == SymbolSpace::InstanceWord && isFarInstanceWord(distance))
+            if (std::is_same_v<MacroAssemblerType, MacroAssemblerARM64> && needsLiteral(relocation, static_cast<uint32_t>(*target)))
                 isApplied = applyToFarInstanceWord(piece, relocation, distance, numberOfDetoursTaken);
             else {
+                if (std::is_same_v<MacroAssemblerType, MacroAssemblerARM64> && isShortNumberMove(relocation))
+                    target = encodeShortMove(relocation, static_cast<uint32_t>(*target));
                 isApplied = withKindAsConstant(relocation.kind, [&](auto kind) ALWAYS_INLINE_LAMBDA {
                     [[clang::always_inline]] return MacroAssemblerType::applyRelocation(kind, code, piece.start + relocation.offset, *target);
                 });
@@ -449,9 +451,8 @@ struct CodeLinker {
         return piece.relocations.size() - numberApplied;
     }
 
-    [[nodiscard]] bool writeVeneer(FunctionID function, size_t at, size_t target) const
+    [[nodiscard]] bool writeVeneer(FunctionID function, const RelocatableCode& veneer, size_t at, size_t target) const
     {
-        const RelocatableCode& veneer = inputs.templates.veneer;
         write(at, veneer.bytes.span());
         if (applyRelocation(code, at, veneer.relocations[0], target))
             return true;
@@ -465,7 +466,7 @@ struct CodeLinker {
         uint64_t numberNotWritten = 0;
         for (size_t index = 0; index < targets.size(); ++index) {
             if (std::optional<size_t> place = placeOf(targets[index])) {
-                numberNotWritten += !writeVeneer(function, firstVeneer + index * sizeOfVeneer(), *place);
+                numberNotWritten += !writeVeneer(function, inputs.templates.veneer, firstVeneer + index * sizeOfVeneer(), *place);
                 continue;
             }
             context.diagnostics().add(InternalError { .kind = InternalErrorKind::RelocationNotApplied, .function = function, .detail = makeString("a veneer has no target: "_s, describeMissingEntry(targets[index])) });
@@ -500,8 +501,17 @@ struct CodeLinker {
         uint64_t numberNotApplied = linkPart("stubs"_s, copy, stubs, { });
         if (size_t firstCopy = layout.sharedCodeCopies[0]; copy != firstCopy) {
             for (const StubEntryRange& entry : sharedCode.blob.entriesInFrontOfSingleReturnSites) {
-                RELEASE_ASSERT(entry.offset + sizeOfVeneer() <= entry.end);
-                numberNotApplied += !writeVeneer({ }, copy + entry.offset, firstCopy + entry.offset);
+                size_t veneerOffset = entry.offset;
+#if ENABLE(BRANCH_TARGET_IDENTIFICATION)
+                // Code near this copy takes the address of the entry in this copy.
+                if (isValidIndirectCallTarget(stubs.bytes.span(), entry.offset)) {
+                    constexpr auto bti = ARM64Assembler::BTI::Call;
+                    write(copy + veneerOffset, asByteSpan(bti));
+                    veneerOffset += sizeof(bti);
+                }
+#endif
+                RELEASE_ASSERT(veneerOffset + sizeOfVeneer() <= entry.end);
+                numberNotApplied += !writeVeneer({ }, inputs.templates.veneerForTarget(stubs.bytes.span(), entry.offset), copy + veneerOffset, firstCopy + entry.offset);
             }
         }
         size_t endOfParts = copy + stubs.bytes.size();

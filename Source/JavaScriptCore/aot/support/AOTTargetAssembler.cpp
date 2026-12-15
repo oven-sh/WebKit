@@ -179,6 +179,7 @@ ALWAYS_INLINE static auto withAddress(PlaceOperand place, const auto& functor)
 auto TargetAssembler::branch32(RelationalCondition condition, PlaceOperand place, GPRReg right) -> Jump { return withAddress(place, [&](auto address) { return branch32(condition, address, right); }); }
 auto TargetAssembler::branch32(RelationalCondition condition, PlaceOperand place, TrustedImm32 right) -> Jump { return withAddress(place, [&](auto address) { return branch32(condition, address, right); }); }
 auto TargetAssembler::branchPtr(RelationalCondition condition, PlaceOperand place, GPRReg right) -> Jump { return withAddress(place, [&](auto address) { return branchPtr(condition, address, right); }); }
+auto TargetAssembler::branchTest32(ResultCondition condition, PlaceOperand place) -> Jump { return withAddress(place, [&](auto address) { return branchTest32(condition, address); }); }
 auto TargetAssembler::xor32(PlaceOperand place, GPRReg dest) -> void { return withAddress(place, [&](auto address) { return xor32(address, dest); }); }
 auto TargetAssembler::load8(PlaceOperand place, GPRReg dest) -> void { return withAddress(place, [&](auto address) { return load8(address, dest); }); }
 auto TargetAssembler::load16(PlaceOperand place, GPRReg dest) -> void { return withAddress(place, [&](auto address) { return load16(address, dest); }); }

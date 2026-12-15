@@ -197,6 +197,7 @@ static bool engineHonorsTestingSwitch(Wire::TestingSwitch testingSwitch)
     case Wire::TestingSwitch::TreatLiteralFieldsAsDefined:
     case Wire::TestingSwitch::OverstateTypedArrayLength:
     case Wire::TestingSwitch::CheckDictionaryReadProofs:
+    case Wire::TestingSwitch::WaitInWalk:
         return true;
     }
     RELEASE_ASSERT_NOT_REACHED();
@@ -439,6 +440,7 @@ static bool engineHonorsCheck(Wire::CheckSet check)
     case Wire::CheckSet::ReplayFinalLoopVisits:
     case Wire::CheckSet::RepeatFittingLoopVisits:
     case Wire::CheckSet::FlowMonotonicity:
+    case Wire::CheckSet::ClaimsOfFlow:
         return true;
     case Wire::CheckSet::KeepGoing:
     case Wire::CheckSet::VerifyEachPass:
@@ -451,7 +453,6 @@ static bool engineHonorsCheck(Wire::CheckSet check)
     case Wire::CheckSet::DecidedComparisons:
     case Wire::CheckSet::SpillSlots:
     case Wire::CheckSet::AllocatedRegisters:
-    case Wire::CheckSet::ClaimsOfFlow:
         return false;
     }
     RELEASE_ASSERT_NOT_REACHED();

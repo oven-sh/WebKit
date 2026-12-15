@@ -34,7 +34,7 @@ const linesAboutThisProcess = new Map([
   ["machine/AOTMachineFrameChecker.cpp", 2],
   ["object/AOTCellFormat.cpp", 1],
   ["object/AOTCellFormat.h", 1],
-  ["object/AOTClosureWord.h", 7],
+  ["object/AOTClosureWord.h", 8],
   ["runtime/AOTBigIntArithmetic.h", 1],
   ["runtime/AOTEmptyPages.h", 1],
   ["runtime/AOTInstanceLayout.h", 3],
@@ -50,7 +50,8 @@ const testOfBuildMachine = new RegExp(
     String.raw`\b(?:TARGET_)?CPU\((?:X86|ARM)\w*\)`,
     String.raw`\b(?:__APPLE__|__aarch64__|__linux__|__x86_64__|_WIN32|_WIN64|AOT_LEAVES_PRESERVE_MOST|AOT_LOOP_POLLS_FAULT)\b`,
     String.raw`\b(?:hostArchitecture|isDarwin|isIOS|isLinuxOrFreeBSD|isWindows|targetOfThisBuild)\(\)`,
-    String.raw`\b(?:CPUFeatureSet::(?:buildTarget|host)|Reg::(?:first|last|maxIndex)|RegisterSet::all\w+)\(\)`,
+    String.raw`\b(?:CPUFeatureSet::(?:buildTarget|host)|Reg::(?:first|last|maxIndex))\(\)`,
+    String.raw`\bRegisterSet::(?!fromIterable\b)\w+\(`,
   ].join("|"),
   "g",
 );

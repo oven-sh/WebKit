@@ -57,15 +57,29 @@ static uint8_t numberOfRegisterParameters(const CodeGenerationInputs& inputs, Co
     return static_cast<uint8_t>(std::min<size_t>(numberOfArguments, numberOfArgumentGPRs));
 }
 
+// What ClosureWord::readsNoArgument() says. Such an entry may be told of arguments that were left where they are.
+static bool entryReadsNoArgument(const CodeGenerationInputs& inputs, CodeUnit unit)
+{
+    return unit.role == CodeRole::GenericCallEntry && !numberOfRegisterParameters(inputs, unit) && inputs.program.at(unit.function).readsNoArgumentValue();
+}
+
 void countEntryIntoCode(Machine::PatchOperation* count)
 {
     count->effects = Machine::Effects::none();
     count->effects.writesLocalState = true;
     count->setRunsWithoutFrame(true);
     count->clobber(TargetRegisters::macroClobberedGPRs());
-    count->setGenerator([](CCallHelpers& jit, const Machine::PatchParameters&) {
+    count->numGPScratchRegisters = 1;
+    count->setGenerator([](CCallHelpers& jit, const Machine::PatchParameters& params) {
         AllowMacroScratchRegisterUsage allowScratch(jit);
         jit.add64(CCallHelpers::TrustedImm32(1), CCallHelpers::Address(instanceGPR, AOT_INSTANCE_OFFSET(effectsNet.entriesIntoCode)));
+        GPRReg held = params.gpScratch(0);
+        jit.load64(CCallHelpers::Address(instanceGPR, AOT_INSTANCE_OFFSET(effectsNet.operationHeldToRunNoOtherCode)), held);
+        CCallHelpers::Jump isNotHeld = jit.branchTest64(CCallHelpers::Zero, held);
+        jit.store64(held, CCallHelpers::Address(instanceGPR, AOT_INSTANCE_OFFSET(effectsNet.operationThatRanOtherCode)));
+        jit.load64(CCallHelpers::Address(instanceGPR, AOT_INSTANCE_OFFSET(effectsNet.rowsOfOperationHeldToRunNoOtherCode)), held);
+        jit.store64(held, CCallHelpers::Address(instanceGPR, AOT_INSTANCE_OFFSET(effectsNet.rowsOfOperationThatRanOtherCode)));
+        isNotHeld.link(&jit);
     });
 }
 
@@ -135,7 +149,7 @@ Operand EntryEmitter::read(const ArgumentLocation& location, EntryConvention con
         case EntryConvention::Direct:
             return Operand(location.representation, loadStackWord());
         case EntryConvention::GenericRegisters:
-            RELEASE_ASSERT(location.representation == Representation::JSValue);
+            RELEASE_ASSERT(location.representation == Representation::JSValue && !entryReadsNoArgument(inputs(), m_unit));
             return either<Boxed>(below(word32(numberOfArgumentGPRs + location.stackIndex), m_argumentCount), [&] {
                 return Boxed(loadStackWord());
             }, [&] {
@@ -158,7 +172,7 @@ Word32 EntryEmitter::argumentCount() const
 
 Pointer EntryEmitter::argumentList() const
 {
-    RELEASE_ASSERT(m_argumentCount.value());
+    RELEASE_ASSERT(m_argumentCount.value() && !entryReadsNoArgument(inputs(), m_unit));
     return m_argumentList;
 }
 
@@ -215,7 +229,12 @@ bool readsCallerFrame(const CodeGenerationInputs& inputs, const Code& code)
 
 static uint8_t argumentsBorrowedThrough(const CodeGenerationInputs& inputs, CodeUnit unit)
 {
-    return unit.role == CodeRole::GenericCallEntry ? inputs.plan.conventions().genericEntry(unit).borrowedArguments : 0;
+    if (unit.role != CodeRole::GenericCallEntry)
+        return 0;
+    if (entryReadsNoArgument(inputs, unit))
+        return 1;
+    unsigned numberOfParameters = std::min<unsigned>(numberOfRegisterParameters(inputs, unit), ClosureWord::numberOfBorrowedArguments);
+    return static_cast<uint8_t>(inputs.plan.conventions().genericEntry(unit).borrowedArguments & ((1u << numberOfParameters) - 1));
 }
 
 static bool rowOfTailCallsThroughEntryEnds(const CodeGenerationInputs& inputs, CodeUnit unit)
@@ -243,6 +262,7 @@ static void emitArgumentRegisterSpill(CCallHelpers& jit, CodeRecords& records)
 {
     AllowMacroScratchRegisterUsage allowScratch(jit);
     records.entries.append(RecordedEntry { primaryEntry, jit.label() });
+    jit.emitIndirectCallTarget();
     emitSpillArgumentRegisters(jit);
     records.frame.stackUsedAtCalls += sizeOfSpilledArgumentRegisters;
     records.frame.spillsArgumentRegisters = true;
@@ -286,7 +306,9 @@ static void emitCallEntryMove(CCallHelpers& jit, const PendingCallEntryMove& mov
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-static bool emitFusedCallEntry(CCallHelpers& jit, const CodeGenerationInputs& inputs, FunctionID function)
+enum class NeedsIndirectCallTarget : bool { No, Yes };
+
+static bool emitFusedCallEntry(CCallHelpers& jit, const CodeGenerationInputs& inputs, FunctionID function, NeedsIndirectCallTarget needsIndirectCallTarget)
 {
     constexpr PerCPUGPR scratch { MacroAssembler::s_scratchRegister, MacroAssembler::dataTempRegister };
     const CallingConventions& conventions = inputs.plan.conventions();
@@ -326,6 +348,8 @@ static bool emitFusedCallEntry(CCallHelpers& jit, const CodeGenerationInputs& in
     if (pending.isEmpty())
         return false;
 
+    if (needsIndirectCallTarget == NeedsIndirectCallTarget::Yes)
+        jit.emitIndirectCallTarget();
     while (!pending.isEmpty()) {
         size_t ready = pending.findIf([&](const PendingCallEntryMove& move) {
             return std::ranges::none_of(pending, [&](const PendingCallEntryMove& other) {
@@ -562,7 +586,7 @@ void emitEntryWrittenByHand(CCallHelpers& jit, const CodeGenerationInputs& input
     for (size_t index = 0; index < questions.size(); ++index)
         emitQuestionOfEntry(jit, questions[index], scratch, ways[index]);
 
-    emitFusedCallEntry(jit, inputs, unit.function);
+    emitFusedCallEntry(jit, inputs, unit.function, NeedsIndirectCallTarget::No);
     if (frameIsSetUp)
         jit.emitFunctionEpilogue();
     records.stubCalls.jumpToFunction(jit, inputs.plan.conventions().genericEntry(unit).target, primaryEntry);
@@ -592,7 +616,7 @@ CCallHelpers::Jump emitEntryPreambles(CCallHelpers& jit, const CodeGenerationInp
     bool holdsFusedCallEntry = conventions.holdsFusedCallEntry(unit);
     RELEASE_ASSERT(!holdsFusedCallEntry || !spillsArgumentRegisters);
     CCallHelpers::Label startOfFusedCallEntry = jit.label();
-    bool fusedCallEntryMoves = holdsFusedCallEntry && emitFusedCallEntry(jit, inputs, unit.function);
+    bool fusedCallEntryMoves = holdsFusedCallEntry && emitFusedCallEntry(jit, inputs, unit.function, NeedsIndirectCallTarget::Yes);
     bool primaryEntryFollows = unit.role != CodeRole::ParameterGuard;
     CCallHelpers::Jump toPrimaryEntry;
     if (fusedCallEntryMoves) {

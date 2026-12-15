@@ -153,7 +153,8 @@ static unsigned fuseAddressBelow(ValueFacts* values, unsigned numberOfLeaves, co
     Operation* const* operandsOfSum = fusionChildrenOf(sum);
     const Operation* base = operandsOfSum[0];
     Operation* index = operandsOfSum[1];
-    if ((base->hasNoPosition() && base->opcode() != ArgumentReg && base->opcode() != AddressOf) || values[base->index()].has(ValueFlag::IsFused))
+    bool baseTakesRegister = !base->hasNoPosition() || base->opcode() == ArgumentReg || base->opcode() == AddressOf || (base->opcode() == InstanceAddressOf && access->offset());
+    if (!baseTakesRegister || values[base->index()].has(ValueFlag::IsFused))
         return 0;
 
     Operation* shift = nullptr;
