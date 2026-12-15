@@ -50,7 +50,7 @@ using FakeFunction = FakeObject<sizeof(JSFunction)>;
 using FakeBoundFunction = FakeObject<sizeof(JSBoundFunction)>;
 using FakeExecutable = FakeObject<sizeof(NativeExecutable)>;
 
-enum class StructureOf : uint8_t { PlainClosure, SlimClosure, AsyncClosure, SlimClosureWithProperties, ClosureOfOtherRealm, HostFunction, BoundFunction, OtherFunction, Object };
+enum class StructureOf : uint8_t { PlainClosure, SlimClosure, AsyncClosure, SlimClosureWithProperties, ClosureOfOtherRealm, HostFunction, FFIFunction, BoundFunction, OtherFunction, Object };
 constexpr unsigned numberOfStructures = static_cast<unsigned>(StructureOf::Object) + 1;
 
 struct HostCall {
@@ -84,6 +84,7 @@ public:
         instance.functionTables.closureWords = m_closureWords.data();
         instance.classes.heirTemplates = m_heirTemplates.data();
         instance.realm.hostFunctionStructureID = idOf(StructureOf::HostFunction);
+        instance.realm.ffiFunctionStructureID = idOf(StructureOf::FFIFunction);
         instance.realm.boundFunctionStructureID = idOf(StructureOf::BoundFunction);
         instance.realm.functionPrototypeCall = std::bit_cast<JSCell*>(m_functionPrototypeCall.address());
     }
@@ -334,7 +335,7 @@ static void testCallsOfHostFunctions(bool hasOneInstance)
     executable.setHeader(0, NativeExecutableType);
     executable.at<const void*>(NativeExecutable::offsetOfNativeFunctionFor(CodeSpecializationKind::CodeForCall)) = TaggedNativeFunction(recordHostCall).taggedPtr();
 
-    for (StructureOf structure : { StructureOf::HostFunction, StructureOf::OtherFunction }) {
+    for (StructureOf structure : { StructureOf::HostFunction, StructureOf::FFIFunction, StructureOf::OtherFunction }) {
         FakeFunction function;
         function.setHeader(calls.idOf(structure), JSFunctionType);
         function.at<uint64_t>(JSCallee::offsetOfScopeChain()) = calls.realm();

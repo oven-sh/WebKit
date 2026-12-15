@@ -53,6 +53,7 @@ inline bool locksNativeConstructorPrototypes(JSGlobalObject* realm) { return loc
 String lockedBuiltinPropertyErrorMessage(PropertyName);
 String lockedBuiltinPrototypeErrorMessage();
 void didCreateRealm(JSGlobalObject*);
+void didCreateFFIFunctionStructure(JSGlobalObject*, Structure*);
 enum class DeferredWatchpointKind : bool { Structure, PropertyChange };
 void willWatchBuiltins(JSGlobalObject*);
 void didWatchBuiltins(JSGlobalObject*);
