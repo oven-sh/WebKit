@@ -291,8 +291,14 @@ MatchResult LinearMatcher::continueSearch(const Request& request, const Invocabl
     search.waitForNextMatch();
     if (search.table && search.table->estimatedSizeInBytes() > Options::regExpLinearMemoryLimit() / maxSearches)
         m_searches.clear();
-    else if (m_searches.size() == maxSearches)
-        m_searches.removeAt(std::ranges::min_element(m_searches, { }, &Search::length) - m_searches.begin());
+    else if (m_searches.size() == maxSearches) {
+        size_t shortest = std::ranges::min_element(m_searches, { }, &Search::length) - m_searches.begin();
+        // Its loss counts as many other matches, or long searches that are over would keep their places. One that has wasted little is no loss.
+        int64_t charactersWasted = m_searches[shortest].waste >> Options::regExpBacktrackingStepsPerCharacterLog2();
+        unsigned matches = std::min<int64_t>(m_searches[shortest].length, charactersWasted) / 64 + 1;
+        m_searches.removeAt(shortest);
+        m_searches.removeAllMatching([&](Search& other) { return !(other.otherMatchesToWait -= std::min(matches, other.otherMatchesToWait)); });
+    }
     m_searches.append(WTF::move(search));
     return result;
 }

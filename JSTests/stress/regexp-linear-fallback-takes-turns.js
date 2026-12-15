@@ -52,3 +52,33 @@ shouldBeWithin(nextMatches(/a(?=(.{1,300}))/g, "a".repeat(8300), 8000).stepsOfLi
 
 // The texts are many, so the subject is left to backtracking. No match has to be made twice from then on.
 shouldBeWithin(nextMatches(/\b(\w+)\b(?=.*\b\1\b)/g, Array.from({ length: 2000 }, (_, i) => "w" + i % 1000).join(" "), 1000).overBudget, 1, 700, "many texts");
+
+// Searches in longer subjects have ended unnoticed. They do not keep their places from two that alternate.
+{
+    const regExp = /a*b|a/g;
+    globalThis.subjectsKeptAlive = [..."-+="].map(filler => "a".repeat(400).padEnd(10000, filler));
+    for (const subject of subjectsKeptAlive)
+        subject.replace(regExp, "");
+    const subjects = ["a".repeat(3000), "a".repeat(3001)];
+    let overBudget = 0;
+    for (let i = 0; i < 500; ++i)
+        overBudget += nextMatches(regExp, subjects[i & 1], 1).overBudget;
+    shouldBeWithin(overBudget, 1, 250, "behind searches that are over");
+}
+
+// Cheap matches in many other long subjects do not take the place of a search that goes on.
+{
+    const regExp = /a*c|a/g;
+    const subject = "a".repeat(10000);
+    const others = Array.from({ length: 12 }, (_, i) => "a".repeat(400).padEnd(9900 - i));
+    let overBudget = 0;
+    for (let i = 1; i <= 200; ++i) {
+        regExp.lastIndex = i;
+        overBudget += nextMatches(regExp, subject, 1).overBudget;
+        for (const other of others) {
+            regExp.lastIndex = 1;
+            regExp.exec(other);
+        }
+    }
+    shouldBeWithin(overBudget, 1, 100, "between cheap matches");
+}
