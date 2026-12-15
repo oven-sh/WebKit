@@ -196,7 +196,7 @@ static constexpr uint64_t stepsToCompileInstruction = 64;
 void LinearMatcher::payForCompiling(uint64_t instructions)
 {
     m_instructionsPaidFor = std::min<uint64_t>(instructions, maxLinearInstructions);
-    m_credit -= stepsToCompileInstruction * instructions;
+    m_credit -= stepsToCompileInstruction * m_instructionsPaidFor;
 }
 
 void LinearMatcher::earn(Search& search, int64_t waste)

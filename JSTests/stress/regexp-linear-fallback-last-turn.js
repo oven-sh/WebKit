@@ -8,6 +8,10 @@ const match = new RegExp(`^(?:a${groups}){8}b`).exec("aaaaaaaab");
 if (match?.[0] !== "aaaaaaaab")
     throw new Error("did not match");
 
+// The last turns can pay for compiling, however long the source is.
+if (!new RegExp(`^(?:a${groups}){8}[${"\\u0062".repeat(400000)}]`).exec("aaaaaaaab"))
+    throw new Error("did not compile");
+
 // What test() has found has captures too, though there are too many for backtracking and for an automaton.
 if (!new RegExp("(?:(?!(?:a|b)*d)a)*c" + "(x)?".repeat(1600)).test("a".repeat(2000) + "cx") || RegExp.$1 !== "x")
     throw new Error("did not capture");
