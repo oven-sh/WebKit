@@ -2152,13 +2152,12 @@ NEVER_INLINE void ThreadCarrier::preemptAtNextPoll()
 void ThreadCarrier::failUnstarted()
 {
     // The monitor may have asked long ago.
-    bool hasNoCarrier = isRoot() && m_pool.m_cannotGrow && !m_pool.m_numberOfStartingCarriers && !m_pool.survey(*this, MonotonicTime::now()).numberOfOpen;
+    bool hasNoCarrier = isRoot() && m_pool.m_cannotGrow && !m_pool.survey(*this, MonotonicTime::now()).numberOfOpen;
     bool didFail = false;
     for (ThreadCarrier* carrier : m_pool.carriers()) {
         while (carrier->m_unstarted.size()) {
             // A Thread is not failed for what was missing before it was made.
-            size_t older = carrier->m_unstartedAtLastTryToGrow;
-            bool isRefused = hasNoCarrier && older && m_pool.m_didLastTryToGrowFail.load() && m_pool.m_cannotGrow;
+            bool isRefused = hasNoCarrier && carrier->m_unstartedToRefuse && m_pool.m_cannotGrow;
             if (!isRefused && !m_pool.isTerminating())
                 break;
             JSThread* thread = steal(*carrier, Share::Oldest);
@@ -2176,7 +2175,11 @@ void ThreadCarrier::failUnstarted()
                 m_pool.m_scheduler.leaveFailureToRoot(thread, false);
             thread->didFinish(*m_vm, isTerminating ? JSThread::Ending::Terminated : JSThread::Ending::NeverStarted);
             if (isRefused) {
-                carrier->m_unstartedAtLastTryToGrow.compare_exchange_strong(older, older - 1);
+                Locker locker { m_pool.m_lock };
+                if (carrier->m_unstartedAtLastTryToGrow)
+                    --carrier->m_unstartedAtLastTryToGrow;
+                if (carrier->m_unstartedToRefuse)
+                    --carrier->m_unstartedToRefuse;
                 didFail = true;
             }
         }

@@ -642,7 +642,9 @@ private:
 
     alignas(64) UnstartedThreads m_unstarted;
     Published<uint64_t> m_numberOfStartedThreads;
-    std::atomic<size_t> m_unstartedAtLastTryToGrow { 0 }; // Less those that have been failed since.
+    // Less those that have been refused since. Both change under the pool's lock.
+    size_t m_unstartedAtLastTryToGrow { 0 };
+    Published<size_t> m_unstartedToRefuse; // The same for the last try that failed, since another may always be under way.
 
     // When a count was first seen to have its value. Racing observers can only get the time wrong.
     struct Sighting {
@@ -777,6 +779,7 @@ private:
     bool tryReserveStack();
     std::unique_ptr<ThreadStacks> takeReservedStack();
     bool tryActivate(ThreadCarrier&, JSGlobalObject*);
+    void didFailToGrow();
     bool tryAddCarrier(uint32_t requests = 0);
     void runNativeThread(ThreadCarrier&, const ScopedLambda<void(VM&, JSGlobalObject*)>& didCreateVM);
     uint64_t numberOfLiveThreads() const;
@@ -830,7 +833,6 @@ private:
     std::atomic<ThreadCarrier*> m_watcherOfRetiredPages { nullptr };
 #endif
     Published<bool> m_cannotGrow;
-    std::atomic<bool> m_didLastTryToGrowFail { false }; // Cleared before m_unstartedAtLastTryToGrow is set, and read after it.
 
     // Work that is left for later needs somebody who is going to look for it.
     static constexpr uint32_t workerNapsBit = 1;

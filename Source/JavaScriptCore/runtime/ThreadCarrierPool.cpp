@@ -534,6 +534,15 @@ static bool mallocHasRoomForCarriers([[maybe_unused]] VM& rootVM, unsigned numbe
 }
 #endif
 
+COLD void ThreadCarrierPool::didFailToGrow()
+{
+    assertIsHeld(m_lock);
+    if (m_numberOfStartingCarriers)
+        return;
+    for (ThreadCarrier* carrier : carriers())
+        carrier->m_unstartedToRefuse = carrier->m_unstartedAtLastTryToGrow;
+}
+
 COLD bool ThreadCarrierPool::tryAddCarrier(uint32_t requests)
 {
     assertIsHeld(m_lock);
@@ -543,11 +552,10 @@ COLD bool ThreadCarrierPool::tryAddCarrier(uint32_t requests)
         return true;
     // Tries that overlap count as the first of them.
     if (!m_numberOfStartingCarriers) {
-        m_didLastTryToGrowFail.store(false);
         for (ThreadCarrier* each : carriers())
             each->m_unstartedAtLastTryToGrow = each->m_unstarted.size();
     }
-    auto failure = makeScopeExit([&] { m_didLastTryToGrowFail.store(true); });
+    auto failure = makeScopeExit([&] { didFailToGrow(); });
     if (!m_realm || index >= UINT16_MAX || index - m_numberOfRetiredCarriers > Options::maxJSThreads() || !cageHasRoomForThread(rootVM, false))
         return false;
 #if BUSE(HARDENED_MALLOC)
@@ -583,9 +591,9 @@ COLD bool ThreadCarrierPool::tryAddCarrier(uint32_t requests)
         carrier->m_realmToStartIn = nullptr;
         m_timeToTryGrowing = MonotonicTime::now() + 100_ms;
         m_cannotGrow = true;
-        m_didLastTryToGrowFail.store(true);
         m_carriersThatFailedToStart.append(carrier);
         --m_numberOfStartingCarriers;
+        didFailToGrow();
         ++m_numberOfRetiredCarriers;
         ++m_numberOfEndedCarriers;
         m_didChangeState.notifyAll();
@@ -649,7 +657,10 @@ NEVER_INLINE void ThreadCarrierPool::runNativeThread(ThreadCarrier& carrier, con
             carrier.m_realmToStartIn = nullptr;
             carrier.m_hasVM = true;
             carrier.m_isOpen = true;
-            m_didLastTryToGrowFail.store(false);
+            for (ThreadCarrier* each : carriers()) {
+                each->m_unstartedAtLastTryToGrow = 0;
+                each->m_unstartedToRefuse = 0;
+            }
             if (isExtra(carrier)) {
                 // Other processes may share the limits.
                 if (!(++m_numberOfExtraCarriers % 8) && m_mostThreadsKeptApart)
