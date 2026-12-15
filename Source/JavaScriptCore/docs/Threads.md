@@ -112,7 +112,7 @@ Threads, started or not, none is left where only one carrier can run it, unless 
 
 - A carrier whose Thread waits and cannot move is *private* until that ends or can move again. It only runs what the Thread joins, and passes its offers on.
 - A Thread that can move is released before another runs, so any carrier can claim it.
-- Nobody is preempted for an offer or a new Thread. Those get a further carrier when they are overdue. A carrier that has run one Thread for 100 ms counts as stuck.
+- Nobody is preempted for an offer or a new Thread. Those get a further carrier when they are overdue, unless there is an empty one for each. A carrier that has run one Thread for 100 ms counts as stuck.
 - A carrier that has not run out of work for 5 time slices is *engrossed*: it may end Threads all the time, but looks at no other queue. If no core is free and no carrier is about to look, a Thread is
   *stranded* in the queue of the root, or of a carrier that is idle, stuck, reserved or given to an event loop. One such Thread at a time starts all the same, however new. That stops while as many private carriers as there
   are cores run without being engrossed. With more engrossed carriers than cores, all must have been so for 50 slices. The queue of a running carrier counts once it has not been empty for that long.
