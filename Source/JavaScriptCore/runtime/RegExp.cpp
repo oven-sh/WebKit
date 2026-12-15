@@ -719,9 +719,9 @@ NEVER_INLINE MatchResult RegExp::matchWithLinearCode(JSGlobalObject* nullOrGloba
                 return m_state == ParseError ? MatchResult::failed() : matchByBacktracking(vm, s, startOffset, offsetVector, allowance);
             });
         } else {
-            setBeginsOnLinearEngine(false);
             result = matcher.tryToGoFirst(request, counts, [&](int64_t allowance) {
                 SetForScope executingScope(vm.m_executingRegExp, this);
+                setBeginsOnLinearEngine(false);
                 // The matches before may have had other needs. See hasCodeFor().
                 auto charSize = s.is8Bit() ? Yarr::CharSize::Char8 : Yarr::CharSize::Char16;
                 offsetVector ? compileIfNecessary(vm, charSize, s) : compileIfNecessaryMatchOnly(vm, charSize, s);
@@ -737,6 +737,7 @@ NEVER_INLINE MatchResult RegExp::matchWithLinearCode(JSGlobalObject* nullOrGloba
     }
 
     if (!result) {
+        setBeginsOnLinearEngine(false);
         if (offsetVector) {
             int start = matchInlineOnce<Yarr::MatchFrom::VMThread>(nullOrGlobalObject, vm, s, startOffset, offsets, string);
             result = start < 0 ? MatchResult::failed() : MatchResult(start, offsets[1]);
