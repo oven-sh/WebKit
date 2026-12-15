@@ -34,3 +34,10 @@ check(/(["'])(?:(?=(?=(a*))(a*))a)*?\1$/, n => `"${a(n)}"`, n => [`"${a(n)}"`, '
 check(/(["'])(?:(?=(.*))a)*?\1\2/, n => '"' + a(n));
 // Behind its last reference a text makes no difference.
 check(/^(?:\b(\w+)(?: \1\b)* ?)*!/, n => Array.from({ length: n / 4 }, (_, i) => "w" + (i >> 1) % 97).join(" "));
+
+// Paths join in front of a group with a choice in it. To remember that by where the group began would soon take all the memory.
+for (const [choice, noChoice] of [[/r?("|').*?\1;/, /r?(["']).*?\1;/], [/(?<=;\1.*?("|')r?)/, /(?<=;\1.*?(["'])r?)/]]) {
+    const [work, expected] = [choice, noChoice].map(regExp => workOn(regExp, `; ${`"'`.repeat(1000)} ;`, null));
+    if (work > 1.5 * expected)
+        throw new Error(`${choice}: ${work} steps, and ${expected} for ${noChoice}`);
+}

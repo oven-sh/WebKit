@@ -191,6 +191,9 @@ JSRegExpResult LinearBacktracker::run(unsigned part, unsigned position)
     const size_t firstJob = m_jobs.size();
     auto keepsCaptures = [&](unsigned part) { return part == m_pattern.indexOfBody() || m_pattern.lookarounds[part].endTag; };
     auto isLive = [&](unsigned pc) { return m_table.isLive(m_subject, part, pc, position); };
+    auto opensReferencedGroup = [&](const LinearInstruction& instruction) {
+        return instruction.op == Op::Save && instruction.operand % 2 == (program.direction == Backward) && m_pattern.referencedGroups.get(instruction.operand / 2);
+    };
     auto setTags = [&](unsigned begin, unsigned end, int value) {
         m_table.addSteps(end - begin);
         for (unsigned tag = begin; tag < end; ++tag)
@@ -201,7 +204,8 @@ JSRegExpResult LinearBacktracker::run(unsigned part, unsigned position)
     bool goesOn = true;
     bool isInEmptyIteration = false;
     bool hasMatched = false;
-    // Only behind an instruction where paths join can a thread repeat another. It looks at the next Split.
+    // Only behind an instruction where paths join can a thread repeat another. It looks at the next Split, or before it opens a referenced
+    // group: in there each attempt has a text of its own.
     bool hasJoined = false;
     while (true) {
         m_table.addSteps(stepsPerInstruction);
@@ -231,6 +235,19 @@ JSRegExpResult LinearBacktracker::run(unsigned part, unsigned position)
         auto& instruction = program.instructions[pc];
         unsigned next = instruction.next;
         hasJoined |= program.predecessorsOf(pc).size() + (pc == program.start) > 1;
+        if (hasJoined && (instruction.op == Op::Split || opensReferencedGroup(instruction))) {
+            hasJoined = false;
+            Job job { Job::Kind::RememberOutcome, isInEmptyIteration, pc, position };
+            if (auto& outcomes = outcomesOf(part, job); (outcomes.known >> (position % 64)) & 1) {
+                ++m_hitCount;
+                hasMatched = (outcomes.matched >> (position % 64)) & 1;
+                goesOn = false;
+                continue;
+            }
+            ++m_visitCount;
+            push(job);
+        }
+
         switch (instruction.op) {
         case Op::Match:
             if (keepsCaptures(part)) {
@@ -252,17 +269,6 @@ JSRegExpResult LinearBacktracker::run(unsigned part, unsigned position)
             break;
         }
         case Op::Split:
-            if (std::exchange(hasJoined, false)) {
-                Job job { Job::Kind::RememberOutcome, isInEmptyIteration, pc, position };
-                if (auto& outcomes = outcomesOf(part, job); (outcomes.known >> (position % 64)) & 1) {
-                    ++m_hitCount;
-                    hasMatched = (outcomes.matched >> (position % 64)) & 1;
-                    goesOn = false;
-                    break;
-                }
-                ++m_visitCount;
-                push(job);
-            }
             if (!isLive(next))
                 next = instruction.operand;
             else if (isLive(instruction.operand))
