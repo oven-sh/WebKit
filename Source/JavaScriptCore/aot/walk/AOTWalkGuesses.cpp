@@ -3558,7 +3558,7 @@ static bool isImmutableFunctionRead(const Program& program, const BodyIndex& ind
 static DetailedExpectation expectationOfListHandedFunctionWrittenInPlaceForGuesses(Walker& walker, ValueID input)
 {
     const BodyIndex& index = walker.currentBodyIndex();
-    if (!index.opcodes().contains(Opcode::Call) || !(index.opcodes().contains(Opcode::NewClosure) || index.opcodes().contains(Opcode::GetModuleVariable)))
+    if (!index.opcodes().contains(Opcode::Call) || !(index.opcodes().contains(Opcode::NewClosure) || index.opcodes().contains(Opcode::GetModuleVariable) || index.opcodes().contains(Opcode::Builtin)))
         return { };
     const Program& program = walker.program();
     const BuiltinTable& table = program.builtins();
@@ -3584,7 +3584,7 @@ static DetailedExpectation expectationOfListHandedFunctionWrittenInPlaceForGuess
             ValueID handed = call.thisValueOperand() && !call.argumentsOperands().empty() ? call.argumentsOperands()[0] : ValueID();
             if (!handed || index.isParameter(handed))
                 continue;
-            bool isWrittenInPlace = index.opcodeOf(handed) == Opcode::NewClosure && index.onlyUsingValue(handed) == value;
+            bool isWrittenInPlace = index.opcodeOf(handed) == Opcode::Builtin || (index.opcodeOf(handed) == Opcode::NewClosure && index.onlyUsingValue(handed) == value);
             if (isWrittenInPlace || isImmutableFunctionRead(program, index, handed))
                 kept.rootsHandedFunctionsWrittenInPlace.append(kept.rootOf(call.thisValueOperand().index()));
         }
@@ -8198,6 +8198,10 @@ static bool hasKnownCallbackArgument(const Program& program, const BodyIndex& in
             isPassedByName = false;
             return true;
         }
+        if (ValueID passed = argument ? index.stripCasts(argument) : ValueID(); passed && !index.isParameter(passed) && index.opcodeOf(passed) == Opcode::Builtin) {
+            isPassedByName = false;
+            return true;
+        }
         isPassedByName |= argument && !index.isParameter(argument) && isImmutableFunctionRead(program, index, argument);
     }
     return isPassedByName;
@@ -8208,7 +8212,11 @@ static bool passesClosureWithoutCalls(const Walker& walker, const BodyIndex& ind
     static constexpr OpcodeSet calls { Opcode::Call, Opcode::CallList, Opcode::CallDirect, Opcode::Construct, Opcode::ConstructList, Opcode::SuperConstruct, Opcode::SuperConstructList };
     auto arguments = call.as<Opcode::Call>().argumentsOperands();
     ValueID handed = arguments.empty() ? ValueID() : index.stripCasts(arguments[0]);
-    if (!handed || index.isParameter(handed) || index.opcodeOf(handed) != Opcode::NewClosure)
+    if (!handed || index.isParameter(handed))
+        return false;
+    if (index.opcodeOf(handed) == Opcode::Builtin)
+        return true;
+    if (index.opcodeOf(handed) != Opcode::NewClosure)
         return false;
     const BodyIndex* body = walker.facts().bodies().find(index.value(handed).function());
     return body && !body->hasLoops() && !body->holdsAnyOf(calls);
