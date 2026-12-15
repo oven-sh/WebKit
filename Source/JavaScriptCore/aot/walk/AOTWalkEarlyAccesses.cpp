@@ -32,12 +32,13 @@ static bool isTraceableForEarlyAccess(Walker& walker, const Operation& operation
     static constexpr OpcodeSet calls {
         Opcode::Call, Opcode::CallDirect, Opcode::CallInline, Opcode::CallList, Opcode::CallResolved, Opcode::CallTable, Opcode::Construct, Opcode::ConstructList,
         Opcode::SuperConstruct, Opcode::SuperConstructList, Opcode::RequireModule,
+        Opcode::RequireBuiltinModule, Opcode::RequireDynamic, Opcode::ModuleNamespace,
     };
     static constexpr OpcodeSet made {
         Opcode::NewObject, Opcode::NewDictionary, Opcode::CopyObject, Opcode::CopyObjectAndDefine, Opcode::CopyTwoObjects, Opcode::NewArray, Opcode::NewArrayLike,
         Opcode::NewArrayOfGiven, Opcode::ArraySpeciesCreate, Opcode::CreateRest, Opcode::CreateMappedArguments, Opcode::CreateUnmappedArguments, Opcode::NewClosure,
         Opcode::NewClass, Opcode::Data, Opcode::NewMapFromData, Opcode::NewSetFromData, Opcode::NewRegExp, Opcode::RegExpMatchLiteral, Opcode::NewStringSplitArray,
-        Opcode::NewTemplateObject,
+        Opcode::NewTemplateObject, Opcode::NewPromise,
     };
     static constexpr OpcodeSet loads {
         Opcode::GetModuleVariable, Opcode::GetEnvironmentField, Opcode::GetCapture, Opcode::GetMappedArgument, Opcode::GetWordOfBoundFunction, Opcode::GetGlobalBinding,
@@ -47,6 +48,7 @@ static bool isTraceableForEarlyAccess(Walker& walker, const Operation& operation
         Opcode::EnumeratorGetByVal, Opcode::GetKeyedProperty, Opcode::GetKeyedValueOrAbsent, Opcode::GetValueUnderKeyOrAbsent, Opcode::GetOwnValueUnderKeyOrAbsent,
         Opcode::GetArrayElement, Opcode::GetContiguousIndex, Opcode::GetOwnContiguousIndex, Opcode::GetElementInStorageOrAbsent, Opcode::GetValueAtPlaceInMap,
         Opcode::GetMapValueByTag, Opcode::GetMapValueByStringTag, Opcode::GetSharedMapValueByStringRange,
+        Opcode::GetClassPrototype, Opcode::GetTemplateObjectRaw,
     };
     if (operation.opcode != Opcode::CallBuiltin)
         return (given | calls | made | loads).contains(operation.opcode);
