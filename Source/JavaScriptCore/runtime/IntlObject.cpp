@@ -2083,14 +2083,15 @@ static const Vector<TimeZoneEntry>& intlAvailableTimeZoneEntries()
         {
             UErrorCode status = U_ZERO_ERROR;
             auto enumeration = std::unique_ptr<UEnumeration, ICUDeleter<uenum_close>>(ucal_openTimeZoneIDEnumeration(UCAL_ZONE_TYPE_CANONICAL, nullptr, nullptr, &status));
-            ASSERT(U_SUCCESS(status));
-            int32_t count = uenum_count(enumeration.get(), &status);
-            ASSERT(U_SUCCESS(status));
-            primaryNames.reserveInitialCapacity(count);
-            for (int32_t index = 0; index < count; ++index) {
-                int32_t length = 0;
-                const char* pointer = uenum_next(enumeration.get(), &length, &status);
-                ASSERT(U_SUCCESS(status));
+            if (U_FAILURE(status)) [[unlikely]] {
+                // One name without a canonical form fails the enumeration above. This one has all the names.
+                status = U_ZERO_ERROR;
+                enumeration.reset(ucal_openTimeZones(&status));
+            }
+            // utcTimeZoneID() needs this entry even where ICU cannot load its time zones.
+            primaryNames.append("UTC"_s);
+            int32_t length = 0;
+            while (const char* pointer = uenum_next(enumeration.get(), &length, &status)) {
                 StringView timeZone(unsafeMakeSpan(pointer, static_cast<size_t>(length)));
                 if (!isValidTimeZoneNameFromICUTimeZone(timeZone))
                     continue;
@@ -2118,13 +2119,11 @@ static const Vector<TimeZoneEntry>& intlAvailableTimeZoneEntries()
         {
             UErrorCode status = U_ZERO_ERROR;
             auto enumeration = std::unique_ptr<UEnumeration, ICUDeleter<uenum_close>>(ucal_openTimeZones(&status));
-            ASSERT(U_SUCCESS(status));
             HashSet<String> seenAliases;
             while (true) {
                 status = U_ZERO_ERROR;
                 int32_t length = 0;
                 const char16_t* name = uenum_unext(enumeration.get(), &length, &status);
-                ASSERT(U_SUCCESS(status));
                 if (!name)
                     break;
                 std::span nameSpan { name, static_cast<size_t>(length) };
