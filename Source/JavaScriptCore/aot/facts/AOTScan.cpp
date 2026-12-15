@@ -4634,7 +4634,7 @@ ALWAYS_INLINE void ScanOfBody::readOperation(const BodyValue& value, uint32_t bl
         ReferencesOfScan references { *this, value.id(), block, opcode == Opcode::NewClosure, handsModuleOut, statesExpectation, familyOf(opcode) == OperationFamily::PrivateAccess };
         value.forEachReference(references);
         if (traits & Row::namesModules) {
-            notePathsOfModulesReadInScan(value, m_summary);
+            notePathsOfModulesReadInScan(m_program, value, m_summary);
             if (opcode == Opcode::EvaluateModule && !references.namesUndefinedRecord)
                 readExportsForFacade(value);
             if (ModuleID file = fileWhoseModuleObjectLeavesInScan(m_program, value); file && m_program.at(file).kind == ModuleKind::CommonJs)
