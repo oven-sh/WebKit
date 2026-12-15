@@ -349,6 +349,8 @@ void removeFromListOfViews(State& state)
 
 void releaseMemoryOfIdleViews(VM& vm)
 {
+    if (auto& tables = vm.aotState().propertyCaches)
+        tables->hashedTable().releaseMemoryOfIdleThread();
     for (Instance* instance : vm.aotState().instances) {
         State& view = *instance->state;
         if (!view.isView())
