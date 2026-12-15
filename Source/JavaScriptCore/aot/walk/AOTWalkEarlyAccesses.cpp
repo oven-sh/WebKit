@@ -283,6 +283,7 @@ auto EarlyAccesses::estimateOfLoad(Walker& walker, const Operation& read, Side s
         return under(!read.index() ? Slot::Target : read.index() == 1 ? Slot::This : Slot::Arguments);
     case Opcode::GetOwnValueUnderKeyOrAbsent:
     case Opcode::GetValueUnderKeyOrAbsent:
+    case Opcode::GetKeyedValueOrAbsent:
         return under(Key::anyText(), read.opcode == Opcode::GetValueUnderKeyOrAbsent);
     case Opcode::GetSlotOrUndefined:
     case Opcode::GetStaticFieldOrAbsent:
