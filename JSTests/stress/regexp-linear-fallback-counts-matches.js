@@ -39,6 +39,13 @@ const [overBudget, answered, givenUp] = countsOf(() => shouldBe("a".repeat(10000
 if (overBudget > 1000 || answered < 9000 || givenUp)
     throw new Error(`${overBudget} matches over budget, ${answered} answered, ${givenUp} given up`);
 
+// Also where a lazy run reads far, and the match is back at its start when the steps run out.
+for (const regExp of [/a(?<=(?=.*)^.*?)!|a/g, /a(?<=(?=.*)^-*?a*)!|a/g]) {
+    const [overBudget] = countsOf(() => shouldBe(("-".repeat(40000) + "a".repeat(100)).match(regExp).length, 100));
+    if (overBudget > 15)
+        throw new Error(`${regExp}: ${overBudget} matches over budget`);
+}
+
 // The table of a search that was abandoned goes with its subject.
 function sizeOfRegExps() {
     const { nodes, nodeClassNames } = generateHeapSnapshot();

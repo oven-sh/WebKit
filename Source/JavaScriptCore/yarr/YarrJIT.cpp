@@ -5442,10 +5442,13 @@ class YarrGenerator final : public YarrJITInfo {
 #endif
             }
             m_jit.add32(MacroAssembler::TrustedImm32(1), countRegister);
+            if (m_lazyRunsPayAsTheyGo)
+                chargeStep();
 
             m_jit.jump(op.m_reentry);
             nonGreedyFailures.link(&m_jit);
-            chargeSteps(countRegister);
+            if (!m_lazyRunsPayAsTheyGo)
+                chargeSteps(countRegister);
         }
 #if defined(YARR_FOR_IMAGE)
         if (op.m_failedRunSlot)
@@ -6339,6 +6342,8 @@ class YarrGenerator final : public YarrJITInfo {
                 m_jit.add32(MacroAssembler::TrustedImm32(1), m_regs.index);
         }
         m_jit.add32(MacroAssembler::TrustedImm32(1), countRegister);
+        if (m_lazyRunsPayAsTheyGo)
+            chargeStep();
 
         m_jit.jump(op.m_reentry);
 
@@ -6352,7 +6357,8 @@ class YarrGenerator final : public YarrJITInfo {
                 m_jit.sub32(MacroAssembler::TrustedImm32(1), m_regs.index);
         }
         nonGreedyFailures.link(&m_jit);
-        chargeSteps(countRegister);
+        if (!m_lazyRunsPayAsTheyGo)
+            chargeSteps(countRegister);
 #if defined(YARR_FOR_IMAGE)
         if (op.m_failedRunSlot)
             storeToFrame(m_regs.index, *op.m_failedRunSlot);
@@ -9690,6 +9696,8 @@ class YarrGenerator final : public YarrJITInfo {
         bool wasInLookaround = std::exchange(m_isInLookaround, true);
         if (bodyDirection == Backward || enclosingDirection == Backward)
             checkedOffset = 0;
+        // A lookahead in a lookbehind can come back from the far end of a lazy run. If the steps ran out then, nothing would tell what the run has read.
+        m_lazyRunsPayAsTheyGo |= enclosingDirection == Backward && bodyDirection == Forward;
 
         appendOp(YarrOpCode::SimpleNestedAlternativeBegin);
         m_ops.last().m_previousOp = notFound;
@@ -14167,6 +14175,7 @@ private:
     MacroAssembler::JumpList m_matchEndsBeforeFurthestIndex;
     ptrdiff_t m_budgetCodeSize { 0 }; // Does not count against inlining.
     bool m_hasBudget { false };
+    bool m_lazyRunsPayAsTheyGo { false };
     MacroAssembler::JumpList m_inlinedMatched;
     MacroAssembler::JumpList m_inlinedFailedMatch;
     MacroAssembler::JumpList m_stringListLengthMismatches;
