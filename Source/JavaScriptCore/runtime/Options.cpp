@@ -390,11 +390,55 @@ bool Options::isAvailable(Options::ID id, Options::Availability availability)
     return false;
 }
 
+template<typename T>
+static bool parseOption(const char* string, void* address)
+{
+    std::optional<T> value = parse<T>(string);
+    if (value)
+        *static_cast<T*>(address) = *value;
+    return !!value;
+}
+
+static bool parseOption(Options::Type type, const char* string, void* address)
+{
+    switch (type) {
+#define PARSE_OPTION_OF_TYPE(type_) \
+    case Options::Type::type_: \
+        return parseOption<OptionsStorage::type_>(string, address);
+    PARSE_OPTION_OF_TYPE(Bool)
+    PARSE_OPTION_OF_TYPE(Unsigned)
+    PARSE_OPTION_OF_TYPE(Double)
+    PARSE_OPTION_OF_TYPE(Int32)
+    PARSE_OPTION_OF_TYPE(Size)
+    PARSE_OPTION_OF_TYPE(OptionRange)
+    PARSE_OPTION_OF_TYPE(OptionString)
+    PARSE_OPTION_OF_TYPE(GCLogLevel)
+    PARSE_OPTION_OF_TYPE(OSLogType)
+#undef PARSE_OPTION_OF_TYPE
+    }
+    RELEASE_ASSERT_NOT_REACHED();
+}
+
 #if !PLATFORM(COCOA)
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-bool Options::overrideOptionWithHeuristic(const char* name)
+static void overrideOptionWithHeuristic(Options::ID id)
+{
+    const OptionsHelper::ConstMetaData& option = OptionsHelper::g_constMetaData[id];
+    auto name = makeUTF8CString(makeString("JSC_"_s, option.name));
+    const char* stringValue = getenv(name.legacyCStringPointer());
+    if (!stringValue)
+        return;
+
+    bool available = option.availability == Options::Availability::Normal || Options::isAvailable(id, option.availability);
+    if (available && parseOption(option.type, stringValue, OptionsHelper::addressOfOption(id)))
+        return;
+
+    fprintf(stderr, "WARNING: failed to parse %s=%s\n", name.legacyCStringPointer(), stringValue);
+}
+
+bool Options::overrideAliasedOptionWithHeuristic(const char* name)
 {
     const char* stringValue = getenv(name);
     if (!stringValue)
@@ -1131,11 +1175,11 @@ void Options::initializeWithOptionsCustomization(NOESCAPE const ScopedLambda<voi
 #endif // PLATFORM(COCOA) || OS(LINUX)
 
 #if !PLATFORM(COCOA)
-                for (const auto& option : OptionsHelper::g_constMetaData)
-                    overrideOptionWithHeuristic(makeUTF8CString(makeString("JSC_"_s, option.name)).legacyCStringPointer());
+                for (unsigned index = 0; index < NumberOfOptions; ++index)
+                    overrideOptionWithHeuristic(static_cast<ID>(index));
 
 #define OVERRIDE_ALIASED_OPTION_WITH_HEURISTICS(aliasedName_, unaliasedName_, equivalence_) \
-                overrideOptionWithHeuristic("JSC_" #aliasedName_);
+                overrideAliasedOptionWithHeuristic("JSC_" #aliasedName_);
                 FOR_EACH_JSC_ALIASED_OPTION(OVERRIDE_ALIASED_OPTION_WITH_HEURISTICS)
 #undef OVERRIDE_ALIASED_OPTION_WITH_HEURISTICS
 
@@ -1274,35 +1318,6 @@ bool Options::setOptions(const char* optionsStr)
 
 // Parses a single command line option in the format "<optionName>=<value>"
 // (no spaces allowed) and set the specified option if appropriate.
-template<typename T>
-static bool parseOption(const char* string, void* address)
-{
-    std::optional<T> value = parse<T>(string);
-    if (value)
-        *static_cast<T*>(address) = *value;
-    return !!value;
-}
-
-static bool parseOption(Options::Type type, const char* string, void* address)
-{
-    switch (type) {
-#define PARSE_OPTION_OF_TYPE(type_) \
-    case Options::Type::type_: \
-        return parseOption<OptionsStorage::type_>(string, address);
-    PARSE_OPTION_OF_TYPE(Bool)
-    PARSE_OPTION_OF_TYPE(Unsigned)
-    PARSE_OPTION_OF_TYPE(Double)
-    PARSE_OPTION_OF_TYPE(Int32)
-    PARSE_OPTION_OF_TYPE(Size)
-    PARSE_OPTION_OF_TYPE(OptionRange)
-    PARSE_OPTION_OF_TYPE(OptionString)
-    PARSE_OPTION_OF_TYPE(GCLogLevel)
-    PARSE_OPTION_OF_TYPE(OSLogType)
-#undef PARSE_OPTION_OF_TYPE
-    }
-    RELEASE_ASSERT_NOT_REACHED();
-}
-
 bool Options::setOptionWithoutAlias(const char* arg, bool verify)
 {
     // arg should look like this:
