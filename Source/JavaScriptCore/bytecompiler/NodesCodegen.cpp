@@ -1085,6 +1085,8 @@ RegisterID* PropertyListNode::emitBytecode(BytecodeGenerator& generator, Registe
 
 static bool mayObserveKeyConversion(BytecodeGenerator& generator, ExpressionNode* value)
 {
+    if (value != value->withoutCounters())
+        return true;
     if (value->isResolveNode() && generator.needsTDZCheck(generator.variable(static_cast<ResolveNode*>(value)->ident())))
         return true;
     return !value->isPure(generator) && !value->isBaseFuncExprNode();

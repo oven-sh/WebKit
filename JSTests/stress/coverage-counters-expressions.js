@@ -32,6 +32,8 @@ test(`function () { return [@1 1,@1 2,@1 null,@1 .5]; }`, []);
 test(`function (a) { return [@1 a,@1 2,@1 null,@1 .5]; }`, [1]);
 test(`function (a) { return [@1 1, @1 "b", @1 a, ...@1 [a]]; }`, [1]);
 test(`function (a) { return { a: @1 a, [@1 a]: @1 1, ...@1 a, __proto__: @1 null }; }`, [1]);
+test(`function () { let a = ""; try { ({ [{ toString() { @1 a += "key"; } }]: @1 b }); } catch { return a; } let b; }`, []);
+for (const value of [`1`, `a`, `a()`, `function f() {}`, `function () {}`]) test(`function (a) { ({ [a]: @0 ${value} }); }`, [{ toString() { throw 1; } }], [{ __proto__: null }]);
 test(`function (a) { return a(@1 1, ...@1 [2]) + new a(@1 1); }`, [Number]);
 test(`function (a) { return a?.[@1 0]; }`, [null], [[1]]);
 test(`function (a) { return a?.(@1 0); }`, [null], [Number]);
