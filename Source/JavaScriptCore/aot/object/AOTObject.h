@@ -279,6 +279,7 @@ public:
     bool tryNameHeldStructure(VM&);
     void ensureStructureForExtraProperties(VM&);
     void finishFillingExtraProperties(VM&);
+    void prepareToListKeys(VM&);
     static bool ensureStructureForExtraPropertiesIfNeeded(VM&, JSCell*);
     enum class ExtraPropertyStore : uint8_t { NotHandled, Replaced, Added };
     enum class ExtraPropertyStoreFlag : uint8_t {
@@ -348,7 +349,6 @@ public:
     bool forEachFieldAsProperty(const ScopedLambda<bool(UniquedStringImpl&, JSValue)>&, SymbolKeys = SymbolKeys::Skip) const;
     std::optional<std::span<const FieldAsProperty>> fieldsInKeyOrder() const;
     JSValue readListedField(const FieldAsProperty&) const;
-    const Vector<PropertyListEntry>* fieldsAndExtraPropertiesInKeyOrder(VM&) const;
     JSValue readPropertyListEntry(const PropertyListEntry&, JSObject* extraProperties) const;
     JSCellButterfly* keysWithExtraProperties(VM&) const;
     JSArray* tryCreateKeysArrayWithExtraProperties(JSGlobalObject*) const;

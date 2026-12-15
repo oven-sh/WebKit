@@ -160,8 +160,7 @@ const CachedPropertyList* tryGetOwnPropertyList(VM& vm, JSObject* object, JSObje
     if (extraPropertiesNeedGenericPath(extra) || !extraPropertiesAreWritableAndConfigurable(extra))
         return nullptr;
     ASSERT(vm.heap.isDeferred());
-    if (extra->structure()->isDictionary() && typed->state().objects->caches->propertyLists.isSecondWalk(extra->structureID(), typed->shapeWord(), typed->orderWord() & orderAndCountMask))
-        typed->finishFillingExtraProperties(vm);
+    typed->prepareToListKeys(vm);
     CachedPropertyList* list = cachedPropertyList(vm, *typed);
     if (list && !list->holdsOnlyPlainData) {
         writeJSONKeys(vm, *list);

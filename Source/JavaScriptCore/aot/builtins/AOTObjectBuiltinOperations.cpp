@@ -130,6 +130,8 @@ static JSArray* tryListOwnKeys(JSGlobalObject* globalObject, Object& compiled, O
     JSCellButterfly* keys = findKeys();
     if (!keys && kind != OwnKeysKind::Symbols && compiled.extraProperties()) {
         compiled.ensureStructureForExtraProperties(vm);
+        if (compiled.hasKeyOrderOfItsOwn())
+            compiled.prepareToListKeys(vm);
         keys = findKeys();
     }
     if (keys)
@@ -233,12 +235,22 @@ JSC_DEFINE_JIT_OPERATION(operationAOTOwnPropertyKeys, JSCell*, (Instance* instan
 
 static JSArray* tryCreateEntry(VM& vm, Structure* structure, JSValue key, JSValue value)
 {
-    ObjectInitializationScope initializationScope(vm);
-    JSArray* entry = JSArray::tryCreateUninitializedRestricted(initializationScope, nullptr, structure, 2);
-    if (!entry)
+    ASSERT(structure->indexingType() == ArrayWithContiguous && !structure->outOfLineCapacity());
+    constexpr unsigned length = 2;
+    unsigned vectorLength = Butterfly::optimalContiguousVectorLength(0u, length);
+    void* memory = vm.auxiliarySpace().allocate(vm, Butterfly::totalSize(0, 0, true, vectorLength * sizeof(EncodedJSValue)), nullptr, AllocationFailureMode::ReturnNull);
+    if (!memory) [[unlikely]]
         return nullptr;
-    entry->initializeIndex(initializationScope, 0, key);
-    entry->initializeIndex(initializationScope, 1, value);
+    Butterfly* butterfly = Butterfly::fromBase(memory, 0, 0);
+    butterfly->setVectorLength(vectorLength);
+    butterfly->setPublicLength(length);
+    auto elements = butterfly->contiguous();
+    elements.atUnsafe(0).setWithoutWriteBarrier(key);
+    elements.atUnsafe(1).setWithoutWriteBarrier(value);
+    Butterfly::clearRange(ArrayWithContiguous, butterfly, length, vectorLength);
+    JSArray* entry = JSArray::createWithButterfly(vm, nullptr, structure, butterfly);
+    ensureStillAliveHere(key);
+    ensureStillAliveHere(value);
     return entry;
 }
 
@@ -347,9 +359,13 @@ static JSArray* tryListOwnProperties(JSGlobalObject* globalObject, const Object&
         return tryListElementsAndFields(globalObject, compiled, extra, list);
 
     DeferGC deferGC(vm);
-    const Vector<PropertyListEntry>* properties = compiled.fieldsAndExtraPropertiesInKeyOrder(vm);
-    if (!properties)
+    const CachedPropertyList* listed = cachedPropertyList(vm, compiled);
+    if (!listed)
         return nullptr;
+    const Vector<PropertyListEntry>* properties = &listed->properties;
+    JSCellButterfly* keys = listsKeys ? listed->keys : nullptr;
+    if (listsKeys && !keys)
+        keys = compiled.keysWithExtraProperties(vm);
     JSObject* extraProperties = compiled.extraProperties();
     auto valueAt = [&](unsigned index) -> JSValue {
         const PropertyListEntry& property = properties->at(index);
@@ -357,7 +373,7 @@ static JSArray* tryListOwnProperties(JSGlobalObject* globalObject, const Object&
             return { };
         return compiled.readPropertyListEntry(property, extraProperties);
     };
-    return tryCreateList(globalObject, list, static_cast<unsigned>(properties->size()), listsKeys ? compiled.keysWithExtraProperties(vm) : nullptr, valueAt);
+    return tryCreateList(globalObject, list, static_cast<unsigned>(properties->size()), keys, valueAt);
 }
 
 static bool isListedWithoutRunningCode(JSObject* object)
@@ -459,8 +475,7 @@ static JSValue listOwnProperties(Instance* instance, JSValue value, OwnPropertyL
     VM& vm = *instance->vm;
     auto scope = DECLARE_THROW_SCOPE(vm);
     if (Object* compiled = instance->state->objects->layouts.compiledObject(value); compiled && !globalObject->isHavingABadTime()) {
-        if (JSObject* extra = compiled->extraProperties(); extra && extra->structure()->isDictionary() && instance->state->objects->caches->propertyLists.isSecondWalk(extra->structureID(), compiled->shapeWord(), compiled->orderWord() & orderAndCountMask))
-            compiled->finishFillingExtraProperties(vm);
+        compiled->prepareToListKeys(vm);
         if (JSArray* array = tryListOwnProperties(globalObject, *compiled, list))
             return array;
         if (PropertyWalk::hasGetterToCall(compiled)) {
