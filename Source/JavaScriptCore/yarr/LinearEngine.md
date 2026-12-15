@@ -58,7 +58,8 @@ for each attempt. Matching backreferences is NP-hard, so no engine is linear for
    over the matches in its subject. If that is not enough, backtracking starts over with four times the steps.
 5. One of many matches passes its first turn, and is usually just made again. Once they have wasted half the budget of their whole
    subject, the table answers without asking backtracking, for as long as that credit lasts. The subject is known by a
-   `Weak<JSString>`. Matches in other subjects still begin on backtracking.
+   `Weak<JSString>`. Matches in other subjects still begin on backtracking. When the table has given up a match, it saves up twice
+   the steps that it lost before it begins another (`Search::stepsGivenUp`).
 6. What a step takes differs between the engines, and for the interpreter between subjects. So the table is credited with twice as
    much after each turn that fills it or answers with less work than backtracking, up to 2^10 times the waste (`Search::trust`), and
    with half as much after each that does not: a path through a long lookaround can read much of the table again. A path may run into

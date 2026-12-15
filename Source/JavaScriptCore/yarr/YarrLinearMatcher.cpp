@@ -89,7 +89,9 @@ struct LinearMatcher::Search {
     bool hasFullTable() const { return table && table->isFull(); }
     // A single match can spend the budget of the whole subject. Where none has read far, others in other places may stay within theirs.
     bool isOverBudget() const { return (hasReadFar ? 2 * waste : waste / 2) > static_cast<int64_t>(length) << Options::regExpBacktrackingStepsPerCharacterLog2(); }
-    bool tableGoesFirst() const { return hasFullTable() && isOverBudget() && table->steps() < credit; }
+    // The work for a match that is given up is mostly lost. The next often needs the same, and its own waste would get the table no further.
+    bool tableHasCredit() const { return table->steps() + 2 * stepsGivenUp < credit; }
+    bool tableGoesFirst() const { return hasFullTable() && isOverBudget() && tableHasCredit(); }
     bool goesFirst() const { return allowanceToGoFirst || tableGoesFirst(); }
     void preferBacktracking(int64_t allowance)
     {
@@ -131,6 +133,8 @@ struct LinearMatcher::Search {
     bool hasReadFar { false };
     int64_t wasteOfHardMatch { 0 };
     int64_t stepsToFillTable { 0 };
+    // Of the last match that the table began, or 0 if it has answered that.
+    int64_t stepsGivenUp { 0 };
     // Where each match reads far, but does not repeat itself, backtracking is the fastest. This is what it needed, or 0 if it is not.
     int64_t allowanceToGoFirst { 0 };
     unsigned lossesOfBacktracking { 0 };
@@ -534,13 +538,18 @@ std::optional<MatchResult> LinearMatcher::matchWithTable(const Request& request,
         return std::nullopt;
     if (!wasFull)
         search.stepsToFillTable = search.table->steps();
-    if (search.table->steps() >= search.credit && search.hasReadFar && !search.isAlone)
+    if (!search.tableHasCredit() && (search.hasReadFar || search.stepsGivenUp) && !search.isAlone)
         return std::nullopt;
+    search.stepsGivenUp = 0;
+    auto giveUp = [&search, steps = search.table->steps()] {
+        search.stepsGivenUp = search.table->steps() - steps;
+        return std::nullopt;
+    };
 
     std::array<int, 2> bounds;
     std::span<int> output = request.output.empty() ? bounds : request.output;
     // A path that is given up would have to begin again, so it may run into debt, by about what it took to fill the table. Where no
-    // match reads far, the table only finishes matches that are over budget, and does not save up for others.
+    // match reads far, the table only finishes matches that are over budget.
     auto maxStepsForPath = [&] {
         int64_t maxDebt = search.hasReadFar ? 2 * search.stepsToFillTable + 64LL * search.length : 16 * search.wasteOfMatch;
         return search.isAlone ? std::numeric_limits<int64_t>::max() : std::max(search.credit, search.table->steps() + maxDebt);
@@ -559,9 +568,10 @@ std::optional<MatchResult> LinearMatcher::matchWithTable(const Request& request,
             search.backtracker = nullptr;
             search.table = nullptr;
             search.isOutOfMemory = true;
+            return std::nullopt;
         }
         if (result != JSRegExpResult::Match)
-            return result == JSRegExpResult::NoMatch ? std::optional { MatchResult::failed() } : std::nullopt;
+            return result == JSRegExpResult::NoMatch ? std::optional { MatchResult::failed() } : giveUp();
         maxSteps = maxStepsForPath();
     } else {
         auto start = search.table->findStartOfMatch(request.start);
@@ -569,11 +579,11 @@ std::optional<MatchResult> LinearMatcher::matchWithTable(const Request& request,
             return MatchResult::failed();
         output[0] = *start;
         if (!capture(m_pattern->indexOfBody(), *start))
-            return std::nullopt;
+            return giveUp();
     }
     if (!request.output.empty()) {
         if (!m_pattern->captureInLookarounds(m_pattern->body, output, capture))
-            return std::nullopt;
+            return giveUp();
         numberDuplicateGroups(output);
     }
     return MatchResult(output[0], output[1]);
