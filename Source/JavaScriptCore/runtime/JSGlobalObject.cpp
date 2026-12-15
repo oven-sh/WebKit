@@ -3305,10 +3305,10 @@ void JSGlobalObject::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 
     visitor.append(thisObject->m_globalThis);
 
+    visitor.append(thisObject->m_structureOfStackTraceLimit);
 #if USE(BUN_JSC_ADDITIONS)
     visitor.append(thisObject->m_asyncContextData);
     visitor.append(thisObject->m_internalFieldTupleStructure);
-    visitor.append(thisObject->m_structureOfStackTraceLimit);
 #endif
 #if ENABLE(FFI)
     thisObject->m_ffiFunctionStructure.visit(visitor);
