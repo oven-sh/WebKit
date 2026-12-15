@@ -642,6 +642,7 @@ private:
 
     alignas(64) UnstartedThreads m_unstarted;
     Published<uint64_t> m_numberOfStartedThreads;
+    std::atomic<size_t> m_unstartedAtLastTryToGrow { 0 }; // Less those that have been failed since.
 
     // When a count was first seen to have its value. Racing observers can only get the time wrong.
     struct Sighting {
@@ -829,7 +830,7 @@ private:
     std::atomic<ThreadCarrier*> m_watcherOfRetiredPages { nullptr };
 #endif
     Published<bool> m_cannotGrow;
-    std::atomic<bool> m_mayTryAgainAtOnce { false };
+    std::atomic<bool> m_didLastTryToGrowFail { false }; // Cleared before m_unstartedAtLastTryToGrow is set, and read after it.
 
     // Work that is left for later needs somebody who is going to look for it.
     static constexpr uint32_t workerNapsBit = 1;
@@ -859,6 +860,7 @@ private:
     Published<unsigned> m_numberOfStartingCarriers;
     unsigned m_numberOfRetiredCarriers { 0 };
     unsigned m_numberOfEndedCarriers { 0 };
+    Vector<ThreadCarrier*> m_carriersThatFailedToStart; // They count as retired and ended until they are tried again.
     bool m_isShuttingDown { false };
     bool m_destroysVMs { false };
     ThreadWaiterQueue m_waitersForAllThreads;
