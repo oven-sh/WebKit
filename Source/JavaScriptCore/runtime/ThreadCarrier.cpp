@@ -1706,6 +1706,8 @@ NEVER_INLINE ParkResult ThreadCarrier::parkSlow(ThreadFiber& fiber, MonotonicTim
     VM& vm = *m_vm;
     auto scope = DECLARE_THROW_SCOPE(vm);
     for (;;) {
+        if (isRoot() && !scope.exception())
+            m_pool.m_scheduler.lookAtFailuresIfAsked(vm, deadline.isInfinity());
         takeInbox();
         if (std::exchange(fiber.isWoken, false))
             return ParkResult::Woken;
