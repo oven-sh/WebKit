@@ -1082,6 +1082,13 @@ RegisterID* PropertyListNode::emitBytecode(BytecodeGenerator& generator, Registe
     return dstOrConstructor;
 }
 
+static bool mayObserveKeyConversion(BytecodeGenerator& generator, ExpressionNode* value)
+{
+    if (value->isResolveNode() && generator.needsTDZCheck(generator.variable(static_cast<ResolveNode*>(value)->ident())))
+        return true;
+    return !value->isPure(generator) && !value->isBaseFuncExprNode();
+}
+
 void PropertyListNode::emitPutConstantProperty(BytecodeGenerator& generator, RegisterID* newObj, PropertyNode& node)
 {
     // Private fields are handled in a synthetic classFieldInitializer function, not here.
@@ -1102,7 +1109,7 @@ void PropertyListNode::emitPutConstantProperty(BytecodeGenerator& generator, Reg
             generator.emitToPropertyKey(propertyName.get(), generator.emitNode(node.m_expression));
         else {
             generator.emitNode(propertyName.get(), node.m_expression);
-            if (!node.m_expression->isConstant() && !node.m_assign->isPure(generator) && !node.m_assign->isBaseFuncExprNode())
+            if (!node.m_expression->isConstant() && mayObserveKeyConversion(generator, node.m_assign))
                 generator.emitToPropertyKeyOrNumber(propertyName.get(), propertyName.get());
         }
     }
