@@ -89,6 +89,16 @@ VM& vmOfCurrentThreadSlow(VM& vm)
     return current && (current == &vm || current->group() == vm.group()) ? *current : vm;
 }
 
+VM& vmOfCurrentThreadSlow(VM& vm)
+{
+    return currentVMInGroupOf(vm);
+}
+
+ThreadRealmState* JSGlobalObject::threadRealmStateSlow() const
+{
+    return currentVMInGroupOf(*m_vm).groupMember()->realmState.get();
+}
+
 #if ENABLE(AOT)
 AOT::Instance* JSGlobalObject::aotInstanceOfCurrentThreadSlow(AOT::Instance* instance)
 {
@@ -345,6 +355,7 @@ void VMGroup::helpWithPause(VMGroupMember& member)
             break;
     }
     member.offersHelpInPause.store(false, std::memory_order_relaxed);
+    m_numberOfThreadsThatHelp.fetch_sub(1, std::memory_order_relaxed);
 }
 
 static bool canActAsCollector(VM& vm)
@@ -359,6 +370,11 @@ void VMGroup::stopWhileWanted(VM& vm, uint8_t stopped)
     VMGroupMember& member = *vm.groupMember();
     bool helps = m_eachThreadHasCore.load(std::memory_order_relaxed) && !coresAreBusy()
         && Options::numberOfGCMarkers() > 1 && Options::useParallelMarkingConstraintSolver() && canActAsCollector(vm);
+    // One core is the conductor's.
+    if (helps && m_numberOfThreadsThatHelp.fetch_add(1, std::memory_order_relaxed) + 1 >= WTF::numberOfProcessorCores()) {
+        m_numberOfThreadsThatHelp.fetch_sub(1, std::memory_order_relaxed);
+        helps = false;
+    }
     member.offersHelpInPause.store(helps, std::memory_order_relaxed);
     sanitizeStackForVM(vm);
     whileStopped(vm, stopped, [&] {

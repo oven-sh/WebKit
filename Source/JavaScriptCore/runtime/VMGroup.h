@@ -344,6 +344,7 @@ private:
     std::atomic<bool> m_rootMustConduct { false };
     std::atomic<bool> m_collectorWaitsForStragglers { false };
     std::atomic<bool> m_eachThreadHasCore { true };
+    std::atomic<int> m_numberOfThreadsThatHelp { 0 };
     // Goes up with each slow stop and down with each other one. Only the conductor writes it.
     std::atomic<int> m_recentSlowStops { 0 };
     Atomic<unsigned> m_numberOfCollections { 0 };
