@@ -152,6 +152,13 @@ void JSModuleNamespaceObject::ensureDeferredNamespaceEvaluation(JSGlobalObject* 
         if (isEvaluated && !root->evaluationError())
             return;
     }
+    // A lookup may hold the lock of its receiver, and evaluation locks promises: lock rule 7 of docs/Threads.md.
+    if (threadsEnabled()) [[unlikely]] {
+        SuspendLocksScope suspendLocks;
+        // So a VMEntryObserver knows that the receiver may have changed, even if no code is left to run.
+        globalObject->vm().didEnterVM = true;
+        return m_moduleRecord->evaluateSync(globalObject);
+    }
     //   1.a. Let m be O.[[Module]].
     //   1.b. Perform ? EvaluateModuleSync(m).
     m_moduleRecord->evaluateSync(globalObject);

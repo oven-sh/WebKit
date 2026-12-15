@@ -13046,7 +13046,14 @@ bool ModuleNamespace::evaluateIfNeeded(JSGlobalObject* globalObject)
         return true;
     auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
     if (m_mayNeedEvaluation) {
-        modules().evaluateSynchronously(m_module, SynchronousEvaluationReason::DeferredNamespace);
+        // See JSModuleNamespaceObject::ensureDeferredNamespaceEvaluation().
+        if (threadsEnabled()) [[unlikely]] {
+            SuspendLocksScope suspendLocks;
+            ModuleLocker moduleLocker;
+            globalObject->vm().didEnterVM = true;
+            modules().evaluateSynchronously(m_module, SynchronousEvaluationReason::DeferredNamespace);
+        } else
+            modules().evaluateSynchronously(m_module, SynchronousEvaluationReason::DeferredNamespace);
         RETURN_IF_EXCEPTION(scope, false);
         m_mayNeedEvaluation = false;
     }
