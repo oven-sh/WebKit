@@ -432,6 +432,7 @@
     macro(meta) \
     macro(starDefault) \
     macro(starNamespace) \
+    macro(starSource) \
     macro(undefined) \
 
 namespace JSC {
