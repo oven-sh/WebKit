@@ -795,7 +795,7 @@ NEVER_INLINE MatchResult RegExp::matchWithBothEngines(JSGlobalObject* nullOrGlob
             return matchByBacktracking(vm, s, startOffset, offsetVector, allowance);
         });
 #if ENABLE(AOT)
-        if (m_state == ImageCode)
+        if (vm.hasCompiledCode())
             AOT::countEvent(vm, AOT::RuntimeCounterID::RegExpMatchesOverBudget);
 #endif
         counts.stepsOfLinearEngine += matcher.takeStepCount();
