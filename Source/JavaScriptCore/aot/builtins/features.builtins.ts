@@ -97,6 +97,9 @@ export default b.declarations(
     "ImageDataOperations",
     "DirectEvalOperations",
     "OrderRecorder",
+    "Date",
+    "JSONParse",
+    "BuiltinFunctions",
     "Decimal",
   ),
 );

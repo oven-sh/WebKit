@@ -75,6 +75,9 @@ bool listsEveryMemberUnder(const Program& program, BuiltinID holder, PropertyKey
         return true;
     if (program.namesDecimalConstructor(key) && program.builtins().at(holder).flags.contains(BuiltinFlag::IsGlobalObject)) [[unlikely]]
         return false;
+    // Whoever adds a member to an object of the host adds it to the table as well. A promise of the object turns on the one name.
+    if (BuiltinName name = program.builtinNameOf(key); name && program.builtins().at(holder).kind == BuiltinKind::Namespace && std::ranges::contains(program.builtins().keysReadBy(Protocol::Thenable), name))
+        return true;
     return program.builtins().at(holder).flags.containsAny(flagsOfCompleteLists) && program.at(key).kind != PropertyKeyKind::EnginePrivateName;
 }
 

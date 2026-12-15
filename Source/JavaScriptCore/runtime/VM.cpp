@@ -343,7 +343,7 @@ VM::VM(VMType vmType, HeapType heapType, WTF::RunLoop* runLoop, bool* success)
 #endif
     , m_regExpCache(makeUnique<RegExpCache>())
     , m_compactVariableMap(adoptRef(*new CompactTDZEnvironmentMap))
-    , m_jsonCache(makeUniqueRef<JSONCache>())
+    , m_jsonCache(JSONCache::create())
     , m_syncResumeCallCache(makeUniqueRef<MicrotaskCallCache>())
     , m_codeCache(makeUnique<CodeCache>())
     , m_intlCache(makeUnique<IntlCache>())
@@ -890,9 +890,18 @@ void VM::setLastStackTop(const Thread& thread)
     RELEASE_ASSERT(stack.contains(m_lastStackTop), 0x5510, m_lastStackTop, stack.origin(), stack.end());
 }
 
+static void* allocateZeroedMemoryForVM()
+{
+#if ENABLE(MALLOC_HEAP_BREAKDOWN)
+    return VMMalloc::zeroedMalloc(sizeof(VM));
+#else
+    return WTF_ZEROED_MALLOC_FOR_CLASS(VM, sizeof(VM));
+#endif
+}
+
 Ref<VM> VM::createContextGroup(HeapType heapType)
 {
-    return adoptRef(*new VM(VMType::APIContextGroup, heapType));
+    return adoptRef(*new (NotNull, allocateZeroedMemoryForVM()) VM(VMType::APIContextGroup, heapType));
 }
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(DecimalStringCache);
@@ -911,13 +920,13 @@ void VM::initializeDecimalLiteralCache()
 
 Ref<VM> VM::create(HeapType heapType, WTF::RunLoop* runLoop)
 {
-    return adoptRef(*new VM(VMType::Default, heapType, runLoop));
+    return adoptRef(*new (NotNull, allocateZeroedMemoryForVM()) VM(VMType::Default, heapType, runLoop));
 }
 
 RefPtr<VM> VM::tryCreate(HeapType heapType, WTF::RunLoop* runLoop)
 {
     bool success = true;
-    RefPtr<VM> vm = adoptRef(new VM(VMType::Default, heapType, runLoop, &success));
+    RefPtr<VM> vm = adoptRef(new (NotNull, allocateZeroedMemoryForVM()) VM(VMType::Default, heapType, runLoop, &success));
     if (!success) {
         // Here, we're destructing a partially constructed VM and we know that
         // no one else can be using it at the same time. So, acquiring the lock
@@ -1213,7 +1222,9 @@ NEVER_INLINE static NativeExecutable* hostFunctionStubWithThunk(VM& vm, NativeFu
 NativeExecutable* VM::getHostFunction(NativeFunction function, ImplementationVisibility implementationVisibility, Intrinsic intrinsic, NativeFunction constructor, const DOMJIT::Signature* signature, unsigned length, const String& name)
 {
     function = functionUnlessRemoved(function);
-    constructor = functionUnlessRemoved(constructor);
+    // Looking a function up in the list of removed ones isn't free, and nearly every function has this constructor.
+    if (constructor != NativeFunction(callHostFunctionAsConstructor))
+        constructor = functionUnlessRemoved(constructor);
 #if ENABLE(JIT)
     if (Options::useJIT())
         return hostFunctionStubWithThunk(*this, function, implementationVisibility, intrinsic, constructor, signature, length, name);
@@ -1593,12 +1604,12 @@ NEVER_INLINE Exception* VM::throwException(JSGlobalObject* globalObject, Excepti
 NEVER_INLINE static Exception* createExceptionWithCompiledCode(VM& vm, JSGlobalObject* globalObject, JSValue thrownValue)
 {
     using Action = Exception::StackCaptureAction;
+    std::optional<HandlerType> nearest = AOT::takeFoundHandler(vm);
     if (globalObject->debugger())
         return Exception::create(vm, thrownValue, Action::CaptureStack);
     if (vm.topCallFrame && vm.interpreter.isCaughtByInterpretedTopFrame())
         return Exception::create(vm, thrownValue, Action::DoNotCaptureStack);
-    std::optional<HandlerType> nearest;
-    if (globalObject->aotInstance() && vm.topCallFrame)
+    if (!nearest && globalObject->aotInstance() && vm.topCallFrame)
         nearest = AOT::findNearestHandler(vm, vm.topCallFrame);
     // Nothing lists the frames of an exception that a `catch` handles.
     if (nearest == HandlerType::SynthesizedCatch || nearest == HandlerType::Catch)
@@ -2475,7 +2486,8 @@ void VM::beginMarking()
 void VM::reconcileWeakReferencesAtGCEnd()
 {
     m_syncResumeCallCache->reconcileWeakReferencesAtGCEnd(*this);
-    m_jsonCache->reconcileTransitionsAtGCEnd();
+    if (JSONCache* cache = jsonCacheIfUsed())
+        cache->reconcileTransitionsAtGCEnd();
 }
 
 void VM::clearMicrotaskCallCaches()
@@ -2506,7 +2518,8 @@ void VM::visitAggregateImpl(Visitor& visitor)
     numericStrings.visitAggregate(visitor);
     if (m_decimalStringCache)
         m_decimalStringCache->visitAggregate(visitor);
-    m_jsonCache->visitAggregate(visitor);
+    if (JSONCache* cache = jsonCacheIfUsed())
+        cache->visitAggregate(visitor);
     m_builtinExecutables->visitAggregate(visitor);
     m_regExpCache->visitAggregate(visitor);
 
