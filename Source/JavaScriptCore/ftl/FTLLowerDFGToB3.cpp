@@ -136,6 +136,7 @@
 #include <array>
 #include <atomic>
 #include <span>
+#include <wtf/Bag.h>
 #include <wtf/Box.h>
 #include <wtf/GraphNodeWorklist.h>
 #include <wtf/RecursableLambda.h>
@@ -10108,6 +10109,10 @@ IGNORE_CLANG_WARNINGS_END
 
     void compileNewObject()
     {
+        if (m_node->isObjectMadeOfPhi()) {
+            compileObjectMadeOfPhi();
+            return;
+        }
         setJSValue(allocateObject(m_node->structure()));
         mutatorFence();
     }
@@ -10227,7 +10232,7 @@ IGNORE_CLANG_WARNINGS_END
 
     static bool takesTrailingZeros(Node* node) { return node->hasDecimalOperation() && JSC::takesTrailingZeros(node->decimalOperation()); }
 
-    DecimalWords lowDecimal(Node* node, unsigned index)
+    __attribute__((minsize)) DecimalWords lowDecimal(Node* node, unsigned index)
     {
         Edge low = m_graph.child(node, 2 * index);
         Edge upper = m_graph.child(node, 2 * index + 1);
@@ -10240,7 +10245,7 @@ IGNORE_CLANG_WARNINGS_END
     DecimalWords lowDecimal(unsigned index) { return lowDecimal(m_node, index); }
 
     // The tuple, the Phi, or the low one of two words that may come from the frame.
-    static Node* sourceOfDecimalWord(Node* word)
+    __attribute__((minsize)) static Node* sourceOfDecimalWord(Node* word)
     {
         if (!word->hasStorageResult())
             return nullptr;
@@ -10254,21 +10259,23 @@ IGNORE_CLANG_WARNINGS_END
     struct ReadsOfDecimal {
         unsigned wordsRead { 0 };
         TrailingZeros trailingZeros { TrailingZeros::Some };
-        Vector<Node*, 1> phis { };
-        Vector<Node*, 1> sums { };
+        Vector<Node*> phis { };
+        Vector<Node*> sums { };
     };
-    const ReadsOfDecimal& readsOfDecimal(Node* source)
+    __attribute__((minsize)) ReadsOfDecimal& readsOfDecimal(Node* source)
     {
-        if (!m_readsOfDecimals)
+        if (!std::exchange(m_hasLookedForReadsOfDecimals, true))
             findReadsOfDecimals();
-        return m_readsOfDecimals->add(source, ReadsOfDecimal { }).iterator->value;
+        auto& reads = m_readsOfDecimals.add(source, nullptr).iterator->value;
+        if (!reads)
+            reads = m_allReadsOfDecimals.add();
+        return *reads;
     }
 
-    void findReadsOfDecimals()
+    __attribute__((minsize)) void findReadsOfDecimals()
     {
-        auto& sources = m_readsOfDecimals.emplace();
         Vector<Node*> upsilons;
-        Vector<Vector<Node*, 1>> readsOfSlots(m_graph.m_numberOfReusedDecimals + 1);
+        Vector<Vector<Node*>> readsOfSlots(m_graph.m_numberOfReusedDecimals + 1);
         for (DFG::BasicBlock* block : m_graph.blocksInNaturalOrder()) {
             for (Node* node : *block) {
                 if (node->op() == GetDecimalWord && sourceOfDecimalWord(node) == node)
@@ -10285,7 +10292,7 @@ IGNORE_CLANG_WARNINGS_END
                     Node* source = sourceOfDecimalWord(edge.node());
                     if (!source)
                         return;
-                    auto& reads = sources.add(source, ReadsOfDecimal { }).iterator->value;
+                    auto& reads = readsOfDecimal(source);
                     ++reads.wordsRead;
                     if (node->op() == DFG::Upsilon) {
                         reads.phis.append(node->phi());
@@ -10308,12 +10315,12 @@ IGNORE_CLANG_WARNINGS_END
         for (bool changed = true; std::exchange(changed, false);) {
             for (Node* upsilon : upsilons) {
                 if (readsOfDecimal(upsilon->phi()).trailingZeros == TrailingZeros::None)
-                    changed |= std::exchange(sources.find(sourceOfDecimalWord(upsilon->child1().node()))->value.trailingZeros, TrailingZeros::None) != TrailingZeros::None;
+                    changed |= std::exchange(readsOfDecimal(sourceOfDecimalWord(upsilon->child1().node())).trailingZeros, TrailingZeros::None) != TrailingZeros::None;
             }
         }
     }
 
-    bool comesBackAs(Node* tuple, Node* word)
+    __attribute__((minsize)) bool comesBackAs(Node* tuple, Node* word)
     {
         Node* operand = sourceOfDecimalWord(word);
         GraphNodeWorklist<Node*> worklist;
@@ -10331,52 +10338,71 @@ IGNORE_CLANG_WARNINGS_END
 
     TrailingZeros trailingZerosOfTuple(Node* tuple) { return readsOfDecimal(tuple).trailingZeros; }
 
-    TrailingZeros trailingZerosOfWord(Node* low)
+    __attribute__((minsize)) TrailingZeros trailingZerosOfWord(Node* low)
     {
         Node* source = sourceOfDecimalWord(low);
         return source ? readsOfDecimal(source).trailingZeros : TrailingZeros::None;
     }
 
-    void setDecimal(DecimalWords words)
+    __attribute__((minsize)) void setDecimal(DecimalWords words)
     {
         setTuple(0, words.low);
         setTuple(1, words.upper);
     }
 
-    void setDecimal(LValue words) { setDecimal({ m_out.extract(words, 0), m_out.extract(words, 1) }); }
+    __attribute__((minsize)) void setDecimal(LValue words) { setDecimal({ m_out.extract(words, 0), m_out.extract(words, 1) }); }
 
     // Out of its branch, the call may not be made.
     ExitKind exitKindForBadDecimalArgument() { return m_origin.wasHoisted ? HoistingFailed : BadDecimalArgument; }
 
-    void setDecimalOrExit(LValue words)
+    __attribute__((minsize)) void setDecimalOrExit(LValue words)
     {
         speculate(exitKindForBadDecimalArgument(), noValue(), nullptr, m_out.equal(m_out.extract(words, 1), m_out.constInt64(Decimal128::upperOfNoValue)));
         setDecimal(words);
     }
 
-    template<typename FastFunctor, typename SlowFunctor>
-    void setDecimal(NOESCAPE const FastFunctor& fast, NOESCAPE const SlowFunctor& slow)
+    struct CasesOfDecimal {
+        LBasicBlock slowCase;
+        LBasicBlock continuation;
+        LBasicBlock lastNext;
+        ValueFromBlock fastLow { };
+        ValueFromBlock fastUpper { };
+    };
+
+    __attribute__((minsize)) CasesOfDecimal beginFastCaseOfDecimal()
     {
         LBasicBlock slowCase = m_out.newBlock();
         LBasicBlock continuation = m_out.newBlock();
-        LBasicBlock lastNext = m_out.insertNewBlocksBefore(slowCase);
-
-        auto [low, upper] = fast(slowCase);
-        ValueFromBlock fastLow = m_out.anchor(low);
-        ValueFromBlock fastUpper = m_out.anchor(upper);
-        m_out.jump(continuation);
-
-        m_out.appendTo(slowCase, continuation);
-        LValue words = slow();
-        ValueFromBlock slowLow = m_out.anchor(m_out.extract(words, 0));
-        ValueFromBlock slowUpper = m_out.anchor(m_out.extract(words, 1));
-        m_out.jump(continuation);
-
-        m_out.appendTo(continuation, lastNext);
-        setDecimal({ m_out.phi(Int64, fastLow, slowLow), m_out.phi(Int64, fastUpper, slowUpper) });
+        return { slowCase, continuation, m_out.insertNewBlocksBefore(slowCase) };
     }
 
-    void compileDecimalWordConstant()
+    __attribute__((minsize)) void beginSlowCaseOfDecimal(CasesOfDecimal& cases, DecimalWords fastResult)
+    {
+        cases.fastLow = m_out.anchor(fastResult.low);
+        cases.fastUpper = m_out.anchor(fastResult.upper);
+        m_out.jump(cases.continuation);
+        m_out.appendTo(cases.slowCase, cases.continuation);
+    }
+
+    __attribute__((minsize)) void setDecimal(const CasesOfDecimal& cases, LValue slowResult)
+    {
+        ValueFromBlock slowLow = m_out.anchor(m_out.extract(slowResult, 0));
+        ValueFromBlock slowUpper = m_out.anchor(m_out.extract(slowResult, 1));
+        m_out.jump(cases.continuation);
+
+        m_out.appendTo(cases.continuation, cases.lastNext);
+        setDecimal({ m_out.phi(Int64, cases.fastLow, slowLow), m_out.phi(Int64, cases.fastUpper, slowUpper) });
+    }
+
+    template<typename FastFunctor, typename SlowFunctor>
+    ALWAYS_INLINE void setDecimal(NOESCAPE const FastFunctor& fast, NOESCAPE const SlowFunctor& slow)
+    {
+        CasesOfDecimal cases = beginFastCaseOfDecimal();
+        beginSlowCaseOfDecimal(cases, fast(cases.slowCase));
+        setDecimal(std::as_const(cases), slow());
+    }
+
+    __attribute__((minsize)) void compileDecimalWordConstant()
     {
         setStorage(m_out.constInt64(m_node->decimalWord()));
     }
@@ -10384,7 +10410,7 @@ IGNORE_CLANG_WARNINGS_END
     TypedPointer reusedDecimalWord(unsigned slot, unsigned index) { return m_out.address(m_heaps.DecimalObject_low, m_reusedDecimals, ((slot - 1) * 3 + index) * sizeof(uint64_t)); }
     TypedPointer reusedDecimalObject(unsigned slot) { return reusedDecimalWord(slot, 2); }
 
-    void compileGetDecimalWord()
+    __attribute__((minsize)) void compileGetDecimalWord()
     {
         if (auto* object = m_node->child1()->dynamicCastConstant<DecimalObject*>()) {
             if (auto words = m_graph.watchpoints().tryLoadWordsOfDecimal(object)) {
@@ -10414,7 +10440,7 @@ IGNORE_CLANG_WARNINGS_END
         setStorage(m_out.phi(Int64, kept, loaded));
     }
 
-    void compileToDecimal()
+    __attribute__((minsize)) void compileToDecimal()
     {
         LType words = toOperationType(Int64);
         switch (m_node->child1().useKind()) {
@@ -10470,7 +10496,7 @@ IGNORE_CLANG_WARNINGS_END
         }
     }
 
-    void compileDecimalArith()
+    __attribute__((minsize)) void compileDecimalArith()
     {
         LType words = toOperationType(Int64);
         auto operation = m_node->decimalOperation();
@@ -10518,7 +10544,7 @@ IGNORE_CLANG_WARNINGS_END
     }
 
     // If this node alone reads the quotient.
-    Node* divisionThatGives(Node* word)
+    __attribute__((minsize)) Node* divisionThatGives(Node* word)
     {
         if (word->op() != ExtractFromTuple)
             return nullptr;
@@ -10528,7 +10554,7 @@ IGNORE_CLANG_WARNINGS_END
         return m_decimals.reciprocalOf(lowDecimal(tuple, 1)) ? nullptr : tuple;
     }
 
-    void compileDecimalScale()
+    __attribute__((minsize)) void compileDecimalScale()
     {
         LType words = toOperationType(Int64);
         DecimalWords x = lowDecimal(0);
@@ -10556,9 +10582,46 @@ IGNORE_CLANG_WARNINGS_END
         });
     }
 
-    // One functor takes two integers that are in the order of the operands, the other what operationDecimalCompare answers.
-    template<typename FastFunctor, typename SlowFunctor>
-    LValue compareDecimals(LType type, NOESCAPE const FastFunctor& ofIntegers, NOESCAPE const SlowFunctor& ofOrder)
+    // The integers are in the order of the operands.
+    __attribute__((minsize)) LValue resultOfComparingDecimals(LValue x, LValue y)
+    {
+        switch (m_node->decimalOperation()) {
+        case DecimalOperation::LessThan:
+            return m_out.lessThan(x, y);
+        case DecimalOperation::LessThanOrEqual:
+            return m_out.lessThanOrEqual(x, y);
+        case DecimalOperation::GreaterThan:
+            return m_out.greaterThan(x, y);
+        case DecimalOperation::GreaterThanOrEqual:
+            return m_out.greaterThanOrEqual(x, y);
+        case DecimalOperation::Compare:
+            return boxInt32(m_out.sub(m_out.greaterThan(x, y), m_out.lessThan(x, y)));
+        default:
+            DFG_CRASH(m_graph, m_node, "Bad operation"_s);
+        }
+    }
+
+    // The order is what operationDecimalCompare answers.
+    __attribute__((minsize)) LValue resultOfComparingDecimals(LValue order)
+    {
+        static_assert(unorderedDecimals == 2);
+        switch (m_node->decimalOperation()) {
+        case DecimalOperation::LessThan:
+            return m_out.lessThan(order, m_out.int32Zero);
+        case DecimalOperation::LessThanOrEqual:
+            return m_out.lessThanOrEqual(order, m_out.int32Zero);
+        case DecimalOperation::GreaterThan:
+            return m_out.equal(order, m_out.int32One);
+        case DecimalOperation::GreaterThanOrEqual:
+            return m_out.belowOrEqual(order, m_out.int32One);
+        case DecimalOperation::Compare:
+            return m_out.select(m_out.equal(order, m_out.constInt32(unorderedDecimals)), m_out.constInt64(JSValue::encode(jsNaN())), boxInt32(order));
+        default:
+            DFG_CRASH(m_graph, m_node, "Bad operation"_s);
+        }
+    }
+
+    __attribute__((minsize)) LValue compareDecimals(LType type)
     {
         LBasicBlock slowCase = m_out.newBlock();
         LBasicBlock continuation = m_out.newBlock();
@@ -10568,21 +10631,20 @@ IGNORE_CLANG_WARNINGS_END
         DecimalWords y = lowDecimal(1);
         Vector<ValueFromBlock, 3> results;
         m_decimals.compare(x, y, slowCase, [&](LValue left, LValue right) {
-            results.append(m_out.anchor(ofIntegers(left, right)));
+            results.append(m_out.anchor(resultOfComparingDecimals(left, right)));
             m_out.jump(continuation);
         });
 
         m_out.appendTo(slowCase, continuation);
-        results.append(m_out.anchor(ofOrder(m_out.castToInt32(m_out.callWithoutSideEffects(Int64, operationDecimalCompare, x.low, x.upper, y.low, y.upper)))));
+        results.append(m_out.anchor(resultOfComparingDecimals(m_out.castToInt32(m_out.callWithoutSideEffects(Int64, operationDecimalCompare, x.low, x.upper, y.low, y.upper)))));
         m_out.jump(continuation);
 
         m_out.appendTo(continuation, lastNext);
         return m_out.phi(type, results);
     }
 
-    void compileDecimalTest()
+    __attribute__((minsize)) void compileDecimalTest()
     {
-        static_assert(unorderedDecimals == 2);
         switch (m_node->decimalOperation()) {
         case DecimalOperation::IsNaN:
             setBoolean(m_decimals.isNaN(lowDecimal(0)));
@@ -10596,31 +10658,16 @@ IGNORE_CLANG_WARNINGS_END
         case DecimalOperation::NotEquals:
             setBoolean(m_decimals.notEquals(lowDecimal(0), lowDecimal(1)));
             return;
-        case DecimalOperation::LessThan:
-            setBoolean(compareDecimals(Int32, [&](LValue x, LValue y) { return m_out.lessThan(x, y); }, [&](LValue order) { return m_out.lessThan(order, m_out.int32Zero); }));
-            return;
-        case DecimalOperation::LessThanOrEqual:
-            setBoolean(compareDecimals(Int32, [&](LValue x, LValue y) { return m_out.lessThanOrEqual(x, y); }, [&](LValue order) { return m_out.lessThanOrEqual(order, m_out.int32Zero); }));
-            return;
-        case DecimalOperation::GreaterThan:
-            setBoolean(compareDecimals(Int32, [&](LValue x, LValue y) { return m_out.greaterThan(x, y); }, [&](LValue order) { return m_out.equal(order, m_out.int32One); }));
-            return;
-        case DecimalOperation::GreaterThanOrEqual:
-            setBoolean(compareDecimals(Int32, [&](LValue x, LValue y) { return m_out.greaterThanOrEqual(x, y); }, [&](LValue order) { return m_out.belowOrEqual(order, m_out.int32One); }));
-            return;
         default:
-            DFG_CRASH(m_graph, m_node, "Bad operation"_s);
+            setBoolean(compareDecimals(Int32));
+            return;
         }
     }
 
-    void compileDecimalToNumber()
+    __attribute__((minsize)) void compileDecimalToNumber()
     {
         if (m_node->decimalOperation() == DecimalOperation::Compare) {
-            setJSValue(compareDecimals(Int64, [&](LValue x, LValue y) {
-                return boxInt32(m_out.sub(m_out.greaterThan(x, y), m_out.lessThan(x, y)));
-            }, [&](LValue order) {
-                return m_out.select(m_out.equal(order, m_out.constInt32(unorderedDecimals)), m_out.constInt64(JSValue::encode(jsNaN())), boxInt32(order));
-            }));
+            setJSValue(compareDecimals(Int64));
             return;
         }
 
@@ -10641,13 +10688,13 @@ IGNORE_CLANG_WARNINGS_END
         setJSValue(m_out.phi(Int64, fastResult, slowResult));
     }
 
-    void compileDecimalToString()
+    __attribute__((minsize)) void compileDecimalToString()
     {
         auto [low, upper] = lowDecimal(0);
         setJSValue(vmCall(pointerType(), m_node->decimalOperation() == DecimalOperation::ToString ? operationDecimalToString : operationDecimalToExponential, m_vmValue, low, upper));
     }
 
-    void compileDecimalToFixed()
+    __attribute__((minsize)) void compileDecimalToFixed()
     {
         auto [low, upper] = lowDecimal(0);
         LValue result = vmCall(pointerType(), operationDecimalToFixed, weakPointer(m_graph.globalObjectFor(m_origin.semantic)), low, upper, lowJSValue(m_graph.child(m_node, 2)), lowJSValue(m_graph.child(m_node, 3)));
@@ -10655,7 +10702,12 @@ IGNORE_CLANG_WARNINGS_END
         setJSValue(result);
     }
 
-    void compileNewDecimal()
+    __attribute__((minsize)) LValue reusedObjectOrNull()
+    {
+        return m_out.bitAnd(m_out.loadPtr(reusedDecimalObject(m_node->slotOfReusedDecimal())), m_out.loadPtr(m_out.absolute(vm().traps().addressOfMaskOfReusedDecimals())));
+    }
+
+    __attribute__((minsize)) void compileNewDecimal()
     {
         LBasicBlock isNew = m_out.newBlock();
         LBasicBlock slowCase = m_out.newBlock();
@@ -10681,9 +10733,8 @@ IGNORE_CLANG_WARNINGS_END
         if (m_node->overwritesReusedDecimal()) {
             LBasicBlock isOld = m_out.newBlock();
             words = lowDecimal(0);
-            LValue object = m_out.loadPtr(reusedDecimalObject(slot));
-            LValue mask = m_out.loadPtr(m_out.absolute(vm().traps().addressOfMaskOfReusedDecimals()));
-            m_out.branch(m_out.isZero64(m_out.bitAnd(object, mask)), unsure(isNew), unsure(isOld));
+            LValue object = reusedObjectOrNull();
+            m_out.branch(m_out.isNull(object), unsure(isNew), unsure(isOld));
             m_out.appendTo(isOld);
             storeWords(*words, object);
             results.append(m_out.anchor(object));
@@ -10710,6 +10761,30 @@ IGNORE_CLANG_WARNINGS_END
 
         m_out.appendTo(continuation, lastNext);
         setJSValue(m_out.phi(pointerType(), results));
+    }
+
+    // It stands where the code cannot leave, not even for an exception.
+    __attribute__((minsize)) void compileObjectMadeOfPhi()
+    {
+        LBasicBlock isNew = m_out.newBlock();
+        LBasicBlock slowCase = m_out.newBlock();
+        LBasicBlock continuation = m_out.newBlock();
+
+        LValue object = lowJSValue(m_node->child1());
+        ValueFromBlock atHand = m_out.anchor(object);
+        m_out.branch(m_out.isNull(object), unsure(isNew), unsure(continuation));
+
+        LBasicBlock lastNext = m_out.appendTo(isNew, slowCase);
+        ValueFromBlock fastResult = m_out.anchor(allocateObject<JSFinalObject>(JSFinalObject::allocationSize(m_node->structure()->inlineCapacity()), m_node->structure(), m_out.intPtrZero, slowCase));
+        mutatorFence();
+        m_out.jump(continuation);
+
+        m_out.appendTo(slowCase, continuation);
+        ValueFromBlock slowResult = m_out.anchor(vmCall(pointerType(), operationNewHolderOfDecimals, m_vmValue, weakStructure(m_node->structure())));
+        m_out.jump(continuation);
+
+        m_out.appendTo(continuation, lastNext);
+        setJSValue(m_out.phi(pointerType(), atHand, fastResult, slowResult));
     }
 
     void compileNewPromise()
@@ -20491,6 +20566,29 @@ IGNORE_CLANG_WARNINGS_END
         LBasicBlock dummyDefault = m_out.newBlock();
         LBasicBlock outerContinuation = m_out.newBlock();
 
+        Vector<ValueFromBlock, 1> results;
+        if (size_t index = data.m_properties.find(PromotedLocationDescriptor(ObjectAtHandPLoc)); index != notFound) {
+            LBasicBlock isNew = m_out.newBlock();
+            results.append(m_out.anchor(values[index]));
+            m_out.branch(m_out.isNull(values[index]), unsure(isNew), unsure(outerContinuation));
+            m_out.appendTo(isNew);
+        }
+        if (m_node->overwritesReusedDecimal()) {
+            LBasicBlock isOld = m_out.newBlock();
+            LBasicBlock isNew = m_out.newBlock();
+            LValue object = reusedObjectOrNull();
+            m_out.branch(m_out.isNull(object), unsure(isNew), unsure(isOld));
+            m_out.appendTo(isOld);
+            for (unsigned i = 0; i < values.size(); ++i) {
+                unsigned identifier = data.m_properties[i].info();
+                if (PropertyOffset offset = set[0]->getConcurrently(m_graph.identifiers()[identifier]); isValidOffset(offset))
+                    storeProperty(values[i], object, identifier, offset);
+            }
+            results.append(m_out.anchor(object));
+            m_out.jump(outerContinuation);
+            m_out.appendTo(isNew);
+        }
+
         Vector<SwitchCase, 1> cases(set.size());
         for (unsigned i = set.size(); i--;)
             cases[i] = SwitchCase(weakStructure(set.at(i)), blocks[i], Weight(1));
@@ -20498,8 +20596,6 @@ IGNORE_CLANG_WARNINGS_END
             lowCell(m_graph.varArgChild(m_node, 0)), cases, dummyDefault, Weight(0));
 
         LBasicBlock outerLastNext = m_out.m_nextBlock;
-
-        Vector<ValueFromBlock, 1> results;
 
         for (unsigned i = set.size(); i--;) {
             m_out.appendTo(blocks[i], i + 1 < set.size() ? blocks[i + 1] : dummyDefault);
@@ -20749,6 +20845,8 @@ IGNORE_CLANG_WARNINGS_END
                     m_out.store64(m_out.int64Zero, m_out.address(m_heaps.properties.atAnyNumber(), object, offsetRelativeToBase(i)));
             }
 
+            if (unsigned slot = m_node->slotOfReusedDecimal())
+                m_out.storePtr(object, reusedDecimalObject(slot));
             results.append(m_out.anchor(object));
             m_out.jump(outerContinuation);
         }
@@ -29980,7 +30078,9 @@ IGNORE_CLANG_WARNINGS_END
     LValue m_vmValue;
     DecimalGenerator m_decimalGenerator { *this };
     DecimalFastPaths<DecimalGenerator> m_decimals { m_decimalGenerator };
-    std::optional<HashMap<Node*, ReadsOfDecimal>> m_readsOfDecimals;
+    Bag<ReadsOfDecimal> m_allReadsOfDecimals;
+    HashMap<Node*, ReadsOfDecimal*> m_readsOfDecimals;
+    bool m_hasLookedForReadsOfDecimals { false };
     LValue m_captured;
     LValue m_reusedDecimals { nullptr };
     LValue m_numberTag;

@@ -316,6 +316,7 @@ public:
 
     Operand get(ValueID id) { return get(id, code().at(id)); }
     Boxed getReusedDecimal(ValueID);
+    bool makesInOlderCell(ValueID birth) const { return m_reusedDecimals && isReusedDecimal(birth) && mayComputeWithDecimals(); }
     LValue wordOf(ValueID id) const { return m_values[id.index()]; }
     void nameAgain(ValueID id, LValue lowered) { m_values[id.index()] = lowered; }
     bool keepsValuesInHeapFrame() const { return m_keepsValuesInHeapFrame; }
@@ -1178,6 +1179,7 @@ private:
     friend class MoveLoopEmitter;
     void tryEmitMoveLoop(BlockID head);
     bool mayComputeWithDecimals() const;
+    bool carriesReusedDecimals(const Block& head) const;
     // The place among the values where it ends, or notFound.
     size_t beginDecimalRun(BlockID, std::span<const ValueID> values, size_t first);
     bool isMadeAheadOfDecimalRun(ValueID);

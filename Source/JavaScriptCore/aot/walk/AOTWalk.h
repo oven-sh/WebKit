@@ -2081,6 +2081,7 @@ public:
     bool readsStableField(const Draft& read) const;
     Reference valueOfStableField(const Draft& read, TypeID proven) const;
     void noteStableField(const Draft& read, Reference value);
+    Reference stableFieldThatCameRound(const WalkState&, Reference object, PropertyKeyID) const;
     void noteStableProof(Reference object, PropertyKeyID, Reference proof);
     ALWAYS_INLINE void applyUnderstatedEffects(const Draft& draft, Effects& effects) const
     {
@@ -2702,7 +2703,10 @@ private:
     {
         for (const FieldOfScope& field : fields)
             noteFieldOfScope(field, field.parameter);
+        if (program().expectsDecimals) [[unlikely]]
+            noteStableFieldsThatComeRound(fields);
     }
+    void noteStableFieldsThatComeRound(std::span<const FieldOfScope>);
     bool mayMeetUnmadeRecords(const WalkState& state) const { return m_numberOfStoresIntoUnmadeRecords && state.holdsFreshObjects() && runsInIterations(); }
     bool mayMeetUnmadeRecords(std::span<const uint32_t> edges) const;
     void findFieldsOfScopesThatMeet(std::span<const WalkState* const>, Vector<FieldOfScope, 4>&, bool mayMergeElements = false);
@@ -3554,6 +3558,7 @@ private:
         Vector<ValueID, 2> mentionsThatLeave;
         StoresIntoScopes storesIntoScopes;
         bool listsAreStruck { false };
+        bool turnsComeToDecimals { false };
         bool isInt32VersionRejected { false };
         bool otherCodeStaysInTypedBuild { false };
         bool otherCodeIsKeptOutOfFirstCopyInVain { false };
@@ -3871,6 +3876,7 @@ private:
     Vector<MemberConditionRecord, 2> m_guardsOfStoresAskedOfRow;
     const LoopPreview* m_previewOutOfRow { nullptr };
     bool m_listsAreStruckInRow { false };
+    bool m_turnsOfRowComeToDecimals { false };
     bool m_isInt32VersionRejected { false };
     bool m_hasInt32Version { false };
     bool m_otherCodeStaysInTypedBuildOfRow { false };
@@ -4584,6 +4590,7 @@ private:
         bool guessOfSomeTurnsIsAskedInFront { false };
         bool questionOfEveryTurnIsAskedInFront { false };
         bool isLeftAtAccessOnUsualWay { false };
+        bool isLeftAtDecimalsOnUsualWay { false };
         bool genericVersionSpeculates { false };
         bool frontAsksWhatNothingSpeaksFor { false };
         Reference arrayGuardedAtHeader { };
@@ -4612,6 +4619,7 @@ private:
     void noteExitDuringLookup();
     bool tryTakeSideExit();
     bool exitsIterationAtEffects(const Draft&, const Effects&);
+    bool isPartOfCallOnDecimals(const Draft&) const;
     const LoopReentry* findReentry(size_t frameIndex, BlockID inputHead) const;
     bool passesOnEveryIteration(const VersionedLoop&, UnrolledIterations = UnrolledIterations::AsPassed) const;
     void saveModuleVariablesAtHeader(BlockID inputHead);

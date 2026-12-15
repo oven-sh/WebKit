@@ -61,7 +61,7 @@ void OSRExitBase::considerAddingAsFrequentExitSite(CodeBlock* profiledCodeBlock,
     }
 }
 
-bool OSRExitBase::isLetOff(CodeBlock* profiledCodeBlock, CodeBlock* dfgCodeBlock, bool mayBeOnlyExit)
+__attribute__((minsize)) bool OSRExitBase::isLetOff(CodeBlock* profiledCodeBlock, CodeBlock* dfgCodeBlock, bool mayBeOnlyExit)
 {
     const CodeOrigin& origin = m_codeOriginForExitProfile;
     // TypeCheckHoistingPhase checks the result of an instruction, for the uses of the variable that takes it.

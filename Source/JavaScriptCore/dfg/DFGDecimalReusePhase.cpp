@@ -11,6 +11,7 @@
 #include "DFGAbstractInterpreterInlines.h"
 #include "DFGBlockSet.h"
 #include "DFGCFAPhase.h"
+#include "DFGClobberSet.h"
 #include "DFGClobberize.h"
 #include "DFGDominators.h"
 #include "DFGGraph.h"
@@ -23,9 +24,12 @@
 #include "DFGPhase.h"
 #include "DFGPhiChildren.h"
 #include "JSCJSValueInlines.h"
+#include <ranges>
 #include <wtf/GraphNodeWorklist.h>
 
 namespace JSC { namespace DFG {
+
+#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
 
 // The object is whole after each write. So an exit, an exception and the end of the loop find what they would find otherwise.
 class DecimalReusePhase : public Phase {
@@ -44,10 +48,10 @@ public:
         for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
             for (unsigned index = 0; index < block->size(); ++index) {
                 Node* node = block->at(index);
-                if (node->op() == NewDecimal && !node->child3() && loops.innerMostLoopOf(block))
+                if (((node->op() == NewDecimal && !node->child3()) || holdsNewDecimals(node)) && loops.innerMostLoopOf(block))
                     sites.append({ node, block, index });
                 else if (node->op() == GetDecimalWord)
-                    m_wordsOfObjects.add(node->child1().node(), Vector<Node*, 2>()).iterator->value.append(node);
+                    m_wordsOfObjects.add(node->child1().node(), Vector<Node*>()).iterator->value.append(node);
             }
         }
         bool hasWork = false;
@@ -79,24 +83,54 @@ private:
         BasicBlock* block;
         unsigned index;
         unsigned indexOfNextExit { 0 };
-        // It puts the object where the last one was put, before anything can look there.
+        // It puts the object where the last one was put, before anything can look there: a store, or another site that holds the object.
         Node* store { nullptr };
+        AbstractHeap heap { };
+        // Behind a write to one of them the store may go elsewhere.
+        Vector<AbstractHeap> heapsThatLeadToBase { };
         bool overwrites { false };
+
+        bool isHeld() const { return store && store->op() == MaterializeNewObject; }
     };
 
     // They take turns in one object.
     struct Group {
         const SSANaturalLoop* loop;
-        Vector<Site, 1> sites { };
+        Vector<Site> sites { };
         // What may be an object that they have made since the loop was entered.
         NodeSet names { };
         // From there on something else may have it.
         NodeSet losses { };
         BlockSet mayHaveObjectAtHead { };
+        // What finds the holder finds the object.
+        size_t groupOfHolders { notFound };
+        NodeSet namesOfHolders { };
+        NodeSet namesThatLeadToObject { };
+        bool isWorthIt { false };
 
         Node* store() const { return sites.first().store; }
-        bool hasSite(Node* node) const { return node->op() == NewDecimal && sites.containsIf([&](const Site& site) { return site.node == node; }); }
+        AbstractHeap heap() const { return sites.first().heap; }
+        bool hasSite(Node* node) const { return mayBeSite(node) && sites.containsIf([&](const Site& site) { return site.node == node; }); }
     };
+
+    static bool mayBeSite(Node* node) { return node->op() == NewDecimal || node->op() == MaterializeNewObject; }
+    static RegisteredStructure structureOf(Node* site) { return site->op() == NewDecimal ? site->structure() : site->structureSet()[0]; }
+
+    void forEachProperty(Node* holder, NOESCAPE const Invocable<void(AbstractHeap, Node*)> auto& functor)
+    {
+        auto& properties = holder->objectMaterializationData().m_properties;
+        for (unsigned i = 0; i < properties.size(); ++i)
+            functor(AbstractHeap(NamedProperties, properties[i].info()), m_graph.varArgChild(holder, i + 1).node());
+    }
+
+    bool holdsNewDecimals(Node* node, unsigned depthLeft = 1)
+    {
+        if (node->op() != MaterializeNewObject || node->structureSet().size() != 1 || node->mayBeObjectAtHand() || structureOf(node)->outOfLineCapacity())
+            return false;
+        bool result = false;
+        forEachProperty(node, [&](AbstractHeap, Node* value) { result |= value->op() == NewDecimal || (depthLeft && holdsNewDecimals(value, depthLeft - 1)); });
+        return result;
+    }
 
     bool isIn(const SSANaturalLoop& loop, BasicBlock* block) { return m_graph.m_ssaNaturalLoops->belongsTo(block, loop); }
 
@@ -126,33 +160,48 @@ private:
         m_phisOfValues.clear();
         forNodesIn(loop, [&](Node* node) {
             if (node->op() == Upsilon && node->phi()->hasJSResult())
-                m_phisOfValues.add(node->child1().node(), Vector<Node*, 1>()).iterator->value.append(node->phi());
-            else if (isLoad(node) && !m_loadsOfSomethingElse.contains(node))
+                m_phisOfValues.add(node->child1().node(), Vector<Node*>()).iterator->value.append(node->phi());
+            else if (isLoad(node))
                 m_loads.append(node);
         });
 
+        // A holder comes ahead of what it holds.
         Vector<Group> groups;
-        for (Site site : sites) {
+        for (Site site : sites | std::views::reverse) {
             if (!isIn(loop, site.block))
                 continue;
-            findStore(loop, site);
+            findStore(loop, site, groups);
+            if (!site.store && site.node->op() != NewDecimal)
+                continue;
             NodeSet names = namesOf(site);
+            size_t groupOfHolders = site.isHeld() ? groups.findIf([&](const Group& group) { return group.hasSite(site.store); }) : notFound;
             size_t index = groups.findIf([&](const Group& group) {
-                if (group.sites.first().node->structure() != site.node->structure() || !group.store() != !site.store)
+                if (structureOf(group.sites.first().node) != structureOf(site.node) || !group.store() != !site.store || group.groupOfHolders != groupOfHolders)
                     return false;
-                return site.store ? heapOf(site.store) == heapOf(group.store()) && baseOf(site.store) == baseOf(group.store()) : std::ranges::any_of(names, [&](Node* name) { return group.names.contains(name); });
+                return site.store ? site.heap == group.heap() && (site.isHeld() || baseOf(site.store) == baseOf(group.store())) : std::ranges::any_of(names, [&](Node* name) { return group.names.contains(name); });
             });
             if (index == notFound) {
                 index = groups.size();
                 groups.append({ &loop });
+                groups.last().groupOfHolders = groupOfHolders;
             }
             groups[index].sites.append(site);
             groups[index].names.addAll(names);
         }
 
         for (Group& group : groups) {
-            findLosses(group);
-            if (!findWhatOverwrites(group))
+            const Group* holders = group.groupOfHolders == notFound ? nullptr : &groups[group.groupOfHolders];
+            group.namesThatLeadToObject = group.names;
+            if (holders) {
+                group.namesOfHolders = holders->names;
+                group.namesThatLeadToObject.addAll(holders->namesThatLeadToObject);
+                group.losses = holders->losses;
+            }
+            findLosses(group, holders);
+            group.isWorthIt = findWhatOverwrites(group);
+        }
+        for (Group& group : groups) {
+            if (!group.isWorthIt)
                 continue;
             sites.removeAllMatching([&](const Site& site) { return group.hasSite(site.node); });
             m_groups.append(WTF::move(group));
@@ -188,13 +237,15 @@ private:
 
     static Node* baseOf(Node* access) { return access->hasStorageAccessData() ? access->child2().node() : access->child1().node(); }
 
-    static AbstractHeap heapOf(Node* store)
+    static AbstractHeap heapOf(Node* access)
     {
-        if (store->op() == PutByOffset)
-            return AbstractHeap(NamedProperties, store->storageAccessData().identifierNumber);
-        if (store->op() == PutClosureVar)
-            return AbstractHeap(ScopeProperties, store->scopeOffset().offset());
-        return AbstractHeap(Absolute, store->variablePointer());
+        if (access->hasStorageAccessData())
+            return AbstractHeap(NamedProperties, access->storageAccessData().identifierNumber);
+        if (access->hasMultiGetByOffsetData())
+            return AbstractHeap(NamedProperties, access->multiGetByOffsetData().identifierNumber);
+        if (access->hasScopeOffset())
+            return AbstractHeap(ScopeProperties, access->scopeOffset().offset());
+        return AbstractHeap(Absolute, access->variablePointer());
     }
 
     bool reads(Node* node, AbstractHeap heap)
@@ -202,17 +253,48 @@ private:
         // Nothing else goes wrong if an embedder leaves out what these read.
         if (node->op() == CallDOM || node->op() == CallDOMGetter)
             return true;
-        AbstractHeapOverlaps overlaps(heap);
-        clobberize(m_graph, node, overlaps, NoOpClobberize(), NoOpClobberize());
-        return overlaps.result();
+        if (std::exchange(m_heapAskedAbout, heap) != heap) {
+            m_setOfHeapAskedAbout = ClobberSet();
+            m_setOfHeapAskedAbout.add(heap);
+        }
+        return readsOverlap(m_graph, node, m_setOfHeapAskedAbout);
     }
 
-    bool isInvariant(const SSANaturalLoop& loop, Node* node)
+    bool mayBeOutOfDateAt(Node* load, BasicBlock* block, unsigned index)
     {
-        while (node->op() == GetScope || node->op() == SkipScope)
-            node = node->child1().node();
-        if (!isIn(loop, node->owner))
-            return true;
+        BlockSet seen;
+        Vector<std::pair<BasicBlock*, unsigned>> worklist { { block, index } };
+        while (!worklist.isEmpty()) {
+            auto [reached, end] = worklist.takeLast();
+            for (; end && reached->at(end - 1) != load; --end) {
+                if (writesOverlap(m_graph, reached->at(end - 1), heapOf(load)))
+                    return true;
+            }
+            for (BasicBlock* predecessor : reached->predecessors) {
+                if (!end && seen.add(predecessor))
+                    worklist.append({ predecessor, predecessor->size() });
+            }
+        }
+        return false;
+    }
+
+    bool hasInvariantBase(const SSANaturalLoop& loop, BasicBlock* block, unsigned index, Vector<AbstractHeap>& heapsRead)
+    {
+        // Nothing is hoisted out of a closure that is inlined.
+        Node* node = baseOf(block->at(index));
+        for (;; node = baseOf(node)) {
+            if (!isIn(loop, node->owner))
+                return true;
+            if (node->op() == GetScope || node->op() == SkipScope)
+                continue;
+            if (!isLoad(node))
+                break;
+            if (heapsRead.size() == 4 || mayBeOutOfDateAt(node, block, index))
+                return false;
+            heapsRead.append(heapOf(node));
+            if (!node->child1())
+                return true;
+        }
 
         // As the record that reduce() hands on: Phis that get nothing but each other, and one of them what the loop starts with.
         unsigned numberOfStarts = 0;
@@ -233,15 +315,33 @@ private:
         return numberOfStarts == 1;
     }
 
-    void findStore(const SSANaturalLoop& loop, Site& site)
+    void findStore(const SSANaturalLoop& loop, Site& site, const Vector<Group>& groups)
     {
+        auto isReadAheadOf = [&](unsigned index, AbstractHeap heap) {
+            return std::any_of(site.block->begin() + site.index + 1, site.block->begin() + index, [&](Node* between) { return reads(between, heap); });
+        };
         unsigned index = site.index + 1;
-        for (; index < site.block->size() && mayExit(m_graph, site.block->at(index)) == DoesNotExit; ++index) {
+        for (; index < site.block->size(); ++index) {
             Node* node = site.block->at(index);
-            if (valueOfStore(node) != site.node || !isInvariant(loop, baseOf(node)))
-                continue;
-            if (std::none_of(site.block->begin() + site.index + 1, site.block->begin() + index, [&](Node* between) { return reads(between, heapOf(node)); }))
+            // It throws nothing.
+            if (node->op() != MaterializeNewObject && mayExit(m_graph, node) != DoesNotExit)
+                break;
+            if (Vector<AbstractHeap> heaps; valueOfStore(node) == site.node && hasInvariantBase(loop, site.block, index, heaps) && !isReadAheadOf(index, heapOf(node))) {
                 site.store = node;
+                site.heap = heapOf(node);
+                site.heapsThatLeadToBase = WTF::move(heaps);
+            }
+            size_t holders = groups.findIf([&](const Group& group) { return group.hasSite(node); });
+            if (node->op() != MaterializeNewObject || holders == notFound)
+                continue;
+            while (holders != notFound && !isReadAheadOf(index, groups[holders].heap()))
+                holders = groups[holders].groupOfHolders;
+            forEachProperty(node, [&](AbstractHeap heap, Node* value) {
+                if (value == site.node && holders == notFound) {
+                    site.store = node;
+                    site.heap = heap;
+                }
+            });
         }
         site.indexOfNextExit = index;
     }
@@ -255,13 +355,18 @@ private:
             if (!block->cfaHasVisited || !m_graph.m_ssaNaturalLoops->innerMostLoopOf(block))
                 continue;
             state.beginBasicBlock(block);
-            Vector<Node*, 16> loads;
+            Vector<Node*> loads;
             for (unsigned index = 0; index < block->size(); ++index) {
                 Node* node = block->at(index);
                 interpreter.startExecuting();
                 interpreter.executeEdges(node);
-                loads.removeAllMatching([&](Node* load) { return !state.forNode(load).couldBeType(SpecObjectOther) && m_loadsOfSomethingElse.add(load).isNewEntry; });
-                if (node->op() == NewDecimal || loads.size() == 16)
+                for (Node* load : loads) {
+                    if (!state.forNode(load).couldBeType(SpecObjectOther))
+                        m_loadsOfNoDecimal.add(load);
+                    if (!state.forNode(load).couldBeType(SpecFinalObject))
+                        m_loadsOfNoHolder.add(load);
+                }
+                if (mayBeSite(node) || loads.size() == 16)
                     loads.shrink(0);
                 if (!interpreter.executeEffects(index, node))
                     break;
@@ -282,7 +387,7 @@ private:
         };
         add(site.node);
         for (Node* load : m_loads) {
-            if (site.store && reads(load, heapOf(site.store)))
+            if (site.store && reads(load, site.heap) && !(site.node->op() == NewDecimal ? m_loadsOfNoDecimal : m_loadsOfNoHolder).contains(load))
                 add(load);
         }
         while (!worklist.isEmpty()) {
@@ -308,6 +413,9 @@ private:
         case CheckArray:
         case CheckJSCast:
         case CheckStructure:
+        case CheckStructureOrEmpty:
+        case GetByOffset:
+        case MultiGetByOffset:
         case Branch:
         case LogicalNot:
         case ToBoolean:
@@ -321,6 +429,8 @@ private:
         case FilterCallLinkStatus:
         case FilterPutByStatus:
         case FilterGetByStatus:
+        case FilterInByStatus:
+        case FilterCheckPrivateBrandStatus:
             return false;
         case CompareEq:
             return clobbersHeap(m_graph, node);
@@ -329,13 +439,15 @@ private:
         }
     }
 
-    void findLosses(Group& group)
+    void findLosses(Group& group, const Group* holders)
     {
         forNodesIn(*group.loop, [&](Node* node) {
-            if (group.sites.containsIf([&](const Site& site) { return site.store == node; }))
-                return;
-            bool isLoss = group.store() && !isLoad(node) && reads(node, heapOf(group.store()));
-            if (mayKeepChildren(node))
+            bool isLoss = group.store() && !isLoad(node) && reads(node, group.heap());
+            for (AbstractHeap heap : group.sites.first().heapsThatLeadToBase)
+                isLoss |= writesOverlap(m_graph, node, heap);
+            if (holders && holders->hasSite(node))
+                forEachProperty(node, [&](AbstractHeap heap, Node* value) { isLoss |= heap != group.heap() && group.names.contains(value); });
+            else if (mayKeepChildren(node) && !group.sites.containsIf([&](const Site& site) { return site.store == node; }))
                 m_graph.doToChildren(node, [&](Edge edge) { isLoss |= group.names.contains(edge.node()); });
             if (isLoss)
                 group.losses.add(node);
@@ -377,12 +489,12 @@ private:
     {
         NodeSet newer;
         NodeSet assignedPhis;
-        auto isOlder = [&](Node* node) { return group.names.contains(node) && !newer.contains(node); };
+        auto isOlder = [&](Node* node) { return group.namesThatLeadToObject.contains(node) && !newer.contains(node); };
 
         LocalOSRAvailabilityCalculator calculator(m_graph);
         calculator.beginBlock(site.block);
         // An exit finds an older one in them, or in what it makes for them, if they are alive in the bytecode.
-        Vector<Operand, 4> variables;
+        Vector<Operand> variables;
         NodeSet holders;
         bool variablesAreKnown = false;
         auto findVariables = [&] {
@@ -433,7 +545,7 @@ private:
         return isNeededByExit || std::ranges::any_of(site.block->ssa->liveAtTail, [&](NodeFlowProjection live) {
             if (live.kind() == NodeFlowProjection::Primary)
                 return isOlder(live.node());
-            return group.names.contains(live.node()) && !assignedPhis.contains(live.node());
+            return group.namesThatLeadToObject.contains(live.node()) && !assignedPhis.contains(live.node());
         });
     }
 
@@ -489,7 +601,9 @@ private:
         if (node->op() != GetDecimalWord || node->decimalWordIndex() != word)
             return false;
         Node* value = node->child1().node();
-        return group.names.contains(value) && (!isLoad(value) || !value->child1() || baseOf(value) == baseOf(group.store()));
+        if (!group.names.contains(value))
+            return false;
+        return !isLoad(value) || !value->child1() || (group.sites.first().isHeld() ? group.namesOfHolders.contains(baseOf(value)) : baseOf(value) == baseOf(group.store()));
     }
 
     // Otherwise something could read one word with the trailing zeros and one without.
@@ -502,18 +616,23 @@ private:
     }
 
     PhiChildren m_phiChildren;
-    HashMap<Node*, Vector<Node*, 2>> m_wordsOfObjects;
+    AbstractHeap m_heapAskedAbout;
+    ClobberSet m_setOfHeapAskedAbout;
+    HashMap<Node*, Vector<Node*>> m_wordsOfObjects;
     Vector<Group> m_groups;
-    NodeSet m_loadsOfSomethingElse;
+    NodeSet m_loadsOfNoDecimal;
+    NodeSet m_loadsOfNoHolder;
     // Of the loop that is being looked at.
     Vector<Node*> m_loads;
-    HashMap<Node*, Vector<Node*, 1>> m_phisOfValues;
+    HashMap<Node*, Vector<Node*>> m_phisOfValues;
 };
 
 bool performDecimalReuse(Graph& graph)
 {
     return runPhase<DecimalReusePhase>(graph);
 }
+
+#pragma clang attribute pop
 
 } } // namespace JSC::DFG
 

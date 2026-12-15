@@ -4247,6 +4247,11 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         break;
         
     case MaterializeNewObject: {
+        // Where only exits need it, it may have changed.
+        if (node->mayBeObjectAtHand()) {
+            setTypeForNode(node, SpecFinalObject);
+            break;
+        }
         setForNode(node, node->structureSet());
         break;
     }

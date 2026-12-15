@@ -1,0 +1,20 @@
+# Nothing is put off or made in an older cell, and the answers stay.
+# PROGRAM-OF: holders-of-decimals-are-made-behind-their-loop.ir
+# STATISTIC: HoldersOfDecimalsMadeBehindLoops = 0
+# STATISTIC: HoldersOfDecimalsReused = 0
+# RUN: run-in-shell --useDecimal=1 globalThis.sink = async (...all) => { for (const f of all) { try { print(await f()); } catch (error) { print("threw " + error); } } }; sink.turns = 6; sink.every = 3; sink.collect = () => { edenGC(); for (let i = 0; i < 300; ++i) sink.last = [new Decimal(i), { a: i, b: i }, { a: i, b: i, c: i, d: i }, "-" + i]; }; sink.nothing = () => { };
+# CHECK: 2true0
+# CHECK-NEXT: threw Error: unit
+# CHECK-NEXT: 21-20true
+# CHECK-NEXT: 8true
+# CHECK-NEXT: -5true
+# CHECK-NEXT: 722true
+# CHECK-NEXT: 338true
+# CHECK-NEXT: 22pqqp
+# CHECK-NEXT: 22rs00
+# CHECK-NEXT: 22-6falsetrue
+# CHECK-NEXT: 225
+# CHECK-NEXT: 125truetrue
+# CHECK-NEXT: 6true0
+# CHECK-NEXT: 2222true
+# CHECK-NEXT: exited with 0

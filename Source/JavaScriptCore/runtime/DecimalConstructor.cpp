@@ -25,7 +25,7 @@ DecimalConstructor::DecimalConstructor(VM& vm, Structure* structure)
 {
 }
 
-DecimalConstructor* DecimalConstructor::create(VM& vm, Structure* structure, DecimalPrototype* prototype)
+__attribute__((minsize)) DecimalConstructor* DecimalConstructor::create(VM& vm, Structure* structure, DecimalPrototype* prototype)
 {
     auto* constructor = new (NotNull, allocateCell<DecimalConstructor>(vm)) DecimalConstructor(vm, structure);
     constructor->finishCreation(vm, prototype);

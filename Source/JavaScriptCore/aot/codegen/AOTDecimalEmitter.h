@@ -28,14 +28,15 @@ public:
     // What is left to do while a run is generated the second time.
     struct RunAsWritten {
         LBasicBlock continuation { nullptr };
-        Vector<ValueID, 2> madeAhead;
-        Vector<std::pair<ValueID, ValueFromBlock>, 4> results;
+        Vector<ValueID> madeAhead;
+        Vector<std::pair<ValueID, ValueFromBlock>> results;
     };
     RunAsWritten& runAsWritten() LIFETIME_BOUND { return m_runAsWritten; }
     BlockID& blockThatRunReturnedFrom() LIFETIME_BOUND { return m_blockThatRunReturnedFrom; }
 
     const ReusedDecimals& findReusedDecimals(std::span<const BlockID> order, const ScopedLambda<bool(BlockID home, BlockID user)>& dominates, const ScopedLambda<Effects(ValueID)>& effectsOf) LIFETIME_BOUND;
     void beginWithoutReusedObjects();
+    CellPointer olderCellOr(const ValueContext& birth, const MentionedAllocation&, NOESCAPE const ScopedLambda<CellPointer()>& allocate);
     void forgetAheadOfOtherCode(const OperationContext&);
     ValueID& valueThatHasWaited() LIFETIME_BOUND { return m_valueThatHasWaited; }
     // Gives what is to be stored.
@@ -63,7 +64,7 @@ private:
         Value countLeadingZeros64(Value value) { return out().ctlz32(value); }
 
         DecimalEmitter& emitter;
-        Vector<std::pair<Block, ScopeFork>, 8> scopesOfBlocksToCome { };
+        Vector<std::pair<Block, ScopeFork>> scopesOfBlocksToCome { };
     };
     using FastPaths = DecimalFastPaths<FastPathGenerator>;
     using Words = FastPaths::Words;
@@ -94,15 +95,15 @@ private:
     LValue areOfDecimal(Words);
     Words wordsOrLeave(Words);
     // The first functor goes on in the block where it has no answer.
-    Words wordsOfEither(NOESCAPE const Invocable<Words(LBasicBlock)> auto&, NOESCAPE const Invocable<Words()> auto& otherwise);
-    Words wordsInLineOr(NOESCAPE const Invocable<Words(LBasicBlock)> auto& inLine, NOESCAPE const Invocable<Words()> auto& byCall);
+    Words wordsOfEither(NOESCAPE const ScopedLambda<Words(LBasicBlock)>&, NOESCAPE const ScopedLambda<Words()>& otherwise);
+    Words wordsInLineOr(NOESCAPE const ScopedLambda<Words(LBasicBlock)>& inLine, NOESCAPE const ScopedLambda<Words()>& byCall);
 
     Words construct(const ValueContext&, TrailingZeros);
     Words decimalOfInteger(const ValueContext&, Integer, bool mayBeNegative, TrailingZeros);
     Words decimalOfAnyValue(const ValueContext&, Boxed, const Type&);
     Words compute(const ValueContext&, const DecimalCall&, TrailingZeros);
     Words scale(const ValueContext&, const DecimalCall&, TrailingZeros);
-    template<typename T> T compare(const DecimalCall&, NOESCAPE const Invocable<T(LValue, LValue)> auto& ofIntegers, NOESCAPE const Invocable<T(Integer)> auto& ofOrder);
+    template<typename T> T compare(const DecimalCall&, NOESCAPE const ScopedLambda<T(LValue, LValue)>& ofIntegers, NOESCAPE const ScopedLambda<T(Integer)>& ofOrder);
     Condition test(DecimalOperation, const DecimalCall&);
     Boxed answer(const ValueContext&, const DecimalCall&);
     void call(const ValueContext&, const DecimalRun::Part&);
@@ -117,8 +118,8 @@ private:
     LBasicBlock m_asWritten { nullptr };
     bool m_computesInLine { false };
     bool m_classIsKnownToBeAsMade { false };
-    Vector<KnownDecimal, 8> m_decimals;
-    Vector<std::pair<ValueID, Condition>, 2> m_truths;
+    Vector<KnownDecimal> m_decimals;
+    Vector<std::pair<ValueID, Condition>> m_truths;
     RunAsWritten m_runAsWritten;
     ValueID m_valueThatHasWaited;
     BlockID m_blockThatRunReturnedFrom;

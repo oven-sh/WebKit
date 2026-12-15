@@ -16,6 +16,8 @@
 
 namespace JSC { namespace DFG {
 
+#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
+
 void SpeculativeJIT::decimalResult(GPRReg low, GPRReg upper, Node* node)
 {
     useChildren(node);
@@ -34,9 +36,14 @@ template<typename OperationType, typename... Arguments>
 void SpeculativeJIT::callDecimalOperation(Node* node, OperationType operation, Arguments... arguments)
 {
     flushRegisters();
+    setupArguments<OperationType>(arguments...);
+    callDecimalOperationWithArgumentsInPlace(node, operation);
+}
+
+void SpeculativeJIT::callDecimalOperationWithArgumentsInPlace(Node* node, CodePtr<OperationPtrTag> operation)
+{
     GPRFlushedCallResult low(this);
     GPRFlushedCallResult2 upper(this);
-    setupArguments<OperationType>(arguments...);
     appendCallSetResult(operation, low.gpr(), upper.gpr());
     if (node->op() != DecimalArith && node->argumentOfDecimalNode().useKind() == UntypedUse) {
         if (node->op() == ToDecimal)
@@ -305,6 +312,8 @@ void SpeculativeJIT::compileNewDecimal(Node* node)
     addSlowPathGenerator(slowPathCall(slowCases, this, operationNewDecimal, NeedToSpill, ExceptionCheckRequirement::CheckNotNeeded, resultGPR, TrustedImmPtr(&vm()), TrustedImmPtr(structure), lowGPR, upperGPR));
     cellResult(resultGPR, node);
 }
+
+#pragma clang attribute pop
 
 } } // namespace JSC::DFG
 

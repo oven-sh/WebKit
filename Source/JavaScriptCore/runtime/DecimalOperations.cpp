@@ -14,6 +14,7 @@
 #include "DecimalStringCache.h"
 #include "FrameTracers.h"
 #include "JSCInlines.h"
+#include "ObjectConstructor.h"
 
 IGNORE_WARNINGS_BEGIN("frame-address")
 
@@ -144,6 +145,14 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationNewDecimal, JSCell*, (VM* vmPointer, 
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     return DecimalObject::create(vm, structure, Decimal128::fromWords(low, upper));
+}
+
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationNewHolderOfDecimals, JSCell*, (VM* vmPointer, Structure* structure))
+{
+    VM& vm = *vmPointer;
+    CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
+    JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
+    return constructEmptyObject(vm, structure);
 }
 
 JSC_DEFINE_JIT_OPERATION(operationDecimalToString, JSString*, (VM* vmPointer, uint64_t low, uint64_t upper))

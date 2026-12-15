@@ -203,6 +203,7 @@ struct InlineCallFrame {
     unsigned kind : bitWidthOfKind { Call }; // real type is Kind
     bool isClosureCall : 1 { false }; // If false then we know that callee/scope are constants and the DFG won't treat them as variables, i.e. they have to be recovered manually.
     bool isInlinedForDecimals : 1 { false }; // Or a caller is.
+    bool isLoopAroundCallback : 1 { false }; // As reduce(), with Decimals.
     VirtualRegister argumentCountRegister; // Only set when we inline a varargs call.
 
     ValueRecovery calleeRecovery;

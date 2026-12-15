@@ -163,6 +163,7 @@ aot/support/AOTBuildContext.cpp
 aot/support/AOTCompileOptions.cpp
 aot/walk/AOTCodeTypeVerifier.cpp
 aot/walk/AOTCodeVerifier.cpp
+aot/walk/AOTSweepHoldersOfDecimals.cpp
 aot/walk/AOTWalkEnforcedFillers.cpp
 aot/walk/AOTWalkFusedChains.cpp
 aot/walk/AOTWalkKnownKeys.cpp

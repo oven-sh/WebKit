@@ -1143,6 +1143,8 @@ bool CompileWorker::walkAndSweep(CodeUnit unit, WalkMode way)
     counters.count(StatisticID::OverwrittenSlotStoresDropped, swept.overwrittenSlotStoresDropped);
     if (swept.allocationsSunk)
         counters.count(StatisticID::AllocationsSunk, swept.allocationsSunk);
+    if (swept.holdersOfDecimalsMadeBehindLoops)
+        counters.count(StatisticID::HoldersOfDecimalsMadeBehindLoops, swept.holdersOfDecimalsMadeBehindLoops);
     counters.count(StatisticID::ValuesWalked, m_walker->numberOfValuesWalked());
     counters.count(StatisticID::ValuesWalkedAndKept, m_walker->numberOfValuesWalkedAndKept());
     counters.count(StatisticID::LoopVisits, m_walker->loopVisitCount());

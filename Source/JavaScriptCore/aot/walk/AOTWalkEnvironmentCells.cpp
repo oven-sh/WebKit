@@ -607,6 +607,8 @@ void Walker::findSlotsOfObjectsThatMeet(std::span<const uint32_t> edges, std::sp
                 Reference object = objectOfWay(edge, place);
                 const WalkState& state = m_openEdges[edge].state;
                 Reference value = object && object.isValue() ? state.slot(object, filled->place) : Reference();
+                if (!value && program().expectsDecimals && object && object.isValue()) [[unlikely]]
+                    value = stableFieldThatCameRound(state, object, key);
                 TypeID type = value ? ownTypeOf(value) : TypeID();
                 if (!type || (m_types.at(type).primitives & Primitive::Absent) || representationOf(value) == Representation::Void || namesFreshCell(state, value) || isClosureLeftUnmade(*this, value)) {
                     value = { };
@@ -640,6 +642,32 @@ Reference Walker::readSlotOnEdge(EdgeID& edge, BlockID to, const FieldOfScope& f
     return build(WTF::move(read));
 }
 
+#if COMPILER(CLANG)
+__attribute__((minsize))
+#endif
+static bool isMadeInTurnOrStays(const Code& code, ValueID object, BlockID head, uint32_t position)
+{
+    static constexpr size_t mostJoins = 8;
+    Vector<ValueID, mostJoins> joined;
+    auto mayHold = [&](ValueID value) {
+        ValueID cell = underlyingCellOf(code, value);
+        const Operation& made = code.at(cell);
+        if (made.opcode != Opcode::Parameter || made.block() == head)
+            return made.opcode == Opcode::NewObject || cell == code.at(head).parameters()[position];
+        joined.appendIfNotContains(cell);
+        return joined.size() <= mostJoins && !code.at(made.block()).isLoopHead && !code.at(made.block()).isEntry;
+    };
+    bool holds = mayHold(object);
+    for (size_t next = 0; holds && next < joined.size(); ++next) {
+        BlockID join = code.blockOf(joined[next]);
+        size_t place = code.at(join).placeOfParameter(joined[next]);
+        code.forEachIncomingEdgeUnsealed(join, [&](const Edge& edge) {
+            holds = holds && place < edge.arguments().size() && edge.arguments()[place] && mayHold(edge.arguments()[place]);
+        });
+    }
+    return holds;
+}
+
 void Walker::noteSlotsThatComeRound(TrialVisit& visit, std::span<const Reference> arguments)
 {
     for (TrialVisit::SlotOfHeadParameter& slot : visit.slotsOfHeadParameters) {
@@ -651,6 +679,11 @@ void Walker::noteSlotsThatComeRound(TrialVisit& visit, std::span<const Reference
             continue;
         std::optional<FilledSlot> filled = findFilledSlot(*this, typeOf(object), slot.key);
         Reference value = filled ? m_state.slot(object, filled->place) : Reference();
+        if (!value && filled && program().expectsDecimals) [[unlikely]] {
+            // Once it comes round, the ways that leave the object as it is know it too.
+            slot.numberOfEdgesThatKnowIt += isMadeInTurnOrStays(m_code, root.id(), inputBlock(visit.frameIndex, visit.inputHead).head, slot.position);
+            continue;
+        }
         slot.numberOfEdgesThatKnowIt += value && ownTypeOf(value) && !namesFreshCell(m_state, value) && !isClosureLeftUnmade(*this, value);
     }
 }

@@ -421,6 +421,12 @@ private:
                 break;
             }
 
+            case MaterializeNewObject: {
+                if (m_node->overwritesReusedDecimal())
+                    insertBarrier(m_nodeIndex + 1, Edge(m_node, KnownCellUse));
+                break;
+            }
+
             default:
                 break;
             }
@@ -431,7 +437,6 @@ private:
             }
             
             switch (m_node->op()) {
-            case NewObject:
             case NewArray:
             case NewArrayWithSize:
             case NewArrayWithButterfly:
@@ -449,7 +454,6 @@ private:
             case NewWeakSet:
             case NewProxyObject:
             case NewSymbol:
-            case MaterializeNewObject:
             case MaterializeNewArrayWithButterfly:
             case MaterializeCreateActivation:
             case MakeRope:
@@ -473,6 +477,11 @@ private:
                 m_node->setEpoch(m_currentEpoch);
                 break;
                 
+            case NewObject:
+            case MaterializeNewObject:
+                m_node->setEpoch(m_node->isObjectMadeOfPhi() || m_node->mayBeObjectAtHand() || m_node->overwritesReusedDecimal() ? Epoch() : m_currentEpoch);
+                break;
+
             case NewDecimal:
                 m_node->setEpoch(m_node->child3() || m_node->overwritesReusedDecimal() ? Epoch() : m_currentEpoch);
                 break;

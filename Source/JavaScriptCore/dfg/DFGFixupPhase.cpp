@@ -875,6 +875,12 @@ private:
         case CompareLessEq:
         case CompareGreater:
         case CompareGreaterEq: {
+            // In forEach() of Map and Set.
+            if (node->op() == CompareEq && m_graph.m_learnsFromExitSitesAlone && node->child2()->isCellConstant() && node->child2()->asCell() == vm().orderedHashTableSentinel()) {
+                node->setOpAndDefaultFlags(CompareStrictEq);
+                node->convertToCompareEqPtr(node->child2()->constant(), node->child1());
+                break;
+            }
             if (node->op() == CompareEq
                 && Node::shouldSpeculateBoolean(node->child1().node(), node->child2().node())) {
                 fixEdge<BooleanUse>(node->child1());

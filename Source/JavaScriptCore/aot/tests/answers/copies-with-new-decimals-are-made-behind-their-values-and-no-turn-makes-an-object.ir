@@ -1,0 +1,10 @@
+# Nothing is collected, and 40000 turns leave the heap as large as it was.
+# PROGRAM-OF: copies-with-new-decimals-are-made-behind-their-values.ir
+# LIBRARY: own
+# JSC-OPTIONS: --useDecimal=1
+# RUN: run-in-shell --useDecimal=1 --useGC=0 globalThis.sink = async (...all) => { for (const k of [0, 2, 15, 21]) { for (let round = 0; round < 2; ++round) { const before = heapCapacity(); try { await all[k](); } catch { } if (round) print(k, heapCapacity() - before < 300000); } } }; sink.turns = 40000; sink.every = 15000; sink.collect = () => { edenGC(); for (let i = 0; i < 300; ++i) sink.last = [new Decimal(i), { a: i, b: i }, { a: i, b: i, c: i, d: i }, "-" + i]; }; sink.nothing = () => { };
+# CHECK: 0 true
+# CHECK-NEXT: 2 true
+# CHECK-NEXT: 15 true
+# CHECK-NEXT: 21 true
+# CHECK-NEXT: exited with 0

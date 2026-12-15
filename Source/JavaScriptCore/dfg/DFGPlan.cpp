@@ -407,8 +407,18 @@ Plan::CompilationPath Plan::compileInThreadImpl()
         RUN_PHASE(performStrengthReduction);
         if (Options::useObjectAllocationSinking()) {
             RUN_PHASE(performCriticalEdgeBreaking);
-            if (Options::useDecimal())
+            if (Options::useDecimal()) {
+                // The second time is for those that were held by others.
+                for (unsigned depth = 0; depth < 2; ++depth) {
+                    bool changedBefore = std::exchange(changed, false);
+                    RUN_PHASE(performDecimalHolderPhiUnboxing);
+                    if (changed)
+                        RUN_PHASE(performSinkingOfHoldersOfDecimals);
+                    if (!std::exchange(changed, changed || changedBefore))
+                        break;
+                }
                 RUN_PHASE(performDecimalPhiUnboxing);
+            }
             RUN_PHASE(performObjectAllocationSinking);
         }
         if (Options::useValueRepElimination()) {

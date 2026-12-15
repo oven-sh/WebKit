@@ -4569,8 +4569,10 @@ NEVER_INLINE bool Walker::exitsIterationAtEffects(const Draft& draft, const Effe
     bool mayRestart = m_code.at(m_block).frequency == BlockFrequency::Rare ? canRestartIteration() : isUncaughtIterationEffectFree();
     bool isOnUsualWay = m_code.at(m_block).frequency == BlockFrequency::Normal;
     bool isInRareBlock = m_code.at(m_block).frequency == BlockFrequency::Rare;
+    bool isAtDecimals = program().expectsDecimals && isOnUsualWay && isPartOfCallOnDecimals(draft);
     if (!m_isWalkingAccess && mayRestart && (isInRareBlock || !looksAtLoopsAroundHaveCounted(draft, effects))) {
         isOnUsualWay &= !effects.maySuspend;
+        m_versionedLoops.last().isLeftAtDecimalsOnUsualWay |= isAtDecimals;
         m_turnOfTypedBuildLeavesWithoutTest |= isOnUsualWay;
         m_innerLoopExitsOnLikelyPath |= isOnUsualWay && isInLoopOfIteration();
         m_versionedLoops.last().isLeftAtOtherCodeOnUsualWay |= isOnUsualWay;
@@ -4585,6 +4587,7 @@ NEVER_INLINE bool Walker::exitsIterationAtEffects(const Draft& draft, const Effe
     if (m_isWalkingAccess && mayRestart && (isInRareBlock || !looksAtLoopsAroundHaveSeen(effects))) {
         bool isInInlinedLoop = isOnUsualWay && isInLoopOfInlinedCallee();
         m_versionedLoops.last().isLeftAtAccessOnUsualWay |= isOnUsualWay;
+        m_versionedLoops.last().isLeftAtDecimalsOnUsualWay |= isAtDecimals;
         m_innerLoopExitsOnLikelyPath |= isInInlinedLoop || (isOnUsualWay && isInLoopOfIteration());
         if (!isInInlinedLoop) {
             restartIteration();

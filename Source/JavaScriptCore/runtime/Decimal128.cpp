@@ -11,7 +11,6 @@
 #include <wtf/FastFloat.h>
 #include <wtf/UnalignedAccess.h>
 #include <wtf/dtoa.h>
-#include <wtf/text/StringBuilder.h>
 
 namespace JSC {
 
@@ -1625,14 +1624,17 @@ Decimal128 Decimal128::scale10(double power) const
     return roundToDomain(m_isNegative, m_high, m_low, m_exponent + saturate(power), false);
 }
 
-// What StringBuilder is, for a text of a known length.
+// What StringBuilder is, for a text whose length has a known bound.
 class DecimalText {
+    WTF_MAKE_NONCOPYABLE(DecimalText);
 public:
-    static constexpr int64_t capacity = 96;
+    DecimalText() = default;
+
+    bool tryReserve(int64_t greatestLength) { return std::cmp_less_equal(greatestLength, m_shortText.size()) || tryReserveLongText(greatestLength); }
 
     void append(char character)
     {
-        ASSERT(m_length < m_characters.size());
+        RELEASE_ASSERT(m_length < m_characters.size());
         m_characters[m_length++] = character;
     }
 
@@ -1641,7 +1643,7 @@ public:
         // Those of zero have no address, which memcpy does not allow.
         if (characters.empty())
             return;
-        memcpySpan(std::span { m_characters }.subspan(m_length), characters);
+        memcpySpan(m_characters.subspan(m_length), characters);
         m_length += characters.size();
     }
     void append(StringView characters) { append(characters.span8()); }
@@ -1660,15 +1662,34 @@ public:
         append(static_cast<char>('0' + magnitude % 10));
     }
 
-    String toString() const { return std::span { m_characters }.first(m_length); }
+    String toString()
+    {
+        if (m_longText) [[unlikely]]
+            return takeLongText();
+        return std::span<const Latin1Character> { m_characters.first(m_length) };
+    }
 
 private:
-    std::array<Latin1Character, capacity> m_characters;
+    NEVER_INLINE bool tryReserveLongText(int64_t greatestLength)
+    {
+        m_longText = StringImpl::tryCreateUninitialized(std::min<int64_t>(greatestLength, String::MaxLength), m_characters);
+        return !!m_longText;
+    }
+
+    NEVER_INLINE String takeLongText()
+    {
+        Latin1Character* characters;
+        auto text = StringImpl::tryReallocate(m_longText.releaseNonNull(), m_length, characters);
+        return text ? String { WTF::move(*text) } : String { };
+    }
+
+    std::array<Latin1Character, 96> m_shortText;
+    RefPtr<StringImpl> m_longText;
+    std::span<Latin1Character> m_characters { m_shortText };
     size_t m_length { 0 };
 };
 
-template<typename Builder>
-static void appendZeros(Builder& builder, int64_t count)
+static void appendZeros(DecimalText& builder, int64_t count)
 {
     constexpr ASCIILiteral zeros = "0000000000000000000000000000000000000000000000000000000000000000"_s;
     for (; count > 0; count -= zeros.length())
@@ -1676,8 +1697,7 @@ static void appendZeros(Builder& builder, int64_t count)
 }
 
 // Writes digits * 10^exponent with so many digits behind the point, which are at least as many as it has.
-template<typename Builder>
-static void appendPlain(Builder& builder, std::span<const Latin1Character> digits, int64_t exponent, int64_t fractionalDigits)
+static void appendPlain(DecimalText& builder, std::span<const Latin1Character> digits, int64_t exponent, int64_t fractionalDigits)
 {
     ASSERT(fractionalDigits >= 0 && (digits.empty() || fractionalDigits >= -exponent));
     int64_t size = static_cast<int64_t>(digits.size());
@@ -1697,8 +1717,7 @@ static void appendPlain(Builder& builder, std::span<const Latin1Character> digit
 }
 
 // Writes at least so many digits.
-template<typename Builder>
-static void appendExponential(Builder& builder, std::span<const Latin1Character> digits, int exponent, int64_t numberOfDigits)
+static void appendExponential(DecimalText& builder, std::span<const Latin1Character> digits, int exponent, int64_t numberOfDigits)
 {
     builder.append(digits.first(1));
     if (numberOfDigits > 1) {
@@ -1710,25 +1729,15 @@ static void appendExponential(Builder& builder, std::span<const Latin1Character>
     builder.append('e', exponent);
 }
 
-static String toStringUnlessOverflowed(StringBuilder& builder)
-{
-    if (builder.hasOverflowed())
-        return { };
-    return builder.toString();
-}
-
 // `greatestLength` is an upper bound.
 template<typename Function>
 static String writeText(int64_t greatestLength, const Function& write)
 {
-    if (greatestLength <= DecimalText::capacity) {
-        DecimalText builder;
-        write(builder);
-        return builder.toString();
-    }
-    StringBuilder builder(OverflowPolicy::RecordOverflow);
+    DecimalText builder;
+    if (!builder.tryReserve(greatestLength))
+        return { };
     write(builder);
-    return toStringUnlessOverflowed(builder);
+    return builder.toString();
 }
 
 static String nonFiniteString(const Decimal128& value)
@@ -1797,11 +1806,9 @@ String Decimal128::toIntegerString() const
     ASSERT(isInteger());
     if (isZero())
         return "0"_s;
-    StringBuilder builder;
-    if (m_isNegative)
-        builder.append('-');
-    appendPlain(builder, coefficientDigits().span(), m_exponent, 0);
-    return builder.toString();
+    String text = toDecimalString();
+    RELEASE_ASSERT(!text.isNull());
+    return text;
 }
 
 // Beside the digits asked for there are at most 6145 in front of the point, the point, the sign and the exponent.
