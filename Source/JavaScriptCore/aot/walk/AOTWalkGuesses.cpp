@@ -6356,6 +6356,9 @@ static TypeID withoutUnconstructedMixins(Walker& walker, TypeID expected)
 
 static DetailedExpectation findDetailedExpectation(Walker& walker, ValueID input)
 {
+    // What is declared of a proxy is declared of its target.
+    if (findHandlerOfProxyExpectedAt(walker, input))
+        return { };
     DetailedExpectation expectation = findExpectationAsRememberedForGuesses(walker, input);
     if (!expectation.type && walker.isInLoop()) {
         const BodyIndex& index = walker.currentBodyIndex();
@@ -14184,7 +14187,7 @@ static GuessOpened openGuessAtOperationForGuesses(Walker& walker, const BodyValu
         return askBytesOfMembersReadOffBuiltins(walker, operation, holder) ? GuessOpened::WithArms : GuessOpened::None;
     if (opcodesThatOpenGuessOfKeyOrdersTakes.contains(opcode) && nameMayOpenGuessOfKeyOrdersForGuesses(walker, operation) && openGuessOfKeyOrders(walker, operation))
         return GuessOpened::WithArms;
-    if (isInLoop && (opcode == Opcode::PropGet || opcode == Opcode::PropSet || (opcode == Opcode::ElemGet && hasIntegerConstantKey(walker.currentBodyIndex(), operation))) && mayNameProxy(walker.currentBodyIndex(), operation.objectOperand()) && accessThroughKnownProxy(walker, operation))
+    if (isInLoop && (opcode == Opcode::PropGet || opcode == Opcode::PropSet || (opcode == Opcode::ElemGet && hasIntegerConstantKey(walker.currentBodyIndex(), operation))) && (mayNameProxy(walker.currentBodyIndex(), operation.objectOperand()) || findHandlerOfProxyExpectedAt(walker, operation.objectOperand())) && accessThroughKnownProxy(walker, operation))
         return GuessOpened::WithArms;
     if (opcode == Opcode::ElemGet && isInLoop && callGetterExpectedAtRead(walker, operation))
         return GuessOpened::WithArms;
@@ -14894,6 +14897,8 @@ bool siteMayAnswerReadWithoutOtherCode(const Walker& walker, const BodyValue& re
     const Program& program = walker.program();
     PropertyKeyID key = read.key();
     if (!key || liesInThread(key) || program.at(key).kind != PropertyKeyKind::Text || (program.nameClassOf(key) != NameClass::Ordinary && !(program.nameClassOf(key) == NameClass::Length && walker.textNamesHolderThatIsNoBuiltin(read.objectOperand()))))
+        return false;
+    if (findHandlerOfProxyExpectedAt(walker, read.objectOperand()))
         return false;
     const BodyIndex& index = walker.currentBodyIndex();
     ValueID user = index.onlyUsingValue(read.id());

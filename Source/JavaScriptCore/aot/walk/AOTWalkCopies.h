@@ -14,6 +14,8 @@
 
 namespace JSC { namespace AOT { namespace Typed {
 
+struct HandlerOfProxies;
+
 bool foldComparisonOfValueWithItself(Walker&, const BodyValue& comparison);
 bool assignSourcesFieldByField(Walker&, const BodyValue& call);
 void forgetSlotsOfLiteralAssignedByName(Walker&, const BodyValue& finished);
@@ -105,6 +107,7 @@ inline bool hasIntegerConstantKey(const BodyIndex& index, const BodyValue& acces
     return key && !index.isParameter(key) && index.opcodeOf(key) == Opcode::Integer;
 }
 bool accessThroughKnownProxy(Walker&, const BodyValue& access);
+const HandlerOfProxies* findHandlerOfProxyExpectedAt(const Walker&, ValueID);
 bool recordFindsNothingAbove(const Walker&, LayoutID, PropertyKeyID);
 TypeID typeOfReadThroughKnownProxy(Walker&, Reference proxy);
 bool accessStaticFieldInVariable(Walker&, const BodyValue& access);

@@ -521,8 +521,22 @@ void GuardEmitter::generateIsNotThenable(const ValueContext& value)
 
 void GuardEmitter::generateBindsNoTrapAnswer(const ValueContext& value)
 {
-    Word32 bitField = loadField<Word32>(loadStructure(in<CellPointer>(value->targetOperand())), m_heaps.Structure_bitField);
-    defineTest(value, hasNoBits(bitField, Structure::s_hasNonConfigurableReadOnlyOrGetterSetterPropertiesBits));
+    CellPointer target = in<CellPointer>(value->targetOperand());
+    ShapeTestEmitter& shapes = emitter<ShapeTestEmitter>();
+    defineTestByBranching(value, [&](BranchTargets targets) {
+        LBasicBlock mayBind = newBlock();
+        LBasicBlock isCompiled = newBlock();
+        LBasicBlock hasOnlyConfigurableFields = newBlock();
+        Word32 bitField = loadField<Word32>(loadStructure(target), m_heaps.Structure_bitField);
+        branch(hasNoBits(bitField, Structure::s_hasNonConfigurableReadOnlyOrGetterSetterPropertiesBits), { targets.taken, normalEdge(mayBind) });
+        m_out.appendTo(mayBind);
+        branch(shapes.isCompiledObject(target), { normalEdge(isCompiled), targets.notTaken });
+        m_out.appendTo(isCompiled);
+        Word32 flags = loadByte(loadStructure(target), m_heaps.AOTCompiledStructure_flags);
+        branch(hasBits(flags, static_cast<uint8_t>(CompiledStructure::Flag::HasOnlyConfigurableFields)), { normalEdge(hasOnlyConfigurableFields), targets.notTaken });
+        m_out.appendTo(hasOnlyConfigurableFields);
+        branch(hasNoBits(shapes.orderWordOf(target), ~orderAndCountMask), targets);
+    });
 }
 
 void GuardEmitter::generateHasNumberOfBoundArguments(const ValueContext& value)

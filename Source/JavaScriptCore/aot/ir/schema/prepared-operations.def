@@ -19,7 +19,7 @@ operation IsPristine (value: Any/inspects, builtinClass: BuiltinClass, aspects: 
 engine operation HasStructureOfClass (value: Any/inspects, layout: Layout) [| engine asksElements] -> natural(boolean) ; reads(NamedProperties, PrototypeLinks) ; proves = StructureOfClass ; runtime = RememberStructureOfClass ; form = Open
 engine operation PassesStoresAbove (object: Object/inspects) -> natural(boolean) ; reads(ShapeWords, NamedProperties, PrototypeLinks, RuntimeState) writes(RuntimeState) ; runtime = AreStoresPassedAbove ; form = Open
 engine operation IsMemberAsBuilt (builtin: Builtin) -> natural(boolean) ; reads(NamedProperties) ; form = Open
-engine operation BindsNoTrapAnswer (target: Object/inspects) -> natural(boolean) ; reads(NamedProperties, PrototypeLinks, ArrayStorage) ; form = Open
+engine operation BindsNoTrapAnswer (target: Object/inspects) -> natural(boolean) ; reads(ShapeWords, OrderWords, NamedProperties, PrototypeLinks, ArrayStorage) ; form = Open
 engine operation HasNumberOfBoundArguments (function: Object/inspects, count: UInt32) -> natural(boolean) ; reads(RuntimeState) ; form = Open
 engine operation IsUnmodifiedAsyncGenerator (generator: Object/inspects) -> natural(boolean) ; reads(NamedProperties, PrototypeLinks) ; form = Open
 engine operation MakesPlainGenerators (function: Object/inspects) -> natural(boolean) ; reads(NamedProperties, PrototypeLinks, RuntimeState) ; form = Open

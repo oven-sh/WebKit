@@ -8088,9 +8088,258 @@ void BuilderOfProgramFacts::run()
     listLocaleUses();
 }
 
+static ValueID valueBehindCastsAndChecks(const BodyIndex& index, ValueID value)
+{
+    value = index.stripCasts(value);
+    while (value && !index.isParameter(value) && (index.opcodeOf(value) == Opcode::CheckInitialized || index.opcodeOf(value) == Opcode::FinishObject))
+        value = index.stripCasts(index.value(value).operand(0));
+    return value;
+}
+
+static std::optional<HandlerOfProxies> handlerWrittenAt(const Program& program, const BodyIndex& index, ValueID value)
+{
+    ValueID literal = valueBehindCastsAndChecks(index, value);
+    if (!literal || index.isParameter(literal) || index.opcodeOf(literal) != Opcode::NewObject)
+        return std::nullopt;
+    HandlerOfProxies handler { index.value(literal).as<Opcode::NewObject>().layout() };
+    auto take = [&](PropertyKeyID key, ValueID held) {
+        ValueID closure = held ? index.stripCasts(held) : ValueID();
+        FunctionID function = closure && !index.isParameter(closure) && index.opcodeOf(closure) == Opcode::NewClosure ? index.value(closure).as<Opcode::NewClosure>().function() : FunctionID();
+        if (key == program.keyOf(BuiltinNames::get))
+            handler.get = function;
+        else if (key == program.keyOf(BuiltinNames::set))
+            handler.set = function;
+    };
+    const Vector<Field>& listed = program.at(handler.layout).fields;
+    auto fields = index.value(literal).as<Opcode::NewObject>().fields();
+    std::span<const ValueID> values = index.value(literal).variadicOperands();
+    for (size_t place = 0; place < fields.size() && place < values.size(); ++place) {
+        if (fields[place] < listed.size())
+            take(listed[fields[place]].key, values[place]);
+    }
+    for (uint32_t place = literal.index() + 1; place < index.numberOfValues(); ++place) {
+        ValueID id(place);
+        if (index.isParameter(id) || index.opcodeOf(id) != Opcode::PropDefine)
+            continue;
+        auto definition = index.value(id).as<Opcode::PropDefine>();
+        if (index.stripCasts(definition.objectOperand()) == literal)
+            take(definition.key(), definition.valueOperand());
+    }
+    return handler;
+}
+
+static std::optional<HandlerOfProxies> handlerInVariable(const Program& program, const BodyIndexTable& bodies, VariableID variable)
+{
+    if (variable.index() >= program.variables.size() || !program.at(variable).flags.contains(VariableFlags::IsImmutable) || !program.at(variable).module)
+        return std::nullopt;
+    FunctionID body = program.at(program.at(variable).module).body;
+    const BodyIndex* index = body ? bodies.find(body) : nullptr;
+    for (uint32_t place = 0; index && place < index->numberOfValues(); ++place) {
+        ValueID id(place);
+        if (index->isParameter(id) || index->opcodeOf(id) != Opcode::PutModuleVariable)
+            continue;
+        auto store = index->value(id).as<Opcode::PutModuleVariable>();
+        if (store.variable() == variable)
+            return handlerWrittenAt(program, *index, store.valueOperand());
+    }
+    return std::nullopt;
+}
+
+class FinderOfProxies {
+public:
+    FinderOfProxies(const InputsOfProgramFacts& inputs, ProxiesInSight& found)
+        : m_inputs(inputs)
+        , m_program(inputs.program)
+        , m_found(found)
+        , m_isListed(inputs.linked.functions.size())
+    {
+    }
+
+    void run();
+
+private:
+    using NumberOfHandler = ProxiesInSight::NumberOfHandler;
+
+    void list(FunctionID);
+    NumberOfHandler numberOfHandlerGivenTo(const BodyIndex&, ValueID construction);
+    NumberOfHandler numberOfHandlerOf(FunctionID, const BodyIndex&, ValueID, std::span<const NumberOfHandler> held);
+    void follow(FunctionID);
+
+    const InputsOfProgramFacts& m_inputs;
+    const Program& m_program;
+    ProxiesInSight& m_found;
+    BitVector m_isListed;
+    Vector<FunctionID> m_functions;
+    Vector<FunctionID> m_called;
+    bool m_hasFoundMore { false };
+};
+
+void FinderOfProxies::list(FunctionID function)
+{
+    if (!isLibraryCode(m_program, m_program.at(function)) && !m_isListed.set(function.index()))
+        m_functions.append(function);
+}
+
+ProxiesInSight::NumberOfHandler FinderOfProxies::numberOfHandlerGivenTo(const BodyIndex& index, ValueID id)
+{
+    const BuiltinTable& builtins = m_program.builtins();
+    auto construction = index.value(id).as<Opcode::Construct>();
+    ValueID callee = index.stripCasts(construction.calleeOperand());
+    if (index.isParameter(callee) || index.opcodeOf(callee) != Opcode::Builtin || construction.argumentsOperands().size() != 2)
+        return ProxiesInSight::none;
+    if (builtins.canonicalID(index.value(callee).as<Opcode::Builtin>().builtin()) != builtins.canonicalID(Builtins::Proxy))
+        return ProxiesInSight::none;
+    ValueID given = valueBehindCastsAndChecks(index, construction.argumentsOperands()[1]);
+    if (!given || index.isParameter(given))
+        return ProxiesInSight::none;
+    std::optional<HandlerOfProxies> handler = index.opcodeOf(given) == Opcode::GetModuleVariable ? handlerInVariable(m_program, m_inputs.bodies, index.value(given).as<Opcode::GetModuleVariable>().variable()) : handlerWrittenAt(m_program, index, given);
+    return handler ? m_found.add(*handler) : ProxiesInSight::none;
+}
+
+ProxiesInSight::NumberOfHandler FinderOfProxies::numberOfHandlerOf(FunctionID function, const BodyIndex& index, ValueID id, std::span<const NumberOfHandler> held)
+{
+    BodyValue value = index.value(id);
+    Opcode opcode = value.opcode();
+    if (opcodesThatStateTypes.contains(opcode) || opcode == Opcode::CheckInitialized)
+        return held[value.operand(0).index()];
+    switch (opcode) {
+    case Opcode::Construct:
+        if (NumberOfHandler number = numberOfHandlerGivenTo(index, id))
+            return number;
+        [[fallthrough]];
+    case Opcode::Call:
+    case Opcode::CallDirect: {
+        FunctionID callee = m_inputs.linked.calleeAt(function, id);
+        return callee ? m_found.numberReturnedBy(callee) : ProxiesInSight::none;
+    }
+    case Opcode::GetModuleVariable:
+        return m_found.numberInVariable(value.as<Opcode::GetModuleVariable>().variable());
+    case Opcode::PropGet:
+        if (NumberOfHandler number = value.isFreeName() ? ProxiesInSight::none : held[value.objectOperand().index()])
+            return m_found.at(number).get ? m_found.numberReturnedBy(m_found.at(number).get) : ProxiesInSight::none;
+        return m_program.at(function).module ? m_found.numberInField(m_program.at(function).module, value.key()) : ProxiesInSight::none;
+    default:
+        return ProxiesInSight::none;
+    }
+}
+
+void FinderOfProxies::follow(FunctionID function)
+{
+    const BodyIndex* found = m_inputs.bodies.find(function);
+    if (!found)
+        return;
+    const BodyIndex& index = *found;
+    Vector<NumberOfHandler> held;
+    held.fill(ProxiesInSight::none, index.numberOfValues());
+    bool hasChanged = false;
+    auto hold = [&](ValueID id, NumberOfHandler number) {
+        if (!number || held[id.index()])
+            return;
+        held[id.index()] = number;
+        hasChanged = true;
+    };
+    BodyBlock entry = index.block(entryBlock);
+    for (uint32_t parameter = 0; parameter < entry.numberOfParameters(); ++parameter)
+        hold(entry.parameter(parameter), m_found.numberInEntryParameter(function, parameter));
+    do {
+        hasChanged = false;
+        for (uint32_t place = 0; place < index.numberOfValues(); ++place) {
+            if (ValueID id(place); !held[place] && !index.isParameter(id))
+                hold(id, numberOfHandlerOf(function, index, id, held.span()));
+        }
+        for (BlockID from : index.blocksInDominatorOrder()) {
+            for (BodyTarget target : index.terminator(from).targets()) {
+                BodyBlock entered = index.block(target.block());
+                std::span<const ValueID> arguments = target.arguments();
+                for (uint32_t place = 0; place < arguments.size() && place < entered.numberOfParameters(); ++place)
+                    hold(entered.parameter(place), arguments[place] ? held[arguments[place].index()] : ProxiesInSight::none);
+            }
+        }
+    } while (hasChanged);
+
+    ModuleID module = m_program.at(function).module;
+    auto putInField = [&](PropertyKeyID key, ValueID value) {
+        if (module && value && held[value.index()])
+            m_hasFoundMore |= m_found.putInField(module, key, held[value.index()]);
+    };
+    for (uint32_t place = 0; place < index.numberOfValues(); ++place) {
+        ValueID id(place);
+        if (index.isParameter(id))
+            continue;
+        BodyValue value = index.value(id);
+        if (value.opcode() == Opcode::PutModuleVariable) {
+            auto store = value.as<Opcode::PutModuleVariable>();
+            if (NumberOfHandler number = held[store.valueOperand().index()])
+                m_hasFoundMore |= m_found.putInVariable(store.variable(), number);
+        } else if (value.opcode() == Opcode::PropSet)
+            putInField(value.key(), value.valueOperand());
+        else if (value.opcode() == Opcode::PropDefine) {
+            auto definition = value.as<Opcode::PropDefine>();
+            putInField(definition.key(), definition.valueOperand());
+        } else if (value.opcode() == Opcode::Call) {
+            std::span<const ValueID> arguments = value.as<Opcode::Call>().argumentsOperands();
+            FunctionID callee;
+            for (uint32_t argument = 0; argument < arguments.size(); ++argument) {
+                NumberOfHandler number = arguments[argument] ? held[arguments[argument].index()] : ProxiesInSight::none;
+                if (!number)
+                    continue;
+                if (!callee)
+                    callee = m_inputs.linked.calleeAt(function, id);
+                if (!callee || argument >= m_program.at(callee).numberOfPositionalParameters())
+                    break;
+                if (m_found.putInEntryParameter(callee, m_program.at(callee).firstParameterIndex() + argument, number)) {
+                    m_hasFoundMore = true;
+                    m_called.append(callee);
+                }
+            }
+        } else if (value.opcode() == Opcode::NewObject) {
+            const Vector<Field>& listed = m_program.at(value.as<Opcode::NewObject>().layout()).fields;
+            auto fields = value.as<Opcode::NewObject>().fields();
+            std::span<const ValueID> values = value.variadicOperands();
+            for (size_t field = 0; field < fields.size() && field < values.size(); ++field) {
+                if (fields[field] < listed.size())
+                    putInField(listed[fields[field]].key, values[field]);
+            }
+        }
+    }
+    if (m_program.at(function).isCoroutine())
+        return;
+    for (BlockID block : index.blocksInDominatorOrder()) {
+        BodyTerminator terminator = index.terminator(block);
+        if (terminator.kind() != TerminatorKind::Return)
+            continue;
+        ValueID returned = terminator.operand(0);
+        if (NumberOfHandler number = returned ? held[returned.index()] : ProxiesInSight::none)
+            m_hasFoundMore |= m_found.returnFrom(function, number);
+    }
+}
+
+void FinderOfProxies::run()
+{
+    for (uint32_t function = 0; function < m_inputs.linked.functions.size(); ++function) {
+        if (m_inputs.linked.functions[function].makesProxies)
+            list(FunctionID(function));
+    }
+    constexpr unsigned mostRounds = 8;
+    for (unsigned round = 0; round < mostRounds && !m_functions.isEmpty(); ++round) {
+        m_hasFoundMore = false;
+        for (FunctionID function : m_functions)
+            follow(function);
+        if (!m_hasFoundMore)
+            return;
+        for (FunctionID function : std::exchange(m_called, { }))
+            list(function);
+        for (const LinkedCall& call : m_inputs.linked.calls) {
+            if (m_found.numberReturnedBy(call.callee))
+                list(call.caller);
+        }
+    }
+}
+
 void computeFactsOfProgram(const InputsOfProgramFacts& inputs, FactTables& tables)
 {
     BuilderOfProgramFacts(inputs, tables).run();
+    FinderOfProxies(inputs, tables.proxiesInSight).run();
 }
 
 BuiltinsInReach::BuiltinsInReach(const Program& program, const LooksAtBodies& looks, const ThinSummaries& summaries, BuildContext& build)
