@@ -219,12 +219,9 @@ public:
 
     // Both are in the order of their timestamps. No stack trace was taken between the first and the last sample of a run.
     struct Samples {
-        // Of both together. A Vector has a limit, also one in which the embedder has an item for each.
-        static constexpr size_t maximumSize = 1 << 25;
-
         Vector<StackTrace> stackTraces;
         Vector<SamplesWithoutFrames> withoutFrames;
-        // Of the first for which there was no room. The profiler takes none from then on, until these are released.
+        // Of the first for which a Vector had no room. The profiler takes none from then on, until these are released.
         std::optional<MonotonicTime> timestampOfDroppedSample;
     };
 

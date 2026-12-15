@@ -1244,11 +1244,9 @@ IterationStatus SamplingProfiler::Sampler::takeStackTrace(std::span<SamplingProf
 template<typename T>
 bool SamplingProfiler::appendIfThereIsRoom(Vector<T>& vector, T&& item, MonotonicTime timestamp)
 {
-    static_assert(WTF::isValidCapacityForVector<T>(WTF::VectorBufferMalloc::nextCapacity(Samples::maximumSize)));
-    size_t maximumSize = Samples::maximumSize;
-    if (size_t size = Options::forceSamplingProfilerToBeFullAtSize()) [[unlikely]]
-        maximumSize = std::min(maximumSize, size);
-    if (m_stackTraces.size() + m_samplesWithoutFrames.size() < maximumSize && vector.tryAppend(WTF::move(item))) [[likely]]
+    size_t forcedLimit = Options::forceSamplingProfilerToBeFullAtSize();
+    bool isForcedToBeFull = forcedLimit && m_stackTraces.size() + m_samplesWithoutFrames.size() >= forcedLimit;
+    if (!isForcedToBeFull && vector.tryAppend(WTF::move(item))) [[likely]]
         return true;
     m_timestampOfDroppedSample = timestamp;
     return false;
