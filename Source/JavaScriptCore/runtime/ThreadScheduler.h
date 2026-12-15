@@ -191,6 +191,10 @@ public:
         virtual uint64_t inheritedOwner(VM&) { return 0; }
         // On any thread, for any VM. Its event loop has to call the function in a task, and to stay alive for that.
         JS_EXPORT_PRIVATE virtual void postTask(VM&, void (*)(VM&));
+        // tryPostToOwner() may be called for the current Thread.
+        virtual void willTakeTasks(VM&) { }
+        // On any thread. As a task of that Thread of the VM, or of one that inherits its objects if it has ended. 0 is the root's.
+        virtual bool tryPostToOwner(VM&, uint64_t /* threadID */, Function<void()>&&) { return false; }
         // On the root VM's thread.
         JS_EXPORT_PRIVATE virtual void reportUncaughtException(JSGlobalObject*, Exception*);
         // join() returns the promise, whose rejection the current thread has just tracked as unhandled.
@@ -227,6 +231,9 @@ public:
     JS_EXPORT_PRIVATE static uint64_t becomeOwner(VM&);
     // For an owner of this VM.
     JS_EXPORT_PRIVATE static bool actsForOwner(VM&, uint64_t owner);
+    static uint64_t becomeOwnerThatTakesTasks(VM&);
+    // From any thread, for what that has returned. False if the client cannot.
+    static bool tryPostToOwner(VM&, uint64_t owner, Function<void()>&&);
     // Parks until the descriptor, unless it is -1, can be read, or until ring(), resumeThread() or a termination, which is not thrown.
     // False if the caller keeps no Thread waiting, and had better block on the descriptor itself.
     // Between turns it runs tasks of the engine. One that is terminated leaves the exception for the caller to take.
