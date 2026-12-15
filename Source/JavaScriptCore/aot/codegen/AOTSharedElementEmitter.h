@@ -57,6 +57,8 @@ public:
 
     // The test whose load a GetSlot can share, because nothing comes between the two.
     ValueID testInFrontOfSlotRead(ValueID read) const;
+    // Whether every way to this IsSlotFilled has found the slot filled, and has not stopped for other threads since.
+    bool slotIsStillFilled(const ValueContext& test, const FieldAccess&);
     // Another thread may store undefined in a slot that has been found to hold its declared type. So the test loads it for the read.
     bool loadsSlotOnce(const ValueContext& testOrRead);
     // See mayLeaveSlotUnderLock().

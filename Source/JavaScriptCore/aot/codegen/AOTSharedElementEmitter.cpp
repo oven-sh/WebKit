@@ -1354,6 +1354,50 @@ Condition SharedElementEmitter::emptyingSlotStopsThreads(CellPointer object, Lay
     return isZero(Word32(m_out.load8ZeroExt32(m_out.baseIndex(m_heaps.AOTInstance_fieldsChangedInStop, m_instance, index.value(), ScaleOne, table))));
 }
 
+bool SharedElementEmitter::slotIsStillFilled(const ValueContext& test, const FieldAccess& access)
+{
+    if (!test->isShared() || test->holdsDeclaredType() || BurstEmitter::partOf(m_code, test.id()) || generator().isLayingOutTurns())
+        return false;
+    if (access.slot.representation != SlotRepresentation::JSValue || access.slot.storage != SlotStorage::Inline || slotMayBeEmptiedUnderLock(test.value(), test->receivers()))
+        return false;
+    for (LayoutID layout : access.membersWithField) {
+        std::optional<FieldIndex> field = m_plan.slots().findField(m_program, layout, test->key());
+        if (!field || m_facts.sharing().ofLayout(layout) != Sharing::Shared || (sharedAccessGoesByName(m_program, m_facts, { layout, *field }, test->key(), false)))
+            return false;
+    }
+
+    auto keepsSlots = [&](ValueID id) {
+        static constexpr OpcodeSet neverStop {
+            Opcode::ShapeTest, Opcode::IsSlotFilled, Opcode::IsNotFrozen, Opcode::HasLayoutPrototype, Opcode::HasNoExtraProperties, Opcode::AreMembersUnchanged,
+            Opcode::GetSlot, Opcode::PutSlot, Opcode::GetStringCodeUnit,
+        };
+        const Operation& operation = m_code.at(id);
+        if (neverStop.contains(operation.opcode))
+            return !operation.traits().mayRunOtherCode();
+        return operation.traits().isPure() && !operation.traits().mayCollect() && operation.opcode != Opcode::CallDirect && operation.opcode != Opcode::CallTable;
+    };
+    std::span<const ValueID> own = m_code.valuesOf(test.block());
+    if (!std::all_of(own.begin(), std::ranges::find(own, test.id()), keepsSlots))
+        return false;
+    static constexpr size_t mostBlocks = 64;
+    Vector<BlockID, mostBlocks> blocks { test.block() };
+    for (size_t next = 0; next < blocks.size(); ++next) {
+        const Block& block = m_code.at(blocks[next]);
+        if (block.isEntry || (block.isLoopHead) || block.isHandlerBlock() || blocks.size() > mostBlocks || (next && !std::ranges::all_of(m_code.valuesOf(block), keepsSlots)))
+            return false;
+        ValueID earlier = testOfSlotThatLeadsTo(m_code, blocks[next], test->objectOperand(), test->key());
+        if (earlier && m_code.valuesOf(m_code.blockOf(earlier)).back() == earlier)
+            continue;
+        for (auto edge = block.firstEdgeIn(); edge; edge = m_code.at(edge).nextInto()) {
+            const TerminatorKind kind = m_code.at(m_code.at(edge).from).terminator.kind;
+            if (kind != TerminatorKind::Jump && kind != TerminatorKind::Branch && kind != TerminatorKind::Switch)
+                return false;
+            blocks.appendIfNotContains(m_code.at(edge).from);
+        }
+    }
+    return true;
+}
+
 bool SharedElementEmitter::testKeepsWordForRead(ValueID id)
 {
     const Operation& test = m_code.at(id);

@@ -250,7 +250,7 @@ void GuardEmitter::generateIsSlotFilled(const ValueContext& value)
         });
         return;
     case FieldAccess::Coverage::EveryMember:
-        defineTestThatLeadsToSlot(value, isImpliedByNumberTest(value, access) ? boolean(true) : isFilled());
+        defineTestThatLeadsToSlot(value, isImpliedByNumberTest(value, access) || SharedElementEmitter(m_generator).slotIsStillFilled(value, access) ? boolean(true) : isFilled());
         return;
     }
     RELEASE_ASSERT_NOT_REACHED();
