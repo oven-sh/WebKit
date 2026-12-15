@@ -130,6 +130,8 @@ public:
         finish(m_pattern.body);
         for (auto& lookaround : m_pattern.lookarounds)
             finish(lookaround.body);
+        if (m_pattern.hasBackReferences)
+            computeWhatIsReferenced();
         m_pattern.triesOneStart = m_tree.sticky() || isAnchoredAtStart();
         if (!m_pattern.triesOneStart && !m_pattern.hasBackReferences)
             computeMaxDistanceFromEnd();
@@ -406,14 +408,29 @@ private:
 
         unsigned index = m_lookaroundOfTerm.get(&term);
         m_program->hasBackReferences |= m_pattern.lookarounds[index].body.hasBackReferences;
-        if (captures && !m_pattern.hasBackReferences) {
-            unsigned firstTag = m_pattern.lookarounds[index].firstTag;
-            // Compares tags because the parser copies the terms of a quantified group in a lookbehind.
-            if (!m_program->capturingLookarounds.containsIf([&](unsigned other) { return m_pattern.lookarounds[other].firstTag == firstTag; }))
-                m_program->capturingLookarounds.append(index);
-            next = emit(Op::Save, next, firstTag);
+        next = emit(Op::Lookaround, next, index, term.invert());
+        if (!captures)
+            return next;
+        if (m_pattern.lookarounds[index].body.hasBackReferences) {
+            // They are added together, and only the first time: a counted group can have very many copies of the term.
+            for (unsigned inner : m_pattern.lookarounds[index].body.capturingLookarounds) {
+                if (!addCapturingLookaround(inner))
+                    break;
+            }
+            return next;
         }
-        return emit(Op::Lookaround, next, index, term.invert());
+        addCapturingLookaround(index);
+        return emit(Op::Save, next, m_pattern.lookarounds[index].firstTag);
+    }
+
+    bool addCapturingLookaround(unsigned index)
+    {
+        // Compares tags because the parser copies the terms of a quantified group in a lookbehind.
+        unsigned firstTag = m_pattern.lookarounds[index].firstTag;
+        if (m_program->capturingLookarounds.containsIf([&](unsigned other) { return m_pattern.lookarounds[other].firstTag == firstTag; }))
+            return false;
+        m_program->capturingLookarounds.append(index);
+        return true;
     }
 
     void compileLookaround(const PatternTerm& term, bool captures)
@@ -638,6 +655,55 @@ private:
             forEachSuccessor(program.instructions[pc], [&](unsigned successor) { program.predecessors[--first[successor]] = pc; });
     }
 
+    void computeWhatIsReferenced()
+    {
+        // For each tag, the bits of those before it.
+        Vector<uint64_t> bitsBefore { 0 };
+        unsigned bitCount = 0;
+        for (unsigned tag = 0; tag < m_pattern.tagCount; ++tag) {
+            bool hasBit = m_pattern.referencedGroups.get(tag / 2) && bitCount < 64;
+            bitsBefore.append(bitsBefore.last() | (hasBit ? 1ULL << bitCount++ : 0));
+        }
+
+        // Each comes before the programs that ask for it.
+        for (auto& lookaround : m_pattern.lookarounds) {
+            computeTagsReadLater(lookaround.body, bitsBefore);
+            lookaround.canCaptureLast = !lookaround.body.hasBackReferences;
+            for (unsigned tag = lookaround.firstTag; tag < lookaround.endTag; tag += 2)
+                lookaround.canCaptureLast &= !m_pattern.referencedGroups.get(tag / 2);
+        }
+        computeTagsReadLater(m_pattern.body, bitsBefore);
+    }
+
+    void computeTagsReadLater(LinearProgram& program, const Vector<uint64_t>& bitsBefore) const
+    {
+        auto bitsOf = [&](unsigned begin, unsigned end) { return bitsBefore[end] & ~bitsBefore[begin]; };
+        auto& instructions = program.instructions;
+        auto& result = program.tagsReadLater;
+        result.fill(0, instructions.size());
+        Vector<unsigned> worklist;
+        for (unsigned pc = instructions.size(); pc--;)
+            worklist.append(pc);
+        while (!worklist.isEmpty()) {
+            unsigned pc = worklist.takeLast();
+            auto& instruction = instructions[pc];
+            uint64_t tags = 0;
+            forEachSuccessor(instruction, [&](unsigned successor) { tags |= result[successor]; });
+            if (instruction.op == Op::Save)
+                tags &= ~bitsOf(instruction.operand, instruction.operand + 1);
+            else if (instruction.op == Op::Clear)
+                tags &= ~bitsOf(instruction.operand, instruction.endTag);
+            else if (instruction.op == Op::BackReference)
+                tags |= bitsOf(instruction.operand, instruction.operand + 2);
+            else if (instruction.op == Op::Lookaround) {
+                auto& body = m_pattern.lookarounds[instruction.operand].body;
+                tags |= body.tagsReadLater[body.start];
+            }
+            if (std::exchange(result[pc], tags) != tags)
+                worklist.append(program.predecessorsOf(pc));
+        }
+    }
+
     void computeContexts(LinearProgram& program)
     {
         BitVector sets;
@@ -706,7 +772,7 @@ std::expected<std::unique_ptr<LinearPattern>, LinearCompileFailure> LinearPatter
 
 size_t LinearPattern::estimatedSizeInBytes() const
 {
-    auto sizeOf = [](const LinearProgram& program) { return capacityInBytes(program.instructions, program.predecessors, program.firstPredecessor, program.contextOfSymbol); };
+    auto sizeOf = [](const LinearProgram& program) { return capacityInBytes(program.instructions, program.predecessors, program.firstPredecessor, program.contextOfSymbol, program.capturingLookarounds, program.tagsReadLater); };
     size_t size = sizeof(*this) + sizeOf(body) + capacityInBytes(lookarounds, sets, alphabet.pageIndices, alphabet.pages, alphabet.representatives);
     for (auto& lookaround : lookarounds)
         size += sizeOf(lookaround.body);

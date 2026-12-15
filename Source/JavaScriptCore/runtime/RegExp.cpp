@@ -707,6 +707,7 @@ NEVER_INLINE MatchResult RegExp::matchWithLinearCode(JSGlobalObject* nullOrGloba
                 return m_state == ParseError ? MatchResult::failed() : matchByBacktracking(vm, s, startOffset, offsetVector, allowance);
             });
         }
+        counts.stepsOfLinearEngine += matcher.takeStepCount();
         pool.didUse(matcher);
     }
     if (m_state == ParseError) [[unlikely]] {
@@ -764,7 +765,8 @@ NEVER_INLINE MatchResult RegExp::matchWithBothEngines(JSGlobalObject* nullOrGlob
         Yarr::MatchingContextHolder regExpContext(vm, this, Yarr::MatchFrom::VMThread);
         auto& matcher = ensureLinearMatcher();
         auto& pool = vm.regExpCache()->ensureLinearMatcherPool();
-        result = matcher.takeTurns({ s, string, startOffset, unsafeMakeSpan(offsetVector, offsetVector ? offsetVectorSize() : 0) }, furthestOffset, vm.regExpCache()->fallbackCounts(), [&](int64_t allowance) {
+        auto& counts = vm.regExpCache()->fallbackCounts();
+        result = matcher.takeTurns({ s, string, startOffset, unsafeMakeSpan(offsetVector, offsetVector ? offsetVectorSize() : 0) }, furthestOffset, counts, [&](int64_t allowance) {
             SetForScope executingScope(vm.m_executingRegExp, this);
             return matchByBacktracking(vm, s, startOffset, offsetVector, allowance);
         });
@@ -772,6 +774,7 @@ NEVER_INLINE MatchResult RegExp::matchWithBothEngines(JSGlobalObject* nullOrGlob
         if (m_state == ImageCode)
             AOT::countEvent(vm, AOT::RuntimeCounterID::RegExpMatchesOverBudget);
 #endif
+        counts.stepsOfLinearEngine += matcher.takeStepCount();
         pool.didUse(matcher);
         setBeginsOnLinearEngine(matcher.wantsToGoFirst());
     } else if (furthestOffset != Yarr::offsetNoMatch) {

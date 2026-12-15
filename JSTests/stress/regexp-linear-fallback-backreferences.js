@@ -41,6 +41,8 @@ check(/(a)(?!b\1)b./, "abac abx", ["abx", "a"]);
 check(/^(?:(a)(bc)|(ab)(c))d*(?:\1\2x|\3\4!)/, "abcddabc!", ["abcddabc!", undefined, undefined, "ab", "c"]);
 // A lookbehind and what is behind it come to the same place.
 check(/()(?<=\1a*)b*/, "", ["", ""]);
+// The only reference is in a lookahead that fails wherever it is, but what the lookbehind captures still cannot wait for the end of the match.
+check(/(?<=(x)a*)!(?:(?!\w*|\1)b)?/, "xaa!", ["!", "x"]);
 // What the first search has learned of empty iterations holds for the second.
 const repeated = /((a?\1?)*){2,}\1/g;
 for (let i = 0; i < 2; ++i) {

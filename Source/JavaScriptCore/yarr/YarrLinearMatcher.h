@@ -74,6 +74,8 @@ public:
 
     bool isCompiled() const { return !!m_pattern; }
     size_t estimatedSizeInBytes() const;
+    // All the work since the last call, in steps of backtracking.
+    uint64_t takeStepCount() { return std::exchange(m_stepCount, 0); }
     // Whether there were any.
     bool forgetDeadSubjects();
 
@@ -112,7 +114,6 @@ private:
     std::optional<MatchResult> matchWithAutomata(const Request&, Progress&);
     std::optional<MatchResult> matchWithTable(const Request&, Search&);
     LinearAutomaton& ensureAutomaton(unsigned program, LinearAutomaton::Goal);
-    bool captureInLookarounds(const LinearProgram&, std::span<int> output, const Invocable<bool(unsigned, unsigned)> auto& capture);
     void numberDuplicateGroups(std::span<int> output) const;
 
     const StringView m_source;
@@ -128,6 +129,7 @@ private:
     size_t m_patternSizeInBytes { 0 };
     // For compiling and for the automata.
     int64_t m_credit { 0 };
+    uint64_t m_stepCount { 0 };
     unsigned m_instructionsPaidFor { 0 };
     const OptionSet<Flags> m_flags;
     bool m_isUnsupported { false };

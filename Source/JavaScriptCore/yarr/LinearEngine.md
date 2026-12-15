@@ -38,9 +38,11 @@ The table alone could answer everything (`useRegExpLinearAutomata`), but it has 
 once, and it serves no other subject.
 
 With **backreferences** the table takes a reference to match anything. The backtracker tries only live branches, and remembers where it
-has failed by instruction, position and the texts of the referenced groups. That is linear for a bounded number of such texts, as in
-`/(["']).*?\1/`, unless a lookaround with a backreference or a capture is in a loop: it is run again for each attempt, and what it
-reads is not remembered, as in `/(["'])(?:(?=(.*))a)*?\1/`. Matching backreferences is NP-hard, so no engine is linear for all.
+has failed by instruction, position and the texts of the groups that can still be referenced from there (`LinearProgram::tagsReadLater`).
+That is linear for a bounded number of such texts, as in `/(["']).*?\1/`. A lookaround without a backreference never runs on the
+backtracker: the table knows where it holds. Its captures are found after the match, or, if something refers to them, on the spot, and
+the table remembers what it has read for that (`LinearTable::retrace()`). Only a lookaround with a backreference of its own is run again
+for each attempt. Matching backreferences is NP-hard, so no engine is linear for all.
 
 ## The fallback
 
@@ -73,9 +75,10 @@ A pattern that is hard for this engine, but backtracks little, is still answered
 exceed `regExpLinearMemoryLimit`, the least recently used are emptied. The table of an abandoned search goes with its subject at a
 collection, after enough matches in other subjects, or when a fifth search of the same `RegExp` is under way.
 
-`vm.regExpCache()->fallbackCounts()` has how many matches of the VM went over budget, how many of all this engine answered, and how
-many were given up with "no match". It always counts, so an embedder can report it from production. `$vm.regExpLinearEngineCounts()` is
-for tests. In compiled programs, `RegExpMatchesOverBudget` counts too.
+`vm.regExpCache()->fallbackCounts()` has how many matches of the VM went over budget, how many of all this engine answered, how many
+were given up with "no match", and the steps that this engine took. It always counts, so an embedder can report it from production.
+`$vm.regExpLinearEngineCounts()` is for tests, which notice quadratic work in a small subject by its steps. In compiled programs,
+`RegExpMatchesOverBudget` counts too.
 
 A new way to repeat work in `YarrJIT.cpp` or `YarrFlatProgramMatcher.cpp` has to be charged for, and needs a line in
 `JSTests/stress/regexp-linear-fallback.js`.
@@ -104,8 +107,8 @@ turns to flat programs after 64 MB of code, so a fuzzer needs a new process ever
 By the nature of the problem:
 
 - Backreferences to many different texts: `/<(\w+)>.*?<\/\1>/` is quadratic in a subject of distinct tags. After 2^24 steps and 512
-  per character the engine leaves the subject to backtracking, and after 2^16 and 16 per character where nothing that it has remembered
-  was of use (`LinearBacktracker::isOfUse()`), as here. Until then it can take a few times as long as backtracking alone.
+  per character the engine leaves the subject to backtracking, and after 2^16 and 16 per character where the work is
+  not about linear and little of what it has remembered was of use (`LinearBacktracker::isOfUse()`), as here. Until then it can take a few times as long as backtracking alone.
 - The size of the pattern. Counted repetition is unrolled, and a character can cost a step for each instruction. Patterns of more
   than 2^18 instructions, or beyond the limits of `LinearCompiler`, are left to backtracking.
 - The answer, for both of those. The last turns end after a few times `Yarr::matchLimit` steps, and then it is still "no match".

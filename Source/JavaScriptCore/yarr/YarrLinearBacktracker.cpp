@@ -18,16 +18,23 @@ LinearBacktracker::LinearBacktracker(const LinearPattern& pattern, LinearTable& 
     : m_pattern(pattern)
     , m_table(table)
 {
+    for (unsigned part = 0; part < pattern.programCount(); ++part) {
+        if (pattern.program(part).hasBackReferences)
+            m_splitCount += std::ranges::count(pattern.program(part).instructions, LinearInstruction::Op::Split, &LinearInstruction::op);
+    }
+    // The copies of a counted repetition are many.
+    m_splitCount = std::min<uint64_t>(m_splitCount, 8);
 }
 
 size_t LinearBacktracker::estimatedSizeInBytes() const
 {
-    return sizeof(*this) + m_sizeOfMaps + capacityInBytes(m_tags);
+    return sizeof(*this) + m_sizeOfMaps + capacityInBytes(m_tags, m_tagsOfLookaround);
 }
 
 JSRegExpResult LinearBacktracker::search(StringView subject, unsigned start, std::span<int> output, int64_t maxSteps)
 {
     m_subject = subject;
+    m_subjectLength = subject.length();
     m_maxSteps = maxSteps;
     m_tags.fill(-1, m_pattern.tagCount);
     m_numberOfCurrentTexts = std::nullopt;
@@ -59,27 +66,65 @@ ALWAYS_INLINE int LinearBacktracker::exchangeTag(unsigned tag, int value)
     return std::exchange(m_tags[tag], value);
 }
 
-// The same number means the same texts in all referenced groups. One that is still open or long is told by its bounds.
-unsigned LinearBacktracker::numberOfTexts()
+ALWAYS_INLINE void LinearBacktracker::setTag(unsigned tag, int value)
+{
+    if (m_tags[tag] != value)
+        push({ Job::Kind::RestoreTag, false, tag, static_cast<unsigned>(exchangeTag(tag, value)) });
+}
+
+// For a lookaround that has no backreferences and holds at the position. The table remembers where its paths meet, so that the same text is
+// not read again for each attempt.
+bool LinearBacktracker::captureInLookaround(unsigned index, unsigned position)
+{
+    auto& lookaround = m_pattern.lookarounds[index];
+    m_tagsOfLookaround.grow(m_pattern.tagCount);
+    auto capture = [&](unsigned part, unsigned position) {
+        return m_table.retrace(m_subject, part, position, m_tagsOfLookaround.mutableSpan(), m_maxSteps);
+    };
+    if (!capture(index, position) || !m_pattern.captureInLookarounds(lookaround.body, m_tagsOfLookaround.mutableSpan(), capture))
+        return false;
+    m_table.addSteps(lookaround.endTag - lookaround.firstTag);
+    for (unsigned tag = lookaround.firstTag; tag < lookaround.endTag; ++tag)
+        setTag(tag, m_tagsOfLookaround[tag]);
+    return true;
+}
+
+// The same number means the same texts in all groups that are referenced later. One that is long is told by its bounds, and so is one that is
+// about to change, by the bound that stays. For one instruction the tags are always the same.
+unsigned LinearBacktracker::numberOfTexts(uint64_t tagsReadLater)
 {
     constexpr int maxLengthCompared = 64;
 
     bool isLong = false;
     Vector<char16_t, 128> texts;
+    auto appendBound = [&](int bound) {
+        texts.appendList({ static_cast<char16_t>(bound >> 16), static_cast<char16_t>(bound) });
+    };
+    unsigned groupCount = 0;
     for (size_t group : m_pattern.referencedGroups) {
+        unsigned bounds = groupCount < 32 ? (tagsReadLater >> (2 * groupCount)) & 3 : 3;
+        ++groupCount;
         int begin = m_tags[2 * group];
         int end = m_tags[2 * group + 1];
+        if (bounds != 3) {
+            if (bounds)
+                appendBound(bounds == 1 ? begin : end);
+            continue;
+        }
         isLong |= begin >= 0 && end > begin + 1;
         if ((begin < 0) == (end < 0) && end - begin <= maxLengthCompared) {
             texts.append(end - begin);
             for (int i = begin; i < end; ++i)
                 texts.append(m_subject[i]);
         } else {
-            for (int half : { maxLengthCompared + 1, begin >> 16, begin, end >> 16, end })
-                texts.append(static_cast<char16_t>(half));
+            texts.append(maxLengthCompared + 1);
+            appendBound(begin);
+            appendBound(end);
         }
     }
 
+    if (texts.isEmpty())
+        return 0;
     m_table.addSteps(2 * stepsPerLookup + texts.size());
     if (auto entry = m_numberOfTexts.find<StringViewHashTranslator>(StringView(texts.span())); entry != m_numberOfTexts.end())
         return entry->value;
@@ -97,8 +142,11 @@ auto LinearBacktracker::outcomesOf(unsigned part, const Job& job) -> Outcomes&
         m_numberOfCurrentTexts = std::nullopt;
         m_sizeOfMaps = 0;
     }
-    if (!m_numberOfCurrentTexts)
-        m_numberOfCurrentTexts = numberOfTexts();
+    uint64_t tagsReadLater = m_pattern.program(part).tagsReadLater[job.index];
+    if (!m_numberOfCurrentTexts || m_tagsOfCurrentTexts != tagsReadLater) {
+        m_tagsOfCurrentTexts = tagsReadLater;
+        m_numberOfCurrentTexts = numberOfTexts(tagsReadLater);
+    }
     auto pack = [](uint64_t high, unsigned low) { return high << 32 | low; };
     auto entry = m_outcomes.add({ pack(*m_numberOfCurrentTexts, job.value / 64), pack(part, 2 * job.index + job.isInEmptyIteration) }, Outcomes { });
     m_table.addSteps(entry.isNewEntry ? stepsPerNewEntry : stepsPerLookup);
@@ -145,10 +193,8 @@ JSRegExpResult LinearBacktracker::run(unsigned part, unsigned position)
     auto isLive = [&](unsigned pc) { return m_table.isLive(m_subject, part, pc, position); };
     auto setTags = [&](unsigned begin, unsigned end, int value) {
         m_table.addSteps(end - begin);
-        for (unsigned tag = begin; tag < end; ++tag) {
-            if (m_tags[tag] != value)
-                push({ Job::Kind::RestoreTag, false, tag, static_cast<unsigned>(exchangeTag(tag, value)) });
-        }
+        for (unsigned tag = begin; tag < end; ++tag)
+            setTag(tag, value);
     };
 
     unsigned pc = program.start;
@@ -214,6 +260,7 @@ JSRegExpResult LinearBacktracker::run(unsigned part, unsigned position)
                     goesOn = false;
                     break;
                 }
+                ++m_visitCount;
                 push(job);
             }
             if (!isLive(next))
@@ -238,7 +285,11 @@ JSRegExpResult LinearBacktracker::run(unsigned part, unsigned position)
         case Op::WordBoundary:
             break;
         case Op::Lookaround:
-            if ((m_pattern.program(instruction.operand).hasBackReferences || keepsCaptures(instruction.operand)) && m_table.isStart(instruction.operand, position)) {
+            if (!m_pattern.program(instruction.operand).hasBackReferences) {
+                // The table knows that it holds.
+                if (keepsCaptures(instruction.operand) && !m_pattern.lookarounds[instruction.operand].canCaptureLast && !captureInLookaround(instruction.operand, position))
+                    return JSRegExpResult::ErrorHitLimit;
+            } else if (m_table.isStart(instruction.operand, position)) {
                 JSRegExpResult result = run(instruction.operand, position);
                 if (result != JSRegExpResult::Match && result != JSRegExpResult::NoMatch)
                     return result;

@@ -8,6 +8,7 @@
 #include "YarrJIT.h"
 #include "YarrLinearBacktracker.h"
 #include <wtf/DataLog.h>
+#include <wtf/Scope.h>
 #include <wtf/SetForScope.h>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -177,11 +178,12 @@ void LinearMatcher::forgetPattern()
     payForCompiling(m_instructionsPaidFor);
 }
 
+static constexpr uint64_t stepsToCompileInstruction = 64;
+
 void LinearMatcher::payForCompiling(uint64_t instructions)
 {
-    constexpr unsigned stepsPerInstruction = 64;
     m_instructionsPaidFor = std::min<uint64_t>(instructions, maxLinearInstructions);
-    m_credit -= stepsPerInstruction * instructions;
+    m_credit -= stepsToCompileInstruction * instructions;
 }
 
 void LinearMatcher::earn(Search& search, int64_t waste)
@@ -205,6 +207,7 @@ bool LinearMatcher::compileAtAnyCost()
 bool LinearMatcher::tryCompile()
 {
     while (!m_pattern && !m_isUnsupported && m_credit >= 0) {
+        m_stepCount += stepsToCompileInstruction * m_instructionsPaidFor;
         auto pattern = LinearPattern::compile(m_source, m_flags, m_instructionsPaidFor);
         if (pattern) {
             dataLogLnIf(Options::verboseRegExpLinearEngine(), "Linear engine: compiled /", m_source, "/");
@@ -442,18 +445,6 @@ std::optional<MatchResult> LinearMatcher::takeTurn(const Request& request, Progr
     return prefersTable ? tryAutomata() : tryTable();
 }
 
-// Each iteration clears the captures of the one before, so a lookaround's captures are those of the last place where it held.
-bool LinearMatcher::captureInLookarounds(const LinearProgram& program, std::span<int> output, const Invocable<bool(unsigned, unsigned)> auto& capture)
-{
-    for (unsigned index : program.capturingLookarounds) {
-        auto& lookaround = m_pattern->lookarounds[index];
-        int position = output[lookaround.firstTag];
-        if (position >= 0 && !(capture(index, position) && captureInLookarounds(lookaround.body, output, capture)))
-            return false;
-    }
-    return true;
-}
-
 void LinearMatcher::numberDuplicateGroups(std::span<int> output) const
 {
     auto& groups = m_pattern->duplicateNamedGroupForSubpatternId;
@@ -496,6 +487,7 @@ std::optional<MatchResult> LinearMatcher::matchWithAutomata(const Request& reque
         return std::nullopt;
 
     SetForScope tableScope(m_currentTable, progress.search.table.get());
+    auto countSteps = makeScopeExit([this, credit = m_credit] { m_stepCount += credit - m_credit; });
     StringView subject = request.subject;
     if (!progress.bounds) {
         unsigned start = request.start;
@@ -519,7 +511,7 @@ std::optional<MatchResult> LinearMatcher::matchWithAutomata(const Request& reque
         return result == JSRegExpResult::Match;
     };
     if (m_pattern->tagCount > 2) {
-        if (m_pattern->hasTooManyTagsForAutomata || !capture(m_pattern->indexOfBody(), progress.bounds.start) || !captureInLookarounds(m_pattern->body, request.output, capture))
+        if (m_pattern->hasTooManyTagsForAutomata || !capture(m_pattern->indexOfBody(), progress.bounds.start) || !m_pattern->captureInLookarounds(m_pattern->body, request.output, capture))
             return std::nullopt;
         numberDuplicateGroups(request.output);
     }
@@ -534,6 +526,9 @@ std::optional<MatchResult> LinearMatcher::matchWithTable(const Request& request,
         search.table = LinearTable::tryCreate(*m_pattern, search.length);
         search.isOutOfMemory = !search.table;
     }
+    int64_t stepsBefore = search.table ? search.table->steps() : 0;
+    auto countSteps = [&] { m_stepCount += search.table ? search.table->steps() - stepsBefore : 0; };
+    auto countStepsAtExit = makeScopeExit(countSteps);
     bool wasFull = search.hasFullTable();
     if (!search.table || !search.table->fill(request.subject, search.credit))
         return std::nullopt;
@@ -544,37 +539,43 @@ std::optional<MatchResult> LinearMatcher::matchWithTable(const Request& request,
 
     std::array<int, 2> bounds;
     std::span<int> output = request.output.empty() ? bounds : request.output;
+    // A path that is given up would have to begin again, so it may run into debt, by about what it took to fill the table. Where no
+    // match reads far, the table only finishes matches that are over budget, and does not save up for others.
+    auto maxStepsForPath = [&] {
+        int64_t maxDebt = search.hasReadFar ? 2 * search.stepsToFillTable + 64LL * search.length : 16 * search.wasteOfMatch;
+        return search.isAlone ? std::numeric_limits<int64_t>::max() : std::max(search.credit, search.table->steps() + maxDebt);
+    };
+    int64_t maxSteps = maxStepsForPath();
+    auto capture = [&](unsigned program, unsigned position) {
+        RELEASE_ASSERT(search.table->isStart(program, position));
+        return search.table->retrace(request.subject, program, position, output, maxSteps);
+    };
     if (m_pattern->hasBackReferences) {
         if (!search.backtracker)
             search.backtracker = makeUnique<LinearBacktracker>(*m_pattern, *search.table);
         JSRegExpResult result = search.backtracker->search(request.subject, request.start, output, search.credit);
         if (result == JSRegExpResult::ErrorNoMemory) {
+            countSteps();
             search.backtracker = nullptr;
             search.table = nullptr;
             search.isOutOfMemory = true;
         }
         if (result != JSRegExpResult::Match)
             return result == JSRegExpResult::NoMatch ? std::optional { MatchResult::failed() } : std::nullopt;
+        maxSteps = maxStepsForPath();
     } else {
         auto start = search.table->findStartOfMatch(request.start);
         if (!start)
             return MatchResult::failed();
-        // A path that is given up would have to begin again, so it may run into debt, by about what it took to fill the table. Where no
-        // match reads far, the table only finishes matches that are over budget, and does not save up for others.
-        int64_t maxDebt = search.hasReadFar ? 2 * search.stepsToFillTable + 64LL * search.length : 16 * search.wasteOfMatch;
-        int64_t maxSteps = search.isAlone ? std::numeric_limits<int64_t>::max() : std::max(search.credit, search.table->steps() + maxDebt);
-        auto capture = [&](unsigned program, unsigned position) {
-            RELEASE_ASSERT(search.table->isStart(program, position));
-            return search.table->retrace(request.subject, program, position, output, maxSteps);
-        };
         output[0] = *start;
         if (!capture(m_pattern->indexOfBody(), *start))
             return std::nullopt;
-        if (!request.output.empty() && !captureInLookarounds(m_pattern->body, output, capture))
-            return std::nullopt;
     }
-    if (!request.output.empty())
+    if (!request.output.empty()) {
+        if (!m_pattern->captureInLookarounds(m_pattern->body, output, capture))
+            return std::nullopt;
         numberDuplicateGroups(output);
+    }
     return MatchResult(output[0], output[1]);
 }
 

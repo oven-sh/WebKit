@@ -110,8 +110,12 @@ struct LinearProgram {
     bool hasBackReferences { false };
     // The lowest symbol that the program treats alike when it looks behind.
     Vector<uint16_t> contextOfSymbol;
-    // The program saves the position where each of these held in the lookaround's first tag. Not in a pattern with backreferences.
+    // The program saves the position where each of these held in the lookaround's first tag. Those with backreferences are not among
+    // them, but pass on what they have themselves.
     Vector<unsigned> capturingLookarounds;
+    // For each instruction, the tags of referenced groups whose values matter to a thread there: two bits for each of the first 32 such
+    // groups, in order. Empty if the pattern has no backreferences.
+    Vector<uint64_t> tagsReadLater;
 };
 
 struct LinearLookaround {
@@ -121,6 +125,8 @@ struct LinearLookaround {
     unsigned certainSet { 0 };
     unsigned firstTag { 0 };
     unsigned endTag { 0 };
+    // No backreference can see its groups, and it has none itself. So they can wait until the whole pattern has matched.
+    bool canCaptureLast { false };
 };
 
 // TooLarge is for the given number of instructions. No number helps against TooComplex.
@@ -142,6 +148,22 @@ public:
     bool splitsPair(StringView subject, unsigned position) const
     {
         return isUnicode && position && position < subject.length() && U16_IS_TRAIL(subject[position]) && U16_IS_LEAD(subject[position - 1]);
+    }
+
+    // After a match of the program. Each iteration clears the captures of the one before, so a lookaround's captures are those of the last
+    // place where it held. The functor gets a lookaround and that place, and returns false to give up.
+    bool captureInLookarounds(const LinearProgram& program, std::span<int> output, const Invocable<bool(unsigned, unsigned)> auto& capture) const
+    {
+        for (unsigned index : program.capturingLookarounds) {
+            auto& lookaround = lookarounds[index];
+            // LinearBacktracker runs the body, and could not wait.
+            if (hasBackReferences && &program == &body && !lookaround.canCaptureLast)
+                continue;
+            int position = output[lookaround.firstTag];
+            if (position >= 0 && !(capture(index, position) && captureInLookarounds(lookaround.body, output, capture)))
+                return false;
+        }
+        return true;
     }
 
     unsigned advance(MatchDirection direction, StringView subject, unsigned position) const

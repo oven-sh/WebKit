@@ -50,6 +50,8 @@ struct RegExpFallbackCounts {
     uint64_t answeredByLinearEngine { 0 };
     // With "no match", right or not.
     uint64_t givenUp { 0 };
+    // The work of the linear engine, in steps of backtracking. What that has wasted before is about as much.
+    uint64_t stepsOfLinearEngine { 0 };
 };
 
 class RegExpCache final : private WeakHandleOwner {
