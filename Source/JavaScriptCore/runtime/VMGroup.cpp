@@ -80,7 +80,7 @@ void VMGroup::setOriginOfCurrentStack(void* origin)
     s_originOfStack = origin;
 }
 
-VM& vmOfCurrentThreadSlow(VM& vm)
+static ALWAYS_INLINE VM& currentVMInGroupOf(VM& vm)
 {
     VM* current = s_currentVM;
     // The root is the usual argument, and its thread keeps writing next to its group().
@@ -657,11 +657,15 @@ void VMGroup::ask(const Members& members, uint8_t wanted)
 
     bool eachThreadHasCore = false;
     if (wanted == wantedForCollection) {
-        eachThreadHasCore = std::ranges::count_if(members, [](VMGroupMember* member) {
+        int running = std::ranges::count_if(members, [](VMGroupMember* member) {
             uint8_t state = member->m_state.load();
             return !(state & stoppedBits) || (state & waitsToRun);
-        }) < WTF::numberOfProcessorCores();
-        m_eachThreadHasCore.store(eachThreadHasCore, std::memory_order_relaxed);
+        });
+        int cores = WTF::numberOfProcessorCores();
+        eachThreadHasCore = running < cores;
+        // Counting the caller, as in a pool with a thread for each core while the main thread takes a result.
+        bool hasOneTooMany = running == cores && cores > 1;
+        m_eachThreadHasCore.store(eachThreadHasCore || hasOneTooMany, std::memory_order_relaxed);
     }
     for (VMGroupMember* member : members)
         member->m_state.exchangeOr(wanted);
