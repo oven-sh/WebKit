@@ -349,8 +349,11 @@ void removeFromListOfViews(State& state)
 
 void releaseMemoryOfIdleViews(VM& vm)
 {
+#if OS(LINUX)
+    // Elsewhere ThreadMemory::releasePages() is only a hint, or does nothing.
     if (auto& tables = vm.aotState().propertyCaches)
         tables->hashedTable().releaseMemoryOfIdleThread();
+#endif
     for (Instance* instance : vm.aotState().instances) {
         State& view = *instance->state;
         if (!view.isView())

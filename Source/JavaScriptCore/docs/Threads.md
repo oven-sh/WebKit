@@ -895,7 +895,7 @@ A thread's first blocks of each size come from slabs of the allocator that it sh
 
 Half a second after it last allocated much or was left garbage, a thread that is waiting gives back what it can (`ThreadMemory`): it
 empties the caches of its `VM`, and releases their pages, the unused pages of its blocks, of its stack and of the allocator, and
-the empty pages of the tables of compiled code. A `HashedSlotTable` has hardly an empty page, so one of more than 512 KB starts again. The thread does that itself, where it could also have called JavaScript. A collection must
+the empty pages of the tables of compiled code. A `HashedSlotTable` has hardly an empty page, so on Linux one of more than 512 KB starts again. The thread does that itself, where it could also have called JavaScript. A collection must
 not write to a cache that is all zeros, which would bring the pages back.
 
 ## The instance of compiled code
