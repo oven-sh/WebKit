@@ -655,6 +655,8 @@ EncodedJSValue* BuiltinCells::addressOfValue(BuiltinCellKey key)
     return &m_values[*number - m_numberOfFirstValue];
 }
 
+static constinit std::atomic<unsigned> s_timesValuesWereForgotten { 0 };
+
 JSValue BuiltinCells::fillValue(JSGlobalObject* realm, BuiltinCellKey key)
 {
     VM& vm = realm->vm();
@@ -674,11 +676,17 @@ JSValue BuiltinCells::fillValue(JSGlobalObject* realm, BuiltinCellKey key)
         reportMissingHolder(table, key.builtin());
         CRASH();
     }
+    unsigned timesForgotten = threadsEnabled() ? s_timesValuesWereForgotten.load() : 0;
     JSValue value = asObject(holder)->get(realm, privateName ? Identifier::fromUid(*privateName) : table.identifierOf(vm, member.name));
     RETURN_IF_EXCEPTION(scope, { });
     TablesLocker tablesLocker { m_state };
     if (JSValue filledDuringRead = JSValue::decode(*word))
         return filledDuringRead;
+    // On another thread the host may have replaced what was read.
+    if (threadsEnabled() && timesForgotten != s_timesValuesWereForgotten.load()) [[unlikely]] {
+        tablesLocker.unlockEarly();
+        RELEASE_AND_RETURN(scope, fillValue(realm, key));
+    }
 
     if (value.isCell())
         m_state.immortalCells->add(value.asCell());
@@ -765,6 +773,8 @@ JSValue BuiltinCells::fillWatchedValue(JSGlobalObject* realm, BuiltinCellKey key
 void BuiltinCells::forgetValuesNamed(UniquedStringImpl* key)
 {
     TablesLocker tablesLocker { m_state };
+    if (threadsEnabled()) [[unlikely]]
+        ++s_timesValuesWereForgotten;
     const BuiltinTable& table = BuiltinTable::singleton();
     BuiltinName name = table.nameOf(runningVM(m_state), key);
     if (!name)

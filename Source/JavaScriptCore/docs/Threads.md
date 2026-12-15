@@ -32,6 +32,7 @@ right by default, and so that the places which do have to know can be found by a
   of the second, or of its target if it is a proxy without a trap that they would call. The global object has a copy, which they update under those locks.
   No code of the program runs between their read and their last store. So a property that only the global object has is defined on the other, not assigned,
   with the other threads stopped. And an exchange throws if the property would convert an object, as the `length` of an array does.
+  It also throws if the object only forwards to another, whose lock it does not have. A stop lets go of the locks too, so a store that needs one compares again inside it.
 - **`Thread.restrict`** makes the object exotic, with a method table that checks the thread. So it covers what a `Proxy` would
   see, and not private fields or internal slots. A proxy gets a restricted handler instead. It refuses functions and typed arrays,
   which are used without their method table, and classes whose casts compare the `ClassInfo`, as those of most host objects do. A restricted

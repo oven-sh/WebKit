@@ -80,6 +80,7 @@ private:
         JSPromise* promise;
         JSValue function;
         JSValue asyncContext;
+        JSCell* notifiedBy { nullptr }; // A JSThreadCondition.
     };
 
     JSThreadLock(VM& vm, Structure* structure)
