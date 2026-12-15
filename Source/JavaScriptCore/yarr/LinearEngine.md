@@ -110,6 +110,8 @@ By the nature of the problem:
 - Backreferences to many different texts: `/<(\w+)>.*?<\/\1>/` is quadratic in a subject of distinct tags. After 2^24 steps and 512
   per character the engine leaves the subject to backtracking, and after 2^16 and 16 per character where the work is
   not about linear and little of what it has remembered was of use (`LinearBacktracker::isOfUse()`), as here. Until then it can take a few times as long as backtracking alone.
+  A pattern that allows no more than 64 texts has 2^24 and 4096 per character, however the work looks, unless a lookaround both
+  captures and has a backreference.
 - The size of the pattern. Counted repetition is unrolled, and a character can cost a step for each instruction. Patterns of more
   than 2^18 instructions, or beyond the limits of `LinearCompiler`, are left to backtracking.
 - The answer, for both of those. The last turns end after a few times `Yarr::matchLimit` steps, and then it is still "no match".
@@ -120,6 +122,7 @@ By choice:
 - A sticky pattern that is tried at every position, which `split()` does too with a `RegExp` that is subclassed or has properties of
   its own. The table would serve, but every pattern of every lexer would have to count its steps.
 - Backreferences where one attempt loops over more than a few million characters. The stack is bounded by `maxRegExpStackSize`.
+  What is remembered is bounded by half of `regExpLinearMemoryLimit`: ten million positions, divided among the texts and the loops.
 - Work that the pattern alone bounds and that is not counted: long literal text, and in machine code a fixed count in a pattern
   that has no other choice to make. `/\w{1000}=/` can read 1000 characters from each position, and `/a{50000}b/` 50000.
 - `Yarr::RegularExpression` and other callers of `Yarr::interpret()`, such as the filters of Bun's bundler plugins. They would have

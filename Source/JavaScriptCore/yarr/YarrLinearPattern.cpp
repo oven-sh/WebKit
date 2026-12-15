@@ -1,6 +1,7 @@
 #include "config.h"
 #include "YarrLinearPattern.h"
 
+#include <cmath>
 #include <numeric>
 #include <wtf/HashMap.h>
 #include <wtf/Hasher.h>
@@ -655,8 +656,48 @@ private:
             forEachSuccessor(program.instructions[pc], [&](unsigned successor) { program.predecessors[--first[successor]] = pc; });
     }
 
+    unsigned countCharacters(const PatternTerm& term)
+    {
+        unsigned count = 0;
+        for (auto range : m_pattern.sets[setOf(term)].ranges())
+            count += range.end + 1 - range.begin;
+        return count;
+    }
+
+    // At most how many different texts it matches, for the same texts of the groups that it refers to.
+    // Multiplies referencedTexts by that number for each referenced group in it.
+    double countTexts(const PatternDisjunction& disjunction, double& referencedTexts)
+    {
+        double sum = 0;
+        for (auto& alternative : disjunction.m_alternatives) {
+            double product = 1;
+            for (auto& term : alternative->m_terms) {
+                double count = 1;
+                if (term.type == PatternTerm::Type::PatternCharacter || term.type == PatternTerm::Type::CharacterClass)
+                    count = countCharacters(term);
+                else if (term.type == PatternTerm::Type::ParentheticalAssertion && isSafeToRecurse())
+                    countTexts(*term.parentheses.disjunction, referencedTexts);
+                else if (term.type == PatternTerm::Type::ParenthesesSubpattern && isSafeToRecurse()) {
+                    count = countTexts(*term.parentheses.disjunction, referencedTexts);
+                    if (term.capture() && m_pattern.referencedGroups.get(term.parentheses.subpatternId))
+                        referencedTexts *= count;
+                }
+                unsigned min = term.quantityMinCount;
+                unsigned max = term.quantityMaxCount;
+                product *= (max - min + 1.0) * std::pow(std::max(count, 1.0), max);
+            }
+            sum += product;
+        }
+        return sum;
+    }
+
     void computeWhatIsReferenced()
     {
+        constexpr double maxFewTexts = 64;
+        double referencedTexts = 1;
+        countTexts(*m_tree.m_body, referencedTexts);
+        m_pattern.backtrackerIsLinear = referencedTexts <= maxFewTexts;
+
         // For each tag, the bits of those before it.
         Vector<uint64_t> bitsBefore { 0 };
         unsigned bitCount = 0;
@@ -668,6 +709,7 @@ private:
         // Each comes before the programs that ask for it.
         for (auto& lookaround : m_pattern.lookarounds) {
             computeTagsReadLater(lookaround.body, bitsBefore);
+            m_pattern.backtrackerIsLinear &= !lookaround.body.hasBackReferences || !lookaround.endTag;
             lookaround.canCaptureLast = !lookaround.body.hasBackReferences;
             for (unsigned tag = lookaround.firstTag; tag < lookaround.endTag; tag += 2)
                 lookaround.canCaptureLast &= !m_pattern.referencedGroups.get(tag / 2);

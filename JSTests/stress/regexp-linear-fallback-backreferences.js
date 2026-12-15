@@ -33,6 +33,16 @@ check(/(?:a+)+b|(?:(?<n>x)|(?<n>y))+\k<n>/, a + "xyyx", ["xyy", undefined, "y"])
 check(/(?:a+)+b|(?:(?<n>x)|(?<n>y))z\k<n>$/, a + "yzy", ["yzy", undefined, "y"]);
 shouldBe(/(?:a+)+b|(?:(?<n>x)|(?<n>y))\k<n>/.exec(a + "xyy").groups.n, "y", "duplicate names");
 
+// Each text takes a pass over the subject before anything that is remembered is of use. That is no reason to give up if they are few.
+function shouldNotBeLeftToBacktracking(regExp, tags) {
+    const before = $vm.regExpLinearEngineCounts().answeredByLinearEngine;
+    shouldBe(regExp.test(tags.repeat(10000 / tags.length) + "</x>"), false, regExp);
+    shouldBe($vm.regExpLinearEngineCounts().answeredByLinearEngine - before, 1, `${regExp}: answers of the linear engine`);
+}
+shouldNotBeLeftToBacktracking(/<(t[dh])>.*?<\/\1>/i, "<td><th>");
+shouldNotBeLeftToBacktracking(/<(?=(h[1-6])>)(.*?)<\/\1>/i, "<h1><h2><h3><h4>");
+shouldNotBeLeftToBacktracking(/<([1-4]{2}|hr)>.*?<\/\1>/i, "<11><12><13><14><21><22><23><24><31><32><hr>");
+
 // Only the forced engine gets these. The table has 64 positions to a word, and a reference can end in another one.
 for (let length = 0; length < 130; ++length)
     check(/(ab)\1c+$/, "-".repeat(length) + "abab" + "c".repeat(70), ["abab" + "c".repeat(70), "ab"]);

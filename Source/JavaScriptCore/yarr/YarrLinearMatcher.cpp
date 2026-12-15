@@ -291,6 +291,9 @@ MatchResult LinearMatcher::continueSearch(const Request& request, const Invocabl
 bool LinearMatcher::isOfUse(const Search& search) const
 {
     if (m_pattern && m_pattern->hasBackReferences) {
+        // Each text takes a pass over the subject, and until all have had theirs it looks as if they were many.
+        if (m_pattern->backtrackerIsLinear)
+            return !search.isOutOfMemory && search.waste < (1 << 24) + 4096LL * search.length;
         bool isPromising = !search.backtracker || search.backtracker->isOfUse();
         return !search.isOutOfMemory && search.waste < (isPromising ? (1 << 24) + 512LL * search.length : (1 << 16) + 16LL * search.length);
     }
