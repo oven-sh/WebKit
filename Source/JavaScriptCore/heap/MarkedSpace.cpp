@@ -233,8 +233,6 @@ void MarkedSpace::releaseRetiredMemory()
         subspace.releaseRetiredMemory();
         return IterationStatus::Continue;
     });
-    if (heap().cagedAllocator)
-        heap().cagedAllocator->releaseRetiredMemory(*this);
     ASSERT(m_retiredPages.isEmpty());
 }
 #endif
