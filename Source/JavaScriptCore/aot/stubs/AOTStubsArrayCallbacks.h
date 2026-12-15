@@ -9,6 +9,7 @@
 
 #include "AOTStubDescriptor.h"
 #include "AOTStubsCompiledMethods.h"
+#include "JSType.h"
 
 namespace JSC { namespace AOT {
 
