@@ -55,12 +55,7 @@ SymbolImpl::StaticSymbolImpl stackPrivateName { "stack", SymbolImpl::s_flagIsPri
     , m_##name##Symbol(JSC::Identifier::fromUid(vm, &static_cast<SymbolImpl&>(JSC::Symbols::name##Symbol))) \
     , m_##name##SymbolPrivateIdentifier(AOT::identifierOfEngineName(vm, AOT::EngineName::WellKnownSymbol_##name, #name ""_s))
 
-#define INITIALIZE_PUBLIC_TO_PRIVATE_ENTRY(name) \
-    do { \
-        SymbolImpl* symbol = &static_cast<SymbolImpl&>(JSC::Symbols::name##PrivateName); \
-        checkPublicToPrivateMapConsistency(symbol); \
-        m_privateNameSet.add(symbol); \
-    } while (0);
+#define ADDRESS_OF_PRIVATE_NAME(name) &JSC::Symbols::name##PrivateName,
 
 #define INITIALIZE_WELL_KNOWN_SYMBOL_PUBLIC_TO_PRIVATE_ENTRY(name) \
     do { \
@@ -93,8 +88,15 @@ BuiltinNames::BuiltinNames(VM& vm, CommonIdentifiers* commonIdentifiers)
 void BuiltinNames::fillSets() const
 {
     ASSERT(!m_hasFilledSets);
-    JSC_FOREACH_BUILTIN_FUNCTION_NAME(INITIALIZE_PUBLIC_TO_PRIVATE_ENTRY)
-    JSC_COMMON_PRIVATE_IDENTIFIERS_EACH_PROPERTY_NAME(INITIALIZE_PUBLIC_TO_PRIVATE_ENTRY)
+    static SymbolImpl::StaticSymbolImpl* const privateNames[] = {
+        JSC_FOREACH_BUILTIN_FUNCTION_NAME(ADDRESS_OF_PRIVATE_NAME)
+        JSC_COMMON_PRIVATE_IDENTIFIERS_EACH_PROPERTY_NAME(ADDRESS_OF_PRIVATE_NAME)
+    };
+    for (SymbolImpl::StaticSymbolImpl* name : privateNames) {
+        SymbolImpl* symbol = &static_cast<SymbolImpl&>(*name);
+        checkPublicToPrivateMapConsistency(symbol);
+        m_privateNameSet.add(symbol);
+    }
     JSC_COMMON_PRIVATE_IDENTIFIERS_EACH_WELL_KNOWN_SYMBOL(INITIALIZE_WELL_KNOWN_SYMBOL_PUBLIC_TO_PRIVATE_ENTRY)
     m_privateNameSet.add(static_cast<SymbolImpl*>(m_dollarVMPrivateName.impl()));
     for (auto& name : std::exchange(m_externalPrivateNames, { })) {
@@ -107,7 +109,7 @@ void BuiltinNames::fillSets() const
 #undef INITIALIZE_BUILTIN_FUNCTION_NAMES_IN_JSC
 #undef INITIALIZE_PRIVATE_IDENTIFIER_NAMES_IN_JSC
 #undef INITIALIZE_BUILTIN_SYMBOLS_IN_JSC
-#undef INITIALIZE_PUBLIC_TO_PRIVATE_ENTRY
+#undef ADDRESS_OF_PRIVATE_NAME
 #undef INITIALIZE_WELL_KNOWN_SYMBOL_PUBLIC_TO_PRIVATE_ENTRY
 
 

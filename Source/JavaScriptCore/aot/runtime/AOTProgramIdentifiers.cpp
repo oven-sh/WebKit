@@ -462,7 +462,7 @@ static ALWAYS_INLINE UniquedStringImpl* tryGetAtomOfEngineName(VM& vm, unsigned 
     return identifiers ? identifiers->tryGetAtomOfEngineName(index) : nullptr;
 }
 
-Identifier identifierOfNameOfHost(VM& vm, unsigned index, ASCIILiteral text)
+NEVER_INLINE Identifier identifierOfNameOfHost(VM& vm, unsigned index, ASCIILiteral text)
 {
     if (index >= namesOfHost().size()) [[unlikely]]
         return Identifier::fromString(vm, text);
@@ -474,7 +474,7 @@ Identifier identifierOfNameOfHost(VM& vm, unsigned index, ASCIILiteral text)
     return Identifier::fromString(vm, text);
 }
 
-Identifier identifierOfEngineName(VM& vm, EngineName name, ASCIILiteral text)
+NEVER_INLINE Identifier identifierOfEngineName(VM& vm, EngineName name, ASCIILiteral text)
 {
     if (UniquedStringImpl* atom = tryGetAtomOfEngineName(vm, std::to_underlying(name))) [[likely]] {
         ASSERT(StringView(*atom) == text);
