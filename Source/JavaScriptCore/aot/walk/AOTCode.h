@@ -1074,7 +1074,7 @@ public:
     bool hasHandlers() const { return m_hasHandlers; }
     bool hasBoxesForHandlers() const { return m_hasBoxesForHandlers; }
     void noteBoxForHandler() { m_hasBoxesForHandlers = true; }
-    bool hasBoxesOfDoubles() const { return m_hasBoxesOfDoubles; }
+    std::span<const ValueID> boxesOfDoubles() const LIFETIME_BOUND { return m_boxesOfDoubles.span(); }
     bool hasSuspensions() const { return m_hasSuspensions; }
     bool hasLoops() const { return m_hasLoops; }
     bool holdsFrameCells() const { return m_holdsFrameCells; }
@@ -1395,11 +1395,11 @@ private:
     Vector<PartsAbandoned, 4> m_partsAbandoned;
     bool m_keepsChangesToOlderParts { false };
     BlockID m_graveyard;
+    Vector<ValueID, 8> m_boxesOfDoubles;
     OpcodeSet m_opcodesOfValues;
     uint32_t m_numberOfFrameWords { 0 };
     bool m_hasHandlers { false };
     bool m_hasBoxesForHandlers { false };
-    bool m_hasBoxesOfDoubles { false };
     bool m_hasSuspensions { false };
     bool m_hasLoops { false };
     bool m_holdsFrameCells { true };

@@ -8037,18 +8037,35 @@ void CodeGenerator::findBoxesOnlyTakenAsNumbers()
 {
     static constexpr OpcodeSet operatorsOnNumbers = allRelations | OpcodeSet { Opcode::Add, Opcode::Sub, Opcode::Mul, Opcode::Div, Opcode::Negate };
     m_boxesOnlyTakenAsNumbers.clearAll();
-    if (!code().hasLoops() || !code().hasBoxesOfDoubles() || !code().opcodesOfValues().contains(Opcode::Narrowed))
+    if (!code().hasLoops() || code().boxesOfDoubles().empty() || !code().opcodesOfValues().contains(Opcode::Narrowed))
         return;
-    Vector<ValueID, 16> boxes;
-    for (BlockID id : m_order) {
-        const Block& block = code().at(id);
-        if (!block.isInLoop || block.frequency != BlockFrequency::Normal)
-            continue;
-        for (ValueID value : code().valuesOf(id)) {
-            const Operation& operation = code().at(value);
-            if (operation.opcode == Opcode::Box && operation.representation == Representation::JSValue && representationOf(operation.valueOperand()) == Representation::Double && !code().isConstant(operation.valueOperand()))
-                boxes.append(value);
+    auto takesOperandOtherwise = [&](const Operation& operation, uint32_t operandIndex) {
+        bool isTestedForNumber = operation.opcode == Opcode::TypeTest && operation.testedType() == TypeTable::number;
+        bool isUnboxedAsDouble = (operation.opcode == Opcode::Unbox || operation.opcode == Opcode::ToNumber) && operation.representation == Representation::Double;
+        bool isNamedAgain = operation.opcode == Opcode::Narrowed && !operandIndex && operation.representation == Representation::JSValue;
+        return !isTestedForNumber && !isUnboxedAsDouble && !isNamedAgain && !operatorsOnNumbers.contains(operation.opcode);
+    };
+    auto isTakenOtherwiseAtOnce = [&](const Block& block, ValueID box) {
+        bool isTakenOtherwise = block.subject == box;
+        block.terminator.forEachChild([&](ValueID child) {
+            isTakenOtherwise |= child == box;
+        });
+        if (ValueID user = code().onlyUserOf(box)) {
+            const Operation& operation = code().at(user);
+            operation.forEachOperand([&](ValueID operand, uint32_t operandIndex) {
+                isTakenOtherwise |= operand == box && takesOperandOtherwise(operation, operandIndex);
+            });
         }
+        return isTakenOtherwise;
+    };
+    Vector<ValueID, 16> boxes;
+    for (ValueID value : code().boxesOfDoubles()) {
+        const Operation& operation = code().at(value);
+        if (operation.opcode != Opcode::Box || operation.representation != Representation::JSValue || !code().isNeeded(value) || !operation.block() || !code().isReached(operation.block()))
+            continue;
+        const Block& block = code().at(operation.block());
+        if (block.isInLoop && block.frequency == BlockFrequency::Normal && representationOf(operation.valueOperand()) == Representation::Double && !code().isConstant(operation.valueOperand()) && !isTakenOtherwiseAtOnce(block, value))
+            boxes.append(value);
     }
     if (boxes.isEmpty())
         return;
@@ -8084,14 +8101,10 @@ void CodeGenerator::findBoxesOnlyTakenAsNumbers()
             operation.forEachOperand([&](ValueID operand, uint32_t operandIndex) {
                 if (!isBoxed(operand))
                     return;
-                bool isTestedForNumber = operation.opcode == Opcode::TypeTest && operation.testedType() == TypeTable::number;
-                bool isUnboxedAsDouble = (operation.opcode == Opcode::Unbox || operation.opcode == Opcode::ToNumber) && operation.representation == Representation::Double;
-                if (isTestedForNumber || isUnboxedAsDouble || operatorsOnNumbers.contains(operation.opcode))
-                    return;
-                if (operation.opcode == Opcode::Narrowed && !operandIndex && operation.representation == Representation::JSValue)
-                    namesBehind.append({ value, operand });
-                else
+                if (takesOperandOtherwise(operation, operandIndex))
                     noteTakenOtherwise(operand);
+                else if (operation.opcode == Opcode::Narrowed)
+                    namesBehind.append({ value, operand });
             });
         }
     }
