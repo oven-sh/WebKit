@@ -15,7 +15,6 @@
 #include "AOTLinkTables.h"
 #include "AOTOpcodeSets.h"
 #include "AOTPrefetchStep.h"
-#include "AOTWalkSharing.h"
 #include <algorithm>
 #include <array>
 
@@ -456,6 +455,9 @@ static Walker::PrefetchOfRead prefetchOfElement(Walker& walker, const BodyIndex&
 
 static void buildPrefetch(Walker& walker, ValueID element, Reference list, Reference position, Origin origin, NOESCAPE const Invocable<Walker::PrefetchOfRead()> auto& find)
 {
+    // The steps go by names, also into objects that the program never reads on this thread, so no fact of sharing holds for them.
+    if (walker.hasThreads())
+        return;
     if (!list || !position || !list.isRecord() || !position.isRecord() || !walker.types().at(walker.typeOf(position)).isInteger() || !walker.types().at(walker.typeOf(list)).hasObjects())
         return;
     const Walker::PrefetchOfRead& prefetched = walker.prefetchesOfReads().ensure(static_cast<uint64_t>(walker.currentFunction().index()) << 32 | element.index(), find).iterator->value;
@@ -476,8 +478,6 @@ static constexpr OpcodeSet callsThatPassParts { Opcode::Call, Opcode::CallDirect
 
 void prefetchElementsAhead(Walker& walker, const BodyValue& read)
 {
-    if (callAccessesSharedState(walker, walker.currentFunction()))
-        return;
     if (!walker.isInLoop())
         return;
     const BodyIndex& index = walker.currentBodyIndex();
@@ -500,8 +500,6 @@ void prefetchElementsAhead(Walker& walker, const BodyValue& read)
 
 void prefetchIteratedElementsAhead(Walker& walker, Reference list, Reference position)
 {
-    if (callAccessesSharedState(walker, walker.currentFunction()))
-        return;
     if (!walker.isInLoop())
         return;
     const BodyIndex& index = walker.currentBodyIndex();
