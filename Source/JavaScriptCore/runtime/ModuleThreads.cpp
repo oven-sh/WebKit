@@ -319,8 +319,8 @@ Record* Claims::keep(VM& vm, Record* record)
     }
     result->group = vm.group();
     result->isKept = true;
-    kept.append(result);
-    return result.ptr();
+    kept.append(WTF::move(result));
+    return kept.last().ptr();
 }
 
 Record* Claims::add(VM& vm, const void* key, UniquedStringImpl* name)
