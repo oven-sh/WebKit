@@ -181,6 +181,7 @@ struct ProgramTables {
     static constexpr uint32_t neverReadsLegacyRegExpStatics = 2;
     static constexpr uint32_t neverRecompilesRegExps = 4;
     static constexpr uint32_t endsThreadsBeforeFatalError = 8;
+    static constexpr uint32_t hidesNativeRoots = 16;
     static constexpr uint32_t shiftOfNearTypeNumbers = 2;
 
     uint32_t magic;

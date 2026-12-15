@@ -128,6 +128,8 @@ public:
     bool mustHideCurrentThread() const;
     // And these members of built-ins to be locked, beside Facts::builtinMembersLockedAtStartUp().
     BitVector membersToLock() const;
+    // And the host not to list the objects that it keeps alive, which need not have escaped.
+    bool mustHideNativeRoots() const { return m_tables && !sharesEverything(); }
 
     // Empty unless the build asks for ReportSet::Sharing.
     std::span<const Wire::SharingRemarkRecord> remarks() const;

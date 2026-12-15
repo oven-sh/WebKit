@@ -18,7 +18,10 @@ flags AllocationEscapeReason { Returned Thrown }
 enum AllocationHeapCause { None NotTracked Escapes LiveAcrossSuspension RetainedAcrossIterations }
 enum AllocationOutcome { Unknown Removed Heap }
 enum AllocationKind { Other Object Closure Environment Generator }
-enum SharingRemarkKind { NotAnalyzed UnknownCodeStartsThreads ThreadRunsUnknownCode UnknownCodeSeesSharedValue ContinuesOnOtherThread SharedAccess AccessOfUnknownValue }
+enum SharingRemarkKind {
+    IsTurnedOff NamesNoThread LoadsAddon LoadsCodeFromDisk ListsNativeRoots ReplacesBuiltins AdmitsInspector ReplacesModules IsTooComplex
+    UnknownCodeStartsThreads ThreadRunsUnknownCode UnknownCodeSeesSharedValue ContinuesOnOtherThread SharedAccess AccessOfUnknownValue
+}
 enum ResultSection {
     Image Text UserDiagnostics InternalErrors EntryModuleIds UnseenCode BuiltinsUsed FeaturesUsed LocalesUsed WorkerEntries Accesses AccessCounts TypeTests
     AllocationRemarks Statistics Symbols ObfuscatedSites

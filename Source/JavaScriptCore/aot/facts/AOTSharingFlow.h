@@ -345,6 +345,8 @@ public:
     const Facts& facts;
     const Program& program;
     const BuiltinTable& builtins;
+    // Unknown code includes more than the host and its library. An addon can do whatever evaluated text can.
+    const bool mayRunUnseenCode;
 
     SegmentedVector<ObjectData, 256> objects;
     SegmentedVector<Place, 1024> places;
@@ -631,6 +633,7 @@ private:
     Limits m_limits;
     uint64_t m_work { 0 };
     uint64_t m_copiedValues { 0 };
+    unsigned m_callersOfUnknownCodeOnThreads { 0 };
     bool m_cannotFollow { false };
     bool m_spellsThread { false };
     bool m_hasWrittenToUnknown { false };
@@ -738,6 +741,8 @@ void Flow::whenFilled(Node node, Functor&& functor)
     });
 }
 
+bool mayLoadAddon(const BuiltinTable&, const UnseenCodeRecord& loadOfMachineCode);
+inline bool loadsCodeFromDisk(const UnseenCodeRecord& record) { return record.cause == UnseenCodeCause::ImportsUncompiledModule || record.cause == UnseenCodeCause::LoadsCodeByName; }
 inline bool mayRunAgain(const Module& module) { return module.flags.containsAny({ ModuleFlags::MayBeEvicted, ModuleFlags::MayBeReevaluated }); }
 inline bool isEvaluatedBefore(const ModuleRequest& request) { return request.kind == ModuleRequestKind::Import && request.phase == ImportPhase::Evaluation; }
 

@@ -715,7 +715,7 @@ void Classifier::findMigrations()
         if (!m_program.at(function).isModuleBody())
             continue;
         // The modules that wait for it go on where it ends, and so does an import() of any of them.
-        if (m_flow.importsModulesLater || m_flow.facts.unseenCodeCanRun())
+        if (m_flow.importsModulesLater || m_flow.mayRunUnseenCode)
             threadRunsUnknownCode(step);
         if (m_program.entries.size() == 1 && m_flow.bodiesOfModules[m_program.entries[0].module.index()] == continuation)
             continue;
@@ -2410,14 +2410,71 @@ static void expectReshapingsForSharing(const Facts& facts, SharingTables& tables
     }
 }
 
-// Unseen code can load one too. It is also what the host asks for before it lists the objects that it keeps alive.
-static bool mayLoadAddonForSharing(const Facts& facts)
+static bool spellsAddonForSharing(const Facts& facts, BuiltinID dlopen)
 {
-    const BuiltinTable& builtins = facts.program().builtins();
-    auto getsNoObjects = [&](const UnseenCodeRecord& load) {
-        return load.builtin != Wire::none && std::ranges::any_of(std::array { "BunFfiCFunction"_s, "BunFfiDlopen"_s, "BunFfiLinkSymbols"_s }, [&](ASCIILiteral token) { return builtins.tokenOf(BuiltinID(load.builtin)) == token; });
+    const Program& program = facts.program();
+    StringID name = program.at(program.keyOf(program.builtins().at(dlopen).name)).text;
+    return someBodyNamesForSharing(facts, dlopen, BodiesForSharing::OutsideLibrary) || std::ranges::any_of(program.modules, [&](const Module& module) {
+        auto textOf = [&](StringID id) { return StringView(byteCast<Latin1Character>(program.string(id))); };
+        return textOf(module.displayPath).endsWith(".node"_s) || (textOf(module.path) == "node:process"_s && std::ranges::any_of(module.syntheticExports, [&](const SyntheticExport& entry) { return entry.name == name && entry.variable; }));
+    });
+}
+
+// Why the program is not analyzed, if that is known without trying.
+static std::optional<Wire::SharingRemarkRecord> findObstacleForSharing(const Facts& facts, Wire::SharingSwitch switches)
+{
+    using Kind = Wire::SharingRemarkKind;
+    const Program& program = facts.program();
+    const BuiltinTable& builtins = program.builtins();
+    auto obstacle = [](Kind kind, Wire::SourceLocation location = { }) {
+        Wire::SharingRemarkRecord record;
+        record.kind = kind;
+        record.location = location;
+        return record;
     };
-    return facts.unseenCodeCanRun() || !std::ranges::all_of(facts.loadsOfMachineCode(), getsNoObjects);
+    if (hasFlag(switches, Wire::SharingSwitch::ShareEverything))
+        return obstacle(Kind::IsTurnedOff);
+    if (program.admitsInspector)
+        return obstacle(Kind::AdmitsInspector);
+    if (!program.moduleInstances.isEmpty() || std::ranges::any_of(program.modules, [](const Module& module) { return module.flags.containsAny({ ModuleFlags::MayBeMocked, ModuleFlags::IsReloadable }); }))
+        return obstacle(Kind::ReplacesModules);
+
+    // A holder of opened names is followed like a built-in that was never locked. The models do not expect that of Object.prototype, nor a member to be shadowed.
+    bool opensWhatModelsRead = std::ranges::any_of(program.openedNames, [&](const OpenedName& opened) {
+        BuiltinName name = builtins.nameOf(program.strings[opened.name]);
+        return opened.holder == Builtins::ObjectPrototype || (name && builtins.findMember(opened.holder, name).outcome == BuiltinMemberLookup::Outcome::Found);
+    });
+    if (program.replacesLockedMembers() || opensWhatModelsRead)
+        return obstacle(Kind::ReplacesBuiltins);
+
+    // A program that names nothing of threads has them because the build asks for them, so it finds them in some other way.
+    bool namesThreads = std::ranges::any_of(builtins.marked(BuiltinMark::NeedsThreads), [&](const BuiltinMarkedEntry& entry) { return facts.isUsedByOperation(entry.builtin); })
+        || someBodyNamesForSharing(facts, Builtins::Thread, BodiesForSharing::OutsideLibrary);
+    if (!namesThreads)
+        return obstacle(Kind::NamesNoThread);
+
+    // Where the build does not see it, the executable refuses: ProgramTables::hidesNativeRoots.
+    for (const BuiltinMarkedEntry& entry : builtins.marked(BuiltinMark::ExposesNativeRoots)) {
+        if (auto use = std::ranges::find(facts.unseenCode(), entry.builtin.index(), &UnseenCodeRecord::builtin); use != facts.unseenCode().end())
+            return obstacle(Kind::ListsNativeRoots, use->witness.location);
+        if (facts.unseenCodeCanRun() && someBodyNamesForSharing(facts, entry.builtin, BodiesForSharing::OutsideLibrary))
+            return obstacle(Kind::ListsNativeRoots);
+    }
+
+    // Without the analysis there would be nothing to check.
+    if (hasFlag(switches, Wire::SharingSwitch::AssumeNoAddon) || hasFlag(switches, Wire::SharingSwitch::CheckSharingAtRunTime))
+        return std::nullopt;
+    for (const UnseenCodeRecord& load : facts.loadsOfMachineCode()) {
+        // Nearly every large program loses sight of `process`.
+        bool isOnlyInReach = builtins.tokenOf(BuiltinID(load.builtin)) == "ProcessDlopen"_s && !spellsAddonForSharing(facts, BuiltinID(load.builtin));
+        if (SharingAnalysis::mayLoadAddon(builtins, load) && !isOnlyInReach)
+            return obstacle(Kind::LoadsAddon, load.witness.location);
+    }
+    for (const UnseenCodeRecord& record : facts.unseenCode()) {
+        if (SharingAnalysis::loadsCodeFromDisk(record))
+            return obstacle(Kind::LoadsCodeFromDisk, record.witness.location);
+    }
+    return std::nullopt;
 }
 
 SharingFacts analyzeSharing(const Facts& facts, BuildContext& build)
@@ -2426,19 +2483,13 @@ SharingFacts analyzeSharing(const Facts& facts, BuildContext& build)
     tables->namesRestrict = someBodyNamesForSharing(facts, Builtins::ThreadRestrict, BodiesForSharing::All);
     tables->injectedFaults = build.options().injectedFaults;
     bool explains = hasFlag(build.options().reports, Wire::ReportSet::Sharing);
-    // A program that names nothing of threads has them because the build asks for them, so it finds them in some other way.
-    bool namesThreads = std::ranges::any_of(facts.program().builtins().marked(BuiltinMark::NeedsThreads), [&](const BuiltinMarkedEntry& entry) { return facts.isUsedByOperation(entry.builtin); })
-        || someBodyNamesForSharing(facts, Builtins::Thread, BodiesForSharing::OutsideLibrary);
     Wire::SharingSwitch switches = build.options().sharingSwitches;
-    // Without the analysis there would be nothing to check.
-    bool assumesNoAddon = hasFlag(switches, Wire::SharingSwitch::AssumeNoAddon) || hasFlag(switches, Wire::SharingSwitch::CheckSharingAtRunTime);
-    bool isAnalyzed = namesThreads && !hasFlag(switches, Wire::SharingSwitch::ShareEverything) && (assumesNoAddon || !mayLoadAddonForSharing(facts)) && SharingAnalysis::analyze(facts, switches, explains, *tables);
+    auto obstacle = findObstacleForSharing(facts, switches);
+    if (!obstacle && !SharingAnalysis::analyze(facts, switches, explains, *tables))
+        obstacle.emplace().kind = Wire::SharingRemarkKind::IsTooComplex;
     expectReshapingsForSharing(facts, *tables);
-    if (explains && !isAnalyzed) {
-        Wire::SharingRemarkRecord record;
-        record.kind = Wire::SharingRemarkKind::NotAnalyzed;
-        tables->remarks.append(record);
-    }
+    if (explains && obstacle)
+        tables->remarks.append(*obstacle);
     return SharingFacts(WTF::move(tables));
 }
 

@@ -155,17 +155,8 @@ Node Flow::exportsOf(Step step, ModuleID id)
 
 void Flow::followModules()
 {
-    // A holder of opened names is followed like a built-in that was never locked. The models do not expect that of Object.prototype, nor a member to be shadowed.
-    bool opensWhatModelsRead = std::ranges::any_of(program.openedNames, [&](const OpenedName& opened) {
-        BuiltinName name = builtins.nameOf(program.strings[opened.name]);
-        return opened.holder == Builtins::ObjectPrototype || (name && builtins.findMember(opened.holder, name).outcome == BuiltinMemberLookup::Outcome::Found);
-    });
-    if (program.replacesLockedMembers() || opensWhatModelsRead || program.admitsInspector || !program.moduleInstances.isEmpty()) {
-        m_cannotFollow = true;
-        return;
-    }
-
     Vector<ModuleID> scripts;
+    BitVector runsUnseenCode;
     Vector<Vector<ModuleID>> importedLater(program.modules.size());
     for (uint32_t index = 0; index < program.modules.size(); ++index) {
         if (program.modules[index].flags.contains(ModuleFlags::IsFoundByName) && !std::ranges::contains(program.entries, ModuleID(index), &Entry::module))
@@ -179,6 +170,10 @@ void Flow::followModules()
                 m_modulesThatNameThread.set(program.functions[index].module.index());
             else if (value.opcode() == Opcode::ImportModule)
                 importedLater[program.functions[index].module.index()].append(value.module());
+            // Link does not always say where text is evaluated, as for node:vm.
+            static constexpr OpcodeSet calls { Opcode::Call, Opcode::CallList, Opcode::Construct, Opcode::ConstructList };
+            if (mayRunUnseenCode && calls.contains(value.opcode()))
+                runsUnseenCode.set(program.functions[index].module.index());
         }
     }
 
@@ -192,7 +187,6 @@ void Flow::followModules()
         }
     }
     bool mayStartWorker = isSeenToStartWorker();
-    BitVector runsUnseenCode;
     for (const UnseenCodeRecord& record : facts.unseenCode()) {
         if (record.witness.function != Wire::none)
             runsUnseenCode.set(program.functions[record.witness.function].module.index());
@@ -231,9 +225,7 @@ void Flow::followModules()
     for (uint32_t index = 0; index < program.modules.size(); ++index) {
         ModuleID id(index);
         const Module& module = program.at(id);
-        if (module.flags.containsAny({ ModuleFlags::MayBeMocked, ModuleFlags::IsReloadable }))
-            m_cannotFollow = true;
-        bool isExposed = (facts.unseenCodeCanRun() && module.kind == ModuleKind::Data) || module.flags.containsAny({ ModuleFlags::IsFoundByName, ModuleFlags::MayBeEvicted, ModuleFlags::LoaderReturnsNamespace, ModuleFlags::IsExposedByRequireCache, ModuleFlags::IsExposedByTestRunner });
+        bool isExposed = (mayRunUnseenCode && module.kind == ModuleKind::Data) || module.flags.containsAny({ ModuleFlags::IsFoundByName, ModuleFlags::MayBeEvicted, ModuleFlags::LoaderReturnsNamespace, ModuleFlags::IsExposedByRequireCache, ModuleFlags::IsExposedByTestRunner });
         if (module.runtimeModule && tellsLibraryApart() && !isExposed)
             continue;
         if (isExposed || (module.exportsVariable && !areExportsFollowed(facts, id)))
@@ -849,6 +841,8 @@ Node BodyFollower::followOperation(const BodyValue& value)
     case Opcode::NewRegExp:
         return flow.newInstance(step, BuiltinClasses::RegExp);
     case Opcode::NewTemplateObject: {
+        for (TemplateString part : value.as<Opcode::NewTemplateObject>().templateStrings())
+            flow.didSpell(flow.keyOf(part.raw));
         // It is frozen, but it can still be given private fields.
         Node strings = flow.nodeOf(flow.templateObjects.ensure(wordOf(m_activation.function.index(), value.id().index()), [&] { return flow.allocateInstance(step, BuiltinClasses::Array); }).iterator->value);
         flow.initialize(step, strings, Key::element(), flow.m_string);

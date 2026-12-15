@@ -12,10 +12,17 @@
 
 namespace JSC { namespace AOT { namespace Typed { namespace SharingAnalysis {
 
+// What these three load is handed no objects.
+bool mayLoadAddon(const BuiltinTable& builtins, const UnseenCodeRecord& load)
+{
+    return std::ranges::none_of(std::array { "BunFfiCFunction"_s, "BunFfiDlopen"_s, "BunFfiLinkSymbols"_s }, [&](ASCIILiteral token) { return builtins.tokenOf(BuiltinID(load.builtin)) == token; });
+}
+
 Flow::Flow(const Facts& facts, const Limits& limits)
     : facts(facts)
     , program(facts.program())
     , builtins(program.builtins())
+    , mayRunUnseenCode(facts.unseenCodeCanRun() || std::ranges::any_of(facts.loadsOfMachineCode(), [&](auto& load) { return mayLoadAddon(builtins, load); }))
     , m_limits(limits)
 {
     m_positionsOfBuiltins.fill(numberOfNamedBuiltins, builtins.builtinCount());
@@ -125,7 +132,7 @@ Flow::Flow(const Facts& facts, const Limits& limits)
                 letThreadsSeeEscapeOf(error);
         });
     });
-    mayListenForUncaught |= hostListens || facts.unseenCodeCanRun();
+    mayListenForUncaught |= hostListens || mayRunUnseenCode;
     for (const Module& module : program.modules) {
         BuiltinID entry = module.runtimeModule ? builtins.namespaceOf(module.runtimeModule) : BuiltinID();
         mayHookModulesForThreads |= entry && builtins.has(BuiltinMark::HooksModulesForThreads, entry) && (!module.body || facts.mayBeReached(module.body));
@@ -133,12 +140,12 @@ Flow::Flow(const Facts& facts, const Limits& limits)
     prepareLocalCode();
     if (hostListens)
         raise(m_hasListeners);
-    if (facts.unseenCodeCanRun()) {
+    if (mayRunUnseenCode) {
         add(m_hooksStackTraces, unknownObject);
         add(m_climbsFromUnknown, unknownObject);
         didWriteToUnknown(Slot::Prototype);
         add(m_mayFindThreadUnseen, unknownObject);
-        if (std::ranges::any_of(facts.unseenCode(), [](auto& record) { return record.cause == UnseenCodeCause::ImportsUncompiledModule || record.cause == UnseenCodeCause::OptionAdmitsCode || record.cause == UnseenCodeCause::LoadsCodeByName; })) {
+        if (std::ranges::any_of(facts.unseenCode(), loadsCodeFromDisk)) {
             add(m_escaped, objectOf(Builtins::Thread));
             mayRunUnknownCodeAtStartUp = true;
         }
@@ -1200,12 +1207,35 @@ void Flow::didLeakBuiltin(BuiltinID id)
         didWriteToUnknown(Slot::Prototype);
 }
 
+// As `return Thread;` does, and "Thread 1 is done" or "runs on a Thread" does not.
+static bool readsLikeUseOfThread(StringView text)
+{
+    constexpr auto name = "Thread"_s;
+    auto isOfName = [](char16_t character) { return isASCIIAlphanumeric(character) || character == '_' || character == '$'; };
+    for (size_t index = text.find(name); index != notFound; index = text.find(name, index + 1)) {
+        size_t before = index;
+        while (before && text[before - 1] == ' ')
+            --before;
+        size_t end = index + name.length();
+        size_t after = end;
+        while (after < text.length() && text[after] == ' ')
+            ++after;
+        bool mayBegin = !before || !isOfName(text[before - 1]) || text.left(before).endsWith("return"_s) || text.left(before).endsWith("extends"_s);
+        bool mayEnd = after == text.length() ? after == end : StringView(";,.()[]{}?|&'\"\r\n"_s).contains(text[after]);
+        if (mayBegin && mayEnd)
+            return true;
+    }
+    return false;
+}
+
 void Flow::didSpell(Key key)
 {
     if (key == m_keyOfStackTraceHook)
         add(m_hooksStackTraces, unknownObject);
-    if (key.kind() == Key::Kind::Text && key.number() >= Key::firstName && !m_spellsThread)
-        m_spellsThread = key == keyOf(BuiltinNames::Thread) || WTF::contains(program.string(StringID(key.number() - Key::firstName)), byteCast<uint8_t>("new Thread"_span));
+    if (key.kind() != Key::Kind::Text || key.number() < Key::firstName || m_spellsThread)
+        return;
+    StringView text(byteCast<Latin1Character>(program.string(StringID(key.number() - Key::firstName))));
+    m_spellsThread = key == keyOf(BuiltinNames::Thread) || text.contains("new Thread"_s) || (mayRunUnseenCode && readsLikeUseOfThread(text));
 }
 
 // Or is the Unknown object itself.
@@ -1270,6 +1300,10 @@ void Flow::didRunUnknownCode(Step step, Object world)
         raise(m_runsLocalCode);
     else
         callersOfUnknownCode.append(step);
+    // Threads run a large package, nearly all of which comes out Shared. Following it finely would only slow the build.
+    constexpr unsigned mostCallersOnThreads = 2048;
+    if (mayRunUnseenCode && m_limits.coarseCode != CoarseCode::All && sideOf(step) == Side::Thread)
+        m_cannotFollow |= ++m_callersOfUnknownCodeOnThreads > mostCallersOnThreads;
     add(at(step).thrown, world);
     addEdge(step, isLocal ? localCode : unknownCode, EdgeKind::Call);
 }

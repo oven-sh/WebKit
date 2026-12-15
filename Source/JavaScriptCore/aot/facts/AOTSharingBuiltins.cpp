@@ -640,7 +640,6 @@ void Flow::callBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& given)
         return;
     }
     callsOfBuiltins.append({ step, id });
-    m_cannotFollow |= builtins.has(BuiltinMark::ExposesNativeRoots, id);
     if (runsStatefulLibrary(id))
         didRunLibrary(step, id);
 
