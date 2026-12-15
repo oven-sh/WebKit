@@ -37,6 +37,11 @@ check(/(?<=(?:(?=.(.)).)+)c/, "abc", ["c", "b"]);
 
 // A number refers to its own group, not to the others of that name.
 check(/(?:(?<n>a)|(?<n>b))\1c/, "bbc", ["bc", undefined, "b"]);
+// Inside a group of its name a reference is empty, also when backtracking has been through that group before.
+check(/(?<n>x)|(?<n>.+?\k<n>)$/, "ab", ["ab", undefined, "ab"]);
+check(/(?<n>x)|(?<n>a|\k<n>)a/, "ab", ["a", undefined, ""]);
+check(/(?:(?<n>a)|(?<n>b\k<n>))+$/, "ab", ["ab", undefined, "b"]);
+check(/(?<=(?<n>x)|^(?<n>\k<n>.+?))!/, "ab!", ["!", undefined, "ab"]);
 // The lookarounds in one that has a reference still capture.
 check(/(a)(?=\1(?=(b))(?=(.c)))/, "aabc", ["a", "a", "b", "bc"]);
 // Any group of a lookaround can be the one that is referenced.

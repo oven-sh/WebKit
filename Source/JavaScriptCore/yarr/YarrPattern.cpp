@@ -2020,23 +2020,19 @@ public:
         ASSERT(m_pattern.m_namedGroupToParenIndices.find(subpatternName) != m_pattern.m_namedGroupToParenIndices.end());
         auto parenIndices = m_pattern.m_namedGroupToParenIndices.get(subpatternName);
 
-        if (parenIndices.size() == 2) {
-            // If this isn't a duplicate group, we need to go through the same analysis as a non-named backreferece to determine if
-            // this backreference appears in the capture itself. A duplicate could be satisfied by a prior capture and therefore doesn't
-            // need this analysis.
-            unsigned subpatternId = parenIndices.last();
+        // Inside a group of its name a reference is empty: any other group of that name is in another alternative, and is not set.
+        unsigned subpatternId = parenIndices.last();
 
-            PatternAlternative* currentAlternative = m_alternative;
-            ASSERT(currentAlternative);
+        PatternAlternative* currentAlternative = m_alternative;
+        ASSERT(currentAlternative);
 
-            while ((currentAlternative = currentAlternative->m_parent->m_parent)) {
-                PatternTerm& term = currentAlternative->lastTerm();
-                ASSERT((term.type == PatternTerm::Type::ParenthesesSubpattern) || (term.type == PatternTerm::Type::ParentheticalAssertion));
+        while ((currentAlternative = currentAlternative->m_parent->m_parent)) {
+            PatternTerm& term = currentAlternative->lastTerm();
+            ASSERT((term.type == PatternTerm::Type::ParenthesesSubpattern) || (term.type == PatternTerm::Type::ParentheticalAssertion));
 
-                if ((term.type == PatternTerm::Type::ParenthesesSubpattern) && term.capture() && (subpatternId == term.parentheses.subpatternId)) {
-                    m_alternative->m_terms.append(PatternTerm::NamedForwardReference(m_flags));
-                    return;
-                }
+            if ((term.type == PatternTerm::Type::ParenthesesSubpattern) && term.capture() && (subpatternId == term.parentheses.subpatternId)) {
+                m_alternative->m_terms.append(PatternTerm::NamedForwardReference(m_flags));
+                return;
             }
         }
 
