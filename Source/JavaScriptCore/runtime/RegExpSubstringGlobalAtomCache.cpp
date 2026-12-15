@@ -144,8 +144,10 @@ JSValue RegExpSubstringGlobalAtomCache::collectMatches(JSGlobalObject* globalObj
         m_lastResult = lastResult;
     };
 
-    if (!numberOfMatches)
+    if (!numberOfMatches) {
+        updateCache();
         return jsNull();
+    }
 
     JSCellButterfly* cachedButterfly = nullptr;
     JSArray* array = nullptr;
