@@ -3097,6 +3097,9 @@ class YarrGenerator final : public YarrJITInfo {
     {
         if (!m_hasBudget || m_executionMode == ExecutionMode::InlineTest)
             return;
+        // Its first index is not the start (skipToEndAnchoredStart()), and its match leaves nothing of the subject to a next one.
+        if (m_pattern.hasEndAnchoredFixedSize())
+            return;
         MacroAssembler::Label begin = m_jit.label();
         m_matchEndsBeforeFurthestIndex.append(m_jit.branch32(MacroAssembler::Above, furthestIndexAddress(), m_regs.returnRegister2));
         m_budgetCodeSize += MacroAssembler::differenceBetween(begin, m_jit.label());
