@@ -249,12 +249,7 @@ private:
         return program;
     }
 
-    bool isSafeToRecurse()
-    {
-        if (!m_failure && !m_stackCheck.isSafeToRecurse()) [[unlikely]]
-            m_failure = LinearCompileFailure::OutOfStack;
-        return !m_failure;
-    }
+    bool isSafeToRecurse() { return require(m_stackCheck.isSafeToRecurse(), LinearCompileFailure::OutOfStack); }
 
     unsigned emitDisjunction(const PatternDisjunction& disjunction, unsigned next)
     {

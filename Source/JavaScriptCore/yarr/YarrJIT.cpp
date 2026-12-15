@@ -3205,27 +3205,15 @@ class YarrGenerator final : public YarrJITInfo {
         if (m_abortExecution.empty() && m_hitMatchLimit.empty())
             return;
 
-        MacroAssembler::JumpList finishExiting;
-        if (!m_abortExecution.empty()) {
-            m_abortExecution.link(&m_jit);
+        // Other code reports its match limit in generateOverdrafts().
+        ASSERT(m_hitMatchLimit.empty() || handsLongSearchesOver());
+        m_hitMatchLimit.link(&m_jit);
+        m_abortExecution.link(&m_jit);
 #if !defined(YARR_FOR_IMAGE)
-            m_jit.move(MacroAssembler::TrustedImmPtr((void*)static_cast<size_t>(JSRegExpResult::JITCodeFailure)), m_regs.returnRegister);
+        m_jit.move(MacroAssembler::TrustedImmPtr((void*)static_cast<size_t>(JSRegExpResult::JITCodeFailure)), m_regs.returnRegister);
 #else
-            moveBodyResult(static_cast<size_t>(JSRegExpResult::JITCodeFailure));
+        moveBodyResult(static_cast<size_t>(JSRegExpResult::JITCodeFailure));
 #endif
-            finishExiting.append(m_jit.jump());
-        }
-
-        if (!m_hitMatchLimit.empty()) {
-            m_hitMatchLimit.link(&m_jit);
-#if !defined(YARR_FOR_IMAGE)
-            m_jit.move(MacroAssembler::TrustedImmPtr((void*)static_cast<size_t>(JSRegExpResult::ErrorNoMatch)), m_regs.returnRegister);
-#else
-            moveBodyResult(static_cast<size_t>(m_handsLongSearchesOver ? JSRegExpResult::JITCodeFailure : JSRegExpResult::ErrorNoMatch));
-#endif
-        }
-
-        finishExiting.link(&m_jit);
         if (m_hasBudget) {
             // How far it got. The interpreter can be over budget long before it gets there, and then all of this is wasted too.
             if (earnsForLookbehinds())

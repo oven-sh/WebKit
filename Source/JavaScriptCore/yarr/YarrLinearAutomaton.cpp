@@ -65,13 +65,13 @@ LinearAutomaton::~LinearAutomaton() = default;
 
 size_t LinearAutomaton::estimatedSizeInBytes() const
 {
-    size_t size = sizeof(*this) + capacityInBytes(m_transitions, m_states, m_words, m_actions, m_moves, m_startRowOfContext) + m_lastStateOfHash.capacity() * 2 * sizeof(uint64_t);
+    size_t size = sizeof(*this) + capacityInBytes(m_transitions, m_states, m_words, m_actions, m_moves, m_startRowOfContext) + m_lastStateOfHash.byteSize();
     return size + capacityInBytes(m_registers, m_answers, m_jobs, m_tags, m_newWords, m_newMoves, m_newRegisterOf, m_stamps);
 }
 
 size_t LinearAutomaton::cacheSizeInBytes() const
 {
-    return m_transitions.sizeInBytes() + m_states.sizeInBytes() + m_words.sizeInBytes() + m_actions.sizeInBytes() + m_moves.sizeInBytes() + m_lastStateOfHash.capacity() * 2 * sizeof(uint64_t);
+    return m_transitions.sizeInBytes() + m_states.sizeInBytes() + m_words.sizeInBytes() + m_actions.sizeInBytes() + m_moves.sizeInBytes() + m_lastStateOfHash.byteSize();
 }
 
 JSRegExpResult LinearAutomaton::run(StringView subject, unsigned start, std::span<int> output)
@@ -461,19 +461,14 @@ void LinearAutomaton::allocateRegisters()
         }
     };
 
-    Vector<unsigned, 8> positions;
     m_newRegisterOf.shrink(0);
     forEachValue([&](unsigned value) {
-        if (value >= TagValue::position) {
-            positions.append(value);
+        if (value >= TagValue::position)
             return;
-        }
         while (m_newRegisterOf.size() <= value)
             m_newRegisterOf.append(TagValue::unset);
         m_newRegisterOf[value] = value;
     });
-    std::ranges::sort(positions, std::greater { });
-    removeRepeatedElements(positions);
 
     unsigned count = 0;
     for (unsigned& value : m_newRegisterOf) {
@@ -483,18 +478,17 @@ void LinearAutomaton::allocateRegisters()
             appendMove(false, count, value);
         value = TagValue::firstRegister + count++;
     }
-    unsigned firstNewRegister = TagValue::firstRegister + count;
-    for (unsigned value : positions)
-        appendMove(false, count++, value);
+
+    // A thread that began earlier comes first, so the positions are in order already.
+    unsigned lastPosition = TagValue::unset;
+    forEachValue([&](unsigned& value) {
+        bool isPosition = value >= TagValue::position;
+        if (isPosition && std::exchange(lastPosition, value) != value)
+            appendMove(false, count++, value);
+        value = isPosition ? TagValue::firstRegister + count - 1 : m_newRegisterOf[value];
+    });
     if (m_registers.size() < count)
         m_registers.grow(count);
-
-    forEachValue([&](unsigned& value) {
-        if (value >= TagValue::position)
-            value = firstNewRegister + (std::ranges::lower_bound(positions, value, std::greater { }) - positions.begin());
-        else
-            value = m_newRegisterOf[value];
-    });
 }
 
 } } // namespace JSC::Yarr
