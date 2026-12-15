@@ -624,9 +624,9 @@ bool accessThroughKnownProxy(Walker& walker, const BodyValue& access)
     Reference closure;
     if (goesOn && trapIsGuarded) {
         Draft made(Opcode::NewClosure, origin);
-        walker.chooseConservativeFields(made);
         made.setFunction(trap);
         made.setIsHeldByClosureTable(true);
+        walker.chooseConservativeFields(made);
         closure = walker.build(WTF::move(made));
     } else if (goesOn) {
         Reference held;
