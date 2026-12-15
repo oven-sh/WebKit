@@ -172,6 +172,10 @@ public:
     // For a SyntheticSourceProvider, use createWithLazyExports(): the object the generator returns becomes liveExportsSource().
     bool moduleHasLiveExports() const { return m_moduleHasLiveExports; }
     void setModuleHasLiveExports() { m_moduleHasLiveExports = true; }
+
+    // The synthetic module record created from this provider is the value of a file of data, which require() of the file returns. See AbstractModuleRecord::isValue().
+    bool moduleIsValue() const { return m_moduleIsValue; }
+    void setModuleIsValue() { m_moduleIsValue = true; }
 #endif
 
     StringView getRange(int start, int end) const LIFETIME_BOUND
@@ -307,6 +311,9 @@ private:
 
     std::atomic<unsigned> m_lockingCount { 0 };
     SourceProviderSourceType m_sourceType;
+#if USE(BUN_JSC_ADDITIONS)
+    bool m_moduleIsValue { false }; // In the padding that follows m_sourceType.
+#endif
     SourceOrigin m_sourceOrigin;
     String m_sourceURL;
     String m_sourceURLStripped;

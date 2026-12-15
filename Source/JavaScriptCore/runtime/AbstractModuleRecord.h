@@ -363,6 +363,10 @@ public:
 #if USE(BUN_JSC_ADDITIONS)
     bool m_isTypeScript = false;
 
+    // The record of a file of data. require() of the file returns its default export, and not its namespace object.
+    bool isValue() const { return m_isValue; }
+    void setIsValue(bool isValue) { m_isValue = isValue; }
+
     // Live exports, used for module mocks. Exports of a live record are never cached: every read, through an import binding or a
     // namespace object, does liveExportsSource()->get(exportName).
     // - Any export name resolves to (record, exportName), declared or not. A query that arrives through `export *` only matches
@@ -510,6 +514,7 @@ protected:
     bool m_prelinkedEntriesMaterialized { false };
     bool m_hasLiveExports { false };
     bool m_isCompiledOriginal { false };
+    bool m_isValue { false }; // In the padding before m_liveExportsSource.
     WriteBarrier<JSObject> m_liveExportsSource;
     uint32_t m_prelinkedIndex { 0 };
     RefPtr<PrelinkedModuleGraph> m_prelinked;
