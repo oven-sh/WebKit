@@ -243,6 +243,7 @@ static RegisterID* emitGetSuperFunctionForConstruct(BytecodeGenerator& generator
 
 RefPtr<RegisterID> SuperNode::emitBytecode(BytecodeGenerator& generator, RegisterID* dst)
 {
+    generator.ensureThis();
     RegisterID* result = emitSuperBaseForCallee(generator);
     return generator.move(generator.finalDestination(dst), result);
 }
