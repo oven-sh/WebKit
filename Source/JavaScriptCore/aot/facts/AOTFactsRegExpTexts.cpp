@@ -51,6 +51,7 @@ static constexpr uint32_t operationsFromOneStart = 1 << 17;
 static constexpr uint64_t operationsInAllForEachOfModule = 4;
 static constexpr uint64_t operationsInAllOfSmallestModule = 8 * operationsFromOneStart;
 static constexpr uint64_t operationsMoreForBodyInStartOfProgram = 56 * operationsFromOneStart;
+static constexpr uint64_t operationsBehindTextFoundInStartOfProgram = 24 * operationsFromOneStart;
 static constexpr unsigned deepestCall = 256;
 static constexpr unsigned mostOpenRegions = 1024;
 static constexpr uint32_t valuesMadeRoomForAtPriceOfOneOperation = 16;
@@ -459,6 +460,7 @@ private:
     void end()
     {
         m_operationsLeftInAll = 0;
+        m_operationsSetAside = 0;
         m_isOver = true;
     }
 
@@ -470,6 +472,7 @@ private:
             , m_module(module)
             , m_operationsLeft(rehearsal.m_operationsLeft)
             , m_operationsLeftInAll(rehearsal.m_operationsLeftInAll)
+            , m_operationsSetAside(std::exchange(rehearsal.m_operationsSetAside, 0))
         {
             uint64_t left = rehearsal.m_isOver || !module ? 0 : rehearsal.m_operationsLeftInAllOfModules[module.index()];
             rehearsal.m_operationsLeftInAll = left;
@@ -479,9 +482,10 @@ private:
         ~StartThatDrawsOnModule()
         {
             if (m_module)
-                m_rehearsal.m_operationsLeftInAllOfModules[m_module.index()] = m_rehearsal.m_operationsLeftInAll;
+                m_rehearsal.m_operationsLeftInAllOfModules[m_module.index()] = m_rehearsal.m_operationsLeftInAll + m_rehearsal.m_operationsSetAside;
             m_rehearsal.m_operationsLeft = m_operationsLeft;
             m_rehearsal.m_operationsLeftInAll = m_rehearsal.m_isOver ? 0 : m_operationsLeftInAll;
+            m_rehearsal.m_operationsSetAside = m_rehearsal.m_isOver ? 0 : m_operationsSetAside;
         }
 
     private:
@@ -489,6 +493,7 @@ private:
         ModuleID m_module;
         uint32_t m_operationsLeft;
         uint64_t m_operationsLeftInAll;
+        uint64_t m_operationsSetAside;
     };
 
     JSValue execute(Activation&, const BodyValue&);
@@ -559,6 +564,7 @@ private:
 
     uint32_t m_operationsLeft { 0 };
     uint64_t m_operationsLeftInAll { operationsFromOneStart };
+    uint64_t m_operationsSetAside { 0 };
     Vector<uint64_t> m_operationsInAllOfModules;
     Vector<uint64_t> m_operationsLeftInAllOfModules;
     bool m_isOver { false };
@@ -1227,6 +1233,7 @@ bool RehearsalOfRegExpTexts::mayMatchPatternMadeHere(JSValue callee, JSValue thi
     if (matches >= mostMatchesWithPatternMadeHere)
         return false;
     pattern->putDirect(*m_vm, m_markOfPatternMadeHere, jsNumber(matches + 1));
+    m_operationsLeft = std::min(m_operationsLeft, operationsFromOneStart);
     return true;
 }
 
@@ -1328,12 +1335,15 @@ bool RehearsalOfRegExpTexts::noteTexts(std::span<const JSValue> arguments)
     uint16_t significant = ImageRegExp::significantFlags(*flagsOfText).toRaw();
     if (!m_seen.contains({ text, significant })) {
         uint64_t priceOfMaking = text.length() * operationsForCharacterOfPatternThatIsMade;
-        if (priceOfMaking > m_operationsLeftInAll) {
+        uint64_t left = m_operationsLeftInAll + m_operationsSetAside;
+        if (priceOfMaking > left) {
             m_callsOfRegExp.set(site, false);
             m_sawTextThatNobodyKnows = true;
             return false;
         }
-        m_operationsLeftInAll -= priceOfMaking;
+        left -= priceOfMaking;
+        m_operationsLeftInAll = m_goesThroughStartOfProgram ? std::min(left, operationsBehindTextFoundInStartOfProgram) : left;
+        m_operationsSetAside = left - m_operationsLeftInAll;
         m_seen.add({ text, significant });
         m_found.append(RegExpTextWorkedOut { text.isolatedCopy(), significant, knowsFlags });
     }
