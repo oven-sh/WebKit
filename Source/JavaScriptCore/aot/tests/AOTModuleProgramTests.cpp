@@ -1177,6 +1177,85 @@ runs: inner.js, under the context of the import
 )"_s, script, { "--useDollarVM=1"_s });
 }
 
+static constexpr ASCIILiteral importOfTwoCommonJSFiles = R"IR(module m0 path="/main.js" displayPath="main.js" body=f0
+module m1 path="/graph.js" displayPath="graph.js" body=f1 requests=[{target=m4 completes=true}, {target=m5 completes=true}]
+module m2 path="/first.cjs" displayPath="first.cjs" kind=CommonJs flags=[CachesEvaluationError] exportRule=CommonJs requireResult=ModuleExports body=f2 exportsVariable=g0
+module m3 path="/second.cjs" displayPath="second.cjs" kind=CommonJs flags=[CachesEvaluationError] exportRule=CommonJs requireResult=ModuleExports body=f3 exportsVariable=g1
+module m4 path="#4" displayPath="first.cjs" exportRule=CommonJs body=f4 requests=[{target=m2 kind=Require completes=true}] syntheticExports=[{name="default" variable=g2}]
+module m5 path="#5" displayPath="second.cjs" exportRule=CommonJs body=f5 requests=[{target=m3 kind=Require completes=true}] syntheticExports=[{name="default" variable=g3}]
+entry module=m0
+variable g0 name="exports" module=m2 declared={type=anything} initialization=Undefined
+variable g1 name="exports" module=m3 declared={type=anything} initialization=Undefined
+variable g2 name="default" module=m4 declared={type=anything}
+variable g3 name="default" module=m5 declared={type=anything}
+function f0 name="main" kind=Module results=[{type=anything}] {
+    v0 = NewClosure function=f6
+    v1 = Builtin builtin=GlobalThis
+    v2 = PropGet v1 key="register" [isFreeName]
+    v3 = Call v2, -, v0
+    Return
+}
+function f1 name="graph" module=m1 kind=Module results=[{type=anything}] {
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="report" [isFreeName]
+    v2 = String string="graph.js"
+    v3 = Call v1, -, v2
+    Return
+}
+function f2 name="first" module=m2 kind=CommonJsModule flags=[IsSloppy] results=[{type=anything}] {
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="report" [isFreeName]
+    v2 = String string="first.cjs"
+    v3 = Call v1, -, v2
+    v4 = NewDictionary
+    PutModuleVariable v4 variable=g0
+    Return
+}
+function f3 name="second" module=m3 kind=CommonJsModule flags=[IsSloppy] results=[{type=anything}] {
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="report" [isFreeName]
+    v2 = String string="second.cjs"
+    v3 = Call v1, -, v2
+    v4 = NewDictionary
+    PutModuleVariable v4 variable=g1
+    Return
+}
+function f4 name="facadeOfFirst" module=m2 kind=Module results=[{type=anything}] {
+    EvaluateModule module=m2 referrer=m4 [isBare]
+    Return
+}
+function f5 name="facadeOfSecond" module=m3 kind=Module results=[{type=anything}] {
+    EvaluateModule module=m3 referrer=m5 [isBare]
+    Return
+}
+function f6 name="importGraph" results=[{type=anything}] {
+    v0 = ImportModule module=m1 referrer=m0
+    Return v0
+}
+)IR"_s;
+
+// The job that the first file queues hands the rest of the graph to the loader.
+static void testLaterFileOfImportKeepsAsyncContext()
+{
+    for (ASCIILiteral otherImport : { ""_s, "$vm.setAsyncContext('another context'); registered();"_s }) {
+        checkShellOutput(importOfTwoCommonJSFiles, { }, R"(first.cjs, under the context of the import
+second.cjs, under the context of the import
+graph.js, under the context of the import
+)"_s, makeString(R"js(.catch(error => print("the script threw " + error));
+drainMicrotasks();
+globalThis.report = name => {
+    print(name + ", under " + $vm.asyncContext());
+    Promise.resolve().then(() => { });
+};
+$vm.setAsyncContext("the context of the import");
+registered().catch(error => print("the script threw " + error));
+)js"_s, otherImport, R"js(
+$vm.setAsyncContext(undefined);
+drainMicrotasks();
+)js"_s), { "--useDollarVM=1"_s });
+    }
+}
+
 class RealmWithAsyncContext {
     WTF_MAKE_NONCOPYABLE(RealmWithAsyncContext);
 public:
@@ -1553,11 +1632,13 @@ static uint32_t operationsInRowsOfStarts(const String& programText)
         for (size_t place = firstStep;; ++place) {
             AOT_TEST_CHECK(place < steps.size());
             ModuleStartStepData step = steps[place];
-            AOT_TEST_CHECK(step.operation() != Operation::Trap && step.operation() <= Operation::CallStartUnlessStopped);
+            AOT_TEST_CHECK(step.operation() != Operation::Trap && step.operation() <= Operation::UpToRequest);
             if (step.operation() == Operation::FinishAndReturn)
                 found |= 1u << static_cast<uint32_t>(Operation::Finish) | 1u << static_cast<uint32_t>(Operation::Return);
             else if (step.operation() == Operation::CallStartUnlessStopped)
                 found |= 1u << static_cast<uint32_t>(Operation::ReturnIfLoadingStops) | 1u << static_cast<uint32_t>(Operation::CallStart);
+            else if (step.operation() == Operation::CallStartsOfRequests || step.operation() == Operation::UpToRequest)
+                found |= 1u << static_cast<uint32_t>(Operation::CallStart);
             else
                 found |= 1u << static_cast<uint32_t>(step.operation());
             if (step.callsStart())
@@ -1604,6 +1685,7 @@ std::span<const NativeTest> moduleProgramTests()
         { "module-programs/module-builtins-in-every-position"_s, testModuleBuiltinsInEveryPosition },
         { "module-programs/termination-during-import-handoff"_s, testTerminationDuringImportHandoff },
         { "module-programs/import-called-during-load"_s, testImportCalledDuringLoad },
+        { "module-programs/later-file-of-import-keeps-async-context"_s, testLaterFileOfImportKeepsAsyncContext },
         { "module-programs/imports-in-flight-where-file-of-import-under-async-context-calls-import"_s, testImportsInFlightWhereFileOfImportUnderAsyncContextCallsImport },
         { "module-programs/job-of-loader-that-enters-nothing"_s, testJobOfLoaderThatEntersNothing },
         { "module-programs/steps-inside-jobs-of-loader-that-nest"_s, testStepsInsideJobsOfLoaderThatNest },

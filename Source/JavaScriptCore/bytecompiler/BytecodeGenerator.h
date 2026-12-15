@@ -827,6 +827,7 @@ namespace JSC {
         // Returns the number of frame slots the body needs in its generator object.
         unsigned emitNewGeneratorBodyFunction(RegisterID* dst, FuncExprNode* body);
         void emitCreateGeneratorObject(unsigned numberOfFrameSlots);
+        void emitThrowAsyncFunctionBodyErrorIfNeeded();
         RegisterID* emitInstanceFieldInitializationIfNeeded(RegisterID* dst, RegisterID* constructor, const JSTextPosition& divot, const JSTextPosition& divotStart, const JSTextPosition& divotEnd);
         void emitTDZCheck(RegisterID* target);
         void emitTDZCheck(RegisterID* target, const Variable&);
@@ -985,6 +986,8 @@ namespace JSC {
         RegisterID* emitToPropertyKeyOrNumber(RegisterID* dst, RegisterID* src);
 
         NODELETE ResolveType resolveType();
+        ResolveType resolveType(const Variable&);
+        bool isOutsideOfVarScopeOfSloppyEval(unsigned lexicalScopeIndex) const { return m_usesSloppyEval && m_varScopeLexicalScopeStackIndex && lexicalScopeIndex < *m_varScopeLexicalScopeStackIndex; }
         RegisterID* emitResolveConstantLocal(RegisterID* dst, const Variable&);
         RegisterID* emitResolveScope(RegisterID* dst, const Variable&);
         RegisterID* emitGetFromScope(RegisterID* dst, RegisterID* scope, const Variable&, ResolveMode);
@@ -1366,6 +1369,7 @@ namespace JSC {
 
         void initializeParameters(FunctionParameters&);
         void initializeVarLexicalEnvironment(int symbolTableConstantIndex, SymbolTable* functionSymbolTable, bool hasCapturedVariables);
+        void pushVarScopeOfParameterExpressions();
         void initializeDefaultParameterValuesAndSetupFunctionScopeStack(FunctionParameters&, bool isSimpleParameterList, FunctionNode*, SymbolTable*, int symbolTableConstantIndex, NOESCAPE const ScopedLambda<bool(UniquedStringImpl*)>& captures, bool shouldCreateArgumentsVariableInParameterScope);
         void initializeArrowFunctionContextScopeIfNeeded(SymbolTable* functionSymbolTable = nullptr, bool canReuseLexicalEnvironment = false);
         NODELETE bool needsDerivedConstructorInArrowFunctionLexicalEnvironment();
@@ -1570,6 +1574,7 @@ namespace JSC {
         bool m_usesExceptions { false };
         bool m_expressionTooDeep { false };
         ParserError m_generatorBodyError;
+        ParserError m_asyncFunctionBodyError;
         bool m_isBuiltinFunction { false };
 #if USE(BUN_JSC_ADDITIONS)
         bool m_isPrivateBuiltinFunction { false };
