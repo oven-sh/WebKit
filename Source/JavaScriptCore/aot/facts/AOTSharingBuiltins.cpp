@@ -382,6 +382,11 @@ void RowFollower::describeIfRefused(const BuiltinParameter& parameter) const
     });
 }
 
+static bool isNamed(const BuiltinTable& builtins, const Builtin& entry, ASCIILiteral name)
+{
+    return entry.name && equalSpans(builtins.textOf(entry.name), name.span8());
+}
+
 // A function of the global object that calls back later does so from the event loop of its caller.
 bool RowFollower::applyTimer(const BuiltinOverload& overload, Node result) const
 {
@@ -403,6 +408,8 @@ bool RowFollower::applyTimer(const BuiltinOverload& overload, Node result) const
     flow.store(m_call.step, result, Slot::Target, flow.join(m_call.step, { function, arguments }));
     Node timer = flow.select(m_call.step, result, [](auto& data) { return data.isMadeByProgram(); });
     flow.timers.append({ m_call.step, timer });
+    if (flow.sideOf(m_call.step) == Side::Thread && isNamed(flow.builtins, entry, "setTimeout"_s))
+        flow.timeoutsOfThreads.append({ m_call.step, timer });
     // Whoever has it can give it another function.
     flow.get(job, flow.keepFor(job, timer), Key::anyText(), Depth::OwnWithoutBuiltinMembers);
     flow.call(flow.keepFor(job, function), flow.newCall(job, flow.keepFor(job, result), { }, flow.keepFor(job, arguments)));
@@ -628,6 +635,8 @@ void Flow::callBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& given)
 {
     Step step = given.step;
     const Builtin& entry = builtins.at(id);
+    if (entry.origin == BuiltinOrigin::Host && isNamed(builtins, entry, "unref"_s))
+        receiversOfUnref.append(given.thisValue);
     if (tellsLibraryApart() && entry.origin == BuiltinOrigin::Host && callByMarks(id, mode, given))
         return;
     // All threads get the same from a property of a built-in object.

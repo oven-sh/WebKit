@@ -860,6 +860,24 @@ void Classifier::publishWhatWakesJoinedThreads()
                 publish(timer, allEvents, step);
         }
     }
+    // A timeout without a reference fires after its thread has ended.
+    BitVector isUnreferenced;
+    for (Node node : m_flow.receiversOfUnref) {
+        for (Object object : m_flow.objectsOf(node))
+            isUnreferenced.set(object.index());
+    }
+    for (auto [step, node] : m_flow.timeoutsOfThreads) {
+        for (Object timer : m_flow.objectsOf(node)) {
+            const ObjectData& data = m_flow.at(timer);
+            if (!isUnreferenced.get(timer.index()) && data.reach == Reach::Followed && data.localReach == Reach::Followed)
+                continue;
+            // Not the timer itself, or unref() would count as unknown code.
+            for (uint32_t place : data.places) {
+                for (Object content : m_flow.objectsOf(m_flow.places[place].stored))
+                    publish(content, allEvents, step);
+            }
+        }
+    }
     for (size_t index : reached) {
         const ObjectData& data = m_flow.objects[index];
         if (data.side != Side::Thread || (data.kind != ObjectKind::ResolveFunction && data.kind != ObjectKind::RejectFunction))

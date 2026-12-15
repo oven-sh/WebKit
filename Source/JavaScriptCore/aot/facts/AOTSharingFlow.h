@@ -359,6 +359,8 @@ public:
     Vector<Step> uncaught;
     Vector<NodeAtStep> failuresOfThreads;
     Vector<NodeAtStep> timers;
+    Vector<NodeAtStep> timeoutsOfThreads;
+    Vector<Node> receiversOfUnref;
     Vector<NodeAtStep> changesOfHostState;
     Vector<NodeAtStep> changesOfStorage;
     Vector<Node> joinedOutcomes; // Not by asyncJoin().
