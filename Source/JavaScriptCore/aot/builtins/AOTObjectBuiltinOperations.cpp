@@ -237,7 +237,7 @@ static JSArray* tryCreateEntry(VM& vm, Structure* structure, JSValue key, JSValu
 {
     ASSERT(structure->indexingType() == ArrayWithContiguous && !structure->outOfLineCapacity());
     constexpr unsigned length = 2;
-    unsigned vectorLength = Butterfly::optimalContiguousVectorLength(0u, length);
+    unsigned vectorLength = Butterfly::optimalContiguousVectorLength(static_cast<size_t>(0), length);
     void* memory = vm.auxiliarySpace().allocate(vm, Butterfly::totalSize(0, 0, true, vectorLength * sizeof(EncodedJSValue)), nullptr, AllocationFailureMode::ReturnNull);
     if (!memory) [[unlikely]]
         return nullptr;
