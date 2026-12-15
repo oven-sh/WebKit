@@ -446,6 +446,8 @@ The loader's chains of promises advance with the event loop of the root VM, whic
 parse by themselves and share only the records: the first record that is made for a key wins. `import()` settles on the thread that
 called it. The importers of a module with a top-level await run on the thread where that await ends, unless another needs them sooner.
 
+The host is asked for a module source under the `ModuleLocker`. If it lets go of that, another thread may ask too, and the first answer is kept.
+
 ## Buffers
 
 Elements of typed arrays are read and written without a lock, as those of a `SharedArrayBuffer` are. So the bytes of any

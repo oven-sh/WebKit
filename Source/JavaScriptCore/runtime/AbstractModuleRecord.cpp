@@ -1764,6 +1764,7 @@ static JSModuleEnvironment* createSourceEnvironment(JSGlobalObject* globalObject
 
 JSObject* AbstractModuleRecord::moduleSource(JSGlobalObject* globalObject)
 {
+    ModuleLocker moduleLocker;
 #if ENABLE(WEBASSEMBLY)
     if (auto* wasmModuleRecord = dynamicDowncast<WebAssemblyModuleRecord>(this))
         return wasmModuleRecord->moduleSource();
@@ -1778,8 +1779,13 @@ JSObject* AbstractModuleRecord::moduleSource(JSGlobalObject* globalObject)
         auto scope = DECLARE_THROW_SCOPE(vm);
         JSObject* source = hostModuleSource(globalObject, moduleLoader(), moduleKey(), this);
         RETURN_IF_EXCEPTION(scope, nullptr);
-        if (source)
-            m_sourceEnvironment.set(vm, this, createSourceEnvironment(globalObject, this, source));
+        if (!source)
+            return nullptr;
+        JSModuleEnvironment* environment = createSourceEnvironment(globalObject, this, source);
+        // The host can let go of the lock. The first source that any thread gets is the module's.
+        if (threadsEnabled() && m_sourceEnvironment) [[unlikely]]
+            RELEASE_AND_RETURN(scope, moduleSource(globalObject));
+        m_sourceEnvironment.set(vm, this, environment);
         return source;
     }
 #else
