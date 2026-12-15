@@ -4202,6 +4202,10 @@ void CodeBlock::insertBasicBlockBoundariesForControlFlowProfiler()
 #if ENABLE(JIT)
 std::optional<CodeOrigin> CodeBlock::findPC(void* pc)
 {
+    // The sampling profiler can read a stale stack slot that holds a CodeBlock whose compilation has not finished.
+    if (!m_jitCode)
+        return std::nullopt;
+
     if (auto* pcToCodeOriginMap = m_jitCode->pcToCodeOriginMap()) {
         if (std::optional<CodeOrigin> codeOrigin = pcToCodeOriginMap->findPC(pc))
             return codeOrigin;
