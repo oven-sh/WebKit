@@ -1818,13 +1818,13 @@ static void emitSharedReadAtSite(StubAssembler& jit, StubKey readsByName)
         isOther.link(&jit);
     };
     hasRarerForm.link(&jit);
+    Jump isInExtension = branchIfForm(Form::OwnFieldInExtension);
     armFor(Form::ExtraValueInStorage, [&] {
         loadExtraPropertiesIntoKey();
         jit.signExtend32ToPtr(operand, operand);
         returnWordInStorageOf(key, operand);
     });
     Jump hasIndexBesideForm = jit.branch32(CCallHelpers::Above, key, TrustedImm32(SiteAnswers::formMask));
-    Jump isInExtension = branchIfForm(Form::OwnFieldInExtension);
     armFor(Form::OwnValueInCell, [&] { returnWord(receiver, operand, CCallHelpers::TimesOne); });
     Jump isNarrowReference = branchIfForm(Form::OwnNarrowReferenceInCell);
     Jump isInt32 = branchIfForm(Form::OwnInt32InCell);
