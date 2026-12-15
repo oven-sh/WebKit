@@ -8096,9 +8096,52 @@ static ValueID valueBehindCastsAndChecks(const BodyIndex& index, ValueID value)
     return value;
 }
 
-static std::optional<HandlerOfProxies> handlerWrittenAt(const Program& program, const BodyIndex& index, ValueID value)
+static const BodyIndex* bodyThatAssignsConstant(const Program& program, const BodyIndexTable& bodies, VariableID variable, ValueID& assigned)
 {
+    if (variable.index() >= program.variables.size() || !program.at(variable).flags.contains(VariableFlags::IsImmutable) || !program.at(variable).module)
+        return nullptr;
+    FunctionID body = program.at(program.at(variable).module).body;
+    const BodyIndex* index = body ? bodies.find(body) : nullptr;
+    for (uint32_t place = 0; index && place < index->numberOfValues(); ++place) {
+        ValueID id(place);
+        if (index->isParameter(id) || index->opcodeOf(id) != Opcode::PutModuleVariable)
+            continue;
+        auto store = index->value(id).as<Opcode::PutModuleVariable>();
+        if (store.variable() != variable)
+            continue;
+        assigned = store.valueOperand();
+        return index;
+    }
+    return nullptr;
+}
+
+static std::optional<HandlerOfProxies> handlerOfClass(const InputsOfProgramFacts& inputs, const BodyIndex& index, ValueID construction)
+{
+    const Program& program = inputs.program;
+    ValueID callee = valueBehindCastsAndChecks(index, index.value(construction).as<Opcode::Construct>().calleeOperand());
+    if (!callee || index.isParameter(callee) || index.opcodeOf(callee) != Opcode::GetModuleVariable)
+        return std::nullopt;
+    ValueID assigned;
+    const BodyIndex* body = bodyThatAssignsConstant(program, inputs.bodies, index.value(callee).as<Opcode::GetModuleVariable>().variable(), assigned);
+    if (!body)
+        return std::nullopt;
+    assigned = valueBehindCastsAndChecks(*body, assigned);
+    while (!body->isParameter(assigned) && body->opcodeOf(assigned) == Opcode::FinishClass)
+        assigned = valueBehindCastsAndChecks(*body, body->value(assigned).operand(0));
+    if (body->isParameter(assigned) || body->opcodeOf(assigned) != Opcode::NewClass)
+        return std::nullopt;
+    LayoutID layout = body->value(assigned).as<Opcode::NewClass>().layout();
+    if (!layout)
+        return std::nullopt;
+    return HandlerOfProxies { layout, inputs.linked.findWrittenMethod(program, layout, program.keyOf(BuiltinNames::get)), inputs.linked.findWrittenMethod(program, layout, program.keyOf(BuiltinNames::set)) };
+}
+
+static std::optional<HandlerOfProxies> handlerWrittenAt(const InputsOfProgramFacts& inputs, const BodyIndex& index, ValueID value)
+{
+    const Program& program = inputs.program;
     ValueID literal = valueBehindCastsAndChecks(index, value);
+    if (literal && !index.isParameter(literal) && index.opcodeOf(literal) == Opcode::Construct)
+        return handlerOfClass(inputs, index, literal);
     if (!literal || index.isParameter(literal) || index.opcodeOf(literal) != Opcode::NewObject)
         return std::nullopt;
     HandlerOfProxies handler { index.value(literal).as<Opcode::NewObject>().layout() };
@@ -8128,21 +8171,11 @@ static std::optional<HandlerOfProxies> handlerWrittenAt(const Program& program, 
     return handler;
 }
 
-static std::optional<HandlerOfProxies> handlerInVariable(const Program& program, const BodyIndexTable& bodies, VariableID variable)
+static std::optional<HandlerOfProxies> handlerInVariable(const InputsOfProgramFacts& inputs, VariableID variable)
 {
-    if (variable.index() >= program.variables.size() || !program.at(variable).flags.contains(VariableFlags::IsImmutable) || !program.at(variable).module)
-        return std::nullopt;
-    FunctionID body = program.at(program.at(variable).module).body;
-    const BodyIndex* index = body ? bodies.find(body) : nullptr;
-    for (uint32_t place = 0; index && place < index->numberOfValues(); ++place) {
-        ValueID id(place);
-        if (index->isParameter(id) || index->opcodeOf(id) != Opcode::PutModuleVariable)
-            continue;
-        auto store = index->value(id).as<Opcode::PutModuleVariable>();
-        if (store.variable() == variable)
-            return handlerWrittenAt(program, *index, store.valueOperand());
-    }
-    return std::nullopt;
+    ValueID assigned;
+    const BodyIndex* index = bodyThatAssignsConstant(inputs.program, inputs.bodies, variable, assigned);
+    return index ? handlerWrittenAt(inputs, *index, assigned) : std::nullopt;
 }
 
 class FinderOfProxies {
@@ -8192,8 +8225,14 @@ ProxiesInSight::NumberOfHandler FinderOfProxies::numberOfHandlerGivenTo(const Bo
     ValueID given = valueBehindCastsAndChecks(index, construction.argumentsOperands()[1]);
     if (!given || index.isParameter(given))
         return ProxiesInSight::none;
-    std::optional<HandlerOfProxies> handler = index.opcodeOf(given) == Opcode::GetModuleVariable ? handlerInVariable(m_program, m_inputs.bodies, index.value(given).as<Opcode::GetModuleVariable>().variable()) : handlerWrittenAt(m_program, index, given);
-    return handler ? m_found.add(*handler) : ProxiesInSight::none;
+    VariableID variable = index.opcodeOf(given) == Opcode::GetModuleVariable ? index.value(given).as<Opcode::GetModuleVariable>().variable() : VariableID();
+    std::optional<HandlerOfProxies> handler = variable ? handlerInVariable(m_inputs, variable) : handlerWrittenAt(m_inputs, index, given);
+    if (!handler)
+        return ProxiesInSight::none;
+    NumberOfHandler number = m_found.add(*handler);
+    if (variable)
+        m_found.keepInVariable(variable, number);
+    return number;
 }
 
 ProxiesInSight::NumberOfHandler FinderOfProxies::numberOfHandlerOf(FunctionID function, const BodyIndex& index, ValueID id, std::span<const NumberOfHandler> held)
@@ -8218,6 +8257,10 @@ ProxiesInSight::NumberOfHandler FinderOfProxies::numberOfHandlerOf(FunctionID fu
         if (NumberOfHandler number = value.isFreeName() ? ProxiesInSight::none : held[value.objectOperand().index()])
             return m_found.at(number).get ? m_found.numberReturnedBy(m_found.at(number).get) : ProxiesInSight::none;
         return m_program.at(function).module ? m_found.numberInField(m_program.at(function).module, value.key()) : ProxiesInSight::none;
+    case Opcode::ElemGet: {
+        NumberOfHandler number = held[value.objectOperand().index()];
+        return number && m_found.at(number).get ? m_found.numberReturnedBy(m_found.at(number).get) : ProxiesInSight::none;
+    }
     default:
         return ProxiesInSight::none;
     }

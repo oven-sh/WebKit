@@ -14187,7 +14187,7 @@ static GuessOpened openGuessAtOperationForGuesses(Walker& walker, const BodyValu
         return askBytesOfMembersReadOffBuiltins(walker, operation, holder) ? GuessOpened::WithArms : GuessOpened::None;
     if (opcodesThatOpenGuessOfKeyOrdersTakes.contains(opcode) && nameMayOpenGuessOfKeyOrdersForGuesses(walker, operation) && openGuessOfKeyOrders(walker, operation))
         return GuessOpened::WithArms;
-    if (isInLoop && (opcode == Opcode::PropGet || opcode == Opcode::PropSet || (opcode == Opcode::ElemGet && hasIntegerConstantKey(walker.currentBodyIndex(), operation))) && (mayNameProxy(walker.currentBodyIndex(), operation.objectOperand()) || findHandlerOfProxyExpectedAt(walker, operation.objectOperand())) && accessThroughKnownProxy(walker, operation))
+    if ((opcode == Opcode::PropGet || opcode == Opcode::PropSet || (opcode == Opcode::ElemGet && hasIntegerConstantKey(walker.currentBodyIndex(), operation))) && ((isInLoop && mayNameProxy(walker.currentBodyIndex(), operation.objectOperand())) || findHandlerOfProxyExpectedAt(walker, operation.objectOperand())) && accessThroughKnownProxy(walker, operation))
         return GuessOpened::WithArms;
     if (opcode == Opcode::ElemGet && isInLoop && callGetterExpectedAtRead(walker, operation))
         return GuessOpened::WithArms;

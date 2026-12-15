@@ -157,6 +157,7 @@ class ProxiesInSight {
 public:
     bool isEmpty() const { return m_handlers.isEmpty(); }
     const HandlerOfProxies* inVariable(VariableID variable) const LIFETIME_BOUND { return find(m_variables, variable.index()); }
+    const HandlerOfProxies* keptInVariable(VariableID variable) const LIFETIME_BOUND { return find(m_keptHandlers, variable.index()); }
     const HandlerOfProxies* inField(ModuleID module, PropertyKeyID key) const LIFETIME_BOUND { return find(m_fields, placeOf(module, key)); }
     const HandlerOfProxies* returnedBy(FunctionID function) const LIFETIME_BOUND { return find(m_results, function.index()); }
     const HandlerOfProxies* inEntryParameter(FunctionID function, uint32_t parameter) const LIFETIME_BOUND { return find(m_parameters, placeOf(function, parameter)); }
@@ -176,6 +177,7 @@ public:
     NumberOfHandler numberInEntryParameter(FunctionID function, uint32_t parameter) const { return m_parameters.get(placeOf(function, parameter)); }
     const HandlerOfProxies& at(NumberOfHandler number) const LIFETIME_BOUND { return m_handlers[number - 1]; }
     bool putInVariable(VariableID variable, NumberOfHandler handler) { return m_variables.add(variable.index(), handler).isNewEntry; }
+    void keepInVariable(VariableID variable, NumberOfHandler handler) { m_keptHandlers.add(variable.index(), handler); }
     bool putInField(ModuleID module, PropertyKeyID key, NumberOfHandler handler) { return m_fields.add(placeOf(module, key), handler).isNewEntry; }
     bool putInEntryParameter(FunctionID function, uint32_t parameter, NumberOfHandler handler) { return m_parameters.add(placeOf(function, parameter), handler).isNewEntry; }
     bool returnFrom(FunctionID function, NumberOfHandler handler) { return m_results.add(function.index(), handler).isNewEntry; }
@@ -192,6 +194,7 @@ private:
 
     Vector<HandlerOfProxies> m_handlers;
     Places m_variables;
+    Places m_keptHandlers;
     Places m_fields;
     Places m_results;
     Places m_parameters;
