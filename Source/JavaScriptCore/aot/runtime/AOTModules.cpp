@@ -12919,13 +12919,27 @@ bool ModuleNamespace::isHiddenExport(unsigned index) const
     return (entry.isFromStarExport && modules().isExportAmbiguous(m_module, index)) || modules().isLeftOut(m_module, index, Modules::TablesBehindStars::MayLackName);
 }
 
+static bool tryReplaceStructureOfNamespace(VM& vm, ModuleNamespace* object)
+{
+    ModuleLocker moduleLocker;
+    // Against a thread that adds a private name. Waiting for a CellLocker would lend the lock of the modules to a reader.
+    SharedCellLocker threadLocker { object };
+    Structure* old = object->structure();
+    if (isValidOffset(old->maxOffset()) || old->isBrandedStructure())
+        return false;
+    bool mayBePrototype = old->mayBePrototype();
+    Structure* structure = ModuleNamespace::createStructure(vm, object->realm(), old->storedPrototype(), !old->isStructureExtensible());
+    // Otherwise the next structure of an heir locks the namespace under a lock of the engine: lock rule 7 of docs/Threads.md.
+    structure->setMayBePrototype(mayBePrototype);
+    object->setStructure(vm, structure);
+    return true;
+}
+
 void ModuleNamespace::ensureOwnStructure(VM& vm)
 {
     ModuleLocker moduleLocker;
-    if (hasOwnStructure() || isValidOffset(structure()->maxOffset()) || structure()->isBrandedStructure())
-        return;
-    setStructure(vm, createStructure(vm, realm(), structure()->storedPrototype(), !structure()->isStructureExtensible()));
-    m_hasOwnStructure = true;
+    if (!hasOwnStructure() && tryReplaceStructureOfNamespace(vm, this))
+        m_hasOwnStructure = true;
 }
 
 template<typename Visitor>
@@ -13080,12 +13094,8 @@ void ModuleNamespace::replaceDynamicExports(VM& vm, const DynamicExports& dynami
 
 void ModuleNamespace::leaveStructureThatCachesKnow(VM& vm)
 {
-    if (!m_hasOwnStructure)
-        return;
-    if (isValidOffset(structure()->maxOffset()) || structure()->isBrandedStructure())
+    if (m_hasOwnStructure && !tryReplaceStructureOfNamespace(vm, this))
         convertToDictionary(vm);
-    else
-        setStructure(vm, createStructure(vm, realm(), structure()->storedPrototype(), !structure()->isStructureExtensible()));
 }
 
 JSValue ModuleNamespace::capturedValueWithoutAllocating(UniquedStringImpl* name) const

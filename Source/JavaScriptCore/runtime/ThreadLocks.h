@@ -130,6 +130,7 @@ public:
 
 // Like CellLocker, for code that changes nothing. Several threads can hold it at once. Two changes are made under it: a RegExp's
 // lastIndex is stored, and an element or a hole of an array is overwritten with a value that fits the array's shape. So read each once.
+// The structure of a compiled module's namespace can be replaced too: see "Named properties" in docs/Threads.md.
 // A CellLocker of the same cell inside it can let other threads change the cell before it has the lock.
 class SharedCellLocker : public ThreadLocker {
 public:

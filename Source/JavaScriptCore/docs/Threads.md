@@ -248,6 +248,8 @@ In a compiled program, an object that the sharing analysis finds only one thread
 Whatever changes an object's structure, its property storage or a value in it holds `CellLocker`. A store locks its receiver and
 reads each prototype under `SharedCellLocker`. Code that goes from a structure to an offset to the storage holds one of the two
 from the load of the structure on. `--validateCellLocks=1` reports code that does not, with a single thread.
+The namespace of a compiled module is an exception. While its structure has no properties and no brand, an equal one can replace it under `SharedCellLocker` and
+the lock of the modules. That shared lock can be borrowed, so only the lock of the modules keeps such a structure in place.
 
 A read without the lock loads the structure, the storage and the value, and then needs the object to be unlocked and to have the
 same structure. That is enough because of these rules:
