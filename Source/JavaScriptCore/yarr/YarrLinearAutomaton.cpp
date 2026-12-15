@@ -76,6 +76,9 @@ size_t LinearAutomaton::cacheSizeInBytes() const
 
 JSRegExpResult LinearAutomaton::run(StringView subject, unsigned start, std::span<int> output)
 {
+    // It takes a transition to pay for a new start state, and to clear the cache that it fills.
+    if (m_matcher.credit() <= 0)
+        return JSRegExpResult::ErrorHitLimit;
     auto runOn = [&](auto characters) {
         return m_program.direction == Forward ? runInDirection<Forward>(characters, start, output) : runInDirection<Backward>(characters, start, output);
     };

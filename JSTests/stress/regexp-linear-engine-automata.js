@@ -54,10 +54,20 @@ checkStepsPerCharacter(/(?=.*d)c/, letters, 1, 2);
 checkStepsPerCharacter(new RegExp(`^(?:.*c|(?:${"(a)?,".repeat(20)})*$)`), fields, 1, 8);
 
 // More symbols than fit in a byte, and more tags than LinearInstruction::bitOfTag() tells apart.
-const characters = Array.from({ length: 300 }, (_, i) => String.fromCharCode(0x4e00 + i));
-const behind = new RegExp(characters.map(character => `(?<=${character})(!)`).join("|"));
+const characters = Array.from({ length: 16000 }, (_, i) => String.fromCharCode(0x4e00 + i));
+const behind = new RegExp(characters.slice(0, 300).map(character => `(?<=${character})(!)`).join("|"));
 for (const i of [0, 30, 31, 32, 255, 256, 299]) {
     const groups = behind.exec(`!${characters[i]}!`)?.slice(1);
     if (groups?.[i] !== "!" || groups.join("") !== "!")
         throw new Error(`wrong groups behind character ${i}`);
 }
+
+// Behind each of the characters a match begins in another state, and a turn is too short to pay for one.
+const manyStarts = new RegExp(Array.from({ length: 14 }, (_, bit) => `(?<=[${characters.filter((_, i) => i >> bit & 1).join("")}])!`).join("|"), "y");
+for (let i = 1; i < 400; ++i) {
+    manyStarts.lastIndex = 1;
+    if (!manyStarts.test(characters[i] + "!"))
+        throw new Error(`no match behind character ${i}`);
+}
+if (sizeOfRegExps() > 3000000)
+    throw new Error("start states have outgrown the cache");
