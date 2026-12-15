@@ -413,7 +413,13 @@ bool accessThroughKnownProxy(Walker& walker, const BodyValue& access)
     bool handlerListsName = plan.slots().findField(program, layoutOfHandler, nameOfTrap).has_value();
     std::optional<FieldIndex> fieldOfTrap = findSlotOfValue(layoutOfHandler, nameOfTrap);
     std::optional<FieldIndex> field = hasNoTrap ? findSlotOfValue(layoutOfTarget, key) : fieldOfTrap;
-    const bool trapIsMethodOfClass = trap && !handlerListsName && findMethodAboveProvenType(walker, types.forLayout(layoutOfHandler), nameOfTrap);
+    Vector<MemberConditionRecord, 4> guardsOfTrap;
+    const bool mayBeMethodOfClass = trap && !handlerListsName;
+    const bool trapIsProven = mayBeMethodOfClass && findMethodAboveProvenType(walker, types.forLayout(layoutOfHandler), nameOfTrap);
+    const bool trapIsGuarded = mayBeMethodOfClass && !trapIsProven && methodDeclaredAboveObjects(walker, layoutOfHandler, nameOfTrap) == trap && findGuardsOfMethodAboveObjectsOf(walker, types.forLayout(layoutOfHandler), nameOfTrap, guardsOfTrap) && std::ranges::none_of(guardsOfTrap, [](const MemberConditionRecord& guard) {
+        return guard.kind == MemberConditionKind::MemberAssigned;
+    });
+    const bool trapIsMethodOfClass = trapIsProven || trapIsGuarded;
     if ((!field && !trapIsMethodOfClass) || (handlerListsName && !fieldOfTrap))
         return false;
     if (hasNoTrap && (!recordFindsNothingAbove(walker, layoutOfHandler, nameOfTrap) || (!handlerListsName && std::ranges::contains(walker.facts().linked().appendedKeysOf(layoutOfHandler), nameOfTrap))))
@@ -593,6 +599,22 @@ bool accessThroughKnownProxy(Walker& walker, const BodyValue& access)
     if (goesOn) {
         if (targetHasLayout)
             walker.state().recordCellFacts(target, factsBindingNoAnswer | OptionSet<CellFact> { CellFact::NotFrozen });
+        if (trapIsGuarded) {
+            Draft plain(Opcode::HasNoExtraProperties, origin);
+            plain.setObjectOperand(handler);
+            plain.setHasNoFieldOutsideSlot(true);
+            goesOn = !!continueIfCheckPasses(WTF::move(plain), asWritten);
+            if (goesOn) {
+                Draft test(Opcode::HasLayoutPrototype, origin);
+                test.setObjectOperand(handler);
+                goesOn = !!continueIfCheckPasses(WTF::move(test), asWritten);
+            }
+            if (goesOn) {
+                Draft look(Opcode::AreMembersUnchanged, origin);
+                look.setConditions(guardsOfTrap.span());
+                goesOn = !!continueIfCheckPasses(WTF::move(look), asWritten);
+            }
+        }
         if (!trapIsMethodOfClass) {
             Draft look(Opcode::IsSlotFilled, origin);
             fillSlotOperationInKeyOrdersAccessors(walker, look, handler, FieldReference { layoutOfHandler, *field }, nameOfTrap);
@@ -600,7 +622,13 @@ bool accessThroughKnownProxy(Walker& walker, const BodyValue& access)
         }
     }
     Reference closure;
-    if (goesOn) {
+    if (goesOn && trapIsGuarded) {
+        Draft made(Opcode::NewClosure, origin);
+        walker.chooseConservativeFields(made);
+        made.setFunction(trap);
+        made.setIsHeldByClosureTable(true);
+        closure = walker.build(WTF::move(made));
+    } else if (goesOn) {
         Reference held;
         if (trapIsMethodOfClass)
             held = readMethodAboveProvenObject(walker, handler, nameOfTrap, origin);
