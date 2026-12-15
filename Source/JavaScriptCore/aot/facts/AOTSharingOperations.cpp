@@ -191,7 +191,7 @@ void Flow::followModules()
                 exposeModule(entry.module);
         }
     }
-    bool mayStartWorker = !facts.workerEntries().empty() || !facts.workerStartsWithoutName().isEmpty() || !facts.tables().program.workerStartsFromURLs.isEmpty();
+    bool mayStartWorker = isSeenToStartWorker();
     BitVector runsUnseenCode;
     for (const UnseenCodeRecord& record : facts.unseenCode()) {
         if (record.witness.function != Wire::none)

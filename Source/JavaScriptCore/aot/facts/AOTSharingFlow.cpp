@@ -109,8 +109,8 @@ Flow::Flow(const Facts& facts, const Limits& limits)
         const BuiltinUseRecord* use = findFactRow(facts.builtinUses(), entry.builtin.index(), &BuiltinUseRecord::builtin);
         mayListenForUncaught |= use && hasFlag(use->uses, BuiltinUse::Called);
     }
-    // With --unhandled-rejections the library warns of them.
-    bool warnsOfRejections =  std::ranges::any_of(program.builtinsUsedAtStart, [&](auto& use) { return builtins.tokenOf(use.builtin) == "WarningsOfRejections"_s; });
+    // With --unhandled-rejections the library warns of them. A Worker calls custom inspect methods, which printerOf() does not follow.
+    bool hostListens = isSeenToStartWorker() || std::ranges::any_of(program.builtinsUsedAtStart, [&](auto& use) { return builtins.tokenOf(use.builtin) == "WarningsOfRejections"_s; });
     whenFilled(m_climbsFromUnknown, [this] {
         watch(storedKeysOf(m_writesToUnknown), [this](Object place) { add(willStoreIn(m_writesToPrototypes, places[place.index()].key), unknownProperty); });
     });
@@ -125,13 +125,13 @@ Flow::Flow(const Facts& facts, const Limits& limits)
                 letThreadsSeeEscapeOf(error);
         });
     });
-    mayListenForUncaught |= warnsOfRejections || facts.unseenCodeCanRun();
+    mayListenForUncaught |= hostListens || facts.unseenCodeCanRun();
     for (const Module& module : program.modules) {
         BuiltinID entry = module.runtimeModule ? builtins.namespaceOf(module.runtimeModule) : BuiltinID();
         mayHookModulesForThreads |= entry && builtins.has(BuiltinMark::HooksModulesForThreads, entry) && (!module.body || facts.mayBeReached(module.body));
     }
     prepareLocalCode();
-    if (warnsOfRejections)
+    if (hostListens)
         raise(m_hasListeners);
     if (facts.unseenCodeCanRun()) {
         add(m_hooksStackTraces, unknownObject);
