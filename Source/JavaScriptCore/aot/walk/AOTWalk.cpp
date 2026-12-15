@@ -4966,7 +4966,7 @@ Reference Walker::build(Draft&& draft, const Effects* foundByCaller)
             bool mayLeaveLoop = !neverLeaveLoops.contains(draft.opcode) && ((!effects.mayThrow && effects.writes.isEmpty()) || mayLeaveLoopsDespiteEffects.contains(draft.opcode) || isFirstStep || (draft.opcode == Opcode::NewClosure && draft.isHeldByClosureTable()));
             std::optional<uint32_t> loop = mayLeaveLoop ? findLoopToBuildInFrontOf(draft, effects, proven) : std::nullopt;
             if (loop && hasThreads()) [[unlikely]]
-                loop = SharedAccesses::limitHoisting(*this, draft, proven, *loop);
+                loop = SharedAccesses::limitHoisting(*this, draft, effects, proven, *loop);
             if (loop && excludesInitialPrimitive(draft, proven)) {
                 std::optional<uint32_t> ofOwnFrame = findLoopThatReaderVouchesFor(draft, *loop);
                 if (ofOwnFrame != loop) {
@@ -8591,6 +8591,8 @@ void Walker::enterLoopHeadForOneThread(BlockID inputHead)
     closeEdgesInto(preheader, inputHead, edges.span(), false);
     if (m_hasFailed)
         return;
+    if (hasThreads()) [[unlikely]]
+        SharedAccesses::beginFrontOfLoop(*this, inputHead);
 
     if (!m_generatorsWalkedInConsumers.isEmpty()) [[unlikely]]
         chooseInlineFrameOfStep();
@@ -8606,11 +8608,12 @@ void Walker::enterLoopHeadForOneThread(BlockID inputHead)
         takePassedGeneratorForLoop(inputHead);
     if (!loopStepsGeneratorTaken(inputHead) && (writeOutTurnsOfLoop(inputHead, entering.span()) || unrollOverListedKeys(inputHead, entering.span()) || writeOutTurnsOfForIn(inputHead, entering.span()) || writeOutTurnsOfForOf(inputHead, entering.span())))
         return;
-    if (!hasOpenTrialVisit(frameIndex, inputHead) && !m_loopsInFinalBuild.contains(std::pair { static_cast<uint32_t>(frameIndex), inputHead }))
+    bool mayWriteAhead = !hasThreads() || SharedAccesses::mayTryLoop(*this, inputHead);
+    if (mayWriteAhead && !hasOpenTrialVisit(frameIndex, inputHead) && !m_loopsInFinalBuild.contains(std::pair { static_cast<uint32_t>(frameIndex), inputHead }))
         reserveRoomOfListsThatLoopFills(*this, inputHead, entering.span());
     if (m_hasFailed || isUnreachable())
         return;
-    if (!hasOpenTrialVisit(frameIndex, inputHead) && !m_loopsInFinalBuild.contains(std::pair { static_cast<uint32_t>(frameIndex), inputHead })) {
+    if (mayWriteAhead && !hasOpenTrialVisit(frameIndex, inputHead) && !m_loopsInFinalBuild.contains(std::pair { static_cast<uint32_t>(frameIndex), inputHead })) {
         bool isMoved = copyElementsBeforeLoop(*this, inputHead, entering);
         for (uint32_t index = 0; isMoved && index < numberOfParameters; ++index)
             entryTypes[index] = ownTypeOf(entering[index]);

@@ -696,6 +696,9 @@ Node BodyFollower::followStepOfIterator(const BodyValue& value, BuiltinName meth
 {
     Flow& flow = m_flow;
     flow.at(m_step).partner = m_stepsOfValues[originOf(value.iteratorOperand()).index()];
+    // For Graph::UseOfValue: the walk steps through the list itself.
+    if (ValueID open = originOf(value.iteratorOperand()); !m_body.isParameter(open) && m_body.opcodeOf(open) == Opcode::IteratorOpen)
+        use(m_body.value(open).iterableOperand());
     Node iterator = use(value.iteratorOperand());
     Node result = flow.invoke(m_step, iterator, method, { sent });
     bool waits = value.iteratorKind() == IteratorKind::Async;

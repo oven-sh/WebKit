@@ -11,6 +11,8 @@
 
 namespace JSC { namespace AOT { namespace Typed {
 
+inline constexpr AbstractHeapSet heapsOfSharedVariables { AbstractHeap::ModuleVariables, AbstractHeap::EnvironmentFields };
+
 // The walk of a program with threads. An input operation that meets other threads (Sharing::Shared) is walked as if it stood
 // between two calls that write what it touches: it finds nothing known of that, leaves nothing known, and the loops around
 // it count it as written. Every other operation is left alone.
@@ -23,6 +25,8 @@ public:
     static SharingLedger* ledgerOf(const Walker& walker) { return walker.m_sharing.ledger.get(); }
     static bool walkThroughChain(Walker&, const BodyValue&);
     static void enterLoopHead(Walker&, BlockID inputHead);
+    static void beginFrontOfLoop(Walker&, BlockID inputHead);
+    static std::shared_ptr<const EarlyAccesses> earlyAccessesOfLoopBeingEntered(Walker&);
 
     // What didPass() takes to tell an operation that was walked from one that was settled along with another.
     static uint32_t beginStretch(Walker&);
@@ -43,16 +47,7 @@ public:
     // Another thread may do a first store while this one is in a loop. Gives the read if it has left the loops behind a test for that store.
     static Reference tryHoistReadOfLateBinding(Walker&, Draft&, const Effects&, TypeID proven);
     // The outermost loop, no further out than the one given, in front of which the draft reads what it would read where it stands.
-    static std::optional<uint32_t> limitHoisting(Walker&, const Draft&, TypeID proven, uint32_t loop);
-    // In front of a loop whose turns may call another function or none, an access of the callee, or to what it hands back, would be made to
-    // an object or on a thread for which the analysis has not followed the call. So from here on, no access leaves such a loop.
-    static void willInline(Walker&, const BodyValue& call, FunctionID callee);
-    // Likewise for an object that the walk may get back from a holder or a built-in which the analysis has not seen it go to.
-    static void noteObjectsHandedOn(Walker&, const BodyValue&);
-    // Whether accesses may be built for a call in the loop that is about to be entered.
-    static bool mayLookAheadInto(Walker&, const BodyValue& call, FunctionID callee);
-    // Of the open loops, from the outermost.
-    static uint32_t numberOfLoopsThatChooseCallee(Walker&, const BodyValue& call, FunctionID callee);
+    static std::optional<uint32_t> limitHoisting(Walker&, const Draft&, const Effects&, TypeID proven, uint32_t loop);
 
     // An object keeps its layout, so outside a burst a shared operation may ask for that in front of its loop, but for no more.
     static bool mayAskOnlyForLayoutHere(Walker&);

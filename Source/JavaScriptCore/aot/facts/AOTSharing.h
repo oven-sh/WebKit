@@ -22,10 +22,13 @@ struct SharingRemarkRecord;
 namespace Typed {
 
 class BodyIndex;
-class BodyValue;
 class Facts;
 class Program;
 struct SharingTables;
+
+namespace SharingAnalysis {
+struct Graph;
+}
 
 // What other threads can do to an object, a field or a variable.
 enum class Sharing : uint8_t {
@@ -48,11 +51,6 @@ enum class SharedKind : uint8_t {
     Object, // Of any kind.
 };
 constexpr size_t numberOfSharedKinds = static_cast<size_t>(SharedKind::Object) + 1;
-
-// Whether the analysis has followed an operation into a function, in all activations of the caller.
-enum class FollowedCall : uint8_t { NotAlways, ForSomeReceivers, Always };
-// The operand in which the operation looks for a method or an accessor, if any.
-ValueID receiverOfFollowedCall(const BodyValue&);
 
 // Everything is Confined in a program that starts no thread. Whatever the analysis knows nothing of is Shared.
 // Strings are not followed: in a program with threads any string may be in use by several.
@@ -77,10 +75,6 @@ public:
 
     // The same, with everything that the function can call.
     Sharing ofCall(FunctionID function) const { return m_tables ? lookUpCall(function) : Sharing::Confined; }
-    // What is said of the callee holds for the objects and the threads of the calls that were followed, and for no others.
-    FollowedCall hasFollowed(FunctionID caller, const BodyIndex&, ValueID call, FunctionID callee) const;
-    // In some activation the value is never an object, so what is stored in it or passed to it was not followed.
-    bool lacksObjectsSomewhere(FunctionID, const BodyIndex&, ValueID) const;
     // A function of the library that is the code of a built-in, or a part of it. What is said of its operations holds for all of
     // its callers together. Where it is inlined, what is said of the operation that it is inlined for holds too.
     bool standsForBuiltin(FunctionID function) const { return m_tables && lookUpStandsForBuiltin(function); }
@@ -126,6 +120,9 @@ public:
 
     // The analysis knows where the closures of the function go, and nothing calls them. The other answers still say the worst of it.
     bool isNeverCalled(FunctionID) const;
+
+    // Only with threads. Empty without the analysis.
+    const SharingAnalysis::Graph& graph() const;
 
     // The analysis did not run or did not finish, so the answers rest on no fact of Link.
     bool sharesEverything() const;

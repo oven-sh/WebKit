@@ -316,6 +316,7 @@ void Code::reset(CodeUnit unit)
     m_valuesThatFoldedArithmeticGives.shrink(0);
     m_pollsWithFates.shrink(0);
     m_bursts = nullptr;
+    m_listsReadableEarly.shrink(0);
     m_opcodesOfValues = { };
     m_numberOfFrameWords = 0;
     m_hasHandlers = false;

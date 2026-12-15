@@ -1086,6 +1086,8 @@ public:
 
     std::span<const FactUse> factUses() const LIFETIME_BOUND { return m_factUses.span(); }
     std::span<const PollWithFate> pollsWithFates() const LIFETIME_BOUND { return m_pollsWithFates.span(); }
+    // With threads: whether the list of the push or pop that ends the block may be read on the way into the loop.
+    bool isListReadableEarly(BlockID call, BlockID head) const { return m_listsReadableEarly.contains(std::pair { call, head }); }
     const Bursts* bursts() const { return m_bursts.get(); }
 
     bool hasHandlers() const { return m_hasHandlers; }
@@ -1216,6 +1218,7 @@ public:
     ValueID prepend(BlockID, Operation);
     void removeStore(ValueID);
     void markShared(ValueID);
+    void noteListReadableEarly(BlockID call, BlockID head) { m_listsReadableEarly.append({ call, head }); }
     void setBursts(std::shared_ptr<const Bursts> bursts) { m_bursts = WTF::move(bursts); }
     void noteEffectsBelieved(ValueID, const Effects&);
     void noteTestsPassedFor(ValueID, const PassedTest&);
@@ -1385,6 +1388,7 @@ private:
     Vector<ValueID> m_valuesThatFoldedArithmeticGives;
     Vector<PollWithFate> m_pollsWithFates;
     std::shared_ptr<const Bursts> m_bursts;
+    Vector<std::pair<BlockID, BlockID>> m_listsReadableEarly;
     struct ChangeToOlderPart {
         EdgeID closed;
         BlockID entered;

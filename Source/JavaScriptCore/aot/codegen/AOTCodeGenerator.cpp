@@ -2332,6 +2332,7 @@ void CodeGenerator::carryListStorageFrom(uint32_t storage, BlockID start, HashSe
         return operation.opcode == Opcode::LoopHint || (!traits.mayCollect() && !traits.mayRunOtherCode() && !traits.mayBeTerminated() && !traits.mayWriteObservableState());
     };
     const ValueID list = m_listStorages[storage].list;
+    const BlockID call = m_listStorages[storage].block;
     const size_t storagesBefore = m_listStorages.size();
     size_t storagesRead = storagesBefore;
     auto noteRead = [&] {
@@ -2342,6 +2343,17 @@ void CodeGenerator::carryListStorageFrom(uint32_t storage, BlockID start, HashSe
     };
     auto isCarriedInto = [&](BlockID join) {
         return joinsOfLists.contains(joinOfList(join)) || std::ranges::any_of(m_listStorages.span().subspan(storagesBefore), [&](const ListStorage& other) { return other.block == join; });
+    };
+    auto mayLoadOnWayInto = [&](BlockID join) {
+        if (code().at(join).isLoopHead)
+            return code().isListReadableEarly(call, join);
+        // Any other rare code may hand the list to another thread.
+        BlockID miss = code().at(code().at(call).terminator.miss()).to;
+        for (EdgeID id = code().at(join).firstEdgeIn(); id; id = code().at(id).nextInto()) {
+            if (BlockID source = code().at(id).from; code().isReached(source) && blockDominates(miss, source))
+                return m_singlePredecessors[miss.index()] == call;
+        }
+        return false;
     };
     BlockID block = start;
     for (unsigned steps = 0; steps < mostBlocks; ++steps) {
@@ -2377,6 +2389,9 @@ void CodeGenerator::carryListStorageFrom(uint32_t storage, BlockID start, HashSe
         if (m_singlePredecessors[next.index()] != block) {
             bool mayMeet = terminator.kind == TerminatorKind::Jump && (isJoinWithRareCode(next) || isBackEdgeOfSimpleLoop(block, next)) && isKnownAtEveryEdgeInto(next, list);
             if (!mayMeet || isCarriedInto(next))
+                break;
+            // The other way in loads the storage, for a read that may never come.
+            if (program().usesThreads && !mayLoadOnWayInto(next))
                 break;
             ListStorage met;
             met.list = list;

@@ -26,7 +26,6 @@
 #include "AOTWalkKnown.h"
 #include "AOTWalkListReadsInLoops.h"
 #include "AOTWalkNumberGuesses.h"
-#include "AOTWalkSharing.h"
 #include "AOTWalkSortKeys.h"
 #include <algorithm>
 #include <wtf/Scope.h>
@@ -4479,8 +4478,6 @@ bool Walker::walkInline(const BodyValue& call, FunctionID callee, std::span<cons
         .calledBuiltin = !isConstruction && function.isHiddenInStackTraces() ? site.calledBuiltin() : BuiltinID(),
     });
 
-    if (hasThreads()) [[unlikely]]
-        SharedAccesses::willInline(*this, call, callee);
     Frame& frame = m_frames.appendNew();
     frame.function = callee;
     frame.body = &body.body();

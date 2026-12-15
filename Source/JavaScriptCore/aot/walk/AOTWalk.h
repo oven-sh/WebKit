@@ -852,6 +852,7 @@ struct OtherClassBelowMixin {
 };
 
 class SharedAccessScope;
+class EarlyAccesses;
 struct SharingLedger;
 
 struct SharingOfWalk {
@@ -2649,6 +2650,7 @@ private:
     friend class ProofsHoldEverywhere;
     friend class ArgumentsMadeWhereTheyLeave;
     friend class KnownThreading;
+    friend class EarlyAccesses;
     friend class SharedAccessScope;
     friend class SharedAccesses;
     friend class SharingChecks;
@@ -4265,6 +4267,7 @@ private:
         BlockID head;
         std::shared_ptr<const ArgumentsOfEdge> entering;
         std::span<const ValueID> recordsEntering() const { return entering ? entering->span() : std::span<const ValueID>(); }
+        std::shared_ptr<const EarlyAccesses> earlyAccesses;
         Vector<BlockID, 2> earlierPreheaderBlocks;
         ValuesBuiltInFront builtInFront;
         SharedArray<uint32_t, 0, 8> tableOfBuiltInFront;
@@ -4274,7 +4277,6 @@ private:
         mutable bool hasFoundExitDominator { false };
         bool hasEntryTestInPreheader { false };
         bool hasImplicitExit { false };
-        bool keepsAccessesInTurns { false }; // See SharedAccesses::willInline().
         uint32_t implicitExitScanEnd { 0 };
         bool hasVisibleWork { false };
         uint32_t visibleWorkScanEnd { 0 };

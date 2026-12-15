@@ -8,6 +8,7 @@ aot/facts/AOTLinkListsOfFields.cpp
 aot/facts/AOTRaceAssumptions.cpp
 aot/facts/AOTSharing.cpp
 aot/facts/AOTSharingFlow.cpp
+aot/facts/AOTSharingGraph.cpp
 aot/plan/AOTFieldsStorage.cpp
 aot/stubs/AOTStubAssemblerOperationCalls.cpp
 aot/stubs/AOTStubBlob.cpp
@@ -19,6 +20,7 @@ aot/stubs/AOTStubsPropertyStoreHandlers.cpp
 aot/walk/AOTInlineBuiltinForms.cpp
 aot/walk/AOTSumOverRecords.cpp
 aot/walk/AOTWalkCopiesOwnKeys.cpp
+aot/walk/AOTWalkEarlyAccesses.cpp
 aot/walk/AOTWalkInt32Promises.cpp
 aot/walk/AOTWalkStringPieces.cpp
 aot/walk/AOTWalkUnionInstanceOf.cpp

@@ -948,9 +948,16 @@ operations are optimized as in a program without threads, and so are shared ones
     is shared, and in a closed unit unless the build has `--aot-check=Validate`.
 - **Accesses that the program never makes.** The analysis does not see them, and a shared form does not make one safe: the only thread that uses an object writes it with no lock.
   - A program with threads has no `PrefetchElements`, whose steps go by names. The prefetch for a merge of strings reads only the lists that the loop reads.
-  - An answer holds on either side of a branch, but only for the calls that were followed. So no access leaves a loop behind an inlined call that some activation of the caller
-    does not make, or not on every receiver, unless a value in front of the loop settles the callee (`SharedAccesses::willInline()`). Nor does one behind an operation that hands an object
-    to what is no object in some activation, or to a built-in that a test may have picked: the walk may get the object back. An access that is built in front of such a loop all the same is a fault of the loop.
+  - **The invariant for loops:** an access is made in front of a loop only if the analysis, had it seen that access there, would have made no other access `Shared` for it.
+    If it would have made this one `Shared`, the access must have its shared form. Of the objects that are published, a thread reads there only those that threads are seen to read.
+    So it does not matter which branch, call or fold the access came out of, or what was said of the operation that it stands for.
+  - `EarlyAccesses` checks that for each record that the walk builds there. It traces the operand through the loads that were built, back to a variable or to a value that the program
+    has computed by the time that it comes to the loop. `SharingAnalysis::Graph` has the objects of that value, what they hold, and the risk of one more access on each side.
+    An operand that cannot be traced is unsafe. A plain invariant then stays in its turn, and anything else is a fault of the loop.
+  - The back end loads a list's storage on the way into a loop that pushes or pops. It asks the same of that load (`Code::isListReadableEarly()`).
+  - A test of a structure or of a first store and a read of a binding that is stored once need no shared form. The only thread that uses an object may nuke its `StructureID`, so compiled functions clear that bit when they decode one.
+  - Not judged: tests of a type or of a cell's header, the guards of a class, a promoted variable itself, and an operand that cannot be traced where the library reads it for a loop of its own.
+    Nor is anything judged without the analysis, when every write to what two threads can reach is shared. An optimization that reads ahead outside a loop has to ask for itself.
 - **Back end.** Loads are forgotten at a shared operation. In its unit no load is made a second time or folded into an update of memory, as the second
   might find a value of another type. A loop with a shared operation is at most unrolled. A test that a slot holds its declared type loads the
   slot for the read behind it (`loadsSlotOnce()`), and the unit is compiled closed if anything comes between the two.

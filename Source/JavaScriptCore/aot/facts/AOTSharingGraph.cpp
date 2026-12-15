@@ -1,0 +1,105 @@
+/*
+ * Copyright (C) 2026 Oven, Inc. All rights reserved.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#include "config.h"
+#include "AOTSharingGraph.h"
+
+#if ENABLE(AOT)
+
+namespace JSC { namespace AOT { namespace Typed { namespace SharingAnalysis {
+
+static bool isPublishedInGraph(const Graph::OfObject& data, const Graph::Referent& referent)
+{
+    return data.isAlwaysPublished || (data.publishedBy & referent.age);
+}
+
+static bool hidesContentsInGraph(const Graph::OfObject& data, const Graph::Referent& holder, Side side)
+{
+    return holder.isNeverHandedOver || (side == Side::Thread && isPublishedInGraph(data, holder) && !data.passesOnContents);
+}
+
+std::optional<Graph::Referents> Graph::load(const Referents& holders, Key key, bool asksPrototypes, Side side) const
+{
+    Referents found;
+    MapOfWords<size_t> places;
+    auto add = [&](Object object, Age age, bool isNeverHandedOver) {
+        size_t place = places.add(object.index(), found.size()).iterator->value;
+        if (place == found.size())
+            found.append({ object, 0 });
+        found[place].age |= age;
+        found[place].isNeverHandedOver |= isNeverHandedOver;
+    };
+    auto search = [&](const Referent& holder) {
+        const OfObject& data = objects[holder.object.index()];
+        bool isPublished = isPublishedInGraph(data, holder);
+        bool isNeverHandedOver = hidesContentsInGraph(data, holder, side);
+        for (const Part& part : data.parts) {
+            if (key ? part.key != key && !(part.key.isWildcard() && part.key.kind() == key.kind()) : part.key == Slot::Prototype)
+                continue;
+            for (Object object : part.contents)
+                add(object, isPublished ? anyAge : holder.age | part.age, isNeverHandedOver);
+        }
+        if (Object unknown = data.addedByUnknownCode[side]; unknown && key.kind() != Key::Kind::Capture)
+            add(unknown, anyAge, false);
+    };
+    for (const Referent& holder : holders) {
+        const OfObject& data = objects[holder.object.index()];
+        // What a closure has captured does not escape with it.
+        if (data.addedByUnknownCode[side] == holder.object && !key.isProperty() && key.kind() != Key::Kind::Private)
+            return std::nullopt;
+        search(holder);
+        if (!asksPrototypes)
+            continue;
+        for (Object prototype : data.prototypes)
+            search({ prototype, anyAge, hidesContentsInGraph(data, holder, side) });
+        // All that a built-in prototype holds has escaped.
+        if (data.mayInheritUnknown && key != Key::element())
+            add(unknownObject, anyAge, false);
+    }
+    // It is a member of Object.prototype or of a primitive, if anything.
+    if (found.isEmpty() && asksPrototypes && key != Key::element())
+        add(unknownObject, anyAge, false);
+    if (found.containsIf([&](const Referent& referent) { return objects[referent.object.index()].isAccessor; }))
+        return std::nullopt;
+    return found;
+}
+
+Risk Graph::riskOfRead(const Referents& referents, Key key, bool asksPrototypes, Side side) const
+{
+    Risk risk = Risk::None;
+    auto ask = [&](const Referent& referent, BySide<Risk> OfObject::* ofWhole) {
+        const OfObject& data = objects[referent.object.index()];
+        if (referent.isNeverHandedOver && data.mayBeKeptByAnother[side])
+            risk = Risk::Unsafe;
+        if (!isPublishedInGraph(data, referent))
+            return;
+        risk = std::max(risk, key ? (data.*ofWhole)[side] : data.ofReadOfAnyKey[side]);
+        if (auto part = std::ranges::find(data.parts, key, &Part::key); part != data.parts.end())
+            risk = std::max(risk, part->ofRead[side]);
+    };
+    for (const Referent& referent : referents) {
+        ask(referent, &OfObject::ofRead);
+        for (Object prototype : asksPrototypes ? objects[referent.object.index()].prototypes.span() : std::span<const Object>())
+            ask({ prototype, anyAge, referent.isNeverHandedOver }, &OfObject::ofLookupByHeir);
+    }
+    return risk;
+}
+
+Risk Graph::riskOfWrite(const Referents& referents, Side side) const
+{
+    Risk risk = Risk::None;
+    for (const Referent& referent : referents) {
+        const OfObject& data = objects[referent.object.index()];
+        if (referent.isNeverHandedOver && side == Side::Thread)
+            return Risk::Unsafe;
+        if (isPublishedInGraph(data, referent))
+            risk = std::max(risk, data.ofWrite[side]);
+    }
+    return risk;
+}
+
+} } } } // namespace JSC::AOT::Typed::SharingAnalysis
+
+#endif // ENABLE(AOT)
