@@ -102,3 +102,21 @@ for (const [here, there] of [[true, true], [true, false], [false, true]]) {
     }
     delete globalThis.sharesPromiseHooks;
 }
+
+// The init hook of an await has the function that awaits below it, also after that was resumed.
+{
+    const awaited = Promise.resolve();
+    async function waits() {
+        await awaited;
+        await awaited;
+    }
+    const callers = [];
+    $vm.setPromiseHooks((promise, parent) => {
+        if (parent === awaited)
+            callers.push(new Error().stack.split("\n")[1].split("@")[0]);
+    });
+    waits();
+    drainMicrotasks();
+    $vm.setPromiseHooks();
+    shouldBe(callers.join(), "waits,waits");
+}

@@ -198,6 +198,9 @@ NEVER_INLINE void JSPromise::awaitWithHooks(JSGlobalObject* globalObject, VM& vm
         if (constructor != globalObject->promiseConstructor())
             awaited = nullptr;
     }
+
+    const VM::HookedAwait hookedAwait { dynamicDowncast<JSAsyncFunctionGenerator>(context), vm.topEntryFrame };
+    SetForScope isAwaiting(vm.m_hookedAwait, hookedAwait.generator ? &hookedAwait : vm.m_hookedAwait);
     if (!awaited) {
         awaited = createToBeSettledByScript(vm, globalObject->promiseStructure(), promiseOfWhatAwaits(context));
         awaited->resolve(globalObject, vm, resolution);

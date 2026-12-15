@@ -742,6 +742,12 @@ public:
     JSObject* promiseHook(PromiseHook hook) const { return m_promiseHooks[static_cast<unsigned>(hook)].get(); }
     std::array<WriteBarrier<JSObject>, 4> m_promiseHooks;
     SharesPromiseHooks m_sharesPromiseHooks { nullptr };
+    // An async function has left the stack by the time its await runs the hooks. Stack traces put it back above the frames of entryFrame.
+    struct HookedAwait {
+        JSCell* generator;
+        EntryFrame* entryFrame;
+    };
+    const HookedAwait* m_hookedAwait { nullptr };
 #endif
     bool hasJobObservers() const { return m_jobObservers; }
     bool hasPromiseHooks() const { return m_jobObservers & CallsPromiseHooks; }

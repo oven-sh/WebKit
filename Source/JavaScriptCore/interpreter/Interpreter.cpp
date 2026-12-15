@@ -1094,7 +1094,27 @@ void Interpreter::getStackTrace(JSCell* owner, Vector<StackFrame>& results, size
 #endif
     };
 
+#if USE(BUN_JSC_ADDITIONS)
+    auto* hookedAwait = vm.m_hookedAwait;
+    auto appendAwaitingFrame = [&] {
+        auto* generator = uncheckedDowncast<JSAsyncFunctionGenerator>(std::exchange(hookedAwait, nullptr)->generator);
+        auto* function = dynamicDowncast<JSFunction>(generator->internalField(static_cast<unsigned>(JSAsyncFunctionGenerator::Field::Next)).get());
+        CodeBlock* codeBlock = function && !function->isHostOrPrivateBuiltinFunction() ? function->jsExecutable()->codeBlockForCall() : nullptr;
+        if (!codeBlock || !foundCaller || skippedFrames < framesToSkip || results.size() >= maxStackSize)
+            return;
+        results.constructAndAppend(vm, owner, function, codeBlock, generator->resumeBytecodeIndex(*codeBlock).value_or(BytecodeIndex(0)));
+        if (filter && !(*filter)(results.last()))
+            results.removeLast();
+        else if (Options::useReceiverInStackTrace())
+            results.last().setThisValue(vm, owner, generator->internalField(static_cast<unsigned>(JSAsyncFunctionGenerator::Field::This)).get());
+    };
+#endif
+
     StackVisitor::visitWithoutCompiledFrames(callFrame, vm, [&] (StackVisitor& visitor) ALWAYS_INLINE_LAMBDA {
+#if USE(BUN_JSC_ADDITIONS)
+        if (hookedAwait && visitor->entryFrame() == hookedAwait->entryFrame) [[unlikely]]
+            appendAwaitingFrame();
+#endif
         if (results.size() >= maxStackSize)
             return IterationStatus::Done;
 
@@ -1144,6 +1164,9 @@ void Interpreter::getStackTrace(JSCell* owner, Vector<StackFrame>& results, size
     });
 
 #if USE(BUN_JSC_ADDITIONS)
+    if (hookedAwait) [[unlikely]]
+        appendAwaitingFrame();
+
     // Add the single async frame if it exists and we have space
     if (maxStackSize > results.size()) {
         const auto& appender = vm.onAppendStackTrace();
