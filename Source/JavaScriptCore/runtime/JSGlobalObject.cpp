@@ -4555,11 +4555,6 @@ RegExpGlobalData& JSGlobalObject::regExpGlobalDataOfCurrentThread()
     return *state->lastRegExpGlobalData;
 }
 
-ThreadRealmState* JSGlobalObject::threadRealmStateSlow() const
-{
-    return vm().groupMember()->realmState.get();
-}
-
 void JSGlobalObject::addWeakTicket(DeferredWorkTimer::Ticket& ticket)
 {
     // The set has a lock of its own. That of the global object would slow down every other thread's use of a global.

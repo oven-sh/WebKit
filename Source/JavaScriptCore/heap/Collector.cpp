@@ -618,21 +618,15 @@ NEVER_INLINE bool Collector::runBeginPhase(GCConductor conn)
 
     m_hasStartedHelpers.store(false, std::memory_order_relaxed);
     if (startsHelpersLazily()) {
-        size_t allocated = totalBytesAllocatedThisCycle();
-        size_t bytesToVisit = allocated / 2;
-        if (scope == CollectionScope::Full) {
-            bytesToVisit = allocated;
-            forEachHeap([&](Heap& heap) {
-                bytesToVisit += heap.m_sizeAfterLastCollect;
-            });
-        }
-        if (m_group && bytesToVisit >= Options::minBytesToMarkInBatches()) {
-            dataLogIf(Options::logGC(), "in batches ");
-            forEachSlotVisitor([](SlotVisitor& visitor) {
-                visitor.startDrainingInBatches();
-            });
-        }
         if (unsigned maxHelpers = Options::numberOfGCMarkers() - 1) {
+            size_t allocated = totalBytesAllocatedThisCycle();
+            size_t bytesToVisit = allocated / 2;
+            if (scope == CollectionScope::Full) {
+                bytesToVisit = allocated;
+                forEachHeap([&](Heap& heap) {
+                    bytesToVisit += heap.m_sizeAfterLastCollect;
+                });
+            }
             constexpr size_t bytesPerHelper = 16 * MB;
             size_t helpers = bytesToVisit / bytesPerHelper;
             // Every later collection has these helpers too, and more than seven only pay in a heap of gigabytes.
@@ -747,13 +741,24 @@ bool Collector::canSkipMarking()
     return result;
 }
 
+ALWAYS_INLINE bool Collector::helpersMayMark()
+{
+    return Options::useGlobalGC() || (hasStartedHelpers() && !m_parallelSlotVisitors.isEmpty());
+}
+
 bool Collector::marksAlone(const SlotVisitor& visitor)
 {
-    if (Options::useGlobalGC() || (hasStartedHelpers() && !m_parallelSlotVisitors.isEmpty()))
+    if (helpersMayMark())
         return false;
     if (&visitor == m_collectorSlotVisitor.get())
         return visitor.mutatorsAreStopped() && !(m_group && m_helpingThreads->size());
     return !m_group && &visitor == heap().m_mutatorSlotVisitor.get() && (heap().m_worldState.load() & Heap::mutatorHasConnBit);
+}
+
+bool Collector::marksAloneBesideMutators(const SlotVisitor& visitor)
+{
+    // The mutators of a group only mark in pauses.
+    return m_group && !helpersMayMark() && &visitor == m_collectorSlotVisitor.get() && !visitor.mutatorsAreStopped();
 }
 
 void Collector::startHelpers()
