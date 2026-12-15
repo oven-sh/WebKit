@@ -662,7 +662,7 @@ Condition SlotEmitter::holdsValue(CellPointer cell, const PlacedSlot& slot, cons
 Condition SlotEmitter::isFilled(CellPointer object, CellPointer baseOfSlot, const PlacedSlot& slot, const MemoryLocation& location, const PlacedSlot* extensionWord)
 {
     Condition slotHoldsValue = holdsValue(baseOfSlot, slot, location, extensionWord);
-    if (!isListedOnlyByKeyOrder(slot.representation) && (!slot.isOutOfLine() || !slot.mayExistWithoutStorage))
+    if (!slot.mayLookEmptyWhenFilled())
         return slotHoldsValue;
     RELEASE_ASSERT(!location.isEntireHeap());
     return either<Condition>(slotHoldsValue, [&] {

@@ -82,10 +82,21 @@ void BurstEmitter::setTurnsLeft(int32_t turns, bool clearsPauses)
 }
 
 // For a call that Bursts has not foreseen. No error is reported, so CompileWorker::compile() walks the unit closed.
-void BurstEmitter::checkCall(const OperationContext& context, std::optional<AOT::Entry> operation, bool mayCollect)
+void BurstEmitter::checkCall(BlockID block, std::optional<AOT::Entry> operation, StubFamily stub, bool branches)
 {
-    static constexpr std::array waitForNoLock { AOT::Entry::operationAOTPauseBurst, AOT::Entry::operationAOTTryHoldListForBurst, AOT::Entry::operationAOTTypedArrayPut };
-    if (m_code.bursts()->mayHoldListsIn(context.block()) && (operation ? !std::ranges::contains(waitForNoLock, *operation) : mayCollect))
+    // But for the pause, none of these takes a lock of ThreadLocks, allocates a cell or polls.
+    static constexpr std::array operations {
+        AOT::Entry::operationAOTPauseBurst, AOT::Entry::operationAOTTryHoldListForBurst, AOT::Entry::operationAOTTypedArrayPut, AOT::Entry::operationAOTTypedArrayLength,
+        AOT::Entry::operationAOTIsCallable, AOT::Entry::operationAOTRefreshViewMirror, AOT::Entry::operationAOTStoreFirstObject, AOT::Entry::operationAOTStringEqualsLiteral,
+    };
+    static constexpr std::array stubs {
+        StubFamily::WriteBarrier, StubFamily::RememberElement, StubFamily::ToBoolean, StubFamily::ValueIsTruthy, StubFamily::IsCallableCell, StubFamily::TypeOf,
+    };
+    if (!block || !m_code.bursts()->mayHoldListsIn(block) || generator().m_looksUpForBurst)
+        return;
+    // These call an operation only for cells, and BurstChecker admits no comparison that looks into one.
+    bool isComparison = branches && (stub == StubFamily::Equal || stub == StubFamily::BinaryOperation);
+    if (operation ? !std::ranges::contains(operations, *operation) : !isComparison && !std::ranges::contains(stubs, stub))
         generator().m_hasFailed = true;
 }
 
@@ -134,6 +145,7 @@ LValue BurstEmitter::lookUp(ValueID id, Boxed receiver)
 {
     ValueContext read = generator().contextOf(m_code.blockOf(id), id);
     SetForScope<const OperationContext*> whileReading(generator().m_operation, &read);
+    SetForScope whileLookingUp(generator().m_looksUpForBurst, true);
     Machine::DeclaredAccessesSuspension suspension(m_out);
     m_out.forgetLoadsFrom(m_heaps.root);
     return emitter<AccessEmitter>().readSharedProperty(read, receiver, read->key(), findSharedById()).value();

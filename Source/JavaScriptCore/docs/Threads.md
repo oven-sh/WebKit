@@ -1055,6 +1055,7 @@ Every 2048 turns it *pauses* (16384 if it is vectorized), and goes on in the loo
 The walk builds a burst on trust, and `Bursts::findFault()` checks the swept code against a list of opcodes. At a fault the unit is walked again without that
 burst. A burst is unrolled and vectorized. Of the rewrites of loop nests it gets only the sums of several columns at once, which hold no list while they store.
 One that has ended begins again only when its loop is next entered.
+Where a list may be held, the back end makes only the calls that `BurstEmitter::checkCall()` lists, pure ones and throws. For any other it compiles the unit closed.
 
 A compiler with assertions marks the thread from the begin of a burst to its exits. `LoopHolds::checkMayStop()` then fails wherever the thread may stop, wait, let go of its locks
 or enter JavaScript outside a pause, whether or not another thread wants anything. While a list is held it may not get to the slow path of an allocation either.

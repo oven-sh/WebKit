@@ -26,7 +26,7 @@ public:
     static const Bursts::Part* partOf(const Code& code, ValueID id) { return id && code.bursts() ? code.bursts()->find(id) : nullptr; }
 
     void setTurnsLeft(int32_t, bool clearsPauses = false);
-    void checkCall(const OperationContext&, std::optional<AOT::Entry>, bool mayCollect);
+    void checkCall(BlockID, std::optional<AOT::Entry>, StubFamily, bool branches);
     void checkPureCall(const Machine::PureFunction&);
     void generateBegin(const ValueContext&);
     // For a loop that is not unrolled. Its pause enters it anew, since a way back into the middle would keep the values of the head alive through the whole turn.
