@@ -718,22 +718,22 @@ static void cacheForwardingHandler(Instance* instance, JSObject* handler)
     static_assert(JSObject::butterflyOffset() == sizeof(uint64_t) && offsetOfOrderWord == sizeof(uint64_t));
     VM& vm = *instance->vm;
     auto scope = DECLARE_THROW_SCOPE(vm);
-    Structure* structure = handler->structure();
+    StructureID structureID = handler->structureID();
     Object* compiled = compiledObjectOrNull(handler);
-    if (structure->isDictionary() || (compiled ? compiled->hasFlagsInOrderWord() : handler->type() != FinalObjectType))
+    if (handler->structure()->isDictionary() || (compiled ? compiled->hasFlagsInOrderWord() : handler->type() != FinalObjectType))
         return;
     for (const Identifier* name : { &vm.propertyNames->getOwnPropertyDescriptor, &vm.propertyNames->defineProperty }) {
         getUnderKeyForReceiver(instance, handler, *name, handler);
         RETURN_IF_EXCEPTION(scope, void());
-        const Slot* slot = instance->state->propertyCaches->findByKey(structure, name->impl(), SlotAccess::Read);
-        if (!slot || handler->structure() != structure)
+        const Slot* slot = instance->state->propertyCaches->findByKey(handler->structure(), name->impl(), SlotAccess::Read);
+        if (!slot || handler->structureID() != structureID)
             return;
         if (slot->kind != Slot::Kind::Absent && (slot->kind != Slot::Kind::Field || !(slot->has(Slot::absentIsUndefined) || slot->has(Slot::emptySlotMayBeUndefined))))
             return;
     }
-    ForwardingProxyHandlers::Entry& entry = instance->propertyCaches.forwardingProxyHandlers.entries[ForwardingProxyHandlers::offsetFor(structure->id().bits()) >> ForwardingProxyHandlers::sizeShift];
+    ForwardingProxyHandlers::Entry& entry = instance->propertyCaches.forwardingProxyHandlers.entries[ForwardingProxyHandlers::offsetFor(structureID.bits()) >> ForwardingProxyHandlers::sizeShift];
     entry.wordAfterHeader = *std::bit_cast<const uint64_t*>(std::bit_cast<const char*>(handler) + JSObject::butterflyOffset());
-    entry.structureID = structure->id().bits();
+    entry.structureID = structureID.bits();
     instance->propertyCaches.placesSayAbsence = 1;
 }
 
