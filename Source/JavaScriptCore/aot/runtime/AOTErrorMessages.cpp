@@ -484,7 +484,11 @@ static String hintOnLockedMember(VM& vm, BuiltinID holder, UniquedStringImpl* ke
 {
     const BuiltinTable& table = BuiltinTable::singleton();
     BuiltinName name = table.nameOf(vm, key);
-    return name && table.isGlobalOfThreads(table.findOwnMember(holder, name)) ? makeString(". "_s, StringView(key), hintOnGlobalOfThreads) : String();
+    if (!name || !table.isGlobalOfThreads(table.findOwnMember(holder, name)))
+        return { };
+    const Image* image = Image::current();
+    bool isTestRun = image && hasFlag(image->header().options.admitted(), AdmittedCode::ReplacedBuiltins);
+    return makeString(". "_s, StringView(key), hintOnGlobalOfThreads, isTestRun ? hintOnThreadsOfTestRun : ""_s);
 }
 
 String hintOnLockedGlobal(VM& vm, UniquedStringImpl* key)

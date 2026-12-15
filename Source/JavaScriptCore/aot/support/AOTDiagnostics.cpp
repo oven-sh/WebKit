@@ -335,7 +335,7 @@ static String formatMessage(const UserDiagnostic& diagnostic, const Typed::Progr
     String message = format(Wire::messageOf(diagnostic.kind), fields, program, positionsInIR);
     // The text of a refused write is a global of threads. The host prints the second line as a note.
     if (diagnostic.text && Wire::codeOf(diagnostic.kind) == Wire::codeOf(UserDiagnosticKind::LockedBuiltinWriteMayRun))
-        return makeString(message, format("\n{text}"_s, fields, program, positionsInIR), hintOnGlobalOfThreads);
+        return makeString(message, format("\n{text}"_s, fields, program, positionsInIR), hintOnGlobalOfThreads, program && program->admitsReplacedBuiltins ? hintOnThreadsOfTestRun : ""_s);
     return message;
 }
 
