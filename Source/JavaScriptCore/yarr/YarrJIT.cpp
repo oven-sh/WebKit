@@ -6131,6 +6131,25 @@ class YarrGenerator final : public YarrJITInfo {
             matchCharacterClass(character, scratch, taken, m_pattern.newlineCharacterClass());
         };
 
+        // An empty match inside a surrogate pair does not count: see the interpreter's matchDotStarEnclosure.
+        auto failInsideSurrogatePair = [&](MacroAssembler::RegisterID lineStart) {
+            if (!m_decodeSurrogatePairs || m_pattern.m_body->m_minimumSize)
+                return;
+            MacroAssembler::JumpList notInsidePair { atEndOfInput() };
+            readCodeUnit(0, character);
+            notInsidePair.append(m_jit.branch32(MacroAssembler::Below, character, MacroAssembler::TrustedImm32(0xdc00)));
+            notInsidePair.append(m_jit.branch32(MacroAssembler::Above, character, MacroAssembler::TrustedImm32(0xdfff)));
+            notInsidePair.append(m_jit.branchTest32(MacroAssembler::Zero, m_regs.index));
+            readCodeUnit(1, character);
+            m_jit.and32(MacroAssembler::TrustedImm32(0xfc00), character);
+            notInsidePair.append(m_jit.branch32(MacroAssembler::NotEqual, character, MacroAssembler::TrustedImm32(0xd800)));
+            // No later match begins before this line, or has to look for its start again.
+            storeToFrame(lineStart, initialStartSlot);
+            storeToFrame(m_regs.index, noNewlineBeforeSlot);
+            op.m_jumps.append(m_jit.jump());
+            notInsidePair.link(&m_jit);
+        };
+
         // Without /m a ^ rejected once stays rejected for the rest of this match (later
         // occurrences of the expression begin no earlier), which the noNewlineBefore slot records
         // as bolUnsatisfiable so that those fail at once instead of re-walking their line.
@@ -6174,6 +6193,7 @@ class YarrGenerator final : public YarrJITInfo {
                 }
                 atLineStart.link(&m_jit);
             }
+            failInsideSurrogatePair(initialStart);
             setMatchStart(initialStart);
             m_jit.move(m_regs.length, m_regs.index);
             if (!rejectForBOL.empty()) {
@@ -6234,6 +6254,7 @@ class YarrGenerator final : public YarrJITInfo {
         }
 
         ASSERT(!m_pattern.m_body->m_hasFixedSize);
+        failInsideSurrogatePair(matchPos);
         setMatchStart(matchPos);
 
         m_jit.move(m_regs.index, matchPos);

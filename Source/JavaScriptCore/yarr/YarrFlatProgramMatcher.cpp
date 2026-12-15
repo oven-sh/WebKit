@@ -813,6 +813,12 @@ struct Enclosure {
         if (noNewlineBefore == lineStartIsUnsatisfiable)
             return false;
 
+        // An empty match inside a surrogate pair does not count: see Interpreter::matchDotStarEnclosure().
+        if constexpr (sizeof(CharType) > 1) {
+            if (expressionBegin == expressionEnd && program.isInUnicodeMode && expressionEnd < length && U16_IS_TRAIL(input[expressionEnd]) && expressionEnd && U16_IS_LEAD(input[expressionEnd - 1])) [[unlikely]]
+                return false;
+        }
+
         unsigned begin = startOffset();
         unsigned end = input.size();
         if (op.argument & FlatProgram::enclosureDotMatchesAll) {

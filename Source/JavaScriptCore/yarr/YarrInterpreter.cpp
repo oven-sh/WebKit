@@ -418,6 +418,11 @@ public:
             return pos == length;
         }
 
+        NODELETE bool isInsideSurrogatePair()
+        {
+            return pos < length && U16_IS_TRAIL(input[pos]) && pos && U16_IS_LEAD(input[pos - 1]);
+        }
+
         NODELETE unsigned end()
         {
             return length;
@@ -1791,6 +1796,10 @@ public:
             return false;
         };
         unsigned expressionBegin = context->matchBegin;
+
+        // An empty match can be found inside a surrogate pair, and once it is widened nothing tells that it has to be dropped.
+        if (expressionBegin == input.getPos() && isEitherUnicodeCompilation() && input.isInsideSurrogatePair()) [[unlikely]]
+            return false;
 
         if (term.dotAll()) {
             // Under /s the leading .* reaches back to where matching began and the trailing
