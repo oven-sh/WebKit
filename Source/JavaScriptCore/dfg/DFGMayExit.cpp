@@ -167,6 +167,11 @@ ExitMode mayExitImpl(Graph& graph, Node* node, StateType& state)
         }
         break;
 
+    case NewObject:
+        if (!node->isObjectMadeOfPhi())
+            return Exits;
+        break;
+
     case GetByOffset:
     case GetClosureVar:
     case GetInternalField:

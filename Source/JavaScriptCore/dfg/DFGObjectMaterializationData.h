@@ -38,6 +38,7 @@ namespace JSC::DFG {
 struct ObjectMaterializationData {
     // Determines the meaning of the passed nodes.
     Vector<PromotedLocationDescriptor> m_properties;
+    unsigned m_slotOfReusedObject { 0 };
     void dump(PrintStream&) const;
 };
 

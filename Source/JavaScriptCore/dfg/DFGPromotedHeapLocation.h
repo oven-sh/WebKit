@@ -74,7 +74,7 @@ enum PromotedLocationKind {
     RegExpObjectRegExpPLoc,
     RegExpObjectLastIndexPLoc,
     DecimalWordPLoc,
-    DecimalObjectPLoc,
+    ObjectAtHandPLoc,
 };
 
 class PromotedLocationDescriptor {

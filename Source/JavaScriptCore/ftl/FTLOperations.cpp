@@ -67,6 +67,12 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC::FTL {
 
+static JSValue objectAtHand(ExitTimeObjectMaterialization* materialization, EncodedJSValue* values)
+{
+    size_t index = materialization->properties().findIf([](const ExitPropertyValue& property) { return property.location().kind() == DFG::ObjectAtHandPLoc; });
+    return index == notFound ? JSValue() : JSValue::decode(values[index]);
+}
+
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationPopulateObjectInOSR, void, (JSGlobalObject* globalObject, ExitTimeObjectMaterialization* materialization, EncodedJSValue* encodedValue, EncodedJSValue* values))
 {
     using namespace DFG;
@@ -147,6 +153,8 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationPopulateObjectInOSR, void, (JSGlobalO
 
 
     case PhantomNewObject: {
+        if (objectAtHand(materialization, values))
+            break;
         JSFinalObject* object = uncheckedDowncast<JSFinalObject>(JSValue::decode(*encodedValue));
         Structure* structure = object->structure();
 
@@ -391,6 +399,8 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationMaterializeObjectInOSR, HeapCell*, (J
     }
 
     case PhantomNewObject: {
+        if (JSValue object = objectAtHand(materialization, values))
+            return object.asCell();
         // Figure out what the structure is
         Structure* structure = nullptr;
         for (unsigned i = materialization->properties().size(); i--;) {
@@ -577,14 +587,14 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationMaterializeObjectInOSR, HeapCell*, (J
     }
 
     case PhantomNewDecimal: {
+        if (JSValue object = objectAtHand(materialization, values))
+            return object.asCell();
         Structure* structure = nullptr;
         std::array<uint64_t, 2> words { };
         for (unsigned i = materialization->properties().size(); i--;) {
             auto location = materialization->properties()[i].location();
             if (location.kind() == DecimalWordPLoc)
                 words[location.info()] = values[i];
-            else if (JSValue object = location.kind() == DecimalObjectPLoc ? JSValue::decode(values[i]) : JSValue())
-                return object.asCell();
             else if (location == PromotedLocationDescriptor(StructurePLoc))
                 structure = uncheckedDowncast<Structure>(JSValue::decode(values[i]));
         }

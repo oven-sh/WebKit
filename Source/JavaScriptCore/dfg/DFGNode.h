@@ -940,22 +940,43 @@ public:
         children = AdjacencyList(AdjacencyList::Fixed, Edge(low, KnownStorageUse), Edge(upper, KnownStorageUse), Edge(object));
     }
 
+    // The object is empty where there is none yet.
+    void convertPhiToNewObject(RegisteredStructure structure, Node* object)
+    {
+        ASSERT(m_op == Phi);
+        setOpAndDefaultFlags(NewObject);
+        m_opInfo = structure;
+        m_opInfo2 = OpInfoWrapper();
+        children = AdjacencyList(AdjacencyList::Fixed, Edge(object));
+    }
+
+    bool isObjectMadeOfPhi() { return m_op == NewObject && child1(); }
+    bool mayBeObjectAtHand()
+    {
+        if (m_op == MaterializeNewObject)
+            return objectMaterializationData().m_properties.contains(PromotedLocationDescriptor(ObjectAtHandPLoc));
+        return isObjectMadeOfPhi() && !child1()->isConstant();
+    }
+
     // From 1: a place in the frame for an object and its words. See DecimalReusePhase.
-    bool hasSlotOfReusedDecimal() { return m_op == NewDecimal || m_op == GetDecimalWord || m_op == ForgetReusedDecimal; }
+    bool hasSlotOfReusedDecimal() { return m_op == NewDecimal || m_op == GetDecimalWord || m_op == ForgetReusedDecimal || m_op == MaterializeNewObject; }
     unsigned slotOfReusedDecimal()
     {
         ASSERT(hasSlotOfReusedDecimal());
-        return m_opInfo2.as<unsigned>();
+        return m_op == MaterializeNewObject ? objectMaterializationData().m_slotOfReusedObject : m_opInfo2.as<unsigned>();
     }
     void setSlotOfReusedDecimal(unsigned slot)
     {
         ASSERT(hasSlotOfReusedDecimal());
-        m_opInfo2 = slot;
+        if (m_op == MaterializeNewObject)
+            objectMaterializationData().m_slotOfReusedObject = slot;
+        else
+            m_opInfo2 = slot;
     }
-    bool overwritesReusedDecimal() { return m_op == NewDecimal && (flags() & NodeMiscFlag1); }
+    bool overwritesReusedDecimal() { return (m_op == NewDecimal || m_op == MaterializeNewObject) && (flags() & NodeMiscFlag1); }
     void setOverwritesReusedDecimal()
     {
-        ASSERT(m_op == NewDecimal);
+        ASSERT(m_op == NewDecimal || m_op == MaterializeNewObject);
         mergeFlags(NodeMiscFlag1);
     }
 

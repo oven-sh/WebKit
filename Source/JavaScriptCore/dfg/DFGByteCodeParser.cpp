@@ -210,6 +210,8 @@ private:
     bool m_built { false };
 };
 
+#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
+
 static bool hasDecimalOperations(CodeBlock* baselineCodeBlock)
 {
     if (CodeBlock* replacement = baselineCodeBlock->replacement(); replacement && replacement->learnsFromExitSitesAlone())
@@ -262,6 +264,8 @@ static bool isBetterCalledFrom(JITType jitType, CodeBlock* callee)
 {
     return Options::useDecimal() && jitType == JITType::DFGJIT && callee->mayGetFTLCode() && hasLoop(callee) && hasDecimalOperations(callee) && !takesFunction(callee);
 }
+
+#pragma clang attribute pop
 
 // Chooses whether a callee can be inlined at all and determines what it costs to inline it.
 unsigned InliningPlan::priceCandidate(CallVariant callee, CodeSpecializationKind kind, unsigned depth, const Site& parent) const
@@ -1684,6 +1688,7 @@ private:
     Vector<CallVariant> m_likelyCells; // What a local got last in the order of the bytecode, whichever way the branches go.
     unsigned m_costOfWhatIsWorthItsSize { 0 };
     bool m_isInliningForDecimals { false };
+    bool m_calleeIsWorthItsSize { false };
 
     // The number of arguments passed to the function.
     const unsigned m_numArguments;
@@ -1913,6 +1918,8 @@ ByteCodeParser::Terminality ByteCodeParser::handleCall(const JSInstruction* pc, 
         argumentCountIncludingThisFor(bytecode, m_currentIndex.checkpoint()), registerOffset, callLinkStatus, getPrediction(), newTarget);
 }
 
+#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
+
 // All callers of reduce() share the profile of the call in it, and its exit sites.
 void ByteCodeParser::refineForDecimals(CallLinkStatus& callLinkStatus, Node* callTarget)
 {
@@ -1981,6 +1988,8 @@ bool ByteCodeParser::isWorthItsSize(CallVariant callee, CodeSpecializationKind k
     }
     return false;
 }
+
+#pragma clang attribute pop
 
 void ByteCodeParser::refineStatically(CallLinkStatus& callLinkStatus, Node* callTarget)
 {
@@ -2379,10 +2388,12 @@ std::tuple<unsigned, InlineAttribute> ByteCodeParser::inliningCost(CallVariant c
     
     unsigned depth = 0;
     unsigned recursion = 0;
+    bool makesObject = specializationKind == CodeSpecializationKind::CodeForConstruct || executable->parseMode() == SourceParseMode::ClassFieldInitializerMode;
+    unsigned maximumDepth = makesObject && m_graph.m_learnsFromExitSitesAlone && m_graph.m_plan.isFTL() ? maximumInliningDepthForHoldersOfDecimals() : Options::maximumInliningDepth();
     
     for (InlineStackEntry* entry = m_inlineStackTop; entry; entry = entry->m_caller) {
         ++depth;
-        if (depth >= Options::maximumInliningDepth()) {
+        if (depth >= maximumDepth) {
             VERBOSE_LOG("    Failing because depth exceeded.\n");
             return { UINT_MAX, InlineAttribute::None };
         }
@@ -2485,6 +2496,7 @@ void ByteCodeParser::inlineCall(Node* callTargetNode, Operand result, CallVarian
         inlineCallFrameStart.virtualRegister(), argumentCountIncludingThis, kind, continuationBlock);
     inlineStackEntry.m_planSite = planSite;
     inlineStackEntry.m_inlineCallFrame->isInlinedForDecimals = m_isInliningForDecimals;
+    inlineStackEntry.m_inlineCallFrame->isLoopAroundCallback = std::exchange(m_calleeIsWorthItsSize, false);
 
     // This is where the actual inlining really happens.
     BytecodeIndex oldIndex = m_currentIndex;
@@ -2732,6 +2744,7 @@ ByteCodeParser::CallOptimizationResult ByteCodeParser::handleCallVariant(Node* c
         if (needsToCheckCallee)
             emitFunctionChecks(callee, callTargetNode, thisArgument);
     };
+    m_calleeIsWorthItsSize = ignoresSize;
     inlineCall(callTargetNode, result, callee, registerOffset, argumentCountIncludingThis, kind, continuationBlock, insertCheck);
     if (inliningBalance > myInliningCost)
         inliningBalance -= myInliningCost;
@@ -7130,6 +7143,8 @@ bool ByteCodeParser::handleTypedArrayConstructor(
     return true;
 }
 
+#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
+
 auto ByteCodeParser::decimalConstant(Decimal128 value) -> DecimalWords
 {
     auto [low, upper] = value.words();
@@ -7310,6 +7325,8 @@ Node* ByteCodeParser::handleDecimalLiteral(int registerOffset, NOESCAPE const Ch
     insertChecks();
     return newDecimal(decimalConstant(Decimal128::parse(text).value_or(Decimal128::nan())));
 }
+
+#pragma clang attribute pop
 
 template<typename ChecksFunctor>
 bool ByteCodeParser::handleConstantFunction(
@@ -8870,7 +8887,7 @@ NODELETE void ByteCodeParser::clearCaches()
     m_constants.shrink(0);
 }
 
-CallLinkStatus ByteCodeParser::statusOfNextCall(VirtualRegister callee)
+__attribute__((minsize)) CallLinkStatus ByteCodeParser::statusOfNextCall(VirtualRegister callee)
 {
     CodeBlock* codeBlock = m_inlineStackTop->m_profiledBlock;
     bool isOverwritten = false;
@@ -15142,7 +15159,7 @@ auto ByteCodeParser::handleArraySort(Node* callee, Operand resultOperand, CallVa
 }
 
 // OSREntrypointCreationPhase replaces all roots. Until then a catch is one only if nothing else leads to the loop.
-void ByteCodeParser::determineReachabilityForOSREntry()
+__attribute__((minsize)) void ByteCodeParser::determineReachabilityForOSREntry()
 {
     auto roots = m_graph.m_roots;
     m_graph.m_roots.shrink(1);

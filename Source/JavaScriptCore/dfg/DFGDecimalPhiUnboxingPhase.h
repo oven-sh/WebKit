@@ -16,6 +16,10 @@ class Graph;
 
 bool performDecimalPhiUnboxing(Graph&);
 
+// The same for a Phi of ordinary objects that hold Decimals: Phis of their properties and a NewObject. Answers whether there are such objects.
+
+bool performDecimalHolderPhiUnboxing(Graph&);
+
 } } // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)

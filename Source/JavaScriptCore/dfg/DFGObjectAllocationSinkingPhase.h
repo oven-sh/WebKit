@@ -38,6 +38,9 @@ class Graph;
 
 bool performObjectAllocationSinking(Graph&);
 
+// The same, but Decimals stay as they are. What was in the properties of objects is then in Phis, for performDecimalPhiUnboxing().
+bool performSinkingOfHoldersOfDecimals(Graph&);
+
 } // namespace JSC::DFG
 
 #endif // ENABLE(DFG_JIT)
