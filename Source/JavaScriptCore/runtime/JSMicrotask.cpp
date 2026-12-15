@@ -1479,6 +1479,29 @@ static void runModuleLoadStep(JSGlobalObject* globalObject, VM& vm, InternalMicr
     RELEASE_ASSERT_NOT_REACHED();
 }
 
+#if USE(BUN_JSC_ADDITIONS)
+// JSModuleLoader::provideFetch() may leave an entry for hostLoadImportedModule() to fetch, which a source phase import does not call.
+static NEVER_INLINE void continueSourceImportWithThreads(JSGlobalObject* globalObject, ModuleLoadingContext* context, JSValue moduleData, JSPromise* promise)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    const auto& request = context->moduleRequest();
+    ModuleRegistryEntry* entry = context->loader()->ensureRegistered(globalObject, request.m_specifier, request.type());
+    JSPromise* loadedAgain = nullptr;
+    if (entry->status() == ModuleRegistryEntry::Status::New) {
+        if (auto* synthetic = syntheticProviderOf(moduleData); synthetic && synthetic->isUsedUp())
+            loadedAgain = context->loader()->loadModule(globalObject, request.m_specifier, request.m_attributes, context->scriptFetcher(), { ModuleLoadFlag::Dynamic }, -1, String(), nullptr, ModulePhase::Source);
+        else
+            entry->provideFetch(globalObject, moduleData);
+    }
+    if (scope.exception()) {
+        promise->rejectWithCaughtException(vm, scope);
+        return;
+    }
+    promise->pipeFrom(vm, loadedAgain ? loadedAgain : entry->ensureModulePromise(globalObject));
+}
+#endif
+
 static void runModuleLoadTopSettled(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache*)
 {
     ModuleLocker moduleLocker;
@@ -1502,6 +1525,8 @@ static void runModuleLoadTopSettled(JSGlobalObject* globalObject, VM& vm, Intern
         // See ModuleRegistryEntry::isRequestedAtSourcePhaseOnly(). An entry that is there already was made for another request.
         if (context->moduleRequest().m_phase == ModulePhase::Source && !context->loader()->getRegisteredMayBeNull(specifier, type))
             context->loader()->ensureRegistered(globalObject, specifier, type)->setIsRequestedAtSourcePhaseOnly(true);
+        if (context->moduleRequest().m_phase == ModulePhase::Source && threadsEnabled()) [[unlikely]]
+            RELEASE_AND_RETURN(scope, continueSourceImportWithThreads(globalObject, context, moduleData, intermediatePromise));
 
         // ModuleRegistryEntry::provideModule(): the entry already holds its record, nothing to provide.
 #if ENABLE(AOT)
@@ -1609,7 +1634,10 @@ static void runModuleLoadTopRejected(JSGlobalObject* globalObject, VM& vm, Inter
     auto status = static_cast<JSPromise::Status>(payload);
     if (status == JSPromise::Status::Fulfilled)
         resultPromise->fulfill(vm, argument1);
-    else {
+    else if (context->moduleRequest().m_phase == ModulePhase::Source && threadsEnabled()) [[unlikely]] {
+        // The entry that failed has its error. By now the key may have another, of a thread that has imported the module.
+        resultPromise->reject(vm, argument1);
+    } else {
         const Identifier& specifier = context->moduleRequest().m_specifier;
         auto type = context->moduleRequest().type();
         // https://html.spec.whatwg.org/multipage/webappapis.html#fetch-a-single-module-script step 13.1

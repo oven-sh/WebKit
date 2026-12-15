@@ -366,7 +366,7 @@ void JSModuleLoader::provideFetch(JSGlobalObject* globalObject, const Identifier
         entry->provideFetch(globalObject, WTF::move(sourceCode)); // can throw
 }
 
-static NEVER_INLINE SyntheticSourceProvider* syntheticProviderOf(JSValue moduleData)
+NEVER_INLINE SyntheticSourceProvider* syntheticProviderOf(JSValue moduleData)
 {
     auto* source = dynamicDowncast<JSSourceCode>(moduleData);
     SourceProvider* provider = source ? source->sourceCode().provider() : nullptr;
@@ -1937,6 +1937,13 @@ bool JSModuleLoader::failLoadWithoutModuleSource(JSGlobalObject* globalObject, M
     TRY_CLEAR_EXCEPTION(scope, true);
     if (auto* errorInstance = dynamicDowncast<ErrorInstance>(error))
         attachErrorInfo(globalObject, errorInstance, nullptr, entry->key(), entry->moduleType(), ModuleFailure::Kind::Instantiation);
+    // The host can let go of the lock, and another thread's request can come to the entry.
+    if (threadsEnabled()) [[unlikely]] {
+        if (modulePromise->status() != JSPromise::Status::Pending)
+            return true;
+        if (!entry->isRequestedAtSourcePhaseOnly())
+            return false;
+    }
     entry->setFetchError(globalObject, error);
     modulePromise->reject(vm, error);
     return true;
