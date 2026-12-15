@@ -177,6 +177,7 @@ public:
         return m_handlers.size();
     }
     NumberOfHandler numberInVariable(VariableID variable) const { return m_variables.get(variable.index()); }
+    NumberOfHandler numberKeptInVariable(VariableID variable) const { return m_keptHandlers.get(variable.index()); }
     NumberOfHandler numberInField(ModuleID module, PropertyKeyID key) const { return m_fields.get(placeOf(module, key)); }
     NumberOfHandler numberReturnedBy(FunctionID function) const { return m_results.get(function.index()); }
     NumberOfHandler numberInEntryParameter(FunctionID function, uint32_t parameter) const { return m_parameters.get(placeOf(function, parameter)); }

@@ -8096,26 +8096,54 @@ static ValueID valueBehindCastsAndChecks(const BodyIndex& index, ValueID value)
     return value;
 }
 
-static const BodyIndex* bodyThatAssignsFirst(const Program& program, const BodyIndexTable& bodies, VariableID variable, ValueID& assigned)
-{
-    if (variable.index() >= program.variables.size() || !program.at(variable).module)
-        return nullptr;
-    FunctionID body = program.at(program.at(variable).module).body;
-    const BodyIndex* index = body ? bodies.find(body) : nullptr;
-    for (uint32_t place = 0; index && place < index->numberOfValues(); ++place) {
-        ValueID id(place);
-        if (index->isParameter(id) || index->opcodeOf(id) != Opcode::PutModuleVariable)
-            continue;
-        auto store = index->value(id).as<Opcode::PutModuleVariable>();
-        if (store.variable() != variable)
-            continue;
-        assigned = store.valueOperand();
-        return index;
+// The first value that the body of its module assigns to a variable.
+class FirstAssignments {
+public:
+    explicit FirstAssignments(const InputsOfProgramFacts& inputs)
+        : m_inputs(inputs)
+    {
     }
-    return nullptr;
-}
 
-static std::optional<HandlerOfProxies> handlerOfClass(const InputsOfProgramFacts& inputs, const BodyIndex& index, ValueID construction)
+    struct Found {
+        const BodyIndex* body { nullptr };
+        ValueID store;
+        ValueID value;
+    };
+
+    Found find(VariableID variable)
+    {
+        const Program& program = m_inputs.program;
+        if (variable.index() >= program.variables.size() || !program.at(variable).module)
+            return { };
+        FunctionID body = program.at(program.at(variable).module).body;
+        const BodyIndex* index = body ? m_inputs.bodies.find(body) : nullptr;
+        if (!index)
+            return { };
+        if (m_bodiesSeen.add(body.index()).isNewEntry)
+            listStores(*index);
+        auto found = m_stores.find(variable.index());
+        if (found == m_stores.end())
+            return { };
+        return { index, found->value, index->value(found->value).as<Opcode::PutModuleVariable>().valueOperand() };
+    }
+
+private:
+    using Traits = WTF::UnsignedWithZeroKeyHashTraits<uint32_t>;
+
+    void listStores(const BodyIndex& index)
+    {
+        for (uint32_t place = 0; place < index.numberOfValues(); ++place) {
+            if (ValueID id(place); !index.isParameter(id) && index.opcodeOf(id) == Opcode::PutModuleVariable)
+                m_stores.add(index.value(id).as<Opcode::PutModuleVariable>().variable().index(), id);
+        }
+    }
+
+    const InputsOfProgramFacts& m_inputs;
+    HashSet<uint32_t, DefaultHash<uint32_t>, Traits> m_bodiesSeen;
+    HashMap<uint32_t, ValueID, DefaultHash<uint32_t>, Traits> m_stores;
+};
+
+static std::optional<HandlerOfProxies> handlerOfClass(const InputsOfProgramFacts& inputs, FirstAssignments& assignments, const BodyIndex& index, ValueID construction)
 {
     const Program& program = inputs.program;
     const BodyIndex* body = &index;
@@ -8123,10 +8151,11 @@ static std::optional<HandlerOfProxies> handlerOfClass(const InputsOfProgramFacts
     if (!callee || index.isParameter(callee))
         return std::nullopt;
     if (index.opcodeOf(callee) == Opcode::GetModuleVariable) {
-        body = bodyThatAssignsFirst(program, inputs.bodies, index.value(callee).as<Opcode::GetModuleVariable>().variable(), callee);
-        if (!body)
+        FirstAssignments::Found first = assignments.find(index.value(callee).as<Opcode::GetModuleVariable>().variable());
+        if (!first.body)
             return std::nullopt;
-        callee = valueBehindCastsAndChecks(*body, callee);
+        body = first.body;
+        callee = valueBehindCastsAndChecks(*body, first.value);
     }
     while (!body->isParameter(callee) && body->opcodeOf(callee) == Opcode::FinishClass)
         callee = valueBehindCastsAndChecks(*body, body->value(callee).operand(0));
@@ -8138,12 +8167,12 @@ static std::optional<HandlerOfProxies> handlerOfClass(const InputsOfProgramFacts
     return HandlerOfProxies { layout, inputs.linked.findWrittenMethod(program, layout, program.keyOf(BuiltinNames::get)), inputs.linked.findWrittenMethod(program, layout, program.keyOf(BuiltinNames::set)) };
 }
 
-static std::optional<HandlerOfProxies> handlerWrittenAt(const InputsOfProgramFacts& inputs, const BodyIndex& index, ValueID value)
+static std::optional<HandlerOfProxies> handlerWrittenAt(const InputsOfProgramFacts& inputs, FirstAssignments& assignments, const BodyIndex& index, ValueID value, ValueID user)
 {
     const Program& program = inputs.program;
     ValueID literal = valueBehindCastsAndChecks(index, value);
     if (literal && !index.isParameter(literal) && index.opcodeOf(literal) == Opcode::Construct)
-        return handlerOfClass(inputs, index, literal);
+        return handlerOfClass(inputs, assignments, index, literal);
     if (!literal || index.isParameter(literal) || index.opcodeOf(literal) != Opcode::NewObject)
         return std::nullopt;
     HandlerOfProxies handler { index.value(literal).as<Opcode::NewObject>().layout() };
@@ -8162,7 +8191,7 @@ static std::optional<HandlerOfProxies> handlerWrittenAt(const InputsOfProgramFac
         if (fields[place] < listed.size())
             take(listed[fields[place]].key, values[place]);
     }
-    for (uint32_t place = literal.index() + 1; place < index.numberOfValues(); ++place) {
+    for (uint32_t place = literal.index() + 1; place < user.index(); ++place) {
         ValueID id(place);
         if (index.isParameter(id) || index.opcodeOf(id) != Opcode::PropDefine)
             continue;
@@ -8173,13 +8202,12 @@ static std::optional<HandlerOfProxies> handlerWrittenAt(const InputsOfProgramFac
     return handler;
 }
 
-static std::optional<HandlerOfProxies> handlerInVariable(const InputsOfProgramFacts& inputs, VariableID variable)
+static std::optional<HandlerOfProxies> handlerInVariable(const InputsOfProgramFacts& inputs, FirstAssignments& assignments, VariableID variable)
 {
     if (variable.index() >= inputs.program.variables.size() || !inputs.program.at(variable).flags.contains(VariableFlags::IsImmutable))
         return std::nullopt;
-    ValueID assigned;
-    const BodyIndex* index = bodyThatAssignsFirst(inputs.program, inputs.bodies, variable, assigned);
-    return index ? handlerWrittenAt(inputs, *index, assigned) : std::nullopt;
+    FirstAssignments::Found first = assignments.find(variable);
+    return first.body ? handlerWrittenAt(inputs, assignments, *first.body, first.value, first.store) : std::nullopt;
 }
 
 class FinderOfProxies {
@@ -8188,6 +8216,7 @@ public:
         : m_inputs(inputs)
         , m_program(inputs.program)
         , m_found(found)
+        , m_assignments(inputs)
         , m_isListed(inputs.linked.functions.size())
     {
     }
@@ -8209,6 +8238,7 @@ private:
     const InputsOfProgramFacts& m_inputs;
     const Program& m_program;
     ProxiesInSight& m_found;
+    FirstAssignments m_assignments;
     HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_fieldsThatHoldOtherObjects;
     HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_parametersThatTakeOthers;
     bool m_looksForOtherArguments { false };
@@ -8237,7 +8267,9 @@ ProxiesInSight::NumberOfHandler FinderOfProxies::numberOfHandlerGivenTo(const Bo
     if (!given || index.isParameter(given))
         return ProxiesInSight::none;
     VariableID variable = index.opcodeOf(given) == Opcode::GetModuleVariable ? index.value(given).as<Opcode::GetModuleVariable>().variable() : VariableID();
-    std::optional<HandlerOfProxies> handler = variable ? handlerInVariable(m_inputs, variable) : handlerWrittenAt(m_inputs, index, given);
+    if (NumberOfHandler known = variable ? m_found.numberKeptInVariable(variable) : ProxiesInSight::none)
+        return known;
+    std::optional<HandlerOfProxies> handler = variable ? handlerInVariable(m_inputs, m_assignments, variable) : handlerWrittenAt(m_inputs, m_assignments, index, given, id);
     if (!handler)
         return ProxiesInSight::none;
     NumberOfHandler number = m_found.add(*handler);
