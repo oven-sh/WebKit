@@ -304,7 +304,7 @@ static bool mayBeNamedByNumber(const Typed::Program& program, const Typed::Modul
     case ModuleKind::CommonJs:
         return true;
     case ModuleKind::Data:
-        return !module.typeAttribute && !std::ranges::contains(program.string(module.path), '?');
+        return !std::ranges::contains(program.string(module.path), '?');
     case ModuleKind::RuntimeSource:
     case ModuleKind::Runtime:
     case ModuleKind::External:
@@ -646,6 +646,7 @@ static ModuleData createRecordForModuleLists(const TableInputs& inputs, const An
         { hasValue, Flag::HasValue },
         { isBundlerHelper, Flag::IsLibraryCodeWithFilePath },
         { module.kind == ModuleKind::SourceText && module.typeAttribute && !isOfLibrary, Flag::HasTypeInPath },
+        { module.kind == ModuleKind::Data && module.typeAttribute && equalSpans(program.string(module.typeAttribute), "napi"_span8), Flag::IsNativeAddon },
         { isOfLibrary, Flag::IsOfLibrary },
     };
     for (auto [holds, flag] : flags) {

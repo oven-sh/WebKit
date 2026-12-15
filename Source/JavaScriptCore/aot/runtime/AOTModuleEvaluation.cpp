@@ -412,6 +412,10 @@ void Modules::innerModuleEvaluation(ModuleID root, EvaluationContext& context)
             setStatus(module, ModuleStatus::Evaluated);
             return false;
         }
+        if (claim) [[unlikely]] {
+            refuseAddonOnSpawnedThread(module);
+            RETURN_IF_EXCEPTION(scope, false);
+        }
         if (runsBesideMock) [[unlikely]] {
             noteSecondInstanceOfOriginal(module);
             didEvaluateOriginalUnderMock(module);
@@ -3802,6 +3806,9 @@ JSPromise* Modules::evaluate(ModuleID root, std::optional<int64_t> referrerAsync
         RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
         if (status(root) == ModuleStatus::Evaluating)
             RELEASE_AND_RETURN(scope, JSPromise::resolvedPromise(realm, jsUndefined()));
+        if (!isMocked(root))
+            refuseAddonOnSpawnedThread(root);
+        RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
     }
     if (moduleData.hasExportTable() && (recordIfExists(root) || (moduleData.needsEvaluation() && !(moduleData.isSimple() && moduleData.isSynchronous()) && !moduleData.evaluatesItself()))) {
         ModuleRecord* record = ensureRecord(root);

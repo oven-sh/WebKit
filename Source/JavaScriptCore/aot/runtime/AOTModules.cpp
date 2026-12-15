@@ -47,6 +47,7 @@
 #include "GlobalObjectMethodTable.h"
 #include "GetterSetter.h"
 #include "JSCInlines.h"
+#include "ThreadAPI.h"
 #include "ThreadCarrier.h"
 #include "JSMicrotask.h"
 #include "JSModuleLoader.h"
@@ -318,6 +319,14 @@ std::unique_ptr<ModuleClaim> Modules::claimEvaluation(ModuleID module)
     if (status(module) <= ModuleStatus::Linked)
         forgetRequiresOfUnfinishedModules();
     return claim;
+}
+
+// Before its evaluation begins, so that the main thread can still load it.
+void Modules::refuseAddonOnSpawnedThread(ModuleID module)
+{
+    auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
+    if (data(module).isNativeAddon() && m_instance.vm->isThreadVM() && status(module) <= ModuleStatus::Linked)
+        throwConcurrentAccessError(m_instance.globalObject, scope, "A native addon can only be used on the main thread"_s);
 }
 
 // The members of a cycle of imports share their error and the end of their top-level awaits only if one walk evaluates them all.
