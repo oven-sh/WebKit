@@ -57,6 +57,8 @@ public:
         Vector<int64_t, 1> asyncOrders;
         // The claim that this one was made in, or else the one that its thread was started in.
         RefPtr<Record> outer;
+        // What the threads that were started in this claim have in its place.
+        Record* keptCopy { nullptr };
         // The claims of the modules that this one saw half evaluated. To other threads it is not finished before they are.
         Vector<Record*> unfinished;
         // The claims that have ended and have this one in that list.
