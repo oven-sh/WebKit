@@ -55,17 +55,6 @@ bool Object::otherThreadsMayRun(VM& vm)
     return vm.group()->hasThreads() && !vm.group()->currentThreadHasStoppedOthers();
 }
 
-static ALWAYS_INLINE bool emptyingSlotStopsOtherThreads(VM& vm, const Object& object, const FieldData& field)
-{
-    return object.isOpenToRunningThreads(vm) && object.isInSlot(field) && (!(field.flags & fieldLeavesSlotWithoutStop) || object.mayBePrototype()) && &object != vm.aotState().literalBeingDefined;
-}
-
-static ALWAYS_INLINE bool storeOfOtherTypeStopsOtherThreads(VM& vm, const Object& object, const FieldData& field)
-{
-    // Caches read the slots of a prototype in place.
-    return emptyingSlotStopsOtherThreads(vm, object, field) && (!field.mayLeaveSlotUnderLock() || !object.instance().ownership.fieldsLeaveSlotsUnderLock[static_cast<uint8_t>(object.shapeWord())] || object.mayBePrototype());
-}
-
 static NEVER_INLINE void countStopForStoreOfOtherType(VM& vm, State& state, uint8_t byteOfShape)
 {
     static constexpr Seconds timePerStop = 100_ms;
