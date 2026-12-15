@@ -277,6 +277,8 @@ Not upstream's: a sync neither brings nor changes them. Most are named `stress/b
 | `stress/assignment-result-is-written-after-its-store.js` | the variable that takes the result of a compound or chained assignment gets it after the store: `o = (o.c += 1)` stores into the object |
 | `stress/assignment-to-own-name-of-sloppy-function-expression.js` | an assignment to the name of a sloppy function expression, which changes nothing, has its value |
 | `stress/with-binding-deleted-by-unscopables-getter.js` | a binding of `with` that its `@@unscopables` getter deletes reads as undefined in sloppy code |
+| `stress/with-binding-deleted-by-unscopables-getter-loljit.js` | the same with `--useLOLJIT=1` |
+| `stress/string-replace-remove-dense-character.js` | `replace()` removes every occurrence of one character (`appendRangesBetweenOccurrences()` in `runtime/StringPrototypeInlines.h`), in Latin-1 and UTF-16 texts, however close the occurrences are |
 | `stress/for-of-and-for-in-check-tdz-of-assigned-variable.js` | `for (x of ...)` and `for (x in ...)` throw where `x` is not initialized yet |
 | `stress/object-literal-duplicate-accessors-keep-key-order.js` | two accessors of one kind and name in a literal or class keep the place of the first one |
 | `stress/object-literal-computed-key-is-converted-before-value.js` | a computed key in a literal becomes a property key before its value is evaluated |
