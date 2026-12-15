@@ -1320,6 +1320,13 @@ NEVER_INLINE bool ThreadCarrier::spinForNews()
         --m_spinsToSkip;
         return false;
     }
+    // It would get each item in time, and so keep its core from those that have a backlog.
+    if (m_current && m_current->trailsWaker && !m_pool.isSurveySlow()) {
+        m_current->trailsWaker = false;
+        auto survey = m_pool.survey(*this, MonotonicTime::now());
+        if (survey.numberOfRunning + survey.numberWithNews + !m_pool.m_root.isInBlockingCall() > m_pool.m_numberOfCores)
+            return false;
+    }
     for (MonotonicTime end; ;) {
         for (unsigned looks = 32; looks--; spinLoopPause(1)) {
             if (hasNews(m_inbox.load(std::memory_order_relaxed))) {
@@ -1377,6 +1384,7 @@ ALWAYS_INLINE ThreadFiber* ThreadCarrier::findNext()
 {
     ++m_numberOfSwitches;
     m_timeToTidy = MonotonicTime();
+    m_lastWoken = nullptr;
     if (m_unstarted.areJoinedOldestFirst && !std::exchange(m_keepsOrderOfJoins, false)) [[unlikely]]
         m_unstarted.areJoinedOldestFirst = false;
     if (m_carrierToWake && MonotonicTime::now() >= m_timeToWake) [[unlikely]]
@@ -1989,7 +1997,9 @@ uintptr_t ThreadWait::finish()
 // While no core is free, the sleeper would take one from a Thread, most likely only to wait again. The monitor wakes it at the latest.
 NEVER_INLINE bool ThreadCarrier::tryPutOffWaking(ThreadCarrier& sleeper)
 {
-    if (sleeper.m_poolForWakers != &m_pool || !m_pool.m_group.isRunning(*m_vm) || (m_carrierToWake && m_carrierToWake != &sleeper) || sleeper.m_worker.state.load() < ThreadWorker::Napping)
+    bool isFirst = !m_carrierToWake || m_carrierToWake == &sleeper;
+    ThreadCarrier*& place = isFirst ? m_carrierToWake : m_secondCarrierToWake;
+    if (sleeper.m_poolForWakers != &m_pool || !m_pool.m_group.isRunning(*m_vm) || (place && place != &sleeper) || sleeper.m_worker.state.load() < ThreadWorker::Napping)
         return false;
     if (m_pool.isSurveySlow())
         return false;
@@ -1997,16 +2007,30 @@ NEVER_INLINE bool ThreadCarrier::tryPutOffWaking(ThreadCarrier& sleeper)
     auto survey = m_pool.survey(*this, now);
     if (survey.numberOfRunning + !m_pool.m_root.isInBlockingCall() < m_pool.m_numberOfCores)
         return false;
-    m_carrierToWake = &sleeper;
-    m_timeToWake = now + 500_us;
+    place = &sleeper;
+    if (!m_secondCarrierToWake)
+        m_timeToWake = now + 500_us;
     m_pool.wakeMonitorIfAsleep();
     return true;
 }
 
 void ThreadCarrier::wakeWhatWasPutOff()
 {
-    if (ThreadCarrier* sleeper = std::exchange(m_carrierToWake, nullptr); sleeper && hasNews(sleeper->m_inbox.load()))
-        m_pool.wakeWorkerFor(*sleeper);
+    while (ThreadCarrier* sleeper = m_carrierToWake) {
+        m_carrierToWake = std::exchange(m_secondCarrierToWake, nullptr);
+        if (hasNews(sleeper->m_inbox.load()))
+            m_pool.wakeWorkerFor(*sleeper);
+    }
+}
+
+// A consumer that is faster than its only producer is woken for each item, and the producer does not wait for an answer.
+ALWAYS_INLINE bool ThreadCarrier::isTrailedBy(ThreadFiber& woken)
+{
+    constexpr unsigned fewestWakes = 3;
+    // If the items have not begun to pile up by then, the producer is probably spinning for an answer.
+    constexpr unsigned mostWakes = 64;
+    m_repeatedWakes = std::exchange(m_lastWoken, &woken) == &woken && woken.indexOfWaker == m_index ? m_repeatedWakes + 1 : 0;
+    return m_repeatedWakes >= fewestWakes && m_repeatedWakes < mostWakes;
 }
 
 void ThreadParker::unpark(VM* waker)
@@ -2026,6 +2050,7 @@ void ThreadParker::unpark(VM* waker)
         return;
     }
 
+    fiber.trailsWaker = own && own->isTrailedBy(fiber);
     fiber.indexOfWaker = own && carrier.m_poolForWakers == &own->m_pool ? own->m_index : 0;
     fiber.wakerHasFollowed = own && own->m_current && own->m_current->hasFollowed;
     if (fiber.isReleased && carrier.tryOffer(fiber, own))
@@ -2066,7 +2091,7 @@ void ThreadParker::consumeUnpark(VM&)
 bool ThreadParker::shouldSpin(VM& vm)
 {
     ThreadCarrier& carrier = ThreadCarrier::of(vm);
-    return !carrier.m_carrierToWake && !carrier.hasReadyFiber() && !ThreadCarrier::hasNews(carrier.m_inbox.load(std::memory_order_relaxed));
+    return (!carrier.m_carrierToWake || carrier.m_pool.m_numberOfCores > 1) && !carrier.hasReadyFiber() && !ThreadCarrier::hasNews(carrier.m_inbox.load(std::memory_order_relaxed));
 }
 
 void ThreadCarrier::yield()

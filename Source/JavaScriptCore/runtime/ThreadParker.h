@@ -24,7 +24,7 @@ public:
     JS_EXPORT_PRIVATE void unpark(VM* waker);
     // For a wait that has been given up, when somebody has called unpark() or is about to.
     JS_EXPORT_PRIVATE void consumeUnpark(VM&);
-    // False if this core has something else to run, which may be what the caller is waiting for.
+    // False if there is something else that only this core can run, which may be what the caller is waiting for.
     JS_EXPORT_PRIVATE static bool shouldSpin(VM&);
 
     // For the queue that it waits in.

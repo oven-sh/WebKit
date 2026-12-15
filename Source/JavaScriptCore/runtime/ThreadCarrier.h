@@ -69,6 +69,8 @@ struct alignas(16) ThreadFiber final : ThreadParker {
     ThreadFiber* nextInInbox { nullptr };
     Published<uint16_t> indexOfWaker;
     Published<bool> wakerHasFollowed;
+    // See isTrailedBy().
+    Published<bool> trailsWaker;
 
     // Since a Thread of its own carrier last woke it.
     uint16_t wakesFromElsewhere { 0 };
@@ -463,6 +465,7 @@ private:
 
     bool tryPutOffWaking(ThreadCarrier&);
     void wakeWhatWasPutOff();
+    bool isTrailedBy(ThreadFiber& woken);
     void idle();
     void endIdling()
     {
@@ -535,8 +538,13 @@ private:
     unsigned m_numberOfLentStacks { 0 };
     ThreadFiber* m_spareFiber { nullptr };
     ThreadCarrier* m_lastHelper { nullptr };
+    // A stage of a pipeline has a neighbor on each side. There is only a second if there is a first.
     ThreadCarrier* m_carrierToWake { nullptr };
+    ThreadCarrier* m_secondCarrierToWake { nullptr };
     MonotonicTime m_timeToWake;
+    // Since it last had to find a fiber.
+    const void* m_lastWoken { nullptr };
+    unsigned m_repeatedWakes { 0 };
     VMEntryScope* m_entryScope { nullptr };
     const void* m_closureEntrypoint { nullptr };
     const void* m_slimClosureEntrypoint { nullptr };
@@ -809,7 +817,7 @@ private:
     void stopKeepingThreadsApart();
     size_t m_numberOfAffordableCarriers { 0 };
     unsigned m_numberOfExtraCarriers { 0 };
-    bool isSurveySlow() const { return m_numberOfCarriersInUse > 4 * m_targetSize + 1; }
+    bool isSurveySlow() const { return m_numberOfCarriersInUse > 4 * std::max(m_targetSize, 2u) + 1; }
     // The others have had no Thread for a while. Only the monitor looks at them, and takes back one that turns out to have work.
     std::span<ThreadCarrier* const> carriersInUse(const ThreadCarrier& own) const
     {
