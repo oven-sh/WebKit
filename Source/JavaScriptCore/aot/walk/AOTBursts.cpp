@@ -416,7 +416,7 @@ bool BurstChecker::mayWaitOrLeave(const Operation& operation) const
     }
     auto locksExtension = [&](LayoutID layout) {
         std::optional<FieldIndex> field = m_plan.slots().findField(m_program, layout, operation.key());
-        return !field || m_plan.slots().layout(layout).slots[*field].isOutOfLine();
+        return !field || m_plan.slots().slot(layout, *field).isOutOfLine();
     };
     if (operation.opcode == Opcode::PutSlot && std::ranges::any_of(membersOf(m_types, operation.receivers()), locksExtension))
         return true;

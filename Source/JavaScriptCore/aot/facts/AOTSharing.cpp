@@ -23,12 +23,14 @@ struct SharingTables {
     struct OfValue {
         Sharing operation { Sharing::Confined };
         Sharing value { Sharing::Confined };
+        bool lacksObjectsSomewhere { false };
     };
 
     struct OfFunction {
         const BodyIndex* body { nullptr };
         Vector<OfValue> values; // Empty if the body was not followed.
         Vector<uint32_t> positionsOfSharedRegExps; // Sorted.
+        HashSet<uint64_t> followedCalls;
         Sharing operations { Sharing::Confined };
         Sharing call { Sharing::Confined };
         Sharing closures { Sharing::Confined };
@@ -46,6 +48,7 @@ struct SharingTables {
         Vector<Sharing> fields; // Only of an environment.
     };
 
+    static uint64_t wordOfCall(ValueID call, FunctionID callee, FollowedCall kind) { return static_cast<uint64_t>(call.index()) << 34 | static_cast<uint64_t>(callee.index()) << 2 | std::to_underlying(kind); }
     const OfFunction* find(FunctionID id) const { return id && id.index() < functions.size() ? &functions[id.index()] : nullptr; }
 
     Vector<OfFunction> functions;
@@ -234,6 +237,7 @@ private:
     BitVector shareModulesForThreads(SharingTables&);
     void fillLibrary(SharingTables&, Sharing most);
     void fillChecksOfThread(SharingTables&);
+    HashSet<uint64_t> callsFollowedIn(const ActivationData&, const HashSet<uint64_t>* among);
     void fillLayouts(SharingTables&, Sharing SharingTables::OfLayout::*, Sharing ofLibrary, Sharing ofUnknown, Sharing ofLocal, const ScopedLambda<Sharing(Object)>&);
     Wire::SourceLocation locationOf(Step);
 
@@ -1713,6 +1717,33 @@ void Classifier::fillChecksOfThread(SharingTables& tables)
         tables.functions[index].checksThreadWhenResumed = false;
 }
 
+HashSet<uint64_t> Classifier::callsFollowedIn(const ActivationData& caller, const HashSet<uint64_t>* among)
+{
+    constexpr size_t mostReceiversCompared = 64;
+    const BodyIndex& body = m_flow.facts.bodies().at(caller.function);
+    HashSet<uint64_t> calls;
+    for (Step step : caller.steps) {
+        for (uint32_t index : m_edgesFrom[step.index()]) {
+            const ActivationData& callee = m_flow.at(m_flow.edges[index].to);
+            if (!m_flow.at(step).isOperation || !callee.function)
+                continue;
+            ValueID call(m_flow.at(step).position);
+            auto add = [&](FollowedCall kind) {
+                if (uint64_t word = SharingTables::wordOfCall(call, callee.function, kind); !among || among->contains(word))
+                    calls.add(word);
+            };
+            add(FollowedCall::ForSomeReceivers);
+            auto thisIndex = m_program.at(callee.function).thisParameterIndex();
+            ValueID receiver = thisIndex ? receiverOfFollowedCall(body.value(call)) : ValueID();
+            std::span<const Object> receivers = m_flow.objectsOf(receiver ? caller.values[receiver.index()] : Node());
+            auto arrives = [&](Object object) { return m_flow.at(object).isPrimitive() || std::ranges::contains(m_flow.objectsOf(callee.values[*thisIndex]), object); };
+            if (receivers.size() <= mostReceiversCompared && std::ranges::all_of(receivers, arrives))
+                add(FollowedCall::Always);
+        }
+    }
+    return calls;
+}
+
 void Classifier::fill(SharingTables& tables)
 {
     tables.mayChangeStorageOfSharedViews = m_mayChangeStorage && !hasFlag(tables.injectedFaults, Wire::FaultInjection::AssumeSharedViewsKeepLength);
@@ -1791,12 +1822,17 @@ void Classifier::fill(SharingTables& tables)
         if (!activation.function || activation.steps.isEmpty())
             continue;
         SharingTables::OfFunction& row = tables.functions[activation.function.index()];
+        row.followedCalls = callsFollowedIn(activation, row.body ? &row.followedCalls : nullptr);
         row.body = &m_flow.facts.bodies().at(activation.function);
         row.values.grow(activation.values.size());
         raise(row.call, ofCalls[index]);
         for (size_t value = 0; value < row.values.size(); ++value) {
-            for (Object object : m_flow.objectsOf(activation.values[value]))
+            bool hasObjects = false;
+            for (Object object : m_flow.objectsOf(activation.values[value])) {
                 raise(row.values[value].value, sharingOfObject(object));
+                hasObjects |= !m_flow.at(object).isPrimitive();
+            }
+            row.values[value].lacksObjectsSomewhere |= !hasObjects;
         }
         for (Step step : activation.steps) {
             Sharing sharing = at(step).sharing;
@@ -1992,6 +2028,33 @@ Sharing SharingFacts::lookUpCall(FunctionID function) const
 {
     auto* row = m_tables->find(function);
     return row ? row->call : Sharing::Shared;
+}
+
+ValueID receiverOfFollowedCall(const BodyValue& call)
+{
+    if (call.opcode() == Opcode::Call || call.opcode() == Opcode::CallList)
+        return call.thisValueOperand();
+    return OpcodeSet { Opcode::PropGet, Opcode::PropSet, Opcode::ElemGet, Opcode::ElemSet }.contains(call.opcode()) ? call.objectOperand() : ValueID();
+}
+
+FollowedCall SharingFacts::hasFollowed(FunctionID caller, const BodyIndex& body, ValueID call, FunctionID callee) const
+{
+    auto* row = m_tables ? m_tables->find(caller) : nullptr;
+    auto* ofCallee = row ? m_tables->find(callee) : nullptr;
+    // The answers for the library do not go by its calls.
+    if (!ofCallee || (!row->body && !ofCallee->body && !ofCallee->isNeverCalled))
+        return FollowedCall::Always;
+    for (FollowedCall kind : { FollowedCall::Always, FollowedCall::ForSomeReceivers }) {
+        if (row->body == &body && row->followedCalls.contains(SharingTables::wordOfCall(call, callee, kind)))
+            return kind;
+    }
+    return FollowedCall::NotAlways;
+}
+
+bool SharingFacts::lacksObjectsSomewhere(FunctionID function, const BodyIndex& body, ValueID value) const
+{
+    auto* row = m_tables ? m_tables->find(function) : nullptr;
+    return row && row->body == &body && row->values[value.index()].lacksObjectsSomewhere;
 }
 
 Sharing SharingFacts::lookUpClosures(FunctionID function) const

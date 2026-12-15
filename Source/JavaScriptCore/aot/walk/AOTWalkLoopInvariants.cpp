@@ -750,6 +750,8 @@ std::optional<uint32_t> Walker::findLoopToBuildInFrontOf(const Draft& draft, con
     std::optional<uint32_t> outermost;
     forEachOpenLoopAround(numberOfLoops, 0, [&](uint32_t index) {
         const OpenLoop& loop = m_openLoops[index];
+        if (loop.keepsAccessesInTurns && !effects.reads.isEmpty())
+            return IterationStatus::Done;
         bool readsWhatTurnsMayWrite = !reads.isEmpty() && (loop.effects.mayRunOtherCode() || reads.overlaps(loop.effects.writes)) && !iterationsSpareArray(index, draft, reads);
         if (!loop.preheaderBlock || m_code.at(loop.preheaderBlock).hasEnded() || (readsWhatTurnsMayWrite && (reads.containsAny(unobservableWriteHeaps) || reads.overlaps(loop.placesThatQuietTurnsWrite) || !mayReadInFrontOfQuietTurns(index))))
             return IterationStatus::Done;
@@ -1646,7 +1648,7 @@ void Walker::requestCarriedField(Reference object, PropertyKeyID key, Reference 
     if (m_code.isConstant(read) || m_code.at(read).opcode != (staticField ? Opcode::GetStaticFieldOrAbsent : Opcode::GetSlot) || m_code.at(read).key() != key || (staticField && !m_code.at(read).isKnownInitialized()))
         return;
     std::optional<uint32_t> place = innermostOpenLoop();
-    if (!place || read.index() < m_openLoops[*place].firstRecord)
+    if (!place || read.index() < m_openLoops[*place].firstRecord || m_openLoops[*place].keepsAccessesInTurns)
         return;
     const OpenLoop& loop = m_openLoops[*place];
     TrialVisit& visit = m_trialVisits.last();
@@ -2149,7 +2151,7 @@ bool Walker::readsElementsThatWaysOfIterationStore(BlockID inputBlock)
 std::optional<uint32_t> Walker::openLoopOfElement(ValueID access) const
 {
     std::optional<uint32_t> place = innermostOpenLoop();
-    if (!place || m_isBuildingInPlace || !has(Mechanism::LoopInvariants) || isUnreachable() || isUnderHandler() || hasStringsInBuilders())
+    if (!place || m_openLoops[*place].keepsAccessesInTurns || m_isBuildingInPlace || !has(Mechanism::LoopInvariants) || isUnreachable() || isUnderHandler() || hasStringsInBuilders())
         return std::nullopt;
     const OpenLoop& loop = m_openLoops[*place];
     const BodyIndex& index = currentBodyIndex();
@@ -2795,7 +2797,7 @@ std::optional<uint32_t> Walker::outermostLoopToLookUpInFrontOf(std::span<const R
     std::optional<uint32_t> outermost;
     forEachOpenLoopAround(std::min<uint32_t>(m_openLoops.size(), m_numberOfLoopsThatMayBeLeft), 0, [&](uint32_t index) {
         const OpenLoop& loop = m_openLoops[index];
-        bool mayLeave = loop.preheaderBlock && !m_code.at(loop.preheaderBlock).hasEnded() && !m_code.at(loop.preheaderBlock).handler && !loop.firstReloadBlock
+        bool mayLeave = loop.preheaderBlock && !m_code.at(loop.preheaderBlock).hasEnded() && !m_code.at(loop.preheaderBlock).handler && !loop.firstReloadBlock && !loop.keepsAccessesInTurns
             && !loop.effects.mayRunOtherCode() && !reads.overlaps(loop.effects.writes) && ofLookup.writes.isSubsetOf(loop.effects.writes) && (!ofLookup.mayCollect || loop.effects.mayCollect)
             && std::ranges::all_of(operands, [&](Reference operand) { return isInvariantInLoop(index, operand); }) && isGuaranteedToExecute(index, point);
         if (!mayLeave)
@@ -2827,7 +2829,7 @@ std::optional<uint32_t> Walker::outermostLoopToReadInFrontOf(Reference operand, 
     std::optional<uint32_t> outermost;
     forEachOpenLoopAround(std::min<uint32_t>(m_openLoops.size(), m_numberOfLoopsThatMayBeLeft), 0, [&](uint32_t index) {
         const OpenLoop& loop = m_openLoops[index];
-        if (!loop.preheaderBlock || m_code.at(loop.preheaderBlock).hasEnded() || m_code.at(loop.preheaderBlock).handler || loop.firstReloadBlock || loop.effects.mayRunOtherCode() || reads.overlaps(loop.effects.writes) || !isInvariantInLoop(index, operand))
+        if (!loop.preheaderBlock || m_code.at(loop.preheaderBlock).hasEnded() || m_code.at(loop.preheaderBlock).handler || loop.firstReloadBlock || loop.keepsAccessesInTurns || loop.effects.mayRunOtherCode() || reads.overlaps(loop.effects.writes) || !isInvariantInLoop(index, operand))
             return IterationStatus::Done;
         outermost = index;
         return IterationStatus::Continue;
@@ -2841,7 +2843,7 @@ std::optional<uint32_t> Walker::innermostLoopToReadTableInFrontOf(Reference coll
     if (!innermost || *innermost >= m_numberOfLoopsThatMayBeLeft || m_isBuildingInPlace || !has(Mechanism::LoopInvariants) || isUnreachable() || isUnderHandler() || m_coldCopyDepth || !collection || !collection.isValue() || typeOf(collection) != ownTypeOf(collection))
         return std::nullopt;
     const OpenLoop& loop = m_openLoops[*innermost];
-    if (!loop.preheaderBlock || m_code.at(loop.preheaderBlock).hasEnded() || m_code.at(loop.preheaderBlock).handler || loop.firstReloadBlock || loop.effects.mayRunOtherCode() || !isInvariantInLoop(*innermost, collection))
+    if (!loop.preheaderBlock || m_code.at(loop.preheaderBlock).hasEnded() || m_code.at(loop.preheaderBlock).handler || loop.firstReloadBlock || loop.keepsAccessesInTurns || loop.effects.mayRunOtherCode() || !isInvariantInLoop(*innermost, collection))
         return std::nullopt;
     return innermost;
 }

@@ -4274,6 +4274,7 @@ private:
         mutable bool hasFoundExitDominator { false };
         bool hasEntryTestInPreheader { false };
         bool hasImplicitExit { false };
+        bool keepsAccessesInTurns { false }; // See SharedAccesses::willInline().
         uint32_t implicitExitScanEnd { 0 };
         bool hasVisibleWork { false };
         uint32_t visibleWorkScanEnd { 0 };
