@@ -208,10 +208,7 @@ static ALWAYS_INLINE JSString* joinFewStrings(VM& vm, StringImpl* const* string,
                 end[unit] = source[unit];
         };
         if constexpr (std::is_same_v<CharacterType, Latin1Character>) {
-            if (length > sizeof(uint64_t))
-                memcpy(end, appended.span8().data(), length);
-            else
-                append(appended.span8().data());
+            copyIntoRoom(appended.span8().data(), length, end, std::to_address(buffer.end()) - end);
         } else if (appended.is8Bit())
             append(appended.span8().data());
         else if (length == 2)
@@ -278,7 +275,7 @@ static NEVER_INLINE JSString* tryJoinFewStrings(JSGlobalObject* globalObject, JS
 {
     static constexpr unsigned maxKeptStringUnits = 64;
     VM& vm = globalObject->vm();
-    static constexpr unsigned mostStrings = 16;
+    static constexpr unsigned mostStrings = 32;
     static constexpr unsigned mostUnits = 512;
     Butterfly& butterfly = *array->butterfly();
     unsigned count = butterfly.publicLength();
@@ -372,7 +369,7 @@ static ALWAYS_INLINE bool canJoinNestedList(JSArray* outer, JSValue element)
 static NEVER_INLINE JSString* tryJoinFewPrimitives(JSGlobalObject* globalObject, JSArray* array, std::span<const Latin1Character> separator)
 {
     static constexpr unsigned mostElements = 32;
-    static constexpr unsigned mostUnits = 256;
+    static constexpr unsigned mostUnits = 1024;
     static constexpr unsigned mostUnitsOfNumber = 32;
     static constexpr unsigned maxKeptStringUnits = 64;
     VM& vm = globalObject->vm();
