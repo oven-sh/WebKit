@@ -999,19 +999,31 @@ COLD void ThreadCarrierPool::startOverdueThreads(const Survey& survey, Monotonic
     m_numberOfOverdueStarts = std::min(2 * m_numberOfOverdueStarts, limit);
 }
 
-bool ThreadCarrierPool::updateWhetherToKeepThreadsApart()
+bool ThreadCarrierPool::updateWhetherToKeepThreadsApart(bool isMonitor)
 {
+    constexpr Seconds longestEndOfCrowd = 1_s;
     // In this order, Threads that come and go meanwhile make the count too low, and not too high.
-    int64_t count = 0;
+    int64_t made = 0;
     int64_t seen = 0;
+    int64_t sharing = 0;
+    int64_t finished = 0;
     for (ThreadCarrier* carrier : carriers()) {
-        count += carrier->m_numberOfStartedThreads;
+        made += carrier->m_numberOfStartedThreads;
         seen += carrier->isRoot() ? 0 : carrier->numberOfFibers();
+        if (unsigned fibers = carrier->m_numberOfFibers; fibers > 1 && carrier->takesThreads())
+            sharing += fibers;
     }
     for (ThreadCarrier* carrier : carriers())
-        count -= carrier->m_numberOfFinishedThreads;
+        finished += carrier->m_numberOfFinishedThreads;
     int64_t most = m_mostThreadsKeptApart.get();
-    bool keepsApart = most && std::max(count, seen) <= most;
+    bool keepsApart = most && std::max(made - finished, seen) <= most;
+    if (keepsApart && !m_keepsThreadsApart) {
+        // On a busy machine the first of a crowd end before the last start, and each of those would get a carrier for good.
+        keepsApart = finished + seen >= m_endOfCrowd || MonotonicTime::now() >= m_timeOfCrowd.get() + longestEndOfCrowd;
+    } else if (!keepsApart && isMonitor && sharing > most / 8) {
+        m_timeOfCrowd = MonotonicTime::now();
+        m_endOfCrowd = made;
+    }
     if (keepsApart != m_keepsThreadsApart)
         m_keepsThreadsApart = keepsApart;
     return keepsApart;
@@ -1067,7 +1079,7 @@ void ThreadCarrierPool::runMonitor()
         if (isAnyEngrossed != m_isAnyEngrossed)
             m_isAnyEngrossed = isAnyEngrossed;
 
-        updateWhetherToKeepThreadsApart();
+        updateWhetherToKeepThreadsApart(true);
         updateCarriersInUse(now);
         Survey found = survey(m_root, now);
         // The new Threads may have nothing to do with those Locks, or be what a holder waits for. So that may take only a tenth of the time.

@@ -805,7 +805,7 @@ private:
     // Threads only move between carriers that began in the same one.
     const void* m_firstRealm { nullptr };
     Published<bool> m_hasSeveralRealms;
-    bool updateWhetherToKeepThreadsApart();
+    bool updateWhetherToKeepThreadsApart(bool isMonitor = false);
     void stopKeepingThreadsApart();
     size_t m_numberOfAffordableCarriers { 0 };
     unsigned m_numberOfExtraCarriers { 0 };
@@ -845,6 +845,9 @@ private:
     std::atomic<MonotonicTime> m_deadlineOfMonitor { MonotonicTime::infinity() };
     std::atomic<ThreadCarrier*> m_overdueVictim { nullptr };
     std::atomic<uint64_t> m_nextThreadID { 1 };
+    // When the monitor last saw a crowd share carriers, and how many Threads had been made by then.
+    Published<MonotonicTime> m_timeOfCrowd;
+    Published<int64_t> m_endOfCrowd;
     std::atomic<unsigned> m_numberOfDedicatedCarriers { 0 };
     MonotonicTime m_timeOfLastOverdueStart;
     MonotonicTime m_timeToTryGrowing;
