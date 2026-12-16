@@ -1359,8 +1359,8 @@ private:
     void inspectOwnValuesOfClosure(FunctionID, uint32_t inspection);
     void tellWhatFormatterIsHanded(const LinkType&, const Questions&);
     void tellWhichMembersNativeCodeCallsOffUnseenObjects(const LinkType&, const Questions&);
-    void tellWhichMembersNativeCodeFinds(const LinkType&, const Questions&);
-    bool mayStandAbove(BuiltinID holder, const LinkType&);
+    void noteMembersFoundByNativeCode(const LinkType&, const Questions&);
+    bool mayInheritFrom(BuiltinID holder, const LinkType&);
     void addMembersFound(Questions&, std::span<const BuiltinName>, BuiltinCallMode);
     void tellFormatterLosesSight(const Questions&);
     bool mayBePrintedWholeWhereItIsRefused(const LinkType&, bool isLiteralMadeForCall);
@@ -5285,7 +5285,7 @@ void CallInLinkCalls::applyParameter(RowCall& call, const BuiltinParameter& para
     if (escapes && !isPrinted && (saidByTable.questions.callMembers || !saidByTable.questions.membersFound.isEmpty())) {
         forEachType(values, [&](const LinkType& type, const Source*) {
             tellWhichMembersNativeCodeCallsOffUnseenObjects(type, saidByTable.questions);
-            tellWhichMembersNativeCodeFinds(type, saidByTable.questions);
+            noteMembersFoundByNativeCode(type, saidByTable.questions);
         });
     }
     if (escapes)
@@ -6643,7 +6643,7 @@ void CallInLinkCalls::tellWhichMembersNativeCodeCallsOffUnseenObjects(const Link
         m_flow.note(LinkFlow::Note::NameCalledByNativeCodeOffUnseenObjects, key.bits());
 }
 
-bool CallInLinkCalls::mayStandAbove(BuiltinID holder, const LinkType& subject)
+bool CallInLinkCalls::mayInheritFrom(BuiltinID holder, const LinkType& subject)
 {
     auto isPrototypeOf = [&](BuiltinClassID builtinClass) {
         for (BuiltinClassID current = builtinClass; current; current = m_builtins.at(current).parent) {
@@ -6667,7 +6667,7 @@ bool CallInLinkCalls::mayStandAbove(BuiltinID holder, const LinkType& subject)
     return false;
 }
 
-void CallInLinkCalls::tellWhichMembersNativeCodeFinds(const LinkType& subject, const Questions& questions)
+void CallInLinkCalls::noteMembersFoundByNativeCode(const LinkType& subject, const Questions& questions)
 {
     if (questions.areAskedByFormatter)
         return;
@@ -6677,7 +6677,7 @@ void CallInLinkCalls::tellWhichMembersNativeCodeFinds(const LinkType& subject, c
             return !!row.code.implementation.function;
         });
         bool isOfAnyClass = subject.hasUnknownObjects || subject.classes == LinkType::Classes::Mixed;
-        if (!(isOfAnyClass && hasLibraryFunction) && !mayStandAbove(m_builtins.canonicalID(m_builtins.at(member).holder), subject))
+        if (!(isOfAnyClass && hasLibraryFunction) && !mayInheritFrom(m_builtins.canonicalID(m_builtins.at(member).holder), subject))
             continue;
         m_flow.note(LinkFlow::Note::BuiltinRead, member.index());
         m_flow.note(LinkFlow::Note::BuiltinCalled, canonical.index());
@@ -8339,7 +8339,7 @@ bool CallInLinkCalls::ask(const Values& subjects, const Questions& questions)
             return;
         tellWhatFormatterIsHanded(type, questions);
         tellWhichMembersNativeCodeCallsOffUnseenObjects(type, questions);
-        tellWhichMembersNativeCodeFinds(type, questions);
+        noteMembersFoundByNativeCode(type, questions);
         if (questions.describeObjects && mayBePrintedWholeWhereItIsRefused(type, questions.describesLiteralMadeForCall))
             m_flow.note(LinkFlow::Note::ObjectHandedToFormatter, LinkFlow::walkedByFormatter);
         if (questions.iterate)
@@ -8601,7 +8601,7 @@ void CallInLinkCalls::inspectType(const LinkType& type, uint32_t inspection)
     }
     tellWhatFormatterIsHanded(type, m_state.inspections[inspection].questions);
     tellWhichMembersNativeCodeCallsOffUnseenObjects(type, m_state.inspections[inspection].questions);
-    tellWhichMembersNativeCodeFinds(type, m_state.inspections[inspection].questions);
+    noteMembersFoundByNativeCode(type, m_state.inspections[inspection].questions);
     if (m_state.inspections[inspection].questions.iterate)
         tellWhatIterationCalls(type);
 
