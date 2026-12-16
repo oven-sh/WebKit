@@ -131,7 +131,7 @@ JSThread* UnstartedThreads::takeNewest()
     return thread;
 }
 
-ALWAYS_INLINE size_t UnstartedThreads::takeOldest(std::span<JSThread*> threads)
+ALWAYS_INLINE size_t UnstartedThreads::takeOldest(std::span<JSThread*> threads, bool isOverdue)
 {
     size_t count = 0;
     lock();
@@ -139,6 +139,8 @@ ALWAYS_INLINE size_t UnstartedThreads::takeOldest(std::span<JSThread*> threads)
         if (JSThread* thread = std::exchange(slot(position), nullptr))
             threads[count++] = thread;
     }
+    if (count)
+        ++(isOverdue ? m_numberTakenOverdue : m_timesRobbed);
     trimAndUnlock(false);
     return count;
 }
@@ -1242,9 +1244,14 @@ NEVER_INLINE void ThreadCarrier::idle()
 
 NEVER_INLINE JSThread* ThreadCarrier::steal(ThreadCarrier& victim, Share share)
 {
+    if (share == Share::Oldest) {
+        JSThread* thread = nullptr;
+        m_counts.stolen += victim.m_unstarted.takeOldest(singleElementSpan(thread), true);
+        return thread;
+    }
     size_t size = victim.m_unstarted.size();
     // A private carrier runs only the Thread that it joins, so it would stand still if thieves kept taking that one.
-    if (victim.keepsOldestForJoin() && m_pool.m_keepsThreadsApart && share != Share::Oldest) {
+    if (victim.keepsOldestForJoin() && m_pool.m_keepsThreadsApart) {
         if (JSThread* thread = victim.m_unstarted.takeSecondOldest(2 * m_pool.m_targetSize)) {
             ++m_counts.stolen;
             return thread;
@@ -1337,6 +1344,23 @@ NEVER_INLINE bool ThreadCarrier::spinForNews()
     return false;
 }
 
+// Nothing is ready here, and the children of the last one go first. So no more is begun than one more core would begin.
+NEVER_INLINE JSThread* ThreadCarrier::takeStarvedThread()
+{
+    ThreadCarrier* victim = m_pool.m_keepsThreadsApart ? nullptr : m_pool.m_starvedVictim.load();
+    if (JSThread* thread = victim && m_unstarted.size() && m_fibers.size() <= m_mostFibersForRelief ? m_unstarted.takeNewest() : nullptr)
+        return thread;
+    Relief takes = Relief::Takes;
+    if (m_relief.load() != takes)
+        return nullptr;
+    if (JSThread* thread = victim && m_fibers.size() < m_mostFibersForRelief ? steal(*victim, Share::Oldest) : nullptr) {
+        ++m_numberOfRelieved;
+        return thread;
+    }
+    m_relief.compare_exchange_strong(takes, Relief::HasTaken);
+    return nullptr;
+}
+
 NEVER_INLINE ThreadFiber* ThreadCarrier::findNewThread()
 {
     ThreadCarrier* victim = std::exchange(m_victim, nullptr);
@@ -1347,6 +1371,13 @@ NEVER_INLINE ThreadFiber* ThreadCarrier::findNewThread()
     m_mayHaveThreads = true;
     if (JSThread* thread = acceptInvitation())
         return fiberForNewThread(thread);
+    if (m_relief.load(std::memory_order_relaxed) != Relief::None) [[unlikely]] {
+        if (JSThread* thread = takeStarvedThread())
+            return fiberForNewThread(thread);
+        // The quota below would let all of them wait here, since no other carrier has a core.
+        if (!victim && m_unstarted.size() && m_pool.m_starvedVictim.load())
+            return nullptr;
+    }
     // The next invitation usually comes sooner than a survey would end.
     if (m_isHelping && !victim && !m_unstarted.size())
         return nullptr;
@@ -1465,6 +1496,10 @@ NEVER_INLINE ThreadFiber* ThreadCarrier::handleRequests()
         tidy();
     if ((requests & (StartRequested | CheckTimers)) && m_requestedThreads.load())
         startRequestedThreads();
+    if (requests & Relieve) {
+        m_mostFibersForRelief = m_fibers.size() + m_fibers.size() / 4 + 1;
+        m_relief.store(Relief::Takes);
+    }
     if (requests & StartOverdue) {
         if (m_current)
             lookAtHost();

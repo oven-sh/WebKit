@@ -589,8 +589,17 @@ COLD bool ThreadCarrierPool::tryAddCarrier(uint32_t requests)
         room.release();
         Locker locker { m_lock };
         carrier->m_realmToStartIn = nullptr;
-        m_timeToTryGrowing = MonotonicTime::now() + 100_ms;
-        m_cannotGrow = true;
+        uint32_t requests = carrier->m_requests.exchange(0);
+        // That is no reason to stop keeping Threads apart.
+        if (requests & ThreadCarrier::Relieve)
+            m_relief.timeToGrow = MonotonicTime::now() + 100_ms;
+        else {
+            m_timeToTryGrowing = MonotonicTime::now() + 100_ms;
+            m_cannotGrow = true;
+        }
+        // Another carrier has to do that, before the next try to grow.
+        if (requests & ThreadCarrier::StartOverdue)
+            m_timeOfLastOverdueStart = { };
         m_carriersThatFailedToStart.append(carrier);
         --m_numberOfStartingCarriers;
         didFailToGrow();
@@ -819,7 +828,7 @@ COLD void ThreadCarrierPool::deactivateIfNoThreadIsLeft()
         StringPrintStream ofOwners;
         AOT::Ownership::dumpCounts(ofOwners);
         dataLogLn("[Threads: ", carriers().size() - 1, " carriers, ", sum(&Counts::nested), " run by join, ", sum(&Counts::stolen), " stolen, ", sum(&Counts::moves), " moved, ",
-            sum(&Counts::switches), " switches, ", sum(&Counts::copies), " copies of ", sum(&Counts::bytesCopied) / std::max<uint64_t>(sum(&Counts::copies), 1), " bytes, ", sum(&Counts::preemptions), " preempted, ",
+            sum(&Counts::switches), " switches, ", sum(&Counts::copies), " copies of ", sum(&Counts::bytesCopied) / std::max<uint64_t>(sum(&Counts::copies), 1), " bytes, ", sum(&Counts::preemptions), " preempted, ", numberOfRelieved(), " starved, ",
             sum(&Counts::resumedBursts), " bursts resumed, ", sum(&Counts::spins), " spins, ",
             sum(&Counts::waitsForPinned), " waits for a stack, ", sum(&Counts::eventLoops), " event loops, ", sum(&Counts::guests), " guests", ofOwners.toString(), "]");
     }
@@ -973,6 +982,10 @@ COLD void ThreadCarrierPool::startOverdueThreads(const Survey& survey, Monotonic
         auto load = [&](ThreadCarrier* carrier) -> uint64_t {
             if (!carrier->takesThreads() || carrier->m_isStuck || isStalled(carrier) || (carrier->m_requests.load() & ThreadCarrier::StartOverdue))
                 return UINT64_MAX;
+            // The overdue Thread may never end.
+            bool isForRelief = carrier->m_relief.load() != ThreadCarrier::Relief::None || (carrier->m_requests.load() & ThreadCarrier::Relieve);
+            if (isForRelief && !m_keepsThreadsApart && (m_relief.queue || (survey.numberOfRunning >= limit && (carrier->m_inbox.load() & ThreadCarrier::isIdleBit))))
+                return UINT64_MAX - 1;
             return carrier->m_numberOfFibers + (carrier->m_inbox.load() & ThreadCarrier::isIdleBit ? 0 : 1ull << 32);
         };
         auto all = carriersInUse(m_root);
@@ -986,7 +999,7 @@ COLD void ThreadCarrierPool::startOverdueThreads(const Survey& survey, Monotonic
         }
         if (load(host) > UINT32_MAX && tryTakeCarrierIntoUse(ThreadCarrier::StartOverdue))
             continue;
-        if (load(host) && !(m_keepsThreadsApart && load(host) <= UINT32_MAX) && survey.numberOfOpen + m_numberOfStartingCarriers < limit) {
+        if (load(host) && !m_cannotGrow && !(m_keepsThreadsApart && load(host) <= UINT32_MAX) && survey.numberOfOpen + m_numberOfStartingCarriers < limit) {
             if (m_keepsThreadsApart && m_numberOfStartingCarriers >= maxStartingCarriers)
                 break;
             if (tryAddCarrier(ThreadCarrier::StartOverdue))
@@ -997,6 +1010,157 @@ COLD void ThreadCarrierPool::startOverdueThreads(const Survey& survey, Monotonic
             host->request(ThreadCarrier::StartOverdue);
     }
     m_numberOfOverdueStarts = std::min(2 * m_numberOfOverdueStarts, limit);
+}
+
+uint32_t ThreadCarrierPool::numberOfRelieved()
+{
+    uint32_t count = 0;
+    for (ThreadCarrier* carrier : carriers())
+        count += carrier->m_numberOfRelieved;
+    return count;
+}
+
+COLD ThreadCarrier* ThreadCarrierPool::findStarved(Seconds lengthOfTurn, MonotonicTime now)
+{
+    // Shorter ones are left to startOverdueThreads(). They often hold just the next step of something endless.
+    constexpr uint32_t shortestQueue = 16;
+    Seconds patience = slicesUntilOverdueIfThreadsEnd * Seconds::fromMicroseconds(Options::jsThreadTimeSlice());
+    ThreadCarrier* current = m_relief.queue;
+    ThreadCarrier* next = nullptr;
+    bool keepsCurrent = false;
+    bool isRootStarved = false;
+    // As it would be without the monitor. It wraps around.
+    uint32_t backlog = 0;
+    for (ThreadCarrier* carrier : m_keepsThreadsApart || isTerminating() ? carriers().first(0) : carriers()) {
+        UnstartedThreads& queue = carrier->m_unstarted;
+        uint32_t size = queue.size();
+        backlog += size + queue.numberTakenOverdue();
+        if (size < (carrier == current ? 1 : shortestQueue) || carrier->m_sightingOfThieves.age(queue.timesRobbed() + queue.timesEmptied(), now) < patience) {
+            // It goes to the back of the line.
+            if (size)
+                carrier->m_timeOfLastRelief = now;
+            continue;
+        }
+        isRootStarved |= carrier->isRoot();
+        keepsCurrent |= carrier == current && now - carrier->m_timeOfLastRelief < lengthOfTurn;
+        if (!next || carrier->m_timeOfLastRelief < next->m_timeOfLastRelief)
+            next = carrier;
+    }
+    m_relief.hasRootStalled &= isRootStarved;
+    if (!next) {
+        m_relief.lowestBacklog = std::nullopt;
+        return nullptr;
+    }
+    // Carriers that work off what they have stolen will be back for more.
+    if (!m_relief.lowestBacklog || static_cast<int32_t>(backlog - *m_relief.lowestBacklog) < 0) {
+        m_relief.lowestBacklog = backlog;
+        m_relief.timeOfLowestBacklog = now;
+    }
+    if (now - m_relief.timeOfLowestBacklog < patience)
+        return nullptr;
+    // The queue of any other may be that of a recursion, which does not need this.
+    if (isRootStarved && !m_relief.hasRootStalled && current != &m_root && now - m_relief.timeOfProgress >= patience)
+        next = &m_root;
+    else if (keepsCurrent)
+        return current;
+    next->m_timeOfLastRelief = now;
+    return next;
+}
+
+// "Starved queues" in docs/Threads.md.
+COLD void ThreadCarrierPool::relieveStarvedQueue(const Survey& survey, MonotonicTime now)
+{
+    assertIsHeld(m_lock);
+    using Relief = ThreadCarrier::Relief;
+    auto currentPatience = [&] {
+        return std::ldexp(slicesUntilOverdueIfThreadsEnd, m_relief.doublings) * Seconds::fromMicroseconds(Options::jsThreadTimeSlice());
+    };
+    for (; m_relief.doublings && now - m_relief.timeOfDoubling >= 4 * currentPatience(); --m_relief.doublings)
+        m_relief.timeOfDoubling += 4 * currentPatience();
+    Seconds patience = currentPatience();
+    Seconds sinceLastLook = now - std::exchange(m_relief.timeOfLastLook, now);
+    ThreadCarrier* victim = findStarved(patience, now);
+    ThreadCarrier* lastVictim = std::exchange(m_relief.queue, victim);
+    if (!victim) {
+        if (lastVictim)
+            m_starvedVictim.store(nullptr);
+        return;
+    }
+
+    if (uint32_t relieved = numberOfRelieved(); std::exchange(m_relief.numberOfRelieved, relieved) != relieved)
+        m_relief.timeOfProgress = now;
+    Seconds slice = Seconds::fromMicroseconds(Options::jsThreadTimeSlice());
+    bool rootCutsIn = victim == &m_root && lastVictim != &m_root && !m_relief.hasRootStalled;
+    bool givesUp = now - m_relief.timeOfProgress >= (rootCutsIn ? slicesUntilOverdueIfThreadsEnd * slice : patience);
+
+    ThreadCarrier* host = nullptr;
+    unsigned numberOfHosts = 0;
+    bool isAnyBusy = false;
+    for (ThreadCarrier* carrier : carriersInUse(m_root)) {
+        bool isAsked = carrier->m_requests.load() & ThreadCarrier::Relieve;
+        bool isInvolved = isAsked || carrier->m_relief.load() != Relief::None;
+        bool isOpen = carrier->takesThreads();
+        uintptr_t inbox = carrier->m_inbox.load();
+        if (isOpen && !isAsked && (inbox & ThreadCarrier::isIdleBit)) {
+            ++numberOfHosts;
+            if (!host || carrier->m_numberOfFibers < host->m_numberOfFibers)
+                host = carrier;
+            // Children that it had no room for.
+            if (isInvolved && carrier->m_unstarted.size())
+                victim = carrier;
+        } else if (isInvolved && carrier->m_hasVM) {
+            // One that is given to an event loop only waits.
+            bool isBusy = isOpen || !(inbox & (ThreadCarrier::isInEventLoopBit | ThreadCarrier::isIdleBit));
+            isAnyBusy |= isBusy;
+            if (givesUp || !isBusy) {
+                carrier->m_requests.fetch_and(~ThreadCarrier::Relieve);
+                carrier->m_relief.store(Relief::None);
+            }
+        }
+    }
+    m_starvedVictim.store(victim);
+    if (!lastVictim || (isAnyBusy && givesUp)) {
+        m_relief.level = 0;
+        m_relief.nextRise = 1;
+        m_relief.timeAtLevel = sinceLastLook = 0_s;
+    }
+    if (isAnyBusy && !givesUp) {
+        m_relief.timeAtLevel = std::max(m_relief.timeAtLevel - sinceLastLook, 0_s);
+        return;
+    }
+    if (isAnyBusy) {
+        m_relief.hasRootStalled |= m_relief.lastServed == &m_root;
+        m_relief.doublings += !rootCutsIn;
+        m_relief.timeOfDoubling = now;
+    }
+    m_relief.timeOfProgress = now;
+    m_relief.lastServed = m_relief.queue;
+    if (m_numberOfStartingCarriers)
+        return;
+
+    // Those that wait may all have work later. So they are spread over as many carriers as there are cores, and become more only while those are mostly idle.
+    unsigned fibers = host ? host->m_numberOfFibers.get() : 0;
+    if (!host || (fibers && numberOfHosts < m_targetSize)) {
+        if (tryTakeCarrierIntoUse(ThreadCarrier::Relieve))
+            return;
+        unsigned limit = m_targetSize + std::min(m_targetSize, Options::jsThreadSpareCarriers()) + m_mostThreadsKeptApart;
+        if (survey.numberOfOpen < limit && !m_cannotGrow && now >= m_relief.timeToGrow) {
+            if (tryAddCarrier(ThreadCarrier::Relieve))
+                return;
+            m_relief.timeToGrow = now + 100_ms;
+        }
+    }
+    if (!host)
+        return;
+    if (fibers >= m_relief.level) {
+        constexpr unsigned slicesUntilRise = 20;
+        if (m_relief.level && (m_relief.timeAtLevel += sinceLastLook) < slicesUntilRise * slice)
+            return;
+        m_relief.timeAtLevel = 0_s;
+        m_relief.level = fibers + m_relief.nextRise;
+        m_relief.nextRise *= 2;
+    }
+    host->request(ThreadCarrier::Relieve);
 }
 
 bool ThreadCarrierPool::updateWhetherToKeepThreadsApart()
@@ -1142,6 +1306,7 @@ void ThreadCarrierPool::runMonitor()
                 found.stranded->m_sightingOfOldest.forget();
             }
         }
+        relieveStarvedQueue(found, now);
         startOverdueThreads(found, now);
         deactivateIfNoThreadIsLeft();
 

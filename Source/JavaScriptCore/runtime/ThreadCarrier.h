@@ -180,6 +180,9 @@ public:
     }
     uint32_t positionOfOldest() const { return m_oldest; }
     uint32_t timesEmptied() const { return m_timesEmptied; }
+    // By carriers that had a core and no work.
+    uint32_t timesRobbed() const { return m_timesRobbed; }
+    uint32_t numberTakenOverdue() const { return m_numberTakenOverdue; }
 
     inline void add(JSThread*, unsigned indexOfCarrier);
     bool tryTake(JSThread*, bool isOwner);
@@ -190,7 +193,7 @@ public:
     void didMiss(JSThread*);
     // Until the owner ends or waits for anything else.
     Published<bool> areJoinedOldestFirst;
-    size_t takeOldest(std::span<JSThread*>);
+    size_t takeOldest(std::span<JSThread*>, bool isOverdue = false);
     void scan(bool all, const ScopedLambda<void(void*, void*)>&);
 
 private:
@@ -205,6 +208,8 @@ private:
     Published<uint32_t> m_end;
     uint32_t m_endOfScanned { 0 };
     Published<uint32_t> m_timesEmptied;
+    Published<uint32_t> m_timesRobbed;
+    Published<uint32_t> m_numberTakenOverdue;
     std::atomic<bool> m_isLocked { false };
 };
 
@@ -281,6 +286,7 @@ public:
         End = 1 << 7,
         StartRequested = 1 << 8,
         ShareAtPoll = 1 << 9,
+        Relieve = 1 << 10,
     };
     // From any thread.
     void request(uint32_t);
@@ -403,6 +409,7 @@ private:
     ThreadFiber* findNext();
     ThreadFiber* findNextOutOfLine();
     ThreadFiber* findNewThread();
+    JSThread* takeStarvedThread();
     bool mayRun(JSThread*);
     ThreadFiber* fiberForNewThread(JSThread*);
     ThreadFiber* handleRequests();
@@ -677,6 +684,15 @@ private:
     Sighting m_sightingOfOwnWork;
     Sighting m_sightingOfIdle;
 
+    // "Starved queues" in docs/Threads.md. Only the monitor sets None, and only the carrier the others.
+    enum class Relief : uint8_t { None, Takes, HasTaken };
+    std::atomic<Relief> m_relief { Relief::None };
+    unsigned m_mostFibersForRelief { 0 };
+    Published<uint32_t> m_numberOfRelieved;
+    Sighting m_sightingOfThieves;
+    MonotonicTime m_timeOfLastRelief;
+
+
     // Under the pool's lock.
     RefPtr<Thread> m_nativeThread;
     JSGlobalObject* m_realmToStartIn { nullptr };
@@ -805,6 +821,9 @@ private:
     // Threads only move between carriers that began in the same one.
     const void* m_firstRealm { nullptr };
     Published<bool> m_hasSeveralRealms;
+    ThreadCarrier* findStarved(Seconds lengthOfTurn, MonotonicTime);
+    uint32_t numberOfRelieved();
+    void relieveStarvedQueue(const Survey&, MonotonicTime);
     bool updateWhetherToKeepThreadsApart();
     void stopKeepingThreadsApart();
     size_t m_numberOfAffordableCarriers { 0 };
@@ -844,6 +863,25 @@ private:
     std::atomic<bool> m_monitorIsAsleep { false };
     std::atomic<MonotonicTime> m_deadlineOfMonitor { MonotonicTime::infinity() };
     std::atomic<ThreadCarrier*> m_overdueVictim { nullptr };
+    std::atomic<ThreadCarrier*> m_starvedVictim { nullptr };
+    // Guarded by m_lock.
+    struct {
+        ThreadCarrier* queue { nullptr };
+        ThreadCarrier* lastServed { nullptr };
+        bool hasRootStalled { false };
+        // Hosts take Threads until they have this many fibers.
+        unsigned level { 0 };
+        unsigned nextRise { 1 };
+        Seconds timeAtLevel;
+        MonotonicTime timeOfLastLook;
+        std::optional<uint32_t> lowestBacklog;
+        MonotonicTime timeOfLowestBacklog;
+        uint32_t numberOfRelieved { 0 };
+        MonotonicTime timeOfProgress;
+        unsigned doublings { 0 };
+        MonotonicTime timeOfDoubling;
+        MonotonicTime timeToGrow;
+    } m_relief;
     std::atomic<uint64_t> m_nextThreadID { 1 };
     std::atomic<unsigned> m_numberOfDedicatedCarriers { 0 };
     MonotonicTime m_timeOfLastOverdueStart;

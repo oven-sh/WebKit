@@ -87,7 +87,17 @@ Outside of this section and the one above, "thread" means a carrier.
   A call keeps the carrier if it is given WebAssembly memory that moves when it grows, which is any that is neither shared nor a fast memory.
 - **The monitor** is a thread without a VM. It makes carriers, also in place of those that are in their event loop or in a `BlockingScope`, and ends timed waits.
   It preempts, at a poll of JavaScript or WebAssembly code, a Thread that has kept another of its carrier waiting for `jsThreadTimeSlice`. It starts Threads that have
-  waited long although every core is busy, first on spare carriers.
+  waited long although every core is busy, first on spare carriers. While other Threads keep ending, that is one in 50 time slices.
+
+### Starved queues
+
+A carrier that never runs out of work looks at no other queue, nor at the old end of its own. While Threads are not kept apart, a queue of 16 or more is *starved* if for 50 slices it has been neither
+empty nor stolen from, and for another 50 the number of all queued Threads has reached no new low by itself. Such queues take turns at what amounts to one more core (`relieveStarvedQueue()`).
+
+- An idle carrier, or else a new one, takes the oldest Thread whenever it has nothing ready and nothing in its own queue. Starting them on busy carriers would begin every job of a batch, and run a recursion breadth first.
+- Threads that wait are spread over up to one such carrier per core. None is asked for more while another is busy. How many may wait doubles whenever these have been idle for 20 slices longer than busy.
+- If none is taken for 50 slices, the last may never end, and another carrier goes on. That time doubles whenever it is used up, and halves after four times as long. The queue of the root does not wait longer because of another.
+- With no idle carrier and no way to make one, only the overdue Threads start. Where Threads are never kept apart, none is made beyond the spare ones.
 
 ### Moving Threads
 
