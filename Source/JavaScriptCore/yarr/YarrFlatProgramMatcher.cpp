@@ -178,6 +178,76 @@ struct StartCandidates {
     uint64_t mask { 0 };
 };
 
+// An UnguardedRun stands for the turns of a loop but takes no steps, so the limit on steps does not stop a search that walks the same characters from every place: \s*(?:(?!-->).)*-->$.
+// Such a search keeps, for each set and each block of the subject, where a run ends that comes to the begin of the block.
+class UnguardedRunEnds {
+    WTF_DEPRECATED_MAKE_FAST_ALLOCATED(UnguardedRunEnds);
+public:
+    static constexpr unsigned unitsPerBlock = 16;
+    static constexpr unsigned leastLengthWorthKeeping = 2 * unitsPerBlock;
+
+    explicit UnguardedRunEnds(unsigned startOffset)
+        : m_startBlock(startOffset / unitsPerBlock)
+    {
+    }
+
+    NEVER_INLINE ~UnguardedRunEnds() = default;
+
+    template<typename CharType>
+    NEVER_INLINE unsigned find(const FlatProgram& program, unsigned set, const CharType* input, unsigned length, unsigned position)
+    {
+        const CharacterSetBits& members = program.characterSets[set];
+        ASSERT(!members.wideRangeCount && !members.invertsWideRanges);
+        const unsigned firstBlock = position / unitsPerBlock + 1;
+        unsigned block = firstBlock;
+        for (;; ++block) {
+            unsigned limit = std::min(block * unitsPerBlock, length);
+            while (position < limit && input[position] <= 0xff && contains(members, { }, static_cast<Latin1Character>(input[position])))
+                ++position;
+            if (position < block * unitsPerBlock)
+                break;
+            if (unsigned end = knownEnd(set, block)) {
+                position = end;
+                break;
+            }
+        }
+        if (block != firstBlock)
+            keep(set, firstBlock, block - 1, position);
+        return position;
+    }
+
+private:
+    // From where the search starts, so that each match of a global search pays for its own part of the subject. No lookbehind holds such a run: its terms have no follow sets.
+    size_t indexOf(unsigned block) const
+    {
+        ASSERT(block >= m_startBlock);
+        return block - m_startBlock;
+    }
+
+    // 0: not known.
+    unsigned knownEnd(unsigned set, unsigned block) const { return set < m_ends.size() && indexOf(block) < m_ends[set].size() ? m_ends[set][indexOf(block)] : 0; }
+
+    NEVER_INLINE void keep(unsigned set, unsigned firstBlock, unsigned lastBlock, unsigned end)
+    {
+        if (set >= m_ends.size())
+            m_ends.grow(set + 1);
+        auto& ends = m_ends[set];
+        size_t oldSize = ends.size();
+        if (size_t size = indexOf(lastBlock) + 1; size > oldSize) {
+            if (size - oldSize > m_entriesLeft || !ends.tryGrow(size))
+                return;
+            m_entriesLeft -= size - oldSize;
+            zeroSpan(ends.mutableSpan().subspan(oldSize));
+        }
+        for (unsigned block = firstBlock; block <= lastBlock; ++block)
+            ends[indexOf(block)] = end;
+    }
+
+    const unsigned m_startBlock;
+    size_t m_entriesLeft { 32 * MB / sizeof(uint32_t) };
+    Vector<Vector<uint32_t>> m_ends;
+};
+
 struct StartSearch {
     const unsigned startOffset;
     StartCandidates candidates { };
@@ -1055,6 +1125,15 @@ struct Enclosure {
         return result;
     }
 
+    NEVER_INLINE void didWalkLongUnguardedRun(unsigned begin, unsigned end)
+    {
+        constexpr uint64_t walksBeforeKeepingEnds = 8;
+        constexpr unsigned leastUnitsOfWalk = 256;
+        unitsOfLongUnguardedRuns += end - begin;
+        if (unitsOfLongUnguardedRuns > walksBeforeKeepingEnds * std::max(end - startOffset(), leastUnitsOfWalk))
+            unguardedRunEnds = makeUnique<UnguardedRunEnds>(startOffset());
+    }
+
     unsigned startOffset() const { return startSearch.startOffset; }
 
     StartSearch startSearch;
@@ -1063,6 +1142,8 @@ struct Enclosure {
     unsigned noNewlineBefore { startSearch.startOffset };
     // As many as it takes to read them a character at a time, since the machine last counted them.
     unsigned stepsReadBackward { 0 };
+    uint64_t unitsOfLongUnguardedRuns { 0 };
+    std::unique_ptr<UnguardedRunEnds> unguardedRunEnds { };
     struct Nothing { };
     NO_UNIQUE_ADDRESS std::conditional_t<sizeof(CharType) == 1, Nothing, bool> hasMetSurrogate { }; // See FlatProgram::decodesSurrogatePairs.
     NO_UNIQUE_ADDRESS std::conditional_t<sizeof(CharType) == 1, Nothing, WideNeighbors> neighbors { };
@@ -2015,6 +2096,19 @@ struct Machine {
             consumeMembersUpTo(end);
             return nextIf(position - begin >= op->target);
         }
+    }
+
+    ALWAYS_INLINE Step runUnguardedRun()
+    {
+        if (enclosure.unguardedRunEnds) [[unlikely]] {
+            position = enclosure.unguardedRunEnds->find(program, op->set, input, length, position);
+            return Step::Next;
+        }
+        unsigned begin = position;
+        consumeMembersUpTo(length);
+        if (position - begin >= UnguardedRunEnds::leastLengthWorthKeeping)
+            enclosure.didWalkLongUnguardedRun(begin, position);
+        return Step::Next;
     }
 
     ALWAYS_INLINE std::optional<unsigned> consumeCapturedRun()
