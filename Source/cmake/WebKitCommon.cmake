@@ -313,8 +313,15 @@ if (NOT HAS_RUN_WEBKIT_COMMON)
     else ()
         message(CHECK_FAIL "not found")
     endif ()
-    if (NOT Ruby_EXECUTABLE)
+    # Bun: JavaScriptCore's generators run on bun. Only WebCore and what is above it need Ruby.
+    if (NOT Ruby_EXECUTABLE AND NOT PORT STREQUAL "JSCOnly")
         message(FATAL_ERROR "Ruby 2.5 or higher is required.")
+    endif ()
+
+    find_program(BUN_EXECUTABLE bun REQUIRED)
+    execute_process(COMMAND "${BUN_EXECUTABLE}" --version OUTPUT_VARIABLE _bun_version OUTPUT_STRIP_TRAILING_WHITESPACE)
+    if (NOT _bun_version VERSION_GREATER_EQUAL 1.3)
+        message(FATAL_ERROR "JavaScriptCore's generators need bun 1.3 or later. `${BUN_EXECUTABLE} --version` printed '${_bun_version}'. Upgrade it, or name another with -DBUN_EXECUTABLE=.")
     endif ()
 
     # -----------------------------------------------------------------------------

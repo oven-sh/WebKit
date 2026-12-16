@@ -23,7 +23,7 @@ RUN echo "@edge https://dl-cdn.alpinelinux.org/alpine/edge/main" >> /etc/apk/rep
 RUN apk update
 RUN apk add --no-cache cmake make clang23@edge llvm23@edge lld23@edge musl-dev git libgcc gcc g++ libstdc++ build-base libc-dev xz zlib zlib-dev libxml2 libxml2-dev
 # What the ICU and WebKit stages need on top of that.
-RUN apk add --no-cache cpio curl tar nodejs patch file gnupg ninja ruby ruby-getoptlong unzip rsync perl python3 openssl-dev openssl linux-headers
+RUN apk add --no-cache cpio curl tar nodejs patch file gnupg ninja unzip rsync perl python3 openssl-dev openssl linux-headers
 
 ENV CXX=clang++-23
 ENV CC=clang-23
@@ -53,6 +53,17 @@ RUN curl -fsSL --retry 5 --retry-connrefused \
     && mkdir /zstd && cp -r /tmp/zstd-${ZSTD_VERSION}/lib /zstd/lib && test -f /zstd/lib/zstd.h \
     && rm -rf /tmp/zstd-${ZSTD_VERSION} /tmp/zstd.tar.gz \
     && zstd --version
+
+# Install Bun (for offlineasm and JavaScriptCore's other generators). The version of Dockerfile, built for musl.
+ARG BUN_VERSION=1.4.4
+ARG BUN_SHA256=a5a8ccc5e74dcb883fe974f125a7bdb3b41e5195ed1b870e73f17effd3eb2b2d
+RUN curl -fsSL --retry 5 --retry-connrefused \
+        "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-x64-musl.zip" \
+        -o /tmp/bun.zip \
+    && echo "${BUN_SHA256}  /tmp/bun.zip" | sha256sum -c - \
+    && unzip -qj /tmp/bun.zip bun-linux-x64-musl/bun -d /usr/local/bin \
+    && rm /tmp/bun.zip \
+    && bun --version
 
 # ───────────────────────────────────────────────────────────────────────────
 # aarch64. This container also builds the arm64 lanes, as a cross-compiler: clang --target=aarch64-alpine-linux-musl
@@ -234,7 +245,7 @@ RUN --mount=type=tmpfs,target=/webkitbuild \
     export CFLAGS="${DEFAULT_CFLAGS} $G ${MARCH_FLAG} $CFLAGS $LTO_FLAG -ffile-prefix-map=/webkit/Source=vendor/WebKit/Source  -ffile-prefix-map=/webkitbuild/=. " && \
     export CXXFLAGS="${DEFAULT_CFLAGS} $G ${MARCH_FLAG} $CXXFLAGS $LTO_FLAG -fno-c++-static-destructors -ffile-prefix-map=/webkit/Source=vendor/WebKit/Source -ffile-prefix-map=/webkitbuild/=. " && \
     export LDFLAGS="-fuse-ld=lld $LDFLAGS " && \
-    # Programs (perl, ruby, python) are the container's, never the sysroot's: those are aarch64 and cannot run here.
+    # Programs (perl, bun, python) are the container's, never the sysroot's: those are aarch64 and cannot run here.
     CROSS_CMAKE="" && \
     if [ "$LINUX_ARCH" = aarch64 ]; then \
         CROSS_CMAKE="-DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 -DCMAKE_SYSROOT=$SYSROOT_AARCH64 -DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=NEVER -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=BOTH -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=BOTH"; \

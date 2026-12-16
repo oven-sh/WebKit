@@ -23,7 +23,7 @@ ARG MACOS_SDK_VERSION="26.5"
 ARG MACOS_SDK_CLT_RELEASE="26.5"
 ARG MACOS_SDK_PKG_SHA256="5f044578cd78a3a9b9c965a42d56bad609ee5d252e1d4e6aa7c42fc3f35fee7b"
 ARG MACOS_DEPLOYMENT_TARGET="13.0"
-# Bun runs the vendored xmac tool that fetches the SDK from Apple.
+# Bun runs the vendored xmac tool that fetches the SDK from Apple, and JavaScriptCore's generators.
 ARG BUN_VERSION="1.4.4"
 ARG BUN_SHA256="bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c"
 ARG WEBKIT_RELEASE_TYPE=Release
@@ -70,7 +70,7 @@ ARG COMPILER_RT_DARWIN_SHA256
 RUN apt-get update && apt-get install -y --no-install-recommends \
     wget unzip xz-utils ca-certificates \
     cmake ninja-build make git \
-    ruby ruby-getoptlong perl python3 rsync file cpio \
+    perl python3 rsync file cpio \
     flex bison \
     lsb-release software-properties-common gnupg \
     && rm -rf /var/lib/apt/lists/*
@@ -92,7 +92,7 @@ ENV CXX=clang++-${LLVM_VERSION}
 ENV AR=llvm-ar-${LLVM_VERSION}
 ENV RANLIB=llvm-ranlib-${LLVM_VERSION}
 
-# Bun — only used to run the vendored xmac tool below.
+# Bun — runs the vendored xmac tool below, and offlineasm and JavaScriptCore's other generators.
 RUN wget -q "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-x64.zip" -O /tmp/bun.zip && \
     echo "${BUN_SHA256}  /tmp/bun.zip" | sha256sum -c - && \
     unzip -q /tmp/bun.zip -d /tmp && \

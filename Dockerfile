@@ -52,6 +52,7 @@ RUN ( apt-get update || \
     git \
     python3 \
     python3-pip \
+    unzip \
     xz-utils \
     ninja-build \
     software-properties-common \
@@ -88,6 +89,17 @@ RUN curl -fsSL --retry 5 --retry-connrefused \
     && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 \
     && rm /tmp/node.tar.xz \
     && node --version
+
+# Install Bun (for offlineasm and JavaScriptCore's other generators). The `generators` job of ci.yml reads these two ARGs.
+ARG BUN_VERSION=1.4.4
+ARG BUN_SHA256=bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c
+RUN curl -fsSL --retry 5 --retry-connrefused \
+        "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-x64.zip" \
+        -o /tmp/bun.zip \
+    && echo "${BUN_SHA256}  /tmp/bun.zip" | sha256sum -c - \
+    && unzip -qj /tmp/bun.zip bun-linux-x64/bun -d /usr/local/bin \
+    && rm /tmp/bun.zip \
+    && bun --version
 
 # Install modern CMake for Ubuntu
 ARG CMAKE_VERSION=4.4.4
@@ -153,8 +165,6 @@ RUN export ARCH_PATH="x86_64-linux-gnu" \
 # Install additional WebKit build dependencies
 RUN apt-get update && apt-get install -y \
     libxml2-dev \
-    ruby \
-    ruby-dev \
     bison \
     gawk \
     perl \
@@ -435,7 +445,7 @@ RUN --mount=type=tmpfs,target=/webkitbuild \
     if [ -n "$ENABLE_SANITIZERS" ]; then \
         export ENABLE_ASSERTS="ON"; \
     fi && \
-    # Programs (perl, ruby, python) are the container's, never the sysroot's: those are aarch64 and cannot run here.
+    # Programs (perl, bun, python) are the container's, never the sysroot's: those are aarch64 and cannot run here.
     CROSS_CMAKE="" && \
     if [ "$LINUX_ARCH" = aarch64 ]; then \
         CROSS_CMAKE="-DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 -DCMAKE_SYSROOT=$SYSROOT_AARCH64 -DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=NEVER -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=BOTH -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=BOTH"; \
