@@ -1224,7 +1224,7 @@ static NEVER_INLINE WideDispatch lookUpWideDispatch(const FlatProgram& program, 
             character = whole;
     }
     auto ops = program.ops.span().data();
-    const FlatProgram::WideDispatchTable& table = program.wideDispatchTables.span().data()[op.set];
+    const FlatProgram::WideDispatchTable& table = program.wideDispatchTables.span().data()[op.set - 1];
     uint32_t entry = findWideDispatchEntry(program, table, &op - ops, character, remembers);
     if (enclosure.steps != matchLimit) {
         unsigned passed = 0;
@@ -1232,7 +1232,7 @@ static NEVER_INLINE WideDispatch lookUpWideDispatch(const FlatProgram& program, 
             passed = table.choiceCount - op.registerIndex;
         else if (entry >= FlatProgram::firstDispatchTarget) {
             const FlatOp& target = ops[entry - FlatProgram::firstDispatchTarget];
-            passed = (&target)[target.kind == FlatOp::Kind::ChoiceByWideTable && target.set == op.set ? 0 : -1].registerIndex - op.registerIndex;
+            passed = (&target)[target.kind == FlatOp::Kind::ChoiceByTable && target.set == op.set ? 0 : -1].registerIndex - op.registerIndex;
         }
         remainingSteps -= std::min({ remainingSteps - 1, passed, maxStepsOfLookup });
     }
@@ -1241,7 +1241,8 @@ static NEVER_INLINE WideDispatch lookUpWideDispatch(const FlatProgram& program, 
 
 // remembers: keeps the table of failed searches. See FlatMatchPolicy.
 // isFull: can do what few programs need: see FlatProgram::needsFullMachine. It keeps the table where it is given one. The others are kept free of that, since whatever is added to run() costs them registers.
-template<typename CharType, bool remembers, bool isFull = false>
+// looksUpWideUnits: see FlatProgram. A program that does not runs on a machine that does not, for the same reason.
+template<typename CharType, bool remembers, bool isFull = false, bool looksUpWideUnits = remembers || isFull>
 struct Machine {
     using Kind = FlatOp::Kind;
 
@@ -2256,8 +2257,29 @@ struct Machine {
         return Step::Next;
     }
 
-    ALWAYS_INLINE Step takeDispatchEntry(uint32_t entry)
+    ALWAYS_INLINE bool remembersSearches() const { return remembers || (isFull && memo); }
+    ALWAYS_INLINE bool isWideUnitOfThisAlternative() const { return static_cast<unsigned>(input[position]) - op->firstSet <= op->laterFirstSet; }
+
+    ALWAYS_INLINE Step runChoiceByTable()
     {
+        uint32_t entry = FlatProgram::thisAndLaterAlternativesBeginHere;
+        if (position >= length)
+            entry = dispatchEntries[op->argument + dispatchClasses[op->needed + 256]];
+        else if (sizeof(CharType) == 1 || input[position] <= 255)
+            entry = dispatchEntries[op->argument + dispatchClasses[op->needed + static_cast<unsigned>(input[position])]];
+        else if constexpr (sizeof(CharType) > 1 && looksUpWideUnits) {
+            if (op->set && !isWideUnitOfThisAlternative()) {
+                if (op->set == FlatProgram::knowsAllWideUnits) {
+                    // Counts as if the alternative had been tried.
+                    remainingSteps -= remainingSteps > 1;
+                    return jumpTo(op->target);
+                }
+                auto found = remembersSearches() ? lookUpWideDispatch<isFull, true>(program, *op, input, position, enclosure, remainingSteps) : lookUpWideDispatch<isFull, false>(program, *op, input, position, enclosure, remainingSteps);
+                remainingSteps = found.remainingSteps;
+                entry = found.entry;
+            } else if (op->set && !remembersSearches())
+                entry = FlatProgram::onlyThisAlternativeBeginsHere;
+        }
         if (entry == FlatProgram::onlyThisAlternativeBeginsHere)
             return Step::Next;
         if (entry == FlatProgram::thisAndLaterAlternativesBeginHere) {
@@ -2268,31 +2290,6 @@ struct Machine {
         if (entry == FlatProgram::noAlternativeBeginsHere)
             return Step::Failed;
         return jumpTo(entry - FlatProgram::firstDispatchTarget);
-    }
-
-    ALWAYS_INLINE Step runChoiceByTable()
-    {
-        uint32_t entry = FlatProgram::thisAndLaterAlternativesBeginHere;
-        if (position >= length)
-            entry = dispatchEntries[op->argument + dispatchClasses[op->needed + 256]];
-        else if (sizeof(CharType) == 1 || input[position] <= 255)
-            entry = dispatchEntries[op->argument + dispatchClasses[op->needed + static_cast<unsigned>(input[position])]];
-        return takeDispatchEntry(entry);
-    }
-
-    ALWAYS_INLINE Step runChoiceByWideTable()
-    {
-        if constexpr (sizeof(CharType) > 1) {
-            if (position < length && input[position] > 255) {
-                bool remembersSearches = remembers || (isFull && memo);
-                if (static_cast<unsigned>(input[position]) - op->firstSet <= op->laterFirstSet)
-                    return takeDispatchEntry(remembersSearches ? FlatProgram::thisAndLaterAlternativesBeginHere : FlatProgram::onlyThisAlternativeBeginsHere);
-                auto found = remembersSearches ? lookUpWideDispatch<isFull, true>(program, *op, input, position, enclosure, remainingSteps) : lookUpWideDispatch<isFull, false>(program, *op, input, position, enclosure, remainingSteps);
-                remainingSteps = found.remainingSteps;
-                return takeDispatchEntry(found.entry);
-            }
-        }
-        return runChoiceByTable();
     }
 
     ALWAYS_INLINE Step runJump() { return jumpTo(op->target); }
@@ -2602,7 +2599,6 @@ struct Machine {
 
     ALWAYS_INLINE Step resumeChoiceByFirst() { return resumeChoice(); }
     ALWAYS_INLINE Step resumeChoiceByTable() { return resumeChoice(); }
-    ALWAYS_INLINE Step resumeChoiceByWideTable() { return resumeChoice(); }
     ALWAYS_INLINE Step resumeNegativeLookaheadBegin() { return resumeChoice(); }
 
     ALWAYS_INLINE Step resumeGreedyLoopChoice()
@@ -2766,7 +2762,6 @@ struct Machine {
         case Kind::Choice:
         case Kind::ChoiceByFirst:
         case Kind::ChoiceByTable:
-        case Kind::ChoiceByWideTable:
         case Kind::NegativeLookaheadBegin:
         case Kind::GreedyRun:
         case Kind::LazyRun:
@@ -2793,7 +2788,6 @@ struct Machine {
         case Kind::Choice:
         case Kind::ChoiceByFirst:
         case Kind::ChoiceByTable:
-        case Kind::ChoiceByWideTable:
         case Kind::GreedyLoopChoice:
         case Kind::NegativeLookaheadBegin:
         case Kind::GreedyRun:
@@ -2903,19 +2897,29 @@ static NEVER_INLINE JSRegExpResult runFullMachine(const FlatProgram& program, co
     return Machine<CharType, true, true>(program, std::span { input, enclosure.length }, enclosure.startOffset(), output, enclosure, memo, memoTableParts).run();
 }
 
-template<typename CharType, bool isFull = false>
-static NEVER_INLINE JSRegExpResult matchForgetting(const FlatProgram& program, const CharType* input, unsigned length, unsigned start, unsigned* output, unsigned steps, bool skipsStarts = true)
+template<typename CharType, bool isFull, bool looksUpWideUnits>
+static NEVER_INLINE JSRegExpResult matchForgettingOnMachine(const FlatProgram& program, const CharType* input, unsigned length, unsigned start, unsigned* output, unsigned steps, bool skipsStarts = true)
 {
     Enclosure<CharType> enclosure { { start, { }, { }, skipsStarts }, length, steps };
     JSRegExpResult result;
     if constexpr (isFull)
         result = runFullMachine(program, input, enclosure, output, nullptr, nullptr);
     else
-        result = enclosure.resultUnlessGivenUp(program, Machine<CharType, false>(program, std::span { input, length }, start, output, enclosure).run());
+        result = enclosure.resultUnlessGivenUp(program, Machine<CharType, false, false, looksUpWideUnits>(program, std::span { input, length }, start, output, enclosure).run());
     // The JIT makes an attempt at every position, and can run out of iterations at one that the required strings or the preceding unit rule out. Giving up has the same result as no match, so the search is repeated only for a match after such a position.
     if (result == JSRegExpResult::Match && output[0] != start && skipsStarts && program.jitCountsTurns && (!program.requiredTexts.isEmpty() || program.precedingUnits)) [[unlikely]]
-        return matchForgetting<CharType, isFull>(program, input, length, start, output, steps, false);
+        return matchForgettingOnMachine<CharType, isFull, looksUpWideUnits>(program, input, length, start, output, steps, false);
     return result;
+}
+
+template<typename CharType, bool isFull = false>
+static ALWAYS_INLINE JSRegExpResult matchForgetting(const FlatProgram& program, const CharType* input, unsigned length, unsigned start, unsigned* output, unsigned steps)
+{
+    if constexpr (sizeof(CharType) > 1 && !isFull) {
+        if (program.looksUpWideUnits)
+            return matchForgettingOnMachine<CharType, false, true>(program, input, length, start, output, steps);
+    }
+    return matchForgettingOnMachine<CharType, isFull, isFull>(program, input, length, start, output, steps);
 }
 
 template<typename CharType, bool isFull = false>

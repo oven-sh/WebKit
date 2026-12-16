@@ -80,7 +80,6 @@ static bool propagateStackState(const FlatProgram& program, unsigned index, Stac
     case Kind::Choice:
     case Kind::ChoiceByFirst:
     case Kind::ChoiceByTable:
-    case Kind::ChoiceByWideTable:
     case Kind::GreedyLoopChoice:
     case Kind::NegativeLookaheadBegin:
         join(atOp[next], StackState::MayHoldFrames);

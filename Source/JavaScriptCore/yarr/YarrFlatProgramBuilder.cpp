@@ -291,10 +291,12 @@ private:
     static constexpr unsigned maxTakenPlacesPassedPerWholeText = 32;
     static constexpr size_t maxIndexCount = std::numeric_limits<uint16_t>::max();
     static constexpr size_t leastAlternativesForWideDispatch = 3;
-    // Putting a pair together takes longer than one unit, and where the halves are taken one after the other, all pairs begin alike.
+    // Fewer alternatives are passed over one by one, without trying them, where each knows all that it can begin with.
+    static constexpr size_t leastAlternativesForWideDispatchTable = 8;
+    // Putting a pair together takes longer than one unit.
     static constexpr size_t leastAlternativesForWideDispatchOfPairs = 8;
     // The matcher knows only one range of an alternative without a lookup.
-    static constexpr size_t leastAlternativesForWideDispatchOfSets = 8;
+    static constexpr size_t leastAlternativesForWideDispatchOfSets = 16;
     // A lookup costs more than trying an alternative that fails at once, and every alternative that can begin at a character makes one.
     static constexpr size_t leastAlternativesPerOneThatCanBegin = 8;
     static constexpr size_t leastAlternativesPerUnknownOne = 16;
@@ -443,7 +445,6 @@ private:
             case Kind::Choice:
             case Kind::ChoiceByFirst:
             case Kind::ChoiceByTable:
-            case Kind::ChoiceByWideTable:
             case Kind::GreedyLoopChoice:
             case Kind::NegativeLookaheadBegin:
             case Kind::JumpIfBelow:
@@ -539,7 +540,6 @@ private:
         case Kind::Choice:
         case Kind::ChoiceByFirst:
         case Kind::ChoiceByTable:
-        case Kind::ChoiceByWideTable:
         case Kind::GreedyLoopChoice:
         case Kind::NegativeLookaheadBegin:
         case Kind::JumpIfBelow:
@@ -791,7 +791,6 @@ private:
                 case Kind::Choice:
                 case Kind::ChoiceByFirst:
                 case Kind::ChoiceByTable:
-                case Kind::ChoiceByWideTable:
                     if (isStepBackward(ops[i + 1]) || endOfRunIsUnknown) {
                         continues = false;
                         break;
@@ -860,7 +859,6 @@ private:
             case Kind::Choice:
             case Kind::ChoiceByFirst:
             case Kind::ChoiceByTable:
-            case Kind::ChoiceByWideTable:
                 if (singlePathOps[i].hasSinglePath && !singlePathOps[i].isBehindRun)
                     return false;
                 [[fallthrough]];
@@ -1133,9 +1131,10 @@ private:
         return true;
     }
 
-    // Lets the matcher do without the table.
-    void setUnitsOfOneAlternative(uint32_t alternative, uint32_t lastAlternative, char32_t begin, char32_t end)
+    // Lets the matcher do without the table. False: the alternative can begin with other characters too, or is the last one, which has no choice.
+    bool setUnitsOfOneAlternative(uint32_t alternative, uint32_t lastAlternative, char32_t begin, char32_t end)
     {
+        auto whole = std::pair { begin, end };
         end = std::min<char32_t>(end, 0xffff);
         if (m_decodesSurrogatePairs && begin <= 0xdfff && end >= 0xd800) {
             // The larger part beside the surrogates.
@@ -1145,22 +1144,31 @@ private:
                 begin = 0xe000;
         }
         if (alternative == lastAlternative || begin > end)
-            return;
+            return false;
         FlatOp& op = m_program->ops[alternative];
-        if (op.firstSet && end - begin <= op.laterFirstSet)
-            return;
-        op.firstSet = static_cast<uint16_t>(begin);
-        op.laterFirstSet = static_cast<uint16_t>(end - begin);
+        bool isOnlyRange = !op.firstSet;
+        if (isOnlyRange || end - begin > op.laterFirstSet) {
+            op.firstSet = static_cast<uint16_t>(begin);
+            op.laterFirstSet = static_cast<uint16_t>(end - begin);
+        }
+        return isOnlyRange && whole == std::pair { begin, end };
+    }
+
+    void needNoWideDispatchTable(std::span<const unsigned> choices)
+    {
+        m_program->looksUpWideUnits = true;
+        for (unsigned choice : choices)
+            m_program->ops[choice].set = FlatProgram::knowsAllWideUnits;
     }
 
     void addWideDispatchTable(FlatProgram::WideDispatchTable& table, std::span<const unsigned> choices)
     {
+        m_program->looksUpWideUnits = true;
         table.choiceCount = choices.size();
         m_program->wideDispatchTables.append(table);
         for (size_t i = 0; i < choices.size(); ++i) {
             FlatOp& op = m_program->ops[choices[i]];
-            op.kind = Kind::ChoiceByWideTable;
-            op.set = static_cast<uint16_t>(m_program->wideDispatchTables.size() - 1);
+            op.set = static_cast<uint16_t>(m_program->wideDispatchTables.size());
             op.registerIndex = static_cast<uint16_t>(std::min(i, maxIndexCount));
         }
     }
@@ -1170,9 +1178,26 @@ private:
     {
         size_t characterCount = 0;
         for (auto& group : groups) {
-            if (!group.onlyFirstCharacter || (groups.size() < leastAlternativesForWideDispatchOfPairs && !isSingleCodeUnit(*group.onlyFirstCharacter)))
+            if (!group.onlyFirstCharacter || (groups.size() < leastAlternativesForWideDispatchOfPairs && m_decodesSurrogatePairs && !isSingleCodeUnit(*group.onlyFirstCharacter)))
                 return false;
             characterCount += *group.onlyFirstCharacter > 0xff;
+        }
+        auto setUnits = [&](uint32_t lastAlternative) {
+            for (size_t i = 0; i < choices.size(); ++i) {
+                if (char32_t character = *groups[i].onlyFirstCharacter; character > 0xff)
+                    setUnitsOfOneAlternative(choices[i], lastAlternative, character, character);
+            }
+        };
+        if (groups.size() < leastAlternativesForWideDispatchTable) {
+            for (size_t i = 1; i < groups.size(); ++i) {
+                for (size_t j = 0; j < i; ++j) {
+                    if (groups[i].onlyFirstCharacter == groups[j].onlyFirstCharacter && *groups[i].onlyFirstCharacter > 0xff)
+                        return false;
+                }
+            }
+            setUnits(here());
+            needNoWideDispatchTable(choices);
+            return true;
         }
         if (2 * characterCount > m_wideDispatchEventsLeft)
             return false;
@@ -1187,10 +1212,7 @@ private:
                 return false;
             }
         }
-        for (size_t i = 0; i < choices.size(); ++i) {
-            if (char32_t character = *groups[i].onlyFirstCharacter; character > 0xff)
-                setUnitsOfOneAlternative(choices[i], lastAlternative, character, character);
-        }
+        setUnits(lastAlternative);
         m_wideDispatchEventsLeft -= 2 * characterCount;
         addWideDispatchTable(table, choices);
         return true;
@@ -1199,7 +1221,7 @@ private:
     // See FlatProgram::wideDispatchTables. Without a table every alternative is tried at such a character.
     void fillWideDispatchTable(std::span<const unsigned> choices, std::span<const BranchGroup> groups)
     {
-        if (groups.size() < leastAlternativesForWideDispatch || m_program->wideDispatchTables.size() == maxIndexCount)
+        if (groups.size() < leastAlternativesForWideDispatch || m_program->wideDispatchTables.size() + 1 == FlatProgram::knowsAllWideUnits)
             return;
 
         uint32_t lastAlternative = here();
@@ -1233,7 +1255,7 @@ private:
             if (events.size() + 2 * wide.size() > maxEvents)
                 return;
             for (auto [begin, end] : wide) {
-                if (groups.size() < leastAlternativesForWideDispatchOfPairs && !isSingleCodeUnit(begin))
+                if (groups.size() < leastAlternativesForWideDispatchOfPairs && m_decodesSurrogatePairs && !isSingleCodeUnit(begin))
                     return;
                 events.append({ begin, alternative, true });
                 events.append({ end + 1, alternative, false });
@@ -1266,12 +1288,17 @@ private:
             characterCount += size;
             hasOneAlternativeEach &= active.size() == 1;
         }
-        m_wideDispatchEventsLeft -= events.size();
-
+        bool knowsAllUnits = hasOneAlternativeEach && groups.size() < leastAlternativesForWideDispatchTable;
         for (auto& range : ranges) {
-            if (range.alternativeCount == 1)
-                setUnitsOfOneAlternative(alternatives[range.firstAlternative], lastAlternative, range.begin, range.end);
+            uint32_t alternative = alternatives[range.firstAlternative];
+            if (range.alternativeCount == 1 && !setUnitsOfOneAlternative(alternative, lastAlternative, range.begin, range.end))
+                knowsAllUnits &= alternative == lastAlternative;
         }
+        if (knowsAllUnits) {
+            needNoWideDispatchTable(choices);
+            return;
+        }
+        m_wideDispatchEventsLeft -= events.size();
 
         FlatProgram::WideDispatchTable table { };
         table.lastAlternative = lastAlternative;
@@ -1313,6 +1340,23 @@ private:
 
     void fillDispatchTable(std::span<const unsigned> choices, std::span<const std::optional<FirstSetBits>> first)
     {
+        bool beginsWithWideCharactersAlone = std::ranges::all_of(first, [](auto& set) {
+            return set && *set == FirstSetBits { };
+        });
+        if (beginsWithWideCharactersAlone) {
+            // \p{RGI_Emoji} has hundreds of such disjunctions. They share a table.
+            if (!m_emptyDispatchTable) {
+                m_emptyDispatchTable = { m_program->dispatchEntries.size(), m_program->dispatchClasses.size() };
+                m_program->dispatchEntries.append(FlatProgram::noAlternativeBeginsHere);
+                constexpr std::array<uint16_t, FlatProgram::dispatchClassesPerTable> classes { };
+                m_program->dispatchClasses.append(std::span<const uint16_t> { classes });
+            }
+            for (unsigned choice : choices) {
+                m_program->ops[choice].argument = m_emptyDispatchTable->first;
+                m_program->ops[choice].needed = m_emptyDispatchTable->second;
+            }
+            return;
+        }
         using PerClass = std::array<uint16_t, FlatProgram::dispatchClassesPerTable>;
         PerClass classes { };
         PerClass sizes { };
@@ -2320,7 +2364,6 @@ private:
         case Kind::Choice:
         case Kind::ChoiceByFirst:
         case Kind::ChoiceByTable:
-        case Kind::ChoiceByWideTable:
         case Kind::GreedyLoopChoice:
         case Kind::NegativeLookaheadBegin:
         case Kind::GreedyRun:
@@ -3394,6 +3437,7 @@ private:
     bool m_mayHaveEmittedOnlyFixedSteps { true };
     unsigned m_nextRegister { 0 };
     size_t m_wideDispatchEventsLeft { maxWideDispatchEvents };
+    std::optional<std::pair<uint32_t, uint32_t>> m_emptyDispatchTable;
     const PatternAlternative* m_firstRepeatedAlternative { nullptr };
     KnownBacktrackableContent m_knownBacktrackableContent;
     StackCheck m_stackCheck;
