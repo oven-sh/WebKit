@@ -15,13 +15,14 @@ FROM alpine:3.23@sha256:85fe1e81d6758c208f3e1eed4338a1997e19d4be002d4dd32d3100c9
 
 # LLVM 23 is in Alpine edge only. `@edge` is a tagged repository: apk takes a package from it only when the package is
 # asked for with that tag, or when a tagged package needs something 3.23 does not have. So musl, libstdc++ and gcc stay
-# 3.23's, here and in the aarch64 sysroot below (which copies /etc/apk/repositories). The one thing that does follow
-# clang from edge is libgcc-static (libgcc.a and the crt files of this container's architecture; 3.23 has no such
-# package): the sysroot step checks that it is still the GCC version of the sysroot's.
+# 3.23's, here and in the aarch64 sysroot below (which copies /etc/apk/repositories). Two things do follow
+# clang from edge. One is libgcc-static (libgcc.a and the crt files of this container's architecture; 3.23 has no such
+# package): the sysroot step checks that it is still the GCC version of the sysroot's. The other is the libxml2 that
+# LLVM links, so 3.23's libxml2-dev cannot be installed.
 # Edge is a rolling repository: a rebuild of this stage takes the 23.x that is there on that day.
 RUN echo "@edge https://dl-cdn.alpinelinux.org/alpine/edge/main" >> /etc/apk/repositories
 RUN apk update
-RUN apk add --no-cache cmake make clang23@edge llvm23@edge lld23@edge musl-dev git libgcc gcc g++ libstdc++ build-base libc-dev xz zlib zlib-dev libxml2 libxml2-dev
+RUN apk add --no-cache cmake make clang23@edge llvm23@edge lld23@edge musl-dev git libgcc gcc g++ libstdc++ build-base libc-dev xz zlib zlib-dev
 # What the ICU and WebKit stages need on top of that.
 RUN apk add --no-cache cpio curl tar nodejs patch file gnupg ninja unzip rsync perl python3 openssl-dev openssl linux-headers
 
