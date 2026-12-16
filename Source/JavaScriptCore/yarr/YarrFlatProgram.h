@@ -219,7 +219,7 @@ public:
     static constexpr uint32_t firstDispatchTarget = 3;
     Vector<uint16_t> dispatchClasses;
     Vector<uint32_t> dispatchEntries;
-    // A disjunction of many alternatives also has a table for the characters from 256 up. Its ranges are sorted and disjoint, and no alternative begins with a character outside of them.
+    // A disjunction of several alternatives can also have a table for the characters from 256 up. Its ranges are sorted and disjoint, and no alternative begins with a character outside of them.
     // A range lists the alternatives that can begin with its characters, in their order: each by its ChoiceByTable, and the last alternative of the disjunction, which has none, by its first op.
     struct WideDispatchTable {
         uint32_t firstRange { 0 };

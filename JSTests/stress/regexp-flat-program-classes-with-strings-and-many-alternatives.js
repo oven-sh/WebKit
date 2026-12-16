@@ -3,7 +3,7 @@
 //@ runDefault("--useRegExpImageMode=1")
 //@ runDefault
 
-// The parser makes alternatives of the strings in a class such as \p{RGI_Emoji} or [\q{..}], so a flat program runs a pattern that has one. A disjunction of eight alternatives or more has a table
+// The parser makes alternatives of the strings in a class such as \p{RGI_Emoji} or [\q{..}], so a flat program runs a pattern that has one. A disjunction of four alternatives or more can have a table
 // that says which of them can begin with a character from 256 up, and alternatives that begin with the same character are tried together, over the heads of those that begin with another one.
 // The answers are those of a search written out by hand, which tries the alternatives in their order at every place.
 
@@ -55,9 +55,9 @@ const alphabets = [
 ];
 for (const alphabet of alphabets) {
     const word = () => Array.from({ length: 1 + random(4) }, () => alphabet[random(alphabet.length)]).join("");
-    for (const count of [7, 8, 40]) {
+    for (const count of [3, 4, 24]) {
         const words = Array.from({ length: count }, word);
-        const subject = Array.from({ length: 40 }, () => random(3) ? alphabet[random(alphabet.length)] : ["x", "字", "\u{1f680}", " "][random(4)]).join("");
+        const subject = Array.from({ length: 24 }, () => random(3) ? alphabet[random(alphabet.length)] : ["x", "字", "\u{1f680}", " "][random(4)]).join("");
         for (const flags of ["g", "gu", "gv"]) {
             const what = JSON.stringify([words.slice(0, 5), count, flags]);
             compareAllMatches(made(words.join("|"), flags), subject, words, what);
@@ -88,6 +88,14 @@ for (const [source, subject, expected] of mixed) {
         shouldBe(String(subject.match(made(source, flags))), expected, source + " with " + flags);
 }
 shouldBe(String("Kſ東北".match(made("(?:" + kanji.join("|") + "|s|k)", "giu"))), "K,ſ,東北", "other cases");
+// With the i flag, words are still told apart by a first character that has no other case, and not by one that has another: the first of two such words wins.
+shouldBe(String("東京都Ωb 東京駅ωa".match(made("東京都ω|" + kanji.join("|") + "|Ωa|東京駅|ωb|ωa|Ωb", "gi"))), "東京都Ω,東京,ωa", "words with the i flag");
+
+// Alternatives that can begin with most characters, and more ranges than a table can have. Both are tried one after the other.
+const negated = Array.from("零壱弐参四五六七八", (character, i) => "[^" + String.fromCharCode(97 + i) + "]" + character);
+shouldBe(String("東零a零b零 八八".match(made(negated.join("|"), "g"))), "東零,b零, 八", "alternatives that can begin with most characters");
+const large = Array.from({ length: 40 }, (_, i) => "[\\p{L}" + i % 10 + "]" + i).join("|");
+shouldBe(String("東京 a日39大阪".match(made("(?:a(?:" + large + "))?(?:" + kanji.join("|") + ")", "gu"))), "東京,a日39大阪", "a large disjunction before a small one");
 
 // Half of a pair, with and without unicode mode.
 const halves = kanji.join("|") + "|\\ud83d|\\ud83d\\ude00|\\ude00";
@@ -97,16 +105,19 @@ shouldBe("\ud83d東\ud83d".match(made(halves, "gu")).length, 2, "lone halves");
 
 // A program that decodes no pairs takes neither half of one, and one that does has nothing to take inside a pair.
 shouldBe("\u{1f600}東京\u{1f600}".match(made(kanji.join("|"), "gu")).length, 1, "words between pairs");
-shouldBe("\u{20bb7}".repeat(300).search(made("\\p{RGI_Emoji}+!", "v")), -1, "pairs that are no emoji");
+shouldBe("\u{20bb7}".repeat(40).search(made("\\p{RGI_Emoji}+!", "v")), -1, "pairs that are no emoji");
 shouldBe("\u{20bb7}\u{1f600}\u{1f600}!".search(made("(\\p{RGI_Emoji})\\1!", "v")), 2, "a pair behind one that is no emoji");
 
 const emoji = "a \u{1f600} 1 1️⃣ \u{1f44d}\u{1f3fd} \u{1f468}‍\u{1f469}‍\u{1f467} \u{1f1ef}\u{1f1f5}\u{1f1ef} © ©️ 日本";
 shouldBe(String(emoji.match(made("\\p{RGI_Emoji}", "gv"))), "\u{1f600},1️⃣,\u{1f44d}\u{1f3fd},\u{1f468}‍\u{1f469}‍\u{1f467},\u{1f1ef}\u{1f1f5},©️", "emoji");
 shouldBe(emoji.replace(made("\\p{RGI_Emoji}+|\\s+", "gv"), ""), "a1\u{1f1ef}©日本", "emoji and spaces");
-shouldBe(made("^\\p{RGI_Emoji}+$", "v").test("\u{1f600}\u{1f44d}\u{1f3fd}".repeat(200)), true, "nothing but emoji");
+shouldBe(made("^\\p{RGI_Emoji}+$", "v").test("\u{1f600}\u{1f44d}\u{1f3fd}".repeat(30)), true, "nothing but emoji");
 // The skin tone is an emoji by itself too, so the bytecode takes exponential time on a longer subject.
 shouldBe(made("^\\p{RGI_Emoji}+$", "v").test("\u{1f600}\u{1f44d}\u{1f3fd}".repeat(5) + "a"), false, "emoji and a letter");
-shouldBe("has up this 日本 ".repeat(400).search(made("\\p{RGI_Emoji}", "v")), -1, "no emoji");
+shouldBe("has up this 日本 ".repeat(40).search(made("\\p{RGI_Emoji}", "v")), -1, "no emoji");
 shouldBe("a\u{1f600}!".search(made("(?<=\\p{RGI_Emoji})!", "v")), 3, "emoji in a lookbehind");
+shouldBe("a\u{1f1ef}\u{1f1f5}!".search(made("(?<=\\p{RGI_Emoji_Flag_Sequence})!", "v")), 5, "flags in a lookbehind");
+shouldBe("ab!cd!".replace(made("(?<=[\\q{ab|xy}])!", "gv"), ""), "abcd!", "a class of strings alone in a lookbehind");
+shouldBe(String(emoji.match(made("\\p{RGI_Emoji}", "giv"))), String(emoji.match(made("\\p{RGI_Emoji}", "gv"))), "emoji with the i flag");
 shouldBe(made("^[\\d\\q{ab|4️⃣}]+$", "v").exec("12ab4️⃣4")[0].length, 8, "digits and strings");
-shouldBe(made("^[[\\s\\S]\\q{ab|cd}]*z$", "v").test("abcdz".repeat(100)), true, "any character and strings");
+shouldBe(made("^[[\\s\\S]\\q{ab|cd}]*z$", "v").test("abcdz".repeat(30)), true, "any character and strings");

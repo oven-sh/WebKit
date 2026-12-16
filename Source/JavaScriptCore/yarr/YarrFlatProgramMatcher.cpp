@@ -786,9 +786,21 @@ static NEVER_INLINE void recordFailedGreedyRunSuffix(const FlatProgram& program,
     recordFailedRunSuffix(program, run, registers, failedSearches, failedSuffixes, lowest, highest);
 }
 
-// See FlatProgram::wideDispatchTables.
-static NEVER_INLINE uint32_t findWideDispatchEntry(const FlatProgram& program, const FlatOp& op, uint32_t choice, char32_t character)
+// As an entry of FlatProgram::dispatchEntries, for a unit from 256 up. See FlatProgram::wideDispatchTables.
+template<bool isFull>
+static NEVER_INLINE uint32_t findWideDispatchEntry(const FlatProgram& program, const FlatOp& op, const char16_t* input, unsigned length, unsigned at, bool& hasMetSurrogate)
 {
+    char32_t character = input[at];
+    if (U16_IS_SURROGATE(character) && program.decodesSurrogatePairs) {
+        if constexpr (!isFull) {
+            hasMetSurrogate = true;
+            return FlatProgram::noAlternativeBeginsHere;
+        }
+        // Inside a pair no step can be made. Of an alternative that takes nothing it is not known what it begins with.
+        if (char32_t whole = characterAtSurrogate(input, length, at); whole != noCharacter)
+            character = whole;
+    }
+    uint32_t choice = &op - program.ops.span().data();
     const FlatProgram::WideDispatchTable& table = program.wideDispatchTables[op.set - 1];
     auto ranges = program.wideDispatchRanges.span().subspan(table.firstRange, table.rangeCount);
     auto range = std::ranges::lower_bound(ranges, character, { }, &FlatProgram::WideDispatchRange::end);
@@ -2099,23 +2111,6 @@ struct Machine {
         return Step::Next;
     }
 
-    // As an entry of FlatProgram::dispatchEntries.
-    ALWAYS_INLINE uint32_t wideDispatchEntry() const
-    {
-        char32_t character = characterAt(position);
-        if constexpr (isFull) {
-            // Inside a pair no step can be made. Of an alternative that takes nothing it is not known what it begins with.
-            if (character == noCharacter)
-                character = input[position];
-        } else if constexpr (sizeof(CharType) > 1) {
-            if (U16_IS_SURROGATE(character) && program.decodesSurrogatePairs) {
-                enclosure.hasMetSurrogate = true;
-                return FlatProgram::noAlternativeBeginsHere;
-            }
-        }
-        return findWideDispatchEntry(program, *op, static_cast<uint32_t>(op - ops), character);
-    }
-
     ALWAYS_INLINE Step runChoiceByTable()
     {
         uint32_t entry = FlatProgram::thisAndLaterAlternativesBeginHere;
@@ -2123,8 +2118,10 @@ struct Machine {
             entry = dispatchEntries[op->argument + dispatchClasses[op->needed + 256]];
         else if (sizeof(CharType) == 1 || input[position] <= 255)
             entry = dispatchEntries[op->argument + dispatchClasses[op->needed + static_cast<unsigned>(input[position])]];
-        else if (op->set)
-            entry = wideDispatchEntry();
+        else if constexpr (sizeof(CharType) > 1) {
+            if (op->set)
+                entry = findWideDispatchEntry<isFull>(program, *op, input, length, position, enclosure.hasMetSurrogate);
+        }
         if (entry == FlatProgram::onlyThisAlternativeBeginsHere)
             return Step::Next;
         if (entry == FlatProgram::thisAndLaterAlternativesBeginHere) {
