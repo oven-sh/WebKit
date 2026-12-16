@@ -128,6 +128,8 @@ public:
     bool sharesEverything() const;
     // The answers are those of the second attempt, which count on ThreadScheduler::willPrintFatalError().
     bool tellsLibraryApart() const;
+    // The program was analyzed, imports no .node file and is not seen to load an addon. The host then refuses to.
+    bool expectsNoAddon() const;
 
     // The answers hold only if the executable refuses to start a thread with any other function. Null if it need not.
     const Vector<FunctionID>* onlyEntriesOfThreads() const;

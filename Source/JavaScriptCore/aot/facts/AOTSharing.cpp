@@ -62,6 +62,7 @@ struct SharingTables {
     bool namesRestrict { false };
     Wire::FaultInjection injectedFaults { };
     bool tellsLibraryApart { false };
+    bool expectsNoAddon { false };
     BitVector layoutsFrozen;
     BitVector layoutsLosingAnyKey;
     HashSet<uint64_t> deletedKeysOfLayouts;
@@ -2296,6 +2297,11 @@ bool SharingFacts::isNeverCalled(FunctionID function) const
     return row && row->isNeverCalled;
 }
 
+bool SharingFacts::expectsNoAddon() const
+{
+    return m_tables && m_tables->expectsNoAddon;
+}
+
 bool SharingFacts::tellsLibraryApart() const
 {
     return m_tables && m_tables->tellsLibraryApart;
@@ -2642,6 +2648,13 @@ static bool mayLoadAddonForSharing(const Facts& facts)
     return facts.unseenCodeCanRun() || std::ranges::any_of(facts.unseenCode(), loadsComputedName) || !std::ranges::all_of(facts.loadsOfMachineCode(), getsNoObjects);
 }
 
+static bool importsFileOfAddonForSharing(const Program& program)
+{
+    return std::ranges::any_of(program.modules, [&](const Module& module) {
+        return module.displayPath && StringView(byteCast<Latin1Character>(program.string(module.displayPath))).endsWith(".node"_s);
+    });
+}
+
 SharingFacts analyzeSharing(const Facts& facts, BuildContext& build)
 {
     auto tables = makeUnique<SharingTables>();
@@ -2655,6 +2668,7 @@ SharingFacts analyzeSharing(const Facts& facts, BuildContext& build)
     // Without the analysis there would be nothing to check.
     bool assumesNoAddon = hasFlag(switches, Wire::SharingSwitch::AssumeNoAddon) || hasFlag(switches, Wire::SharingSwitch::CheckSharingAtRunTime);
     bool isAnalyzed = namesThreads && !hasFlag(switches, Wire::SharingSwitch::ShareEverything) && (assumesNoAddon || !mayLoadAddonForSharing(facts)) && SharingAnalysis::analyze(facts, switches, explains, *tables);
+    tables->expectsNoAddon = isAnalyzed && !mayLoadAddonForSharing(facts) && !importsFileOfAddonForSharing(facts.program());
     expectReshapingsForSharing(facts, *tables);
     if (explains && !isAnalyzed) {
         Wire::SharingRemarkRecord record;
