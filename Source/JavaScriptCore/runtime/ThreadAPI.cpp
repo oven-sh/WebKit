@@ -134,7 +134,7 @@ DEFINE_THREAD_FUNCTION(constructThread)
     const AOT::Image* image = AOT::Image::current();
     // Only a test run has those. They are released and linked again with no regard for the loads of other threads.
     if (image && image->hasReloadableModules()) [[unlikely]]
-        return throwVMTypeError(globalObject, scope, "Cannot start a thread, because this test run can mock modules. Run \"bun test --aot --useJSThreads\""_s);
+        return throwVMTypeError(globalObject, scope, "Cannot start a thread, because this test run can mock modules. Run \"bun test --aot --useJSThreads --isolate\""_s);
     auto function = image ? AOT::functionOf(callFrame->uncheckedArgument(0).asCell()) : std::nullopt;
     if (image && (!function || function->index() != ThreadCarrier::of(vm).checkedFunction)) [[unlikely]] {
         for (JSCell* target = callFrame->uncheckedArgument(0).asCell(); auto* bound = dynamicDowncast<JSBoundFunction>(target);) {
