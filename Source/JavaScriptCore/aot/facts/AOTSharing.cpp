@@ -2637,7 +2637,7 @@ static bool mayLoadAddonForSharing(const Facts& facts)
     };
     // The name may be "node:process", and Link does not count its dlopen() then.
     auto loadsComputedName = [](const UnseenCodeRecord& record) {
-        return record.cause == UnseenCodeCause::LoadsModuleByName && record.builtin == Wire::none;
+        return record.cause == UnseenCodeCause::LoadsModuleByName;
     };
     return facts.unseenCodeCanRun() || std::ranges::any_of(facts.unseenCode(), loadsComputedName) || !std::ranges::all_of(facts.loadsOfMachineCode(), getsNoObjects);
 }
