@@ -4381,9 +4381,9 @@ private:
     // The rest is for threadsEnabled() only. The first may throw termination.
     std::unique_ptr<ModuleClaim> claimEvaluation(ModuleID);
     void refuseAddonOnSpawnedThread(ModuleID);
-    Identifier nameOfClaim(ModuleID) const;
     const void* keyOfCycle(ModuleID) const;
-    bool wouldWaitForOtherThreads(ModuleID) const;
+    bool m_didLookForDeferredImports { false };
+    void waitForThreadInCycle(ModuleID);
     bool isInLoadOfOtherThread(ModuleID file);
     bool canLoadWithoutLoader(ModuleID);
     // The loader's promises are the main thread's.
@@ -4406,6 +4406,9 @@ public:
     std::optional<AbstractModuleRecord::ModuleRequest> takeStepOfDirectLoad(ModuleID);
     void keepErrorOfDirectLoad(ModuleID external, AbstractModuleRecord*, JSValue);
     bool isClaimedByOtherThread(ModuleID) const;
+    bool wouldWaitForOtherThreads(ModuleID) const;
+    Identifier nameOfClaim(ModuleID) const;
+    void lookForDeferredImports();
     AbstractModuleRecord* boundUncompiledRecord(ModuleID external) const;
     void bindUncompiledRecord(ModuleID external, AbstractModuleRecord*);
     void startCommonJSForCompiledCode(ModuleID);

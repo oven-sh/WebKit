@@ -185,6 +185,8 @@ bool AbstractModuleRecord::ModuleRequest::operator==(const ModuleRequest& other)
 void AbstractModuleRecord::appendRequestedModule(const Identifier& moduleName, RefPtr<ScriptFetchParameters>&& attributes, ModulePhase phase)
 {
     m_requestedModules.append({ moduleName, WTF::move(attributes), phase });
+    if (phase == ModulePhase::Defer) [[unlikely]]
+        expectHiddenCycles();
 }
 
 void AbstractModuleRecord::addStarExportEntry(const Identifier& moduleName, ScriptFetchParameters::Type moduleRequestType)
@@ -306,6 +308,8 @@ void AbstractModuleRecord::initializePrelinked(VM&, Ref<PrelinkedModuleGraph>&& 
     auto requests = m_prelinked->requests(module);
     m_requestedModules = Vector<ModuleRequest>(requests.size(), [&](size_t i) {
         const auto& request = requests[i];
+        if (request.isDeferred()) [[unlikely]]
+            expectHiddenCycles();
         return ModuleRequest { m_prelinked->identifier(request.specifierSid), m_prelinked->fetchParameters(request), request.isDeferred() ? ModulePhase::Defer : ModulePhase::Evaluation };
     });
 }
@@ -1935,7 +1939,8 @@ void AbstractModuleRecord::evaluateSync(JSGlobalObject* globalObject)
     // 1. If ReadyForSyncExecution(module) is false, throw a TypeError exception.
     ModuleLocker moduleLocker;
     if (threadsEnabled()) [[unlikely]] {
-        waitForEvaluationByOtherThreads(globalObject, this);
+        DeferredUseScope deferredUse(vm, { this });
+        waitForEvaluationByOtherThreads(globalObject, this, WaitBefore::CheckOfReadiness);
         RETURN_IF_EXCEPTION(scope, void());
     }
     bool isReady = readyForSyncExecution();
@@ -2352,6 +2357,12 @@ unsigned AbstractModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObjec
             HashSet<AbstractModuleRecord*> seen;
             requiredModule->gatherAsynchronousTransitiveDependencies(evaluationList, seen);
             RETURN_IF_EXCEPTION(scope, invalid);
+            if (threadsEnabled()) {
+                for (AbstractModuleRecord* each : seen) {
+                    if (evaluationList.contains(each))
+                        claim.didGather(each);
+                }
+            }
         } else {
             // 11.c. Else if evaluationList does not contain requiredModule, then
             //   11.c.i. Append requiredModule to evaluationList.
