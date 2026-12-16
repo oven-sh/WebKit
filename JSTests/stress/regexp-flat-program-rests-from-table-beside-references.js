@@ -14,15 +14,15 @@ const show = match => match && match.index + ":" + match[0].length + ":" + match
 const repeat = (count, make) => Array.from({ length: count }, (_, i) => make(i)).join("");
 
 const word = i => "w" + (i * 7919 + 100000).toString(36);
-const words = repeat(170, i => word(i) + " ");
-const tags = repeat(70, i => "<" + ["div", "p", "li"][i % 3] + " x>item " + i + "</b>");
-const stars = "*b".repeat(300);
+const words = repeat(210, i => word(i) + " ");
+const tags = repeat(90, i => "<" + ["div", "p", "li"][i % 3] + " x>item " + i + "</b>");
+const stars = "*b".repeat(380);
 
 for (const [source, flags, subject, partner, expected] of [
-    ["(\\*\\*|__|\\*|_)(.+?)\\1(?!\\w)", "", stars, "*", "0:601:*,599"],
+    ["(\\*\\*|__|\\*|_)(.+?)\\1(?!\\w)", "", stars, "*", "0:761:*,759"],
     // The JIT counts the turns of these.
-    ["\\b(\\w+)\\b(?:\\s+\\w+)*\\s+\\1\\b", "", words, word(169), "1014:11:wutt3"],
-    ["<(\\w+) x>(?:[^<]|<(?!\\/\\1>))*<\\/\\1>", "", tags, "</li>", "32:1154:li"],
+    ["\\b(\\w+)\\b(?:\\s+\\w+)*\\s+\\1\\b", "", words, word(209), "1263:13:w11m7z"],
+    ["<(\\w+) x>(?:[^<]|<(?!\\/\\1>))*<\\/\\1>", "", tags, "</li>", "32:1493:li"],
 ]) {
     const pattern = new RegExp(source, flags);
     shouldBe(show(pattern.exec(subject)), null, source);
@@ -31,15 +31,14 @@ for (const [source, flags, subject, partner, expected] of [
     shouldBe(show(pattern.exec(subject + partner + " \u0101")), expected, source + " with a partner in 16 bits");
 }
 
-// Attempts at short words, or at tags, send the table to rest. Then comes a long word, where it has the answers.
-const shortWords = "ab ".repeat(400);
-const fewTags = repeat(40, i => "<" + ["div", "p", "li"][i % 3] + " x>-</b>");
-for (const [source, flags, start, longWord, expected] of [
-    ["(\\w)\\w*\\w*\\w*\\1#", "", shortWords, "abcdefghijklmnopqrstuvwxyz", "1227:5:x"],
-    ["<(\\w+) x>(?:[^<]|<(?!\\/\\1>))*<\\/\\1>|(\\w)(?:\\w\\w|\\w)*\\2#", "", fewTags, "abcdefghijklmnopqr", "460:5:-,x"],
+// Emphasis that is never closed sends the table to rest. Then comes a long word, where it has the answers: one of them ends the rest.
+const dashes = "*-".repeat(265);
+for (const [source, subject, expected] of [
+    ["(\\*)(?:.)+?\\1!|(\\w)\\w*\\w*\\w*\\2#", dashes + " abcdefghijklmnopqrstuvwxyz ", "558:5:-,x"],
+    // The JIT counts the turns of this one.
+    ["(\\*)(?:.)+?\\1!|(\\w)(?:\\w\\w|\\w)*\\2#", dashes + " abcdefghijklmnopqr ", "550:5:-,x"],
 ]) {
-    const pattern = new RegExp(source, flags);
-    const subject = start + longWord + " ";
+    const pattern = new RegExp(source);
     shouldBe(show(pattern.exec(subject + "#")), null, source);
     shouldBe(show(pattern.exec(subject + "xyzx#")), expected, source + " with a match");
 }

@@ -805,43 +805,39 @@ struct CaptureKeyedMemoTable {
     }
 
     // `(\*\*|__|\*|_)(.+?)\1(?!\w)` on emphasis that is never closed: every attempt searches with bounds of its own, so the table never holds an answer, and to ask it costs ten times the step that it could save.
-    // So a block of searches that finds next to nothing is followed by a rest, in which searches are made without the table. Rests grow, up to a bound, for as long as blocks find nothing.
-    // A match that blows up without the table finds many searches in every block, and has no rest. One that finds few, each of which saves much, can take about three times as long as without rests.
-    static constexpr unsigned searchesPerBlock = 256;
-    static constexpr unsigned leastFoundPerBlock = 4;
-    static constexpr unsigned maxBlocksPerRest = 16;
+    // So after a long time without an answer the table rests, and most searches are made without it. Rests grow, up to a bound, for as long as nothing is found.
+    // One answer ends the rest. For that, the searches from one place in 16 are asked for and entered in a rest too. These are always the same places: of searches picked by turns, one that comes again would seldom have been entered.
+    static constexpr unsigned missesBeforeFirstRest = 65536;
+    static constexpr unsigned missesBetweenRests = 256;
+    static constexpr unsigned leastSearchesPerRest = 256;
+    static constexpr unsigned mostSearchesPerRest = 4096;
 
-    // Asked once for each search.
-    ALWAYS_INLINE bool isWorthAsking()
+    ALWAYS_INLINE bool isSkippedInRest(unsigned row, unsigned position)
     {
-        if (restLeft) {
-            --restLeft;
-            return false;
-        }
-        if (!searchesLeftInBlock) [[unlikely]]
-            return beginBlockOrRest();
-        --searchesLeftInBlock;
-        return true;
+        --restLeft;
+        return (row * 0x85ebca6bu + position * 0x9e3779b1u) >> 28;
     }
 
-    NEVER_INLINE bool beginBlockOrRest()
+    void endRest()
     {
-        bool hasFoundEnough = std::exchange(foundInBlock, 0) >= leastFoundPerBlock;
-        if (hasFoundEnough) {
-            blocksPerRest = 1;
-            searchesLeftInBlock = searchesPerBlock - 1;
-            return true;
-        }
-        searchesLeftInBlock = searchesPerBlock;
-        restLeft = blocksPerRest * searchesPerBlock - 1;
-        blocksPerRest = std::min(blocksPerRest * 2, maxBlocksPerRest);
-        return false;
+        restLeft = 0;
+        searchesPerRest = leastSearchesPerRest;
     }
 
-    unsigned searchesLeftInBlock { searchesPerBlock };
-    unsigned foundInBlock { 0 };
+    ALWAYS_INLINE void didFind() { missesLeft = missesBeforeFirstRest; }
+
+    ALWAYS_INLINE void didMiss()
+    {
+        if (--missesLeft) [[likely]]
+            return;
+        missesLeft = missesBetweenRests;
+        restLeft = searchesPerRest;
+        searchesPerRest = std::min(searchesPerRest * 2, mostSearchesPerRest);
+    }
+
     unsigned restLeft { 0 };
-    unsigned blocksPerRest { 1 };
+    unsigned missesLeft { missesBeforeFirstRest };
+    unsigned searchesPerRest { leastSearchesPerRest };
 
     Vector<uint32_t> words;
     const unsigned boundCount;
@@ -858,9 +854,11 @@ static NEVER_INLINE uint32_t* findCaptureKeyedSlot(const FlatProgram& program, C
         bounds[i] = liveCaptureBounds & (1u << i) ? output[program.referencedGroups[i >> 1] + (i & 1)] : 0;
     if (!shouldInsert) {
         uint32_t* slot = slots.find(slots.firstProbeIndex(key, bounds.data()), key, bounds.data());
-        if (!slot || !slot[0])
+        if (!slot || !slot[0]) {
+            slots.didMiss();
             return nullptr;
-        ++slots.foundInBlock;
+        }
+        slots.didFind();
         return slot;
     }
     if (slots.used >= slots.count / 2 && slots.count < slots.maxSlotCount && !slots.tryResize(slots.count * 4 <= slots.maxSlotCount ? slots.count * 4 : slots.maxSlotCount))
@@ -1231,11 +1229,20 @@ struct Machine {
         , framesOfRegisters(program.framesOfRegisters)
         , enclosure(enclosure)
         , matchStart(start)
-        , remainingSteps(enclosure.steps)
+        , remainingSteps(goesOnBehindLimit(program, enclosure.steps) ? noLimit : enclosure.steps)
         , memo(memo)
         , memoTableParts(memoTableParts)
     {
         ASSERT(isFull || remembers == !!memo);
+    }
+
+    // More steps than any match lives to take, so that the machine has nothing to ask at each step.
+    static constexpr uint64_t noLimit = std::numeric_limits<uint64_t>::max();
+
+    // The JIT gives up where its turns run out, and nowhere else. So a program that counts them goes on, and so does one of a pattern that has none: what stands behind it would make the whole search again, and more slowly.
+    static bool goesOnBehindLimit(const FlatProgram& program, unsigned steps)
+    {
+        return steps == matchLimit && (program.countsTurns || !program.jitCountsTurns);
     }
 
     ALWAYS_INLINE JSRegExpResult run()
@@ -1307,7 +1314,7 @@ struct Machine {
     ALWAYS_INLINE void countBackwardSteps()
     {
         if (unsigned steps = std::exchange(enclosure.stepsReadBackward, 0))
-            remainingSteps -= std::min(remainingSteps - 1, steps);
+            remainingSteps -= std::min<uint64_t>(remainingSteps - 1, steps);
     }
 
     ALWAYS_INLINE bool leaveMainLoop()
@@ -1335,13 +1342,27 @@ struct Machine {
         return static_cast<size_t>(row - 1) * (static_cast<size_t>(length) + 1) + at;
     }
 
-    // Returns 0 if this search has not started with the current live capture bounds. Otherwise returns 1 + the turns it used before it failed.
+    // What findFailedSearch() returns for a search that is made without the table. It is not entered there either.
+    static constexpr uint32_t isNotAsked = std::numeric_limits<uint32_t>::max();
+
+    // Returns 0 if this search has not started with the current live capture bounds. Otherwise returns 1 + the turns it used before it failed, or isNotAsked.
     ALWAYS_INLINE uint32_t findFailedSearch(unsigned row, unsigned at)
     {
         size_t index = memoIndex(row, at);
         if constexpr (isFull) {
             if (unsigned liveCaptureBounds = program.aroundMemoRow[row].liveCaptureBounds) {
-                uint32_t* slot = findCaptureKeyedSlot(program, memoTableParts->captureKeyedTable, index, output, liveCaptureBounds, false);
+                CaptureKeyedMemoTable& slots = memoTableParts->captureKeyedTable;
+                if (slots.restLeft) [[unlikely]] {
+                    if (slots.isSkippedInRest(row, at))
+                        return isNotAsked;
+                    uint32_t* slot = findCaptureKeyedSlot(program, slots, index, output, liveCaptureBounds, false);
+                    if (slot)
+                        slots.endRest();
+                    else
+                        slots.missesLeft = CaptureKeyedMemoTable::missesBetweenRests; // A rest is not made longer from within.
+                    return slot ? slot[1] : 0;
+                }
+                uint32_t* slot = findCaptureKeyedSlot(program, slots, index, output, liveCaptureBounds, false);
                 return slot ? slot[1] : 0;
             }
         }
@@ -1417,16 +1438,6 @@ struct Machine {
         return true;
     }
 
-    // Whether the search from position on is looked up in the table, and entered there. A search that is not has a frame with dependsOnWhereTurnBegan, which records nothing.
-    ALWAYS_INLINE bool usesTable(unsigned row)
-    {
-        if (!turnsAroundHaveTakenSomething(row))
-            return false;
-        if constexpr (isFull)
-            return !program.aroundMemoRow[row].liveCaptureBounds || memoTableParts->captureKeyedTable.isWorthAsking();
-        return true;
-    }
-
     // Returns 0 if the run has no run-suffix row or the table dropped those rows.
     ALWAYS_INLINE unsigned runSuffixRowOffset(const FlatOp* from) const { return memoTableParts->tracksRunSuffixes ? program.aroundMemoRow[from->memoRow].runSuffixRowOffset : 0; }
 
@@ -1472,13 +1483,18 @@ struct Machine {
     {
         if constexpr (isFull) {
             if (isMemoized(op)) [[unlikely]] {
-                if (!usesTable(op->memoRow)) {
+                if (!turnsAroundHaveTakenSomething(op->memoRow)) {
                     push(position, limit, dependsOnWhereTurnBegan);
                     return Step::Next;
                 }
                 unsigned row = memoRowOf(op);
-                if (uint32_t entry = findFailedSearch(row, position))
+                if (uint32_t entry = findFailedSearch(row, position)) {
+                    if (entry == isNotAsked) [[unlikely]] {
+                        push(position, limit, dependsOnWhereTurnBegan);
+                        return Step::Next;
+                    }
                     return takeTurnsOfFailedSearch(entry) ? Step::Failed : Step::HitLimit;
+                }
                 enterSearch(row, position, !isInsideLookahead(op));
                 push(position, limit, program.remainingTurns);
                 return Step::Next;
@@ -1487,7 +1503,7 @@ struct Machine {
             return Step::Next;
         } else {
             if (isMemoized(op)) [[unlikely]] {
-                if (!usesTable(op->memoRow)) {
+                if (!turnsAroundHaveTakenSomething(op->memoRow)) {
                     push(position, limit, dependsOnWhereTurnBegan);
                     return Step::Next;
                 }
@@ -1880,7 +1896,7 @@ struct Machine {
             unsigned row = memoRowOf(from);
             for (;; position -= widthBefore(position)) {
                 if (!knowsFollowingCharacters || (position == length ? firstSets[from->firstSet].atEnd : contains(firstSets[from->firstSet], input[position]))) {
-                    if (!usesTable(from->memoRow)) {
+                    if (!turnsAroundHaveTakenSomething(from->memoRow)) {
                         frame.extra = dependsOnWhereTurnBegan;
                         break;
                     }
@@ -1888,6 +1904,10 @@ struct Machine {
                     if (!entry) {
                         enterSearch(row, position, !isInsideLookahead(from));
                         frame.extra = program.remainingTurns;
+                        break;
+                    }
+                    if (entry == isNotAsked) [[unlikely]] {
+                        frame.extra = dependsOnWhereTurnBegan;
                         break;
                     }
                     if (!takeTurnsOfFailedSearch(entry))
@@ -1904,7 +1924,7 @@ struct Machine {
             unsigned row = memoRowOf(from);
             for (;; --position) {
                 if (!knowsFollowingCharacters || (position == length ? firstSets[from->firstSet].atEnd : contains(firstSets[from->firstSet], input[position]))) {
-                    if (!usesTable(from->memoRow)) {
+                    if (!turnsAroundHaveTakenSomething(from->memoRow)) {
                         frame.extra = dependsOnWhereTurnBegan;
                         break;
                     }
@@ -1967,7 +1987,7 @@ struct Machine {
             unsigned row = memoRowOf(from);
             for (;;) {
                 if (!knowsFollowingCharacters || position == length || contains(firstSets[from->firstSet], input[position])) {
-                    if (!usesTable(from->memoRow)) {
+                    if (!turnsAroundHaveTakenSomething(from->memoRow)) {
                         frame.extra = dependsOnWhereTurnBegan;
                         break;
                     }
@@ -1977,6 +1997,10 @@ struct Machine {
                     if (!entry) {
                         enterSearch(row, position, !isInsideLookahead(from));
                         frame.extra = program.remainingTurns;
+                        break;
+                    }
+                    if (entry == isNotAsked) [[unlikely]] {
+                        frame.extra = dependsOnWhereTurnBegan;
                         break;
                     }
                     if (!takeTurnsOfFailedSearch(entry))
@@ -1994,7 +2018,7 @@ struct Machine {
             unsigned row = memoRowOf(from);
             for (;;) {
                 if (!knowsFollowingCharacters || position == length || contains(firstSets[from->firstSet], input[position])) {
-                    if (!usesTable(from->memoRow)) {
+                    if (!turnsAroundHaveTakenSomething(from->memoRow)) {
                         frame.extra = dependsOnWhereTurnBegan;
                         break;
                     }
@@ -2413,25 +2437,16 @@ struct Machine {
     ALWAYS_INLINE Step runLoggedSetRegister() { return logAndSetRegister(op->argument); }
     ALWAYS_INLINE Step runLoggedIncrement() { return logAndSetRegister(registers()[op->registerIndex] + 1); }
 
-    // The JIT gives up where its turns run out, and nowhere else. So a program that counts them goes on, and so does one of a pattern that has none: what stands behind it would make the whole search again, and more slowly.
-    ALWAYS_INLINE bool canGoOnBehindLimit()
-    {
-        if ((program.jitCountsTurns && !program.countsTurns) || enclosure.steps != matchLimit)
-            return false;
-        remainingSteps = matchLimit;
-        return true;
-    }
-
     ALWAYS_INLINE Step runLoopBack()
     {
-        if (!--remainingSteps && !canGoOnBehindLimit()) [[unlikely]]
+        if (!--remainingSteps) [[unlikely]]
             return Step::HitLimit;
         return jumpTo(op->target);
     }
 
     ALWAYS_INLINE Step runCountTurn()
     {
-        remainingSteps = matchLimit;
+        ASSERT(goesOnBehindLimit(program, enclosure.steps));
         return --program.remainingTurns ? Step::Next : Step::HitLimit;
     }
 
@@ -2824,7 +2839,7 @@ struct Machine {
                     op = ops + program.laterAttemptsBeginAt;
                 return Step::Jumped;
             }
-            if (!--remainingSteps && !canGoOnBehindLimit()) [[unlikely]]
+            if (!--remainingSteps) [[unlikely]]
                 return Step::HitLimit;
             Step step = resumeTopFrame();
             if (step != Step::Failed)
@@ -2846,7 +2861,7 @@ struct Machine {
     const size_t framesOfRegisters;
     Enclosure<CharType>& enclosure;
     unsigned matchStart;
-    unsigned remainingSteps;
+    uint64_t remainingSteps;
     uint32_t* const memo;
     const MemoTableParts* const memoTableParts;
     // Every character of [knownRunBegin, knownRunEnd) is in the set of this index.
@@ -2920,7 +2935,7 @@ static NEVER_INLINE JSRegExpResult matchRemembering(const FlatProgram& program, 
     return enclosure.resultUnlessGivenUp(program, result);
 }
 
-// Less than matchLimit, which stands for: nothing to start over with. See Machine::canGoOnBehindLimit().
+// Less than matchLimit, which stands for: nothing to start over with. See Machine::goesOnBehindLimit().
 static ALWAYS_INLINE unsigned stepsBeforeStartingOver(unsigned stepsPerCharacter, unsigned length)
 {
     return static_cast<unsigned>(std::min<uint64_t>(matchLimit - 1, stepsPerCharacter * (static_cast<uint64_t>(length) + 32)));
