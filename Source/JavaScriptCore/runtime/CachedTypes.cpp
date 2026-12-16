@@ -864,27 +864,6 @@ public:
 
     EncoderStringTable* LEGACY_NODELETE externalStrings() { return m_externalStrings; }
 
-    // Every function nested in a class with private names carries a copy of the class's private-name environment; the
-    // encoded entries are written once per distinct environment and shared.
-    struct SharedPrivateNameEnvironment {
-        unsigned hash;
-        Vector<std::pair<const UniquedStringImpl*, uint16_t>> entries;
-        ptrdiff_t elements;
-    };
-    std::optional<ptrdiff_t> sharedPrivateNameEnvironment(unsigned hash, const Vector<std::pair<const UniquedStringImpl*, uint16_t>>& entries) const
-    {
-        for (const auto& shared : m_sharedPrivateNameEnvironments) {
-            // Pair by pair: Vector's operator== would memcmp the pairs' padding too.
-            if (shared.hash == hash && std::ranges::equal(shared.entries, entries))
-                return shared.elements;
-        }
-        return std::nullopt;
-    }
-    void addSharedPrivateNameEnvironment(unsigned hash, Vector<std::pair<const UniquedStringImpl*, uint16_t>>&& entries, ptrdiff_t elements)
-    {
-        m_sharedPrivateNameEnvironments.append({ hash, WTF::move(entries), elements });
-    }
-
     bool updatable() const { return m_updatable; }
 
     VM& vm() { return m_vm; }
@@ -1449,7 +1428,6 @@ private:
     EncoderStringTable* m_externalStrings;
     bool m_numberStrings;
     bool m_updatable;
-    Vector<SharedPrivateNameEnvironment> m_sharedPrivateNameEnvironments;
     bool m_arraySharingEnabled { false };
     HashMap<unsigned, Vector<std::pair<ptrdiff_t, size_t>, 1>, IntHash<unsigned>, WTF::UnsignedWithZeroKeyHashTraits<unsigned>> m_arraysByHash;
 #if USE(BUN_JSC_ADDITIONS)
@@ -2053,7 +2031,6 @@ public:
         if (m_size)
             this->pointAtPayloadOffset(encoder, elements);
     }
-    ptrdiff_t elementsOffset(Encoder& encoder) const { return this->payloadOffsetInEncoder(encoder); }
 
     // Encoder side: the slots allocateElements() made.
     std::span<T> mutableElements(Encoder& encoder)
@@ -2157,25 +2134,6 @@ public:
             entries.append(&entry);
         EncodingOrder::sort(entries, [](auto* entry) -> const auto& { return entry->key; });
         m_entries.encodeRange(encoder, entries.size(), entries | std::views::transform([](auto* entry) -> const auto& { return *entry; }));
-    }
-
-    // A private-name environment: its entries are shared with an identical environment written earlier (decode rebuilds
-    // the map from the entries, so their order does not matter).
-    void encodeShared(Encoder& encoder, const Map<SourceType<Key>, SourceType<Value>>& map)
-    {
-        Vector<std::pair<const UniquedStringImpl*, uint16_t>> entries;
-        entries.reserveInitialCapacity(map.size());
-        for (const auto& it : map)
-            entries.append({ it.key.get(), it.value.bits() });
-        std::sort(entries.begin(), entries.end());
-        unsigned hash = computeHash(entries);
-        if (auto existing = encoder.sharedPrivateNameEnvironment(hash, entries)) {
-            m_entries.shareElements(encoder, *existing, map.size());
-            return;
-        }
-        encode(encoder, map);
-        if (map.size())
-            encoder.addSharedPrivateNameEnvironment(hash, WTF::move(entries), m_entries.elementsOffset(encoder));
     }
 
     void decode(Decoder& decoder, Map<SourceType<Key>, SourceType<Value>>& map) const
@@ -3752,6 +3710,28 @@ private:
     CachedRefPtr<CachedTDZEnvironmentLink> m_parent;
 };
 
+// Written once and decoded once for each Decoder, however many functions hold the link: CachedPtr shares by address.
+class CachedPrivateNameEnvironmentLink : public CachedObject<PrivateNameEnvironmentLink> {
+public:
+    void encode(Encoder& encoder, const PrivateNameEnvironmentLink& link)
+    {
+        m_names.encode(encoder, link.m_names);
+        m_parent.encode(encoder, link.m_parent);
+    }
+
+    PrivateNameEnvironmentLink* decode(Decoder& decoder) const
+    {
+        PrivateNameEnvironment names;
+        m_names.decode(decoder, names);
+        RefPtr<PrivateNameEnvironmentLink> parent = m_parent.decode(decoder);
+        return new PrivateNameEnvironmentLink(WTF::move(names), WTF::move(parent));
+    }
+
+private:
+    CachedPrivateNameEnvironment m_names;
+    CachedRefPtr<CachedPrivateNameEnvironmentLink> m_parent;
+};
+
 class CachedJSTextPosition : public CachedObject<JSTextPosition> {
 public:
     void encode(Encoder&, const JSTextPosition& position)
@@ -3798,8 +3778,9 @@ private:
     uint8_t m_unused[3] { };
 };
 
-// A header word of presence bits, then only the members that are set: the three vectors (4-byte aligned), then the
-// class source's four numbers as varints. Most rare data is an async function's (empty) wrapper parameter names.
+// A header word of presence bits, then only the members that are set: the two vectors and the link to the private
+// names (4-byte aligned), then the class source's four numbers as varints. Most rare data is an async function's
+// (empty) wrapper parameter names.
 class CachedFunctionExecutableRareData : public CachedObject<UnlinkedFunctionExecutable::RareData> {
 public:
 #if USE(BUN_JSC_ADDITIONS)
@@ -3821,7 +3802,7 @@ public:
             header |= HasWrapperParameterNames;
         if (!rareData.m_classElementDefinitions.isEmpty())
             header |= HasClassElementDefinitions;
-        if (!rareData.m_parentPrivateNameEnvironment.isEmpty())
+        if (rareData.m_parentPrivateNameEnvironment)
             header |= HasParentPrivateNameEnvironment;
         return header;
     }
@@ -3835,7 +3816,7 @@ public:
         if (header & HasClassElementDefinitions)
             size += sizeof(CachedVector<CachedClassElementDefinition>);
         if (header & HasParentPrivateNameEnvironment)
-            size += sizeof(CachedPrivateNameEnvironment);
+            size += sizeof(CachedRefPtr<CachedPrivateNameEnvironmentLink>);
         if (header & HasClassSource)
             size += packClassSource(rareData.m_classSource).size();
         return size;
@@ -3856,9 +3837,9 @@ public:
             definitions->encode(encoder, rareData.m_classElementDefinitions);
         }
         if (m_header & HasParentPrivateNameEnvironment) {
-            auto* environment = new (p) CachedPrivateNameEnvironment();
+            auto* environment = new (p) CachedRefPtr<CachedPrivateNameEnvironmentLink>();
             p += sizeof(*environment);
-            environment->encodeShared(encoder, rareData.m_parentPrivateNameEnvironment);
+            environment->encode(encoder, rareData.m_parentPrivateNameEnvironment);
         }
         if (m_header & HasClassSource) {
             VarintWriter writer = packClassSource(rareData.m_classSource);
@@ -3874,7 +3855,7 @@ public:
         if (auto* p = tailField(HasClassElementDefinitions))
             reinterpret_cast<const CachedVector<CachedClassElementDefinition>*>(p)->decode(decoder, rareData->m_classElementDefinitions);
         if (auto* p = tailField(HasParentPrivateNameEnvironment))
-            reinterpret_cast<const CachedPrivateNameEnvironment*>(p)->decode(decoder, rareData->m_parentPrivateNameEnvironment);
+            reinterpret_cast<const CachedRefPtr<CachedPrivateNameEnvironmentLink>*>(p)->decode(decoder, rareData->m_parentPrivateNameEnvironment);
         if (auto* p = tailField(HasClassSource)) {
             VarintReader reader(p);
             SourceCode& source = rareData->m_classSource;
@@ -3907,7 +3888,7 @@ private:
         if (!(m_header & which))
             return nullptr;
         const uint8_t* p = std::bit_cast<const uint8_t*>(this) + sizeof(uint32_t);
-        for (auto [member, size] : { std::pair { HasWrapperParameterNames, sizeof(CachedVector<CachedIdentifier>) }, std::pair { HasClassElementDefinitions, sizeof(CachedVector<CachedClassElementDefinition>) }, std::pair { HasParentPrivateNameEnvironment, sizeof(CachedPrivateNameEnvironment) }, std::pair { HasClassSource, size_t { 0 } } }) {
+        for (auto [member, size] : { std::pair { HasWrapperParameterNames, sizeof(CachedVector<CachedIdentifier>) }, std::pair { HasClassElementDefinitions, sizeof(CachedVector<CachedClassElementDefinition>) }, std::pair { HasParentPrivateNameEnvironment, sizeof(CachedRefPtr<CachedPrivateNameEnvironmentLink>) }, std::pair { HasClassSource, size_t { 0 } } }) {
             if (member == which)
                 return p;
             if (m_header & member)
@@ -5333,7 +5314,9 @@ protected:
     // are gone (opcode numbering), the opcodes that create a generator name its number of frame slots, and the two opcodes of 16
     // name slots of the generator. op_iterator_open says whether it is stepped at once (328716@main).
     // 18: the third argument of @importModule is the phase of the import (a ModulePhase), not whether it is deferred.
-    static constexpr uint32_t cachedTypesFormatRevision = 18;
+    // 19: a function's rare data has a link to the private names of its class (CachedPrivateNameEnvironmentLink), which the
+    // functions of the class share, in place of a map of its own.
+    static constexpr uint32_t cachedTypesFormatRevision = 19;
     static uint32_t currentCacheVersion() { return computeJSCBytecodeCacheVersion() ^ (cachedTypesFormatRevision * 0x9E3779B9u); }
 
     GenericCacheEntry(Encoder& encoder, CachedCodeBlockTag tag)
@@ -5959,6 +5942,7 @@ static_assert(sizeof(CachedOptional<CachedJSTextPosition>) == 4);
 static_assert(sizeof(CachedPair<CachedRefPtr<CachedUniquedStringImpl>, CachedEntryBits<VariableEnvironmentEntry>>) == 8);
 static_assert(sizeof(CachedHashSet<CachedRefPtr<CachedUniquedStringImpl>, IdentifierRepHash>) == 8);
 static_assert(sizeof(CachedPrivateNameEnvironment) == 8);
+static_assert(sizeof(CachedPrivateNameEnvironmentLink) == 12);
 static_assert(sizeof(CachedBigInt) == 12);
 static_assert(sizeof(CachedBitVector) == 8);
 static_assert(sizeof(CachedClassElementDefinition) == 16);

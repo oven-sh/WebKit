@@ -396,7 +396,7 @@ void BytecodeGenerator::allocateCalleeSaveSpace()
         addVar();
 }
 
-BytecodeGenerator::BytecodeGenerator(VM& vm, ProgramNode* programNode, UnlinkedProgramCodeBlock* codeBlock, OptionSet<CodeGenerationMode> codeGenerationMode, const RefPtr<TDZEnvironmentLink>& parentScopeTDZVariables, const FixedVector<Identifier>*, const PrivateNameEnvironment*, OptimizeBytecode optimize, RefPtr<DeclaredNamesLink>&& parentDeclaredNames)
+BytecodeGenerator::BytecodeGenerator(VM& vm, ProgramNode* programNode, UnlinkedProgramCodeBlock* codeBlock, OptionSet<CodeGenerationMode> codeGenerationMode, const RefPtr<TDZEnvironmentLink>& parentScopeTDZVariables, const FixedVector<Identifier>*, const RefPtr<PrivateNameEnvironmentLink>&, OptimizeBytecode optimize, RefPtr<DeclaredNamesLink>&& parentDeclaredNames)
     : m_codeBlock(makeUnique<UnlinkedCodeBlockGenerator>(vm, codeBlock))
     , m_codeGenerationMode(codeGenerationMode)
     , m_optimizeBytecode(optimize == OptimizeBytecode::Yes || Options::useBytecodeOptimizer())
@@ -446,7 +446,7 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, ProgramNode* programNode, UnlinkedP
     }
 }
 
-BytecodeGenerator::BytecodeGenerator(VM& vm, FunctionNode* functionNode, UnlinkedFunctionCodeBlock* codeBlock, OptionSet<CodeGenerationMode> codeGenerationMode, const RefPtr<TDZEnvironmentLink>& parentScopeTDZVariables, const FixedVector<Identifier>* generatorOrAsyncWrapperFunctionParameterNames, const PrivateNameEnvironment* parentPrivateNameEnvironment, OptimizeBytecode optimize, RefPtr<DeclaredNamesLink>&& parentDeclaredNames)
+BytecodeGenerator::BytecodeGenerator(VM& vm, FunctionNode* functionNode, UnlinkedFunctionCodeBlock* codeBlock, OptionSet<CodeGenerationMode> codeGenerationMode, const RefPtr<TDZEnvironmentLink>& parentScopeTDZVariables, const FixedVector<Identifier>* generatorOrAsyncWrapperFunctionParameterNames, const RefPtr<PrivateNameEnvironmentLink>& parentPrivateNameEnvironment, OptimizeBytecode optimize, RefPtr<DeclaredNamesLink>&& parentDeclaredNames)
     : m_codeBlock(makeUnique<UnlinkedCodeBlockGenerator>(vm, codeBlock))
     , m_codeGenerationMode(codeGenerationMode)
     , m_optimizeBytecode(optimize == OptimizeBytecode::Yes || Options::useBytecodeOptimizer())
@@ -484,7 +484,7 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, FunctionNode* functionNode, Unlinke
     m_isPrivateBuiltinFunction = m_isBuiltinFunction && (!m_scopeNode->source().provider() || !m_scopeNode->source().provider()->sourceURL());
 #endif
     ECMAMode ecmaMode = m_ecmaMode;
-    pushPrivateAccessNames(parentPrivateNameEnvironment);
+    m_privateNames = parentPrivateNameEnvironment;
 
     SymbolTable* functionSymbolTable = SymbolTable::create(m_vm);
     functionSymbolTable->setUsesSloppyEval(m_usesSloppyEval);
@@ -996,7 +996,7 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, FunctionNode* functionNode, Unlinke
     pushLexicalScope(m_scopeNode, ScopeType::LetConstScope, TDZCheckOptimization::Optimize, NestedScopeType::IsNotNested, nullptr, shouldInitializeBlockScopedFunctions);
 }
 
-BytecodeGenerator::BytecodeGenerator(VM& vm, EvalNode* evalNode, UnlinkedEvalCodeBlock* codeBlock, OptionSet<CodeGenerationMode> codeGenerationMode, const RefPtr<TDZEnvironmentLink>& parentScopeTDZVariables, const FixedVector<Identifier>*, const PrivateNameEnvironment* parentPrivateNameEnvironment, OptimizeBytecode optimize, RefPtr<DeclaredNamesLink>&& parentDeclaredNames)
+BytecodeGenerator::BytecodeGenerator(VM& vm, EvalNode* evalNode, UnlinkedEvalCodeBlock* codeBlock, OptionSet<CodeGenerationMode> codeGenerationMode, const RefPtr<TDZEnvironmentLink>& parentScopeTDZVariables, const FixedVector<Identifier>*, const RefPtr<PrivateNameEnvironmentLink>& parentPrivateNameEnvironment, OptimizeBytecode optimize, RefPtr<DeclaredNamesLink>&& parentDeclaredNames)
     : m_codeBlock(makeUnique<UnlinkedCodeBlockGenerator>(vm, codeBlock))
     , m_codeGenerationMode(codeGenerationMode)
     , m_optimizeBytecode(optimize == OptimizeBytecode::Yes || Options::useBytecodeOptimizer())
@@ -1019,7 +1019,7 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, EvalNode* evalNode, UnlinkedEvalCod
 
     m_codeBlock->setNumParameters(1);
 
-    pushPrivateAccessNames(parentPrivateNameEnvironment);
+    m_privateNames = parentPrivateNameEnvironment;
 
     m_cachedParentTDZ = parentScopeTDZVariables;
 
@@ -1066,7 +1066,7 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, EvalNode* evalNode, UnlinkedEvalCod
     pushLexicalScope(m_scopeNode, ScopeType::LetConstScope, TDZCheckOptimization::Optimize, NestedScopeType::IsNotNested, nullptr, shouldInitializeBlockScopedFunctions);
 }
 
-BytecodeGenerator::BytecodeGenerator(VM& vm, ModuleProgramNode* moduleProgramNode, UnlinkedModuleProgramCodeBlock* codeBlock, OptionSet<CodeGenerationMode> codeGenerationMode, const RefPtr<TDZEnvironmentLink>& parentScopeTDZVariables, const FixedVector<Identifier>*, const PrivateNameEnvironment*, OptimizeBytecode optimize, RefPtr<DeclaredNamesLink>&& parentDeclaredNames)
+BytecodeGenerator::BytecodeGenerator(VM& vm, ModuleProgramNode* moduleProgramNode, UnlinkedModuleProgramCodeBlock* codeBlock, OptionSet<CodeGenerationMode> codeGenerationMode, const RefPtr<TDZEnvironmentLink>& parentScopeTDZVariables, const FixedVector<Identifier>*, const RefPtr<PrivateNameEnvironmentLink>&, OptimizeBytecode optimize, RefPtr<DeclaredNamesLink>&& parentDeclaredNames)
     : m_codeBlock(makeUnique<UnlinkedCodeBlockGenerator>(vm, codeBlock))
     , m_codeGenerationMode(codeGenerationMode)
     , m_optimizeBytecode(optimize == OptimizeBytecode::Yes || Options::useBytecodeOptimizer())
@@ -3483,15 +3483,9 @@ void BytecodeGenerator::liftTDZCheckIfPossible(const Variable& variable)
 // This should be called only with PrivateNames available.
 PrivateNameEntry BytecodeGenerator::getPrivateTraits(UniquedStringImpl* uid)
 {
-    for (unsigned i = m_privateNamesStack.size(); i--; ) {
-        auto& map = m_privateNamesStack[i];
-        auto it = map.find(uid);
-        if (it != map.end())
-            return it->value;
-    }
-
-    RELEASE_ASSERT_NOT_REACHED();
-    return PrivateNameEntry();
+    const PrivateNameEntry* entry = m_privateNames ? m_privateNames->find(uid) : nullptr;
+    RELEASE_ASSERT(entry);
+    return *entry;
 }
 
 void BytecodeGenerator::pushPrivateAccessNames(const PrivateNameEnvironment* environment)
@@ -3499,14 +3493,14 @@ void BytecodeGenerator::pushPrivateAccessNames(const PrivateNameEnvironment* env
     if (!environment || !environment->size())
         return;
 
-    m_privateNamesStack.append(*environment);
+    m_privateNames = PrivateNameEnvironmentLink::create(PrivateNameEnvironment(*environment), WTF::move(m_privateNames));
     invalidateLoadedPrivateNames();
 }
 
 void BytecodeGenerator::popPrivateAccessNames()
 {
-    ASSERT(m_privateNamesStack.size());
-    m_privateNamesStack.removeLast();
+    ASSERT(m_privateNames);
+    m_privateNames = m_privateNames->parent();
     invalidateLoadedPrivateNames();
 }
 
@@ -3541,24 +3535,6 @@ Vector<Identifier> BytecodeGenerator::getParameterNames() const
     return uids.map([&](UniquedStringImpl* uid) {
         return Identifier::fromUid(m_vm, uid);
     });
-}
-
-std::optional<PrivateNameEnvironment> BytecodeGenerator::getAvailablePrivateAccessNames()
-{
-    PrivateNameEnvironment result;
-    HashSet<UniquedStringImpl*> excludedNames;
-    for (unsigned i = m_privateNamesStack.size(); i--; ) {
-        auto& map = m_privateNamesStack[i];
-        for (auto& entry : map)  {
-            auto addResult = excludedNames.add(entry.key.get());
-            if (addResult.isNewEntry)
-                result.add(entry.key, entry.value);
-        }
-    }
-
-    if (!result.size())
-        return std::nullopt;
-    return result;
 }
 
 RefPtr<DeclaredNamesLink> BytecodeGenerator::currentDeclaredNames()
@@ -3924,13 +3900,12 @@ RegisterID* BytecodeGenerator::emitNewClassFieldInitializerFunction(RegisterID* 
     }
 
     auto variablesUnderTDZ = getVariablesUnderTDZ();
-    std::optional<PrivateNameEnvironment> parentPrivateNameEnvironment = getAvailablePrivateAccessNames();
     SourceParseMode parseMode = SourceParseMode::ClassFieldInitializerMode;
     ConstructAbility constructAbility = ConstructAbility::CannotConstruct;
 
     FunctionMetadataNode metadata(parserArena(), JSTokenLocation(), JSTokenLocation(), 0, 0, 0, ImplementationVisibility::Private, StrictModeLexicallyScopedFeature, ConstructorKind::None, superBinding, 0, parseMode, false);
     metadata.finishParsing(m_scopeNode->source(), nullptr, FunctionMode::MethodDefinition);
-    auto initializer = UnlinkedFunctionExecutable::create(m_vm, m_scopeNode->source(), &metadata, isBuiltinFunction() ? UnlinkedBuiltinFunction : UnlinkedNormalFunction, constructAbility, InlineAttribute::Always, scriptMode(), WTF::move(variablesUnderTDZ), { }, WTF::move(parentPrivateNameEnvironment), newDerivedContextType, EvalContextType::InstanceFieldEvalContext, NeedsClassFieldInitializer::No, PrivateBrandRequirement::None);
+    auto initializer = UnlinkedFunctionExecutable::create(m_vm, m_scopeNode->source(), &metadata, isBuiltinFunction() ? UnlinkedBuiltinFunction : UnlinkedNormalFunction, constructAbility, InlineAttribute::Always, scriptMode(), WTF::move(variablesUnderTDZ), { }, m_privateNames, newDerivedContextType, EvalContextType::InstanceFieldEvalContext, NeedsClassFieldInitializer::No, PrivateBrandRequirement::None);
     initializer->setClassElementDefinitions(WTF::move(classElementDefinitions));
 
     unsigned index = m_codeBlock->addFunctionExpr(initializer);

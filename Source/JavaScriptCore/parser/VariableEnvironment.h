@@ -32,6 +32,7 @@
 #include <wtf/IteratorRange.h>
 #include <wtf/PackedRefPtr.h>
 #include <wtf/TZoneMalloc.h>
+#include <wtf/ThreadSafeRefCounted.h>
 
 namespace JSC {
 
@@ -482,6 +483,45 @@ private:
 
     CompactTDZEnvironmentMap::Handle m_handle;
     const RefPtr<TDZEnvironmentLink> m_parent;
+};
+
+// The private names that one class declares, and the link of the class around it. A function created inside the class
+// holds the innermost link (UnlinkedFunctionExecutable::RareData), as it holds a TDZEnvironmentLink: there is one table
+// for a class, however many functions it has. A link never changes and its count is atomic, so functions of one class
+// may be generated on different threads.
+class PrivateNameEnvironmentLink : public ThreadSafeRefCounted<PrivateNameEnvironmentLink> {
+    WTF_MAKE_NONCOPYABLE(PrivateNameEnvironmentLink);
+
+public:
+    static Ref<PrivateNameEnvironmentLink> create(PrivateNameEnvironment&& names, RefPtr<PrivateNameEnvironmentLink>&& parent)
+    {
+        return adoptRef(*new PrivateNameEnvironmentLink(WTF::move(names), WTF::move(parent)));
+    }
+
+    // The entry of the innermost class that declares the name.
+    const PrivateNameEntry* find(UniquedStringImpl* uid) const
+    {
+        for (auto* link = this; link; link = link->m_parent.get()) {
+            auto it = link->m_names.find(uid);
+            if (it != link->m_names.end())
+                return &it->value;
+        }
+        return nullptr;
+    }
+
+    PrivateNameEnvironmentLink* parent() const { return m_parent.get(); }
+
+private:
+    friend class CachedPrivateNameEnvironmentLink;
+
+    PrivateNameEnvironmentLink(PrivateNameEnvironment&& names, RefPtr<PrivateNameEnvironmentLink>&& parent)
+        : m_names(WTF::move(names))
+        , m_parent(WTF::move(parent))
+    {
+    }
+
+    const PrivateNameEnvironment m_names;
+    const RefPtr<PrivateNameEnvironmentLink> m_parent;
 };
 
 } // namespace JSC
