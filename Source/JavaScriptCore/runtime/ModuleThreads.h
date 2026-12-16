@@ -94,6 +94,8 @@ public:
             acquire(vm, path);
     }
     JS_EXPORT_PRIVATE void acquire(VM&, const Identifier& path);
+    // Under the ModuleLocker. It is the same claim whatever the module.
+    void acquireForLink(VM&, CyclicModuleRecord*);
 
     // The path to claim for a key, under which each loader has a module of its own. JSModuleLoader::moduleScope() stands for
     // the loader, because a realm makes its own on demand.

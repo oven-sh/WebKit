@@ -59,12 +59,25 @@ static const void* ownerFor(VM& vm)
 
 static std::atomic<bool> mayHaveHiddenCycles;
 
+// Of the waits that form a cycle, one with the highest of these ends.
+enum class GivesWay : uint8_t {
+    // A link that would meet records that are half linked.
+    AsLastResort,
+    // It goes on with an unfinished module.
+    AsCyclicImport,
+    // Its link runs inside the awaited one, as it would on one thread.
+    AsLink,
+    // See DeferredUseScope.
+    AsDeferredUse,
+};
+
+static GivesWay howLinkGivesWay(CyclicModuleRecord*);
+
 struct Wait {
     const void* owner;
     Record* claim;
     RefPtr<ThreadWaiter> waiter;
-    // See DeferredUseScope.
-    bool givesWay;
+    GivesWay givesWay;
 };
 
 struct PostponedEnd {
@@ -90,12 +103,13 @@ struct Claims {
     Record* innermostOwnedBy(VM&);
     void didEndClaimOfRecord(VM&, Record&);
     bool givesWay(VM&);
-    void wakeThreadThatGivesWayTo(VM&);
-    bool waitsFor(const void* first, VM& last);
+    GivesWay howWaitGivesWay(VM& vm, GivesWay usual) { return givesWay(vm) ? GivesWay::AsDeferredUse : usual; }
+    void wakeThreadThatGivesWayTo(VM&, GivesWay own);
+    bool waitsFor(const void* first, VM& last, GivesWay ofLast);
     void wake(Record*);
     Vector<Record*, 4> unfinishedOf(VM&, const void* key);
-    bool canWaitFor(VM&, Record*);
-    bool waitFor(VM&, const void* key, Locker<Lock>&, bool& isCyclic, bool mayHoldLoaderStep = true);
+    bool canWaitFor(VM&, Record*, GivesWay = GivesWay::AsCyclicImport);
+    bool waitFor(VM&, const void* key, Locker<Lock>&, bool& isCyclic, bool mayHoldLoaderStep = true, CyclicModuleRecord* toLink = nullptr);
     Record* add(VM&, const void* key, UniquedStringImpl* name);
     Record* keep(VM&, Record*);
 
@@ -234,15 +248,18 @@ static const void* threadJoinedBy(const void* owner, VM& root)
 }
 
 // If this thread's wait has closed a cycle, that thread finds it when it looks again.
-void Claims::wakeThreadThatGivesWayTo(VM& vm)
+void Claims::wakeThreadThatGivesWayTo(VM& vm, GivesWay own)
 {
     HashSet<const void*> seen;
     size_t found = notFound;
     const void* each = ownerFor(vm);
     while (each && seen.add(each).isNewEntry) {
         size_t index = waits.findIf([&](auto& wait) { return wait.owner == each; });
-        if (index != notFound && waits[index].givesWay)
-            found = index;
+        if (index != notFound && waits[index].givesWay > own) {
+            // Of cyclic imports the first, which is in the link that this thread waits for.
+            if (found == notFound || waits[index].givesWay > waits[found].givesWay || waits[index].givesWay == GivesWay::AsDeferredUse)
+                found = index;
+        }
         each = index == notFound ? threadJoinedBy(each, vm.rootVM()) : waits[index].claim->owner;
     }
     if (each != ownerFor(vm) || found == notFound)
@@ -256,13 +273,13 @@ bool Claims::givesWay(VM& vm)
     return !deferredUses.isEmpty() && deferredUses.contains(std::pair { ownerFor(vm), innermostOwnedBy(vm) });
 }
 
-bool Claims::waitsFor(const void* first, VM& last)
+bool Claims::waitsFor(const void* first, VM& last, GivesWay ofLast)
 {
     HashSet<const void*> seen;
     VM& root = last.rootVM();
     for (const void* each = first; each && seen.add(each).isNewEntry;) {
         if (auto wait = std::ranges::find(waits, each, &Wait::owner); wait != waits.end())
-            each = wait->givesWay && !givesWay(last) ? nullptr : wait->claim->owner;
+            each = wait->givesWay > ofLast ? nullptr : wait->claim->owner;
         else
             each = threadJoinedBy(each, root);
         if (each == ownerFor(last))
@@ -298,20 +315,26 @@ Vector<Record*, 4> Claims::unfinishedOf(VM& vm, const void* key)
     return unfinished;
 }
 
-bool Claims::canWaitFor(VM& vm, Record* claim)
+bool Claims::canWaitFor(VM& vm, Record* claim, GivesWay usual)
 {
-    return claim->owner != ownerFor(vm) && !wasStartedIn(vm, claim) && !waitsFor(claim->owner, vm) && !claim->threadsThatGaveUp.contains(JSThread::currentID(vm));
+    return claim->owner != ownerFor(vm) && !wasStartedIn(vm, claim) && !waitsFor(claim->owner, vm, howWaitGivesWay(vm, usual)) && !claim->threadsThatGaveUp.contains(JSThread::currentID(vm));
 }
 
-bool Claims::waitFor(VM& vm, const void* key, Locker<Lock>& locker, bool& isCyclic, bool mayHoldLoaderStep)
+bool Claims::waitFor(VM& vm, const void* key, Locker<Lock>& locker, bool& isCyclic, bool mayHoldLoaderStep, CyclicModuleRecord* toLink)
 {
     for (bool didWait = false; ; didWait = true) {
+        GivesWay usual = GivesWay::AsCyclicImport;
+        if (toLink && unfinishedOf(vm, key).containsIf([&](Record* claim) { return claim->owner != ownerFor(vm); })) {
+            // The caller's ModuleLocker keeps the other links where they are.
+            DropLockForScope dropLock(locker);
+            usual = howLinkGivesWay(toLink);
+        }
         auto unfinished = unfinishedOf(vm, key);
         isCyclic = unfinished.containsIf([&](Record* claim) {
             return claim->key == key;
         });
         auto awaited = std::ranges::find_if(unfinished, [&](Record* claim) {
-            return canWaitFor(vm, claim);
+            return canWaitFor(vm, claim, usual);
         });
         if (awaited == unfinished.end()) {
             // It throws without having seen the module, so its own does not join that one's cycle.
@@ -330,9 +353,8 @@ bool Claims::waitFor(VM& vm, const void* key, Locker<Lock>& locker, bool& isCycl
         }
 
         Ref waiter = ThreadWaiter::createSync(vm);
-        waits.append({ ownerFor(vm), *awaited, waiter.ptr(), givesWay(vm) });
-        if (!deferredUses.isEmpty() && !waits.last().givesWay)
-            wakeThreadThatGivesWayTo(vm);
+        waits.append({ ownerFor(vm), *awaited, waiter.ptr(), howWaitGivesWay(vm, usual) });
+        wakeThreadThatGivesWayTo(vm, waits.last().givesWay);
         if (mayHoldLoaderStep)
             awaitedBySleepers.set(ownerFor(vm), Ref { **awaited });
         ++ThreadCarrier::numberOfWaitsForModules;
@@ -655,6 +677,14 @@ static bool leadsTo(const Vector<GraphNode, 16>& starts, Walk walk, const Scoped
         }
     }
     return false;
+}
+
+static GivesWay howLinkGivesWay(CyclicModuleRecord* root)
+{
+    bool meetsHalfLinked = leadsTo({ GraphNode(AnyModule { root }) }, Walk::EveryImport, [](GraphNode module) {
+        return module.record() && module.record()->status() == Status::Linking;
+    });
+    return meetsHalfLinked ? GivesWay::AsLastResort : GivesWay::AsLink;
 }
 
 static bool evaluationComesTo(std::span<CyclicModuleRecord* const> modules, GraphNode target)
@@ -1243,6 +1273,16 @@ Identifier ModuleClaim::pathIn(VM& vm, JSScope* moduleScope, const Identifier& k
 void ModuleClaim::acquire(VM& vm, const Identifier& path)
 {
     acquire(vm, path.impl(), path.impl());
+}
+
+void ModuleClaim::acquireForLink(VM& vm, CyclicModuleRecord* module)
+{
+    ASSERT(!m_record);
+    auto& claims = ModuleThreadsInternal::Claims::singleton();
+    Locker locker { claims.lock };
+    constexpr bool mayHoldLoaderStep = true;
+    claims.waitFor(vm, vm.group(), locker, m_isCyclic, mayHoldLoaderStep, module);
+    m_record = claims.add(vm, vm.group(), nullptr);
 }
 
 void ModuleClaim::acquire(VM& vm, const void* key, UniquedStringImpl* name)

@@ -446,6 +446,10 @@ One thread evaluates a whole cycle of static imports, because its members share 
 `import defer` is part of such a cycle where it evaluates a module with a top-level await (`waitForThreadInCycle()`). Other cycles that it closes can be spread over
 threads. If their waits for claims then form a cycle, a thread that uses the deferred namespace stops waiting and throws, as it would alone (`DeferredUseScope`).
 
+All calls of `CyclicModuleRecord::link()` share one claim, and can run getters and compiled CommonJS files. If such code waits for a module whose thread is waiting to link,
+that thread links without waiting, whichever of the two came first (`GivesWay`). If it would meet a record that is half linked, it goes on waiting, and that code gets
+the unfinished module instead.
+
 Nothing says which thread a pending top-level await needs. So a thread whose event loop has only imports left looks for that last
 state too (`AwaitedImports`), and then its `import()` is rejected, unless the module's own code is among those that are blocked.
 
