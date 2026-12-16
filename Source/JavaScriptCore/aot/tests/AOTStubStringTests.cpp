@@ -9,6 +9,7 @@
 
 #include "AOTImageText.h"
 #include "AOTSchemaRuntimeOperations.h"
+#include "AOTStringBuilderStorage.h"
 #include "AOTStubRunner.h"
 #include "AOTStubTestSupport.h"
 #include "AOTStubsArithmetic.h"
@@ -564,15 +565,15 @@ static void testIntegerKeys()
     strings.checkIsFound(firstIntegerInHashedCache, IntegerStrings::cellWithNumber(numberOfCell));
     strings.checkIsLeftToOperation(integerInSamePlace);
     strings.enterKey(static_cast<uint32_t>(integerInSamePlace), numberOfCell);
-    strings.checkIsFound(firstIntegerInHashedCache, IntegerStrings::cachedCell());
+    strings.checkIsLeftToOperation(firstIntegerInHashedCache);
     strings.checkIsFound(7, IntegerStrings::cellOfSmallInteger(7));
     strings.cache(-1, IntegerStrings::cachedCell());
     strings.checkIsFound(-1, IntegerStrings::cachedCell());
 }
 
-static size_t AOT_PRESERVE_MOST_LEAF_ATTRIBUTES appendWideStringOfLengthOne(void*, uint8_t* builder, uint8_t* cursor, JSCell*)
+static size_t AOT_PRESERVE_MOST_LEAF_ATTRIBUTES appendWideStringOfLengthOne(void*, StackStringBuilder* builder, uint8_t* cursor, JSCell*)
 {
-    return builder ? std::bit_cast<size_t>(cursor + 1) : 0;
+    return builder->isOnStack() ? std::bit_cast<size_t>(cursor + 1) : 0;
 }
 
 static void testWideStringIsAppendedToBuilderByLeaf()
@@ -582,13 +583,16 @@ static void testWideStringIsAppendedToBuilderByLeaf()
     const char16_t units[] = { 0x4e2d };
     Ref<StringImpl> text = StringImpl::create(std::span<const char16_t>(units));
     FakeString string = FakeString::flat(text.get());
+    StackStringBuilder builder { };
+    builder.limit = builder.buffer + StackStringBuilder::capacity;
 
     VM& vm = *runner.instance().vm;
     vm.topCallFrame = nullptr;
-    StubRun run = runner.run(stackStringBuilderAppendString(), { 0x1000, 0x2000, string.address() });
+    StubRun run = runner.run(stackStringBuilderAppendString(), { std::bit_cast<uint64_t>(&builder), 0x2000, string.address() });
     AOT_TEST_CHECK(!run.calledOperation && run.result == 0x2001);
     AOT_TEST_CHECK(!vm.topCallFrame);
-    AOT_TEST_CHECK(runner.run(stackStringBuilderAppendString(), { 0, 0x2000, string.address() }).calledOperation);
+    builder.limit = builder.buffer;
+    AOT_TEST_CHECK(runner.run(stackStringBuilderAppendString(), { std::bit_cast<uint64_t>(&builder), 0x2000, string.address() }).calledOperation);
 }
 
 std::span<const NativeTest> stubStringTests()

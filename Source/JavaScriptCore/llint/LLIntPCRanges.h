@@ -67,7 +67,7 @@ ALWAYS_INLINE bool isVMEntryPC(void* pc)
     return untagCodePtr<uintptr_t, CFunctionPtrTag>(llintPCRangeStart) <= pcAsInt && pcAsInt < untagCodePtr<uintptr_t, CFunctionPtrTag>(llintVMEntryPCRangeEnd);
 }
 
-// On Windows all trampolines lie within the range. Those that link a call run in a frame that is not the interpreter's yet. The others leave it.
+// On Windows all trampolines lie within the range. Those that link a call run in a frame that is not the interpreter's yet. The others leave it, or clear its CodeBlock.
 ALWAYS_INLINE bool isBytecodePC(const void* pc)
 {
     uintptr_t pcAsInt = std::bit_cast<uintptr_t>(pc);

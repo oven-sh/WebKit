@@ -225,7 +225,8 @@ public:
     void jumpToStub(StubKey target) { linkToStub(jump(), target); }
     void linkToStub(Jump, StubKey);
     void linkToStub(JumpList&, StubKey);
-    void loadStubAddress(StubKey, GPRReg);
+    void loadStubAddressForComparison(StubKey, GPRReg);
+    void loadStubAddressForIndirectCall(StubKey, GPRReg);
     void returnStubAddress(StubKey);
     void loadLabelAddress(Label, GPRReg);
     void jumpThroughHandlerTable(BaseIndex tableEntry, std::span<const StubKey> handlers);
@@ -233,11 +234,15 @@ public:
 
     void align();
     void alignWhatStandsBehind(unsigned size);
-    void bindEntry(StubKey entry) { bindEntryAt(entry, label()); }
+    void bindEntry(StubKey);
     void bindEntryBehindItsHead(StubKey);
     Label bindReturnLabel(StubFrameKind);
 
     void returnToCaller();
+    void testOnFlags32(GPRReg);
+    void returnSmallValueToCaller();
+    void returnInt32ToCaller();
+    void returnLargeValueToCaller();
     void boxBooleanAtEveryReturn() { m_boxesBooleanAtEveryReturn = true; }
     void goOnAtEveryReturnIn(std::optional<StubKey> stub) { m_stubBehindEveryReturn = stub; }
 #if CPU(X86_64)
@@ -370,6 +375,7 @@ private:
     void pollIfBelow(Address limit, StubKey poll);
     void pollAtStubEntry(StubKey poll, StubReference::Kind = StubReference::Kind::Call);
     void bindEntryAt(StubKey, Label);
+    void emitIndirectBranchTargetIfNeeded(StubKey);
     Label labelOf(StubKey entry) const;
 
     const StubOptions m_options;

@@ -12,9 +12,12 @@
 #include "AOTInstance.h"
 #include "AOTStubFrontEnds.h"
 #include "AOTStubRegisters.h"
+#include "AOTStubsCallHost.h"
+#include "AOTStubsCoroutines.h"
 #include "AOTStubsExceptions.h"
 #include "AOTStubsOperations.h"
 #include "AOTStubsPolls.h"
+#include "AOTStubsRegExp.h"
 #include "AOTStubsValues.h"
 #include "AOTVector.h"
 #include "AssemblerPolicy.h"
@@ -96,6 +99,9 @@ StubRecording StubAssembler::generateBody(StubKey body, const ScopedLambda<void(
         align();
     Label start = label();
     m_headOfBody = start;
+    const bool generatorBindsEntry = body.family() == StubFamily::CallValue;
+    if (!generatorBindsEntry)
+        emitIndirectBranchTargetIfNeeded(body);
     generator(*this);
     for (size_t index = 0; index < m_outOfLineParts.size(); ++index) {
         m_partIsUnderSavedRegisters = m_outOfLineParts[index].isUnderSavedRegisters;
@@ -108,6 +114,7 @@ StubRecording StubAssembler::generateBody(StubKey body, const ScopedLambda<void(
         bindReturnLabel(StubFrameKind::ReturnsAfterOperation);
         breakpoint();
     }
+    RELEASE_ASSERT(!ENABLE_BRANCH_TARGET_IDENTIFICATION || indirectEntryOf(body) == IndirectEntry::None || m_recording.entries.contains(body) == generatorBindsEntry);
     if (!m_recording.entries.contains(body))
         bindEntryAt(body, start);
 
@@ -607,14 +614,21 @@ void StubAssembler::linkToStub(JumpList& jumps, StubKey target)
     jumps.clear();
 }
 
-void StubAssembler::loadStubAddress(StubKey target, GPRReg result)
+void StubAssembler::loadStubAddressForComparison(StubKey target, GPRReg result)
 {
     addReference(target, StubReference::Kind::Address);
     m_pendingStubAddresses.append({ movePCRelativeAddress(result, m_addressReach), target });
 }
 
+void StubAssembler::loadStubAddressForIndirectCall(StubKey target, GPRReg result)
+{
+    RELEASE_ASSERT(isValidIndirectCallTarget(target));
+    loadStubAddressForComparison(target, result);
+}
+
 void StubAssembler::returnStubAddress(StubKey target)
 {
+    RELEASE_ASSERT(isValidIndirectCallTarget(target));
     addReference(target, StubReference::Kind::ReturnedAddress);
     m_pendingStubAddresses.append({ movePCRelativeAddress(result(), m_addressReach), target });
     returnToCaller();
@@ -627,15 +641,19 @@ void StubAssembler::loadLabelAddress(Label target, GPRReg result)
 
 void StubAssembler::jumpThroughHandlerTable(BaseIndex tableEntry, std::span<const StubKey> handlers)
 {
-    for (StubKey handler : handlers)
+    for (StubKey handler : handlers) {
+        RELEASE_ASSERT(isValidIndirectCallTarget(handler));
         addReference(handler, StubReference::Kind::Jump);
+    }
     CCallHelpers::farJump(tableEntry, JITThunkPtrTag);
 }
 
 void StubAssembler::callThroughHandlerTable(BaseIndex tableEntry, std::span<const StubKey> handlers, GPRReg scratch)
 {
-    for (StubKey handler : handlers)
+    for (StubKey handler : handlers) {
+        RELEASE_ASSERT(isValidIndirectCallTarget(handler));
         addReference(handler, StubReference::Kind::Call);
+    }
     loadPtr(tableEntry, scratch);
     CCallHelpers::call(scratch, JITThunkPtrTag);
 }
@@ -651,6 +669,54 @@ void StubAssembler::bindEntryBehindItsHead(StubKey entry)
     RELEASE_ASSERT(m_assembler.codeSize() - begin == sizeOfHeadOfStub(signature.movedIntoResultInFront ? entryInFrontOfStubThatDoesTwoMoves : entryInFrontOfStub));
     m_entriesBehindTheirHeads.append(entry);
     bindEntry(entry);
+}
+
+void StubAssembler::bindEntry(StubKey entry)
+{
+    bindEntryAt(entry, label());
+    emitIndirectBranchTargetIfNeeded(entry);
+}
+
+void StubAssembler::emitIndirectBranchTargetIfNeeded(StubKey entry)
+{
+    switch (indirectEntryOf(entry)) {
+    case IndirectEntry::None:
+        return;
+    case IndirectEntry::Call:
+        return emitIndirectCallTarget();
+    case IndirectEntry::Jump:
+        return emitIndirectJumpTarget();
+    }
+}
+
+IndirectEntry indirectEntryOf(StubKey entry)
+{
+    const StubFamily family = entry.family();
+    auto isOneOf = [&](std::initializer_list<StubFamily> families) {
+        return std::ranges::contains(families, family);
+    };
+    if (isOneOf({ StubFamily::Catch, StubFamily::RejectInFrame, StubFamily::RejectAwaitedCall }))
+        return IndirectEntry::Jump;
+    // The first is entered by a return, the others by the return from a signal handler.
+    if (isOneOf({ StubFamily::ReturnFromArgumentListFrame, StubFamily::ThrowAtFault, StubFamily::PollAtLoop }))
+        return IndirectEntry::None;
+    switch (descriptorOf(family).linkage) {
+    case StubLinkage::EnteredByRuntime:
+    case StubLinkage::FrontEnd:
+    case StubLinkage::Handler:
+        return IndirectEntry::Call;
+    case StubLinkage::CalledByCode:
+    case StubLinkage::InternalEntry:
+        break;
+    }
+    bool isReturnedByResolveCallValue = family == StubFamily::CallHostFunction
+        || (isOneOf({ StubFamily::CallValue, StubFamily::CallValueFunctionOfEngine }) && entry.form() == static_cast<uint8_t>(CallPosition::Ordinary))
+        || (family == StubFamily::CallInternalFunction && entry == callInternalFunction(CodeSpecializationKind::CodeForCall, entry.count()));
+    bool hasAddressTaken = isReturnedByResolveCallValue
+        || isOneOf({ StubFamily::CallValueWithCount, StubFamily::CallCellWithCount, StubFamily::StartModuleThatRunTimeNames, StubFamily::ResumeSteppedGenerator })
+        || entry == stepGenerator(GeneratorStepCheck::None)
+        || entry == regExpMatch(RegExpMatchResult::Record);
+    return hasAddressTaken ? IndirectEntry::Call : IndirectEntry::None;
 }
 
 void StubAssembler::bindEntryAt(StubKey entry, Label location)
@@ -713,6 +779,48 @@ void StubAssembler::returnToCaller()
     if (m_boxesBooleanAtEveryReturn)
         or32(TrustedImm32(JSValue::ValueFalse), result());
     ret();
+}
+
+void StubAssembler::testOnFlags32(GPRReg reg)
+{
+#if CPU(X86_64)
+    m_assembler.testl_rr(reg, reg);
+#else
+    m_assembler.tst<32>(reg, reg);
+#endif
+}
+
+void StubAssembler::returnSmallValueToCaller()
+{
+    if (m_stubBehindEveryReturn != valueIsTruthy()) {
+        returnToCaller();
+        return;
+    }
+    std::optional<StubKey> stub = std::exchange(m_stubBehindEveryReturn, std::nullopt);
+    returnFlagsTest32(signatureOf(valueIsTruthy()).operands[0].gpr(), TrustedImm32(1));
+    m_stubBehindEveryReturn = stub;
+}
+
+void StubAssembler::returnInt32ToCaller()
+{
+    if (m_stubBehindEveryReturn != valueIsTruthy()) {
+        returnToCaller();
+        return;
+    }
+    std::optional<StubKey> stub = std::exchange(m_stubBehindEveryReturn, std::nullopt);
+    returnFlagsTest32(signatureOf(valueIsTruthy()).operands[0].gpr());
+    m_stubBehindEveryReturn = stub;
+}
+
+void StubAssembler::returnLargeValueToCaller()
+{
+    if (m_stubBehindEveryReturn != valueIsTruthy()) {
+        returnToCaller();
+        return;
+    }
+    RELEASE_ASSERT(m_savedRegisterStack.isEmpty());
+    checkHasNoBorrowedFPRs();
+    jumpToStub(largeValueIsTruthy());
 }
 
 void StubAssembler::returnFlags32(RelationalCondition, GPRReg left, GPRReg right)

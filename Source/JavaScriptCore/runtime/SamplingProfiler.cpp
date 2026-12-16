@@ -229,9 +229,11 @@ protected:
         }
     }
 
-    NODELETE bool isValidFramePointer(void* callFrame)
+    NODELETE bool isValidFramePointer(CallFrame* callFrame) { return isReadable(callFrame, CallFrame::headerSizeInRegisters * sizeof(Register)); }
+
+    NODELETE bool isReadable(void* address, size_t size)
     {
-        uint8_t* fpCast = std::bit_cast<uint8_t*>(callFrame);
+        uint8_t* start = std::bit_cast<uint8_t*>(address);
         for (auto& thread : m_vm.heap.machineThreads().threads(m_machineThreadsLocker)) {
             StackBounds stack = readableStackBounds(thread.get(), m_machineStackPointer);
             uint8_t* stackBase = static_cast<uint8_t*>(stack.origin());
@@ -239,8 +241,8 @@ protected:
             RELEASE_ASSERT(stackBase);
             RELEASE_ASSERT(stackLimit);
             RELEASE_ASSERT(stackLimit <= stackBase);
-            if (fpCast < stackBase && fpCast >= stackLimit)
-                return true;
+            if (start < stackBase && start >= stackLimit)
+                return static_cast<size_t>(stackBase - start) >= size;
         }
         return false;
     }
@@ -325,7 +327,7 @@ private:
 
     void resetAtMachineFrame()
     {
-        if (!isValidFramePointer(m_machineFrame)) {
+        if (!isReadable(m_machineFrame, sizeof(CallerFrameAndPC))) {
             // Guard against pausing the process at weird program points.
             m_bailingOut = true;
             if (sReportStats)
@@ -509,7 +511,7 @@ private:
 
     void resetAtMachineFrame()
     {
-        if (!isValidFramePointer(m_machineFrame)) {
+        if (!isReadable(m_machineFrame, sizeof(CallerFrameAndPC))) {
             m_bailingOut = true;
             if (sReportStats)
                 sNumFailedWalks++;
@@ -912,6 +914,11 @@ void SamplingProfiler::Sampler::takeSample(std::span<SamplingProfiler*> profiler
     }
 }
 
+static bool isBTI(const uint32_t* instruction)
+{
+    return isARM64() && (*instruction & 0xffffff3f) == 0xd503241f;
+}
+
 static bool isAtPopOfFrameRecord(void* pc)
 {
     constexpr uint8_t popOfRBP = 0x5d;
@@ -935,14 +942,17 @@ static bool hasFramePointerOfCaller(void* pc)
     constexpr uint32_t loadThatValidatesLR = 0x394003df;
     constexpr uint32_t ret = 0xd65f03c0;
     auto* instruction = static_cast<uint32_t*>(pc);
+    instruction += isBTI(instruction);
     bool completesPreviousInstruction = *instruction == xpaclri || *instruction == loadThatValidatesLR;
     return std::ranges::contains(std::array { pacibsp, pushOfFPAndLR, moveOfSPToFP, autibsp, ret }, *(instruction - completesPreviousInstruction));
 }
 
 static SUPPRESS_ASAN bool hasJustReturned(VM& vm, const PlatformRegisters& registers, void* pc)
 {
-    if (!isX86_64())
-        return linkRegisterOf(registers) == pc;
+    if (!isX86_64()) {
+        auto* previousInstruction = static_cast<uint32_t*>(pc) - 1;
+        return linkRegisterOf(registers) == (isBTI(previousInstruction) ? previousInstruction : pc);
+    }
     // On Windows the page at the limit may be the guard page.
     auto* returnAddress = static_cast<void**>(MachineContext::stackPointer(registers)) - 1;
     return static_cast<void*>(returnAddress) >= static_cast<char*>(vm.softStackLimit()) + 4 * KB && *returnAddress == pc;

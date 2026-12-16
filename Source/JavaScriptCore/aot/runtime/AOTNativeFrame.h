@@ -13,7 +13,11 @@
 #include <span>
 #include <wtf/StackBounds.h>
 
-namespace JSC { namespace AOT {
+namespace JSC {
+
+class CallFrame;
+
+namespace AOT {
 
 // On Windows on x64 the frame pointer of native code points at its variables. Each module says where the frames of its functions end.
 // https://learn.microsoft.com/en-us/cpp/build/exception-handling-x64
@@ -45,7 +49,9 @@ struct UnwindTable {
 };
 
 struct SuspendedThreadStack {
+    // Two words from there on.
     bool contains(const void* frame) const { return !(std::bit_cast<uintptr_t>(frame) % sizeof(void*)) && bounds.contains(frame) && bounds.contains(static_cast<void* const*>(frame) + 2); }
+    bool containsRecordOf(const CallFrame* frame) const { return contains(frame); }
 
     StackBounds bounds;
     std::span<const UnwindTable> unwindTables { };

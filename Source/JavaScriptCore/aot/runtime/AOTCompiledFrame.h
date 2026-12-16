@@ -98,7 +98,7 @@ public:
         : m_image(&image)
         , m_stack(stack)
     {
-        m_frame = { callFrame, pc, callFrame && m_stack.contains(callFrame) ? m_image->locate(pc) : CodeLocation { }, framePointer ? framePointer : callFrame, !framePointer };
+        m_frame = { callFrame, pc, callFrame && m_stack.containsRecordOf(callFrame) ? m_image->locate(pc) : CodeLocation { }, framePointer ? framePointer : callFrame, !framePointer };
         m_frame.bytesAboveReturnAddress = bytesAboveReturnAddressAt(m_frame.code, imageFrameAt(m_frame.code));
     }
 
@@ -113,7 +113,7 @@ public:
         CodeLocation code = m_image->locate(pc);
         ImageFrame imageFrame = imageFrameAt(code);
         CallFrame* callFrame = frameAtReturnSite(imageFrame, callerStackPointer(m_frame.callFrame, m_frame.bytesAboveReturnAddress), framePointer);
-        if (callFrame <= m_frame.callFrame || !m_stack.contains(callFrame)) {
+        if (callFrame <= m_frame.callFrame || !m_stack.containsRecordOf(callFrame)) {
             m_frame = { };
             return *this;
         }

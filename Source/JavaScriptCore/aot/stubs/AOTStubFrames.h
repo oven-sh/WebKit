@@ -100,8 +100,10 @@ struct ModuleStartFrame {
     static constexpr ptrdiff_t offsetOfNextStep = -8;
     static constexpr ptrdiff_t offsetOfModuleToAbandon = -16;
     static constexpr ptrdiff_t offsetOfException = -24;
-    static constexpr ptrdiff_t offsetOfOutermostCallee = -32; // What VM::outermostCallee is between two steps.
-    static constexpr unsigned size = 32;
+    static constexpr ptrdiff_t offsetOfNextRequest = -32;
+    static constexpr ptrdiff_t offsetOfEndOfRequests = -40;
+    static constexpr ptrdiff_t offsetOfOutermostCallee = -48; // What VM::outermostCallee is between two steps.
+    static constexpr unsigned size = 48;
     static_assert(-offsetOfOutermostCallee <= static_cast<ptrdiff_t>(size));
 
     static constexpr uint64_t hasThrownBit = 1;

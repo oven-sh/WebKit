@@ -1532,6 +1532,12 @@ private:
             m_firstMistake = { m_image.locate(pc), pc };
     }
 
+    static void* skipBTI(void* pc)
+    {
+        auto* instruction = static_cast<uint32_t*>(pc);
+        return instruction + (isARM64() && (*instruction & 0xffffff3f) == 0xd503241f);
+    }
+
     SUPPRESS_ASAN void checkBytecodeOffsets(PlatformRegisters& platformRegisters, const SampledRegisters& registers)
     {
         auto* machineFrame = static_cast<CallFrame*>(registers.framePointer);
@@ -1541,7 +1547,7 @@ private:
             checkCallerOfSlowPath(platformRegisters, machineFrame);
         // Native code leaves anything there, and so does the baseline JIT, which calls no thunk of this interpreter.
         bool isCalledByBaselineJIT = isBehindCall && m_entrypoints.contains(registers.pc);
-        bool isBehindThrow = m_previousPC == LLInt::getCodePtr<NoPtrTag>(llint_handle_uncaught_exception).untaggedPtr() && MachineContext::llintInstructionPointer(platformRegisters) == m_previousPCOfInterpreter;
+        bool isBehindThrow = m_previousPC == skipBTI(LLInt::getCodePtr<NoPtrTag>(llint_handle_uncaught_exception).untaggedPtr()) && MachineContext::llintInstructionPointer(platformRegisters) == m_previousPCOfInterpreter;
         m_previousPCOfInterpreter = MachineContext::llintInstructionPointer(platformRegisters);
         if (isLLInt && (isCalledByBaselineJIT || isBehindThrow || (m_isBehindReturn && m_previousPC != m_lastPCInLLInt)))
             MachineContext::llintInstructionPointer(platformRegisters) = std::bit_cast<void*>(offsetThatIsSkipped);
