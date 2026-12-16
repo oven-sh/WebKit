@@ -204,7 +204,8 @@ static std::optional<FileOfSharedRegions> tryCreateFileOfHome(Instance* home, si
         return std::nullopt;
     }
 #if OS(LINUX)
-    // Only for mapping: write() and pwrite() go to an end that cannot move, read() starts there, and only root opens it again.
+    // Against stray use of the descriptor, where the system allows it: write() and pwrite() go to an end that cannot move, and read() starts there.
+    // It is no security boundary. pread() still works, and the process can change the mode back and open the file again.
     constexpr int addSeals = 1033; // F_ADD_SEALS
     constexpr int sealsOfSize = 1 | 2 | 4; // F_SEAL_SEAL, F_SEAL_SHRINK, F_SEAL_GROW
     fcntl(descriptor, addSeals, sealsOfSize);

@@ -900,7 +900,7 @@ A tail call has no code behind it, so the stubs that stand in for a built-in cal
 
 ## Memory of a thread
 
-A thread's first blocks of each size come from slabs of the allocator that it shares with other threads, in whole cache lines.
+A thread's first blocks of each size come from slabs of the allocator that it shares with other threads, in whole cache lines, except in hardened builds.
 
 Half a second after it last allocated much or was left garbage, a thread that is waiting gives back what it can (`ThreadMemory`): it
 empties the caches of its `VM`, and releases their pages, the unused pages of its blocks, of its stack and of the allocator, and
