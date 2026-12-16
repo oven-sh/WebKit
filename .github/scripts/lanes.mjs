@@ -66,7 +66,10 @@ const HARDENING =
 // Code with and without the flag runs together. But LLVM inlines no function into one that differs in it, so LTO inlines
 // nothing between these libraries and a bun that is compiled without (for Rust it is -Zbranch-protection=pac-ret), and what
 // walks the frame pointers there, as bun's crash handler does, has to take the signatures off too.
-const SIGNED_RETURN_ADDRESSES = " -mbranch-protection=pac-ret -DENABLE_RETURN_ADDRESS_SIGNING=1";
+//
+// The targets of indirect branches start with BTI, which is a hint too: in what clang generates, in LLInt and in compiled programs.
+// The processor checks for it in pages that are mapped with PROT_BTI: the code of a compiled program, and jsc's own.
+const BRANCH_PROTECTION = " -mbranch-protection=pac-ret+bti -DENABLE_RETURN_ADDRESS_SIGNING=1 -DENABLE_BRANCH_TARGET_IDENTIFICATION=1";
 // On top of HARDENING: BUSE(HARDENED_MALLOC) (bmalloc/BPlatform.h). The libraries then link only with a bun whose allocator, C++ and Rust are
 // compiled for it too. jsc and the test programs link the vendored mimalloc, which keeps nothing apart.
 const HARDENED_MALLOC = " -DBUN_HARDENED_MALLOC=1";
@@ -109,7 +112,7 @@ const variants = {
   "assertions": { buildType: "Release", mimalloc: true, assertions: true },
   "coverage": { buildType: "Release", mimalloc: true, coverage: true },
   "assertions-coverage": { buildType: "Release", mimalloc: true, assertions: true, coverage: true },
-  // "release" and "lto" with ICU and WebKit compiled with HARDENING, on arm64 also with SIGNED_RETURN_ADDRESSES, and
+  // "release" and "lto" with ICU and WebKit compiled with HARDENING, on arm64 also with BRANCH_PROTECTION, and
   // nothing else changed.
   "hardened": { buildType: "Release", mimalloc: true, hardened: true },
   "lto-hardened": { buildType: "Release", mimalloc: true, lto: true, hardened: true },
@@ -173,7 +176,7 @@ const platforms = [
       ENABLE_SANITIZERS: v.sanitizers ?? "",
       ENABLE_ASSERTS: v.assertions ? "ON" : "AUTO",
       ENABLE_FUZZILLI: v.coverage ? "ON" : "OFF",
-      HARDENING_FLAGS: v.hardened ? HARDENING + (arch === "arm64" ? SIGNED_RETURN_ADDRESSES : "") + (v.hardenedMalloc ? HARDENED_MALLOC : "") : "",
+      HARDENING_FLAGS: v.hardened ? HARDENING + (arch === "arm64" ? BRANCH_PROTECTION : "") + (v.hardenedMalloc ? HARDENED_MALLOC : "") : "",
       ENABLE_WEBASSEMBLY: v.webAssembly === false ? "OFF" : "ON",
       // Explicit --target: Ubuntu's clang defaults to x86_64-pc-linux-gnu, while bun's own objects and its Rust code
       // are <arch>-unknown-linux-gnu; with LTO, lld warns about the vendor mismatch once per JavaScriptCore object.
