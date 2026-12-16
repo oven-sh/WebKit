@@ -1246,7 +1246,7 @@ template<typename CharType, bool remembers, bool isFull = false, bool looksUpWid
 struct Machine {
     using Kind = FlatOp::Kind;
 
-    ALWAYS_INLINE Machine(const FlatProgram& program, std::span<const CharType> subject, unsigned start, unsigned* output, Enclosure<CharType>& enclosure, uint32_t* memo = nullptr, const MemoTableParts* memoTableParts = nullptr)
+    ALWAYS_INLINE Machine(const FlatProgram& program, std::span<const CharType> subject, unsigned start, unsigned* output, Enclosure<CharType>& enclosure, uint32_t* memo, const MemoTableParts* memoTableParts)
         : program(program)
         , ops(program.ops.span().data())
         , characterSets(program.characterSets.span().data())
@@ -1268,12 +1268,12 @@ struct Machine {
         ASSERT(isFull || remembers == !!memo);
     }
 
-    ALWAYS_INLINE JSRegExpResult run()
+    // Returns a result if the search is over before its first op.
+    ALWAYS_INLINE std::optional<JSRegExpResult> begin(FrameStorage& frameStorage)
     {
         if (matchStart > length)
             return JSRegExpResult::NoMatch;
 
-        FrameStorage frameStorage;
         if (framesOfRegisters >= FrameStorage::inlineFrames) [[unlikely]] {
             if (!frameStorage.grow(0, framesOfRegisters + 1))
                 return JSRegExpResult::ErrorNoMemory;
@@ -1298,16 +1298,47 @@ struct Machine {
 
         if (!beginAttempt())
             return JSRegExpResult::NoMatch;
+        return std::nullopt;
+    }
+
+    // The machine is a variable of the function that has the loop, so that its members can be in registers: a function that takes the address of a label is never inlined.
+    static NEVER_INLINE JSRegExpResult run(const FlatProgram& program, std::span<const CharType> subject, unsigned start, unsigned* output, Enclosure<CharType>& enclosure, uint32_t* memo = nullptr, const MemoTableParts* memoTableParts = nullptr)
+    {
+        Machine machine(program, subject, start, output, enclosure, memo, memoTableParts);
+        FrameStorage frameStorage;
+        if (auto result = machine.begin(frameStorage))
+            return *result;
+
+        // An op that does not fail ends with a jump of its own to the next one. With one jump for all of them, how well it is predicted depends on where the compiler happens to place the loop.
+        static const void* const labels[] = {
+#define FLAT_OP_LABEL(name) &&label##name,
+            FOR_EACH_FLAT_OP(FLAT_OP_LABEL)
+#undef FLAT_OP_LABEL
+        };
 
         for (;;) {
-            Step step = runOp();
+            Step step;
+            goto *labels[static_cast<unsigned>(machine.op->kind)];
+#define FLAT_OP_BODY(name) \
+        label##name: \
+            step = machine.run##name(); \
+            if (step == Step::Next) [[likely]] { \
+                ++machine.op; \
+                goto *labels[static_cast<unsigned>(machine.op->kind)]; \
+            } \
+            if (step == Step::Jumped) \
+                goto *labels[static_cast<unsigned>(machine.op->kind)]; \
+            goto leftOp;
+            FOR_EACH_FLAT_OP(FLAT_OP_BODY)
+#undef FLAT_OP_BODY
+        leftOp:
             if (step == Step::AtEnclosure)
-                step = leaveMainLoop() ? Step::Matched : Step::Failed;
+                step = machine.leaveMainLoop() ? Step::Matched : Step::Failed;
             if (step == Step::Failed)
-                step = backtrack();
+                step = machine.backtrack();
             switch (step) {
             case Step::Next:
-                ++op;
+                ++machine.op;
                 continue;
             case Step::Jumped:
                 continue;
@@ -1317,12 +1348,12 @@ struct Machine {
                 return JSRegExpResult::NoMatch;
             case Step::HitLimit:
                 if constexpr (!remembers)
-                    return matchBehindLimit<CharType, false>(program, input, enclosure, output);
-                if (isFull && !memo)
-                    return matchBehindLimit<CharType, true>(program, input, enclosure, output);
+                    return matchBehindLimit<CharType, false>(machine.program, machine.input, machine.enclosure, machine.output);
+                if (isFull && !machine.memo)
+                    return matchBehindLimit<CharType, true>(machine.program, machine.input, machine.enclosure, machine.output);
                 return JSRegExpResult::ErrorHitLimit;
             case Step::NeedsFrames:
-                if (!growFrames(frameStorage))
+                if (!machine.growFrames(frameStorage))
                     return JSRegExpResult::ErrorNoMemory;
                 continue;
             case Step::Failed:
@@ -2806,16 +2837,6 @@ struct Machine {
         RELEASE_ASSERT_NOT_REACHED();
     }
 
-    ALWAYS_INLINE Step runOp()
-    {
-        switch (op->kind) {
-#define FLAT_OP_CASE(name) case Kind::name: return run##name();
-        FOR_EACH_FLAT_OP(FLAT_OP_CASE)
-#undef FLAT_OP_CASE
-        }
-        RELEASE_ASSERT_NOT_REACHED();
-    }
-
     ALWAYS_INLINE Step resumeTopFrame()
     {
         switch (opOf(top[-1])->kind) {
@@ -2892,23 +2913,25 @@ struct Machine {
 };
 
 template<typename CharType>
-static NEVER_INLINE JSRegExpResult runFullMachine(const FlatProgram& program, const CharType* input, Enclosure<CharType>& enclosure, unsigned* output, uint32_t* memo, const MemoTableParts* memoTableParts)
+static ALWAYS_INLINE JSRegExpResult runFullMachine(const FlatProgram& program, const CharType* input, Enclosure<CharType>& enclosure, unsigned* output, uint32_t* memo, const MemoTableParts* memoTableParts)
 {
-    return Machine<CharType, true, true>(program, std::span { input, enclosure.length }, enclosure.startOffset(), output, enclosure, memo, memoTableParts).run();
+    return Machine<CharType, true, true>::run(program, std::span { input, enclosure.length }, enclosure.startOffset(), output, enclosure, memo, memoTableParts);
 }
 
 template<typename CharType, bool isFull, bool looksUpWideUnits>
-static NEVER_INLINE JSRegExpResult matchForgettingOnMachine(const FlatProgram& program, const CharType* input, unsigned length, unsigned start, unsigned* output, unsigned steps, bool skipsStarts = true)
+static ALWAYS_INLINE JSRegExpResult matchForgettingOnMachine(const FlatProgram& program, const CharType* input, unsigned length, unsigned start, unsigned* output, unsigned steps)
 {
-    Enclosure<CharType> enclosure { { start, { }, { }, skipsStarts }, length, steps };
-    JSRegExpResult result;
-    if constexpr (isFull)
-        result = runFullMachine(program, input, enclosure, output, nullptr, nullptr);
-    else
-        result = enclosure.resultUnlessGivenUp(program, Machine<CharType, false, false, looksUpWideUnits>(program, std::span { input, length }, start, output, enclosure).run());
+    auto match = [&](bool skipsStarts) ALWAYS_INLINE_LAMBDA {
+        Enclosure<CharType> enclosure { { start, { }, { }, skipsStarts }, length, steps };
+        if constexpr (isFull)
+            return runFullMachine(program, input, enclosure, output, nullptr, nullptr);
+        else
+            return enclosure.resultUnlessGivenUp(program, Machine<CharType, false, false, looksUpWideUnits>::run(program, std::span { input, length }, start, output, enclosure));
+    };
+    JSRegExpResult result = match(true);
     // The JIT makes an attempt at every position, and can run out of iterations at one that the required strings or the preceding unit rule out. Giving up has the same result as no match, so the search is repeated only for a match after such a position.
-    if (result == JSRegExpResult::Match && output[0] != start && skipsStarts && program.jitCountsTurns && (!program.requiredTexts.isEmpty() || program.precedingUnits)) [[unlikely]]
-        return matchForgettingOnMachine<CharType, isFull, looksUpWideUnits>(program, input, length, start, output, steps, false);
+    if (result == JSRegExpResult::Match && output[0] != start && program.jitCountsTurns && (!program.requiredTexts.isEmpty() || program.precedingUnits)) [[unlikely]]
+        return match(false);
     return result;
 }
 
@@ -2953,7 +2976,7 @@ static NEVER_INLINE JSRegExpResult matchRemembering(const FlatProgram& program, 
     MemoTableParts memoTableParts { slots, tracksRunSuffixes };
     if constexpr (isFull)
         return runFullMachine(program, input, enclosure, output, memo.mutableSpan().data(), &memoTableParts);
-    JSRegExpResult result = Machine<CharType, true>(program, std::span { input, length }, start, output, enclosure, memo.mutableSpan().data(), &memoTableParts).run();
+    JSRegExpResult result = Machine<CharType, true>::run(program, std::span { input, length }, start, output, enclosure, memo.mutableSpan().data(), &memoTableParts);
     return enclosure.resultUnlessGivenUp(program, result);
 }
 
