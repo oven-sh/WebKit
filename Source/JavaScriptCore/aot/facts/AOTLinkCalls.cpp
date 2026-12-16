@@ -6653,8 +6653,14 @@ bool CallInLinkCalls::mayInheritFrom(BuiltinID holder, const LinkType& subject)
         }
         return false;
     };
-    if (subject.classes == LinkType::Classes::Site && isPrototypeOf(subject.builtinClass))
-        return true;
+    if (m_flow.namesClassesOf(subject)) {
+        bool mayBeInstance = false;
+        m_flow.forEachClassOf(subject, [&](const LinkType& instancesOfOneClass) {
+            mayBeInstance = mayBeInstance || isPrototypeOf(instancesOfOneClass.builtinClass);
+        });
+        if (mayBeInstance)
+            return true;
+    }
     if (subject.functions != LinkType::Functions::None && isPrototypeOf(BuiltinClasses::Function))
         return true;
     if ((!subject.namesNothing() || subject.hasUnknownObjects) && isPrototypeOf(BuiltinClasses::Object))
@@ -6676,7 +6682,7 @@ void CallInLinkCalls::noteMembersFoundByNativeCode(const LinkType& subject, cons
         bool hasLibraryFunction = std::ranges::any_of(m_builtins.overloadsOf(canonical), [](const BuiltinOverload& row) {
             return !!row.code.implementation.function;
         });
-        bool isOfAnyClass = subject.hasUnknownObjects || subject.classes == LinkType::Classes::Mixed;
+        bool isOfAnyClass = subject.hasUnknownObjects || (subject.classes == LinkType::Classes::Mixed && !m_flow.namesClassesOf(subject));
         if (!(isOfAnyClass && hasLibraryFunction) && !mayInheritFrom(m_builtins.canonicalID(m_builtins.at(member).holder), subject))
             continue;
         m_flow.note(LinkFlow::Note::BuiltinRead, member.index());
