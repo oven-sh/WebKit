@@ -613,9 +613,9 @@ void CyclicModuleRecord::link(JSGlobalObject* globalObject, RefPtr<ScriptFetcher
         setStatus(Status::Unlinked);
 #endif
     // Linking can call getters, and a second walk must not meet records that are half linked.
-    std::optional<ModuleClaim> claim;
+    ModuleClaim claim;
     if (threadsEnabled() && (status() == Status::Unlinked || status() == Status::Linking)) [[unlikely]] {
-        claim.emplace(vm, vm.group());
+        claim.acquireForLink(vm, this);
         RETURN_IF_EXCEPTION(scope, void());
     }
 
