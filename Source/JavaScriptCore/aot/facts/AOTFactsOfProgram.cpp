@@ -4973,6 +4973,8 @@ private:
     void reportWritesThatLocksRefuse();
     bool isNameOfModuleWrittenOut(const BodyIndex&, const BodyValue& call, BuiltinID loader) const;
     void reportLoadsUnderNamesThatNobodyHasRead();
+    bool isEveryEvaluatedTextWrittenOutOrCompiled(const BodyIndex&, const BodyValue& evaluation, BuiltinID evaluator) const;
+    void reportEvaluationsOfTextsThatNobodyHasRead();
     bool isMainModulePathReplaceable() const;
     bool needsOneInstanceAtMost() const;
     void listLibraryCodeLacked();
@@ -5086,6 +5088,7 @@ private:
 
     Vector<Witness> m_writesOfProgramOnBuiltins;
     Vector<Witness> m_loadsOfProgramByName;
+    Vector<Witness> m_directEvalsOfProgram;
     BitVector m_bodiesBeingAsked;
     std::array<BitVector, 2> m_bodiesThatStay;
     std::optional<bool> m_codeThatNobodyNamesMayLeave;
@@ -5220,8 +5223,10 @@ void BuilderOfProgramFacts::add(Vector<UnseenCodeRecord>& records, UnseenCodeCau
 void BuilderOfProgramFacts::admitDirectEvals()
 {
     m_leavesOutDirectEvals = false;
-    for (const Witness& evaluation : std::exchange(m_evaluationsLeftOut, { }))
+    for (const Witness& evaluation : std::exchange(m_evaluationsLeftOut, { })) {
         add(m_program.unseenCode, UnseenCodeCause::EvaluatesText, { }, evaluation);
+        m_directEvalsOfProgram.append(evaluation);
+    }
 }
 
 void BuilderOfProgramFacts::forEachCallInTextOfProgram(BuiltinID canonicalCallee, NOESCAPE const Invocable<void(const Witness&)> auto& functor) const
@@ -5478,6 +5483,8 @@ void BuilderOfProgramFacts::take(std::span<const Finding> findings)
                 break;
             }
             add(m_program.unseenCode, static_cast<UnseenCodeCause>(finding.detail), { }, finding.witness);
+            if (static_cast<UnseenCodeCause>(finding.detail) == UnseenCodeCause::EvaluatesText)
+                m_directEvalsOfProgram.append(finding.witness);
             if (static_cast<UnseenCodeCause>(finding.detail) == UnseenCodeCause::LoadsModuleByName) {
                 m_loadsOfProgramByName.append(finding.witness);
                 if (m_loadsOfProgramByName.size() == 1)
@@ -7676,6 +7683,84 @@ void BuilderOfProgramFacts::reportLoadsUnderNamesThatNobodyHasRead()
     m_inputs.build.diagnostics().append(WTF::move(diagnostics));
 }
 
+// A text that the build has worked out is compiled in beside the call: the body tests the text against those (SwitchString) and asks whether
+// text may be evaluated at all (CheckEvaluation) before it runs the compiled function in place of the call.
+static bool isTestedAgainstCompiledTextsInProgramFacts(const BodyIndex& index, ValueID text)
+{
+    if (!index.holdsAnyOf(OpcodeSet { Opcode::CheckEvaluation }))
+        return false;
+    for (uint32_t block = 0; block < index.numberOfBlocks(); ++block) {
+        BodyTerminator terminator = index.terminator(BlockID(block));
+        if (terminator.kind() == TerminatorKind::SwitchString && index.stripCasts(terminator.as<TerminatorKind::SwitchString>().subjectOperand()) == text)
+            return true;
+    }
+    return false;
+}
+
+bool BuilderOfProgramFacts::isEveryEvaluatedTextWrittenOutOrCompiled(const BodyIndex& index, const BodyValue& evaluation, BuiltinID evaluator) const
+{
+    auto isWrittenOutOrCompiled = [&](ValueID operand) {
+        ValueID text = index.stripCasts(operand);
+        if (!index.isParameter(text) && index.opcodeOf(text) == Opcode::String)
+            return true;
+        return isTestedAgainstCompiledTextsInProgramFacts(index, text);
+    };
+    if (evaluation.opcode() == Opcode::DirectEval)
+        return isWrittenOutOrCompiled(evaluation.operand(0));
+    if (!callsThatSpellOutArgumentsInProgramFacts.contains(evaluation.opcode()))
+        return false;
+    std::span<const ValueID> arguments = evaluation.variadicOperands();
+    return std::ranges::all_of(m_builtins.overloadsOf(evaluator), [&](const BuiltinOverload& overload) {
+        return std::ranges::all_of(overload.parameters, [&](const BuiltinParameter& parameter) {
+            if (!parameter.roles.contains(BuiltinOperandRole::EvaluatedAsText))
+                return true;
+            if (parameter.operand.isReceiver())
+                return false;
+            size_t first = std::min<size_t>(parameter.operand.argumentIndex(), arguments.size());
+            if (parameter.operand.kind() == BuiltinOperand::Kind::Argument)
+                return first == arguments.size() || isWrittenOutOrCompiled(arguments[first]);
+            return std::ranges::all_of(arguments.subspan(first), isWrittenOutOrCompiled);
+        });
+    });
+}
+
+// The executable has no compiler, so a text that only the run knows is interpreted. A note, where it is evaluated: nothing fails.
+void BuilderOfProgramFacts::reportEvaluationsOfTextsThatNobodyHasRead()
+{
+    Vector<UserDiagnostic> diagnostics;
+    auto lookAt = [&](const Witness& site, BuiltinID evaluator) {
+        const BodyIndex* index = m_inputs.bodies.find(FunctionID(site.function));
+        if (!index || site.value == Wire::none || !standsInTextOfProgram(site) || index->isParameter(ValueID(site.value)))
+            return;
+        if (isEveryEvaluatedTextWrittenOutOrCompiled(*index, index->value(ValueID(site.value)), evaluator))
+            return;
+        diagnostics.append(UserDiagnostic {
+            .kind = UserDiagnosticKind::EvaluatedTextNotConstant,
+            .function = FunctionID(site.function),
+            .block = index->blockOf(ValueID(site.value)),
+            .value = ValueID(site.value),
+            .location = site.location,
+        });
+    };
+    for (const Witness& site : m_directEvalsOfProgram)
+        lookAt(site, { });
+    for (size_t row : m_rows.areEvents) {
+        BuiltinID evaluator(static_cast<uint32_t>(row));
+        if (!m_builtins.at(evaluator).flags.contains(BuiltinFlag::EvaluatesText) || refusesTextAsUnseenCode(m_builtins, evaluator, m_refused))
+            continue;
+        forEachCallInTextOfProgram(evaluator, [&](const Witness& site) {
+            lookAt(site, evaluator);
+        });
+    }
+    AOT::sort(diagnostics, { }, [](const UserDiagnostic& diagnostic) {
+        return std::tuple(diagnostic.location.module, diagnostic.location.position, diagnostic.function, diagnostic.value);
+    });
+    diagnostics.shrink(diagnostics.size() - std::ranges::unique(diagnostics, [](const UserDiagnostic& first, const UserDiagnostic& second) {
+        return first.function == second.function && first.location.module == second.location.module && first.location.position == second.location.position;
+    }).size());
+    m_inputs.build.diagnostics().append(WTF::move(diagnostics));
+}
+
 void BuilderOfProgramFacts::listLibraryCodeLacked()
 {
     const LookupsPastProgramObjects& lookups = m_inputs.linked.lookups;
@@ -8069,6 +8154,7 @@ void BuilderOfProgramFacts::run()
     lockMembersThatNobodyWrites();
     reportWritesThatLocksRefuse();
     reportLoadsUnderNamesThatNobodyHasRead();
+    reportEvaluationsOfTextsThatNobodyHasRead();
     BitVector builtinsWhoseOperandsNobodyKnows(m_builtins.builtinCount());
     for (uint32_t index = 0; index < m_builtins.builtinCount(); ++index) {
         if (anyRowMayApply(BuiltinID(index)) || m_isCalledByHost.quickGet(index))

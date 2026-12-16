@@ -1,0 +1,34 @@
+# A direct eval is an operation of its own, no call of a built-in, and its text is interpreted all the same
+# function fromText(text) { return eval(text); }  function writtenOut() { return eval("1"); }  fromText(held); writtenOut();
+# One note, at the eval of the parameter
+# DIAGNOSTIC: EvaluatedTextNotConstant f1 1
+# RUN: link functions mechanisms=all
+# CHECK-NOT: unreached
+
+module m0 path="main.js" displayPath="main.js" body=f0
+variable g0 name="fromText" module=m0 declared={type=anything} initialization=Function function=f1
+variable g1 name="writtenOut" module=m0 declared={type=anything} initialization=Function function=f2
+evalscope e0 flags=[IsInFunction, AllowsNewTarget] bindings=[{name="fromText" depth=1 variable=g0}]
+evalscope e1 flags=[IsInFunction, AllowsNewTarget] bindings=[{name="writtenOut" depth=1 variable=g1}]
+entry module=m0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="held" [isFreeName]
+    v2 = GetModuleVariable variable=g0
+    v3 = Call v2, -, v1
+    v4 = GetModuleVariable variable=g1
+    v5 = Call v4, -
+    Return v5
+}
+function f1 name="fromText" module=m0 length=1 flags=[HasThis, HasNewTarget, HasExplicitName] thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] {
+  b0(v0: anything, v1: anything, v2: anything):
+    v3 = DirectEval v2, v0, v1 evalScope=e0
+    Return v3
+}
+function f2 name="writtenOut" module=m0 flags=[HasThis, HasNewTarget, HasExplicitName] thisType={type=anything} results=[{type=anything}] {
+  b0(v0: anything, v1: anything):
+    v2 = String string="1"
+    v3 = DirectEval v2, v0, v1 evalScope=e1
+    Return v3
+}

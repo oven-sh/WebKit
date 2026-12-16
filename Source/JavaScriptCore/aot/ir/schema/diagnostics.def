@@ -23,6 +23,7 @@ enum UserDiagnosticKind (severity: DiagnosticSeverity, stage: Stage, code: UInt3
     TooManyFunctions(Error, BuildImage, 100057, "the program has too many functions: {limit}, needed {count}")
     RegExpWithoutCode(Warning, BuildImage, 100058, "the regular expression /{text}/ runs in the interpreter")
     RegExpPatternNotConstant(Warning, AnalyzeFlow, 100058, "the pattern of this regular expression isn't a constant, so it may be compiled when the program runs")
+    EvaluatedTextNotConstant(Note, AnalyzeFlow, 100058, "the text that this call evaluates isn't a constant, so the code in it runs in the interpreter")
     WasmUnsupportedCPU(Warning, BuildImage, 100058, "the WebAssembly module runs in the interpreter, as it does under 'bun run': Bun has no WebAssembly compiler for the target CPU")
     WasmInvalidModule(Warning, BuildImage, 100058, "the WebAssembly module is not valid, so there is nothing to compile. Making a WebAssembly.Module of it throws a CompileError at run time")
     WasmCodeTooLarge(Error, BuildImage, 100058, "the compiled code of the WebAssembly module is too large ({limit})")

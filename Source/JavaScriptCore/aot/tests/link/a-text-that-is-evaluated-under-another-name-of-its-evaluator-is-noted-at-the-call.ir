@@ -1,0 +1,35 @@
+# A library keeps `Function` under a name of its own and calls that. The note has to stand where the text is evaluated, not where the built-in is read
+# const F = Function;  sink(text => new F("a", text), () => new F(""));
+# One note, at the call in the first closure. The second hands over a text that is written out
+# DIAGNOSTIC: EvaluatedTextNotConstant f1 1
+# RUN: link functions mechanisms=all
+# CHECK-NOT: unreached
+
+module m0 path="/app/main.js" displayPath="main.js" body=f0
+variable g0 name="F" module=m0 declared={type=anything} initialization=Undefined
+entry module=m0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = Builtin builtin=Function
+    PutModuleVariable v0 variable=g0
+    v2 = Builtin builtin=GlobalThis
+    v3 = PropGet v2 key="sink" [isFreeName]
+    v4 = NewClosure function=f1
+    v5 = NewClosure function=f2
+    v6 = Call v3, -, v4, v5
+    Return v6
+}
+function f1 name="fromText" module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] {
+  b0(v0: anything):
+    v1 = GetModuleVariable variable=g0
+    v2 = String string="a"
+    v3 = Construct v1, -, v2, v0
+    Return v3
+}
+function f2 name="probe" module=m0 kind=Arrow thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = GetModuleVariable variable=g0
+    v1 = String string=""
+    v2 = Construct v0, -, v1
+    Return v2
+}

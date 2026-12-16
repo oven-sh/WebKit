@@ -1,0 +1,53 @@
+# The executable has no compiler, so a text that only the run knows is interpreted. If the build said nothing, a program that makes its hot functions of such texts would learn that from a profile alone
+# sink(text => new Function("a", text), () => new Function("a", "return a"), text => Function(text), text => (0, eval)(text));  function nobodyCallsThis(text) { return new Function(text); }
+# One note at each call that is handed a text from outside, as a constructor or as a function. The texts of the second are written out: the build may have compiled them. Nothing reaches the last
+# DIAGNOSTIC: EvaluatedTextNotConstant 3
+# RUN: link functions mechanisms=all
+# CHECK: function f5 unreached
+
+module m0 path="/app/main.js" displayPath="main.js" body=f0
+entry module=m0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="sink" [isFreeName]
+    v2 = NewClosure function=f1
+    v3 = NewClosure function=f2
+    v4 = NewClosure function=f3
+    v5 = NewClosure function=f4
+    v6 = Call v1, -, v2, v3, v4, v5
+    Return v6
+}
+function f1 name="fromText" module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] {
+  b0(v0: anything):
+    v1 = Builtin builtin=Function
+    v2 = String string="a"
+    v3 = Construct v1, -, v2, v0
+    Return v3
+}
+function f2 name="writtenOut" module=m0 kind=Arrow thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = Builtin builtin=Function
+    v1 = String string="a"
+    v2 = String string="return a"
+    v3 = Construct v0, -, v1, v2
+    Return v3
+}
+function f3 name="called" module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] {
+  b0(v0: anything):
+    v1 = Builtin builtin=Function
+    v2 = Call v1, -, v0
+    Return v2
+}
+function f4 name="evaluated" module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] {
+  b0(v0: anything):
+    v1 = Builtin builtin=Eval
+    v2 = Call v1, -, v0
+    Return v2
+}
+function f5 name="nobodyCallsThis" module=m0 length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] {
+  b0(v0: anything):
+    v1 = Builtin builtin=Function
+    v2 = Construct v1, -, v0
+    Return v2
+}
