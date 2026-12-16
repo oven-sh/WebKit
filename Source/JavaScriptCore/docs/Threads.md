@@ -87,7 +87,7 @@ Outside of this section and the one above, "thread" means a carrier.
   A call keeps the carrier if it is given WebAssembly memory that moves when it grows, which is any that is neither shared nor a fast memory.
 - **The monitor** is a thread without a VM. It makes carriers, also in place of those that are in their event loop or in a `BlockingScope`, and ends timed waits.
   It preempts, at a poll of JavaScript or WebAssembly code, a Thread that has kept another of its carrier waiting for `jsThreadTimeSlice`. It starts Threads that have
-  waited long although every core is busy, first on spare carriers.
+  waited long although every core is busy, first on spare carriers. While those fail to start, as without descriptors, a busy carrier gets at least one such Thread for every 500 time slices lost.
 
 ### Moving Threads
 

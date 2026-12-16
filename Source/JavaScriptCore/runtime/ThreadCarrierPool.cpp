@@ -657,6 +657,7 @@ NEVER_INLINE void ThreadCarrierPool::runNativeThread(ThreadCarrier& carrier, con
             carrier.m_realmToStartIn = nullptr;
             carrier.m_hasVM = true;
             carrier.m_isOpen = true;
+            m_timeLostOnNewCarriers = 0_s;
             for (ThreadCarrier* each : carriers()) {
                 each->m_unstartedAtLastTryToGrow = 0;
                 each->m_unstartedToRefuse = 0;
@@ -948,6 +949,10 @@ COLD void ThreadCarrierPool::startOverdueThreads(const Survey& survey, Monotonic
     threadsEnd &= !stalledOffers;
     if (threadsEnd || !(survey.numberOfUnstarted || stalledOffers))
         m_numberOfOverdueStarts = 1;
+    // A Thread may have to stay on a busy carrier for good, so that is a last resort.
+    Seconds mostTimeToLose = 500 * slice;
+    if ((!survey.numberOfUnstarted && !survey.numberOfOffers) || now - m_timeOfLastOverdueStart > mostTimeToLose)
+        m_timeLostOnNewCarriers = 0_s;
     Seconds patience = (threadsEnd ? slicesUntilOverdueIfThreadsEnd : slicesUntilOverdue) * slice;
     bool canStartByItself = !isFull(survey) && survey.numberOfRunning < m_numberOfCores;
     if (now - m_timeOfLastOverdueStart < patience || m_numberOfStartingCarriers || isTerminating())
@@ -969,6 +974,7 @@ COLD void ThreadCarrierPool::startOverdueThreads(const Survey& survey, Monotonic
 
     unsigned limit = std::max(m_targetSize + std::min(m_targetSize, Options::jsThreadSpareCarriers()), m_keepsThreadsApart ? m_mostThreadsKeptApart.get() : 0);
     unsigned waiting = victim->m_unstarted.size() + std::max<unsigned>(victim->m_released.numberOfOffers, stalledOffers);
+    bool hadHost = false;
     for (unsigned count = std::min(m_numberOfOverdueStarts, waiting); count--;) {
         auto load = [&](ThreadCarrier* carrier) -> uint64_t {
             if (!carrier->takesThreads() || carrier->m_isStuck || isStalled(carrier) || (carrier->m_requests.load() & ThreadCarrier::StartOverdue))
@@ -986,6 +992,12 @@ COLD void ThreadCarrierPool::startOverdueThreads(const Survey& survey, Monotonic
         }
         if (load(host) > UINT32_MAX && tryTakeCarrierIntoUse(ThreadCarrier::StartOverdue))
             continue;
+        hadHost |= load(host) != UINT64_MAX;
+        if (m_timeLostOnNewCarriers >= mostTimeToLose && load(host) != UINT64_MAX) {
+            m_timeLostOnNewCarriers = 0_s;
+            host->request(ThreadCarrier::StartOverdue);
+            continue;
+        }
         if (load(host) && !(m_keepsThreadsApart && load(host) <= UINT32_MAX) && survey.numberOfOpen + m_numberOfStartingCarriers < limit) {
             if (m_keepsThreadsApart && m_numberOfStartingCarriers >= maxStartingCarriers)
                 break;
@@ -996,6 +1008,9 @@ COLD void ThreadCarrierPool::startOverdueThreads(const Survey& survey, Monotonic
         if (load(host) != UINT64_MAX)
             host->request(ThreadCarrier::StartOverdue);
     }
+    // One that is stuck may hold what is missing, so there is another try when it is back.
+    if (m_numberOfStartingCarriers && (hadHost || m_timeLostOnNewCarriers + patience < mostTimeToLose))
+        m_timeLostOnNewCarriers += patience;
     m_numberOfOverdueStarts = std::min(2 * m_numberOfOverdueStarts, limit);
 }
 

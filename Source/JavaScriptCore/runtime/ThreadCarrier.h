@@ -847,6 +847,8 @@ private:
     std::atomic<uint64_t> m_nextThreadID { 1 };
     std::atomic<unsigned> m_numberOfDedicatedCarriers { 0 };
     MonotonicTime m_timeOfLastOverdueStart;
+    // By overdue starts that went to new carriers, none of which has come to run.
+    Seconds m_timeLostOnNewCarriers;
     MonotonicTime m_timeToTryGrowing;
     ThreadCarrier::Sighting m_sightingOfFinished;
     unsigned m_numberOfOverdueStarts { 1 };
