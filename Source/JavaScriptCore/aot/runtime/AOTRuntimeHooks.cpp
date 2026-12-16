@@ -16,6 +16,7 @@
 #include "AOTGenerator.h"
 #include "AOTImage.h"
 #include "AOTInstance.h"
+#include "AOTModules.h"
 #include "AOTProgramStatics.h"
 #include "AOTRuntimeCheckFailure.h"
 #include "AOTState.h"
@@ -318,8 +319,10 @@ void didChangeHasOwnLastIndices(VM& vm)
 void didChangeMicrotaskQueueing(VM& vm)
 {
     updateMicrotaskQueueingOfInstances(vm);
-    if (vm.hostObservesMicrotaskBoundaries() && vm.aotState().modulesWithEagerLoads) [[unlikely]]
-        transferEagerLoadsToLoader(vm);
+    if (vm.hostObservesMicrotaskBoundaries() && vm.aotState().modulesWithEagerLoads) [[unlikely]] {
+        if (!vm.aotState().modulesWithEagerLoads->tryPostponeTransferToEndOfFile())
+            transferEagerLoadsToLoader(vm);
+    }
 }
 
 CONCURRENT_SAFE void setLoopPollsEnabled(VM& vm, bool enabled)

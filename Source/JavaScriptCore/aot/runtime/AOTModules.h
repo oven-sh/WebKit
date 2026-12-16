@@ -1933,6 +1933,7 @@ public:
     AbstractModuleRecord* recordForRequestInFlight(ModuleID);
     void resumeDeferredJobs();
     void transferGraphsToLoader();
+    bool tryPostponeTransferToEndOfFile();
     void didLoadGraph(ModuleID root);
     void didFailToLoadGraph(ModuleID root);
     bool tryDeferForEarlierImports(ModuleRecord&, JSCell* payload, bool isDeferred);
@@ -2962,6 +2963,7 @@ private:
         ModuleGraphLoadingState* load { nullptr };
         size_t jobCountBeforeModule { 0 };
         bool runsBeforeLoaderSteps { false };
+        bool isTransferPostponed { false };
         std::optional<ModuleID> transferredModule { };
         std::optional<ModuleID> runningRequestOfRoot { };
         mutable size_t numberOfEndedRequests { 0 };
@@ -3002,6 +3004,7 @@ private:
     void makeRecordWithoutExports(ModuleID facade);
     void transferGraphToLoader(EagerLoad&, std::optional<ModuleID> finishedFile = std::nullopt);
     void transferSynchronousLoad(EagerLoad&);
+    bool mayTransferWaitForThread(const EagerLoad&) const;
     bool reachesEagerLoadGraph(EagerLoad&, ModuleID required);
     void recaptureFilesNotStoredByLoads(ModuleID root);
     void rerunBodyOfFacade(ModuleID facade);
