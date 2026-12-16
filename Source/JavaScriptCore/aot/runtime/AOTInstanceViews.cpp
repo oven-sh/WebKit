@@ -165,7 +165,7 @@ static void unmapRegionsOfInstance(std::span<const RegionOfInstance> regions, In
 #else
 
 #if OS(LINUX)
-// With an old size of zero, mremap() maps the same pages once more, and no descriptor has to stay open. Emulators refuse it.
+// With an old size of zero, mremap() maps the same pages once more, and no descriptor has to stay open. Emulators refuse it, and so does the filter of a hardened Bun.
 static bool canMapPagesAgainWithoutFile()
 {
     static bool result;
@@ -191,7 +191,8 @@ static std::optional<FileOfSharedRegions> tryCreateFileOfHome(Instance* home, si
     if (canMapPagesAgainWithoutFile())
         return std::nullopt;
     constexpr unsigned closesOnExec = 1; // MFD_CLOEXEC. Not every libc has it, or the function.
-    int descriptor = syscall(SYS_memfd_create, "JSC instance", closesOnExec);
+    constexpr unsigned allowsSealing = 2; // MFD_ALLOW_SEALING
+    int descriptor = syscall(SYS_memfd_create, "JSC instance", closesOnExec | allowsSealing);
 #else
     int descriptor = shm_open(SHM_ANON, O_RDWR | O_CLOEXEC, 0600);
 #endif
@@ -202,6 +203,15 @@ static std::optional<FileOfSharedRegions> tryCreateFileOfHome(Instance* home, si
         close(descriptor);
         return std::nullopt;
     }
+#if OS(LINUX)
+    // Only for mapping: write() and pwrite() go to an end that cannot move, read() starts there, and only root opens it again.
+    constexpr int addSeals = 1033; // F_ADD_SEALS
+    constexpr int sealsOfSize = 1 | 2 | 4; // F_SEAL_SEAL, F_SEAL_SHRINK, F_SEAL_GROW
+    fcntl(descriptor, addSeals, sealsOfSize);
+    fcntl(descriptor, F_SETFL, O_APPEND);
+    lseek(descriptor, 0, SEEK_END);
+    fchmod(descriptor, 0);
+#endif
     Locker locker { s_filesOfHomesLock };
     return filesOfHomes().set(home, FileOfSharedRegions { descriptor, status.st_dev, status.st_ino }).iterator->value;
 }
