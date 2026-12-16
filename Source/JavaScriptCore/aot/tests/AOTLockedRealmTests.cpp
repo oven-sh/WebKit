@@ -496,6 +496,7 @@ void checkAlwaysLockedMembers(Realms& realms)
     AOT_TEST_CHECK(global->isImmutableProperty(Identifier::fromString(vm, "Symbol"_s).impl()));
     AOT_TEST_CHECK(global->isImmutableProperty(vm.propertyNames->globalThis.impl()));
     AOT_TEST_CHECK(!global->isImmutableProperty(Identifier::fromString(vm, "WeakRef"_s).impl()));
+    AOT_TEST_CHECK(global->isImmutableProperty(Identifier::fromString(vm, "Thread"_s).impl()) == threadsEnabled());
     AOT_TEST_CHECK(!global->isImmutableProperty(Identifier::fromString(vm, "nameNobodyHas"_s).impl()));
     AOT_TEST_CHECK(!global->hasImmutableProperties() && !global->hasImmutableIndexedProperties() && global->isStructureExtensible());
     for (ASCIILiteral source : constructorsWithLockedMembers) {

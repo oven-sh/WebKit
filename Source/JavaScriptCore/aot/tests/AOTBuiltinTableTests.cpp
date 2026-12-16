@@ -160,7 +160,7 @@ static void testDispatchIsTotal()
     };
 
     BuiltinTableOfBuild withThreads(table());
-    withThreads.setHasThreads(true);
+    withThreads.addThreads();
     AOT_TEST_CHECK(leavesOf(withThreads.table()).bitCount() == table().overloadCount());
 
     BitVector isLeaf = leavesOf(table());

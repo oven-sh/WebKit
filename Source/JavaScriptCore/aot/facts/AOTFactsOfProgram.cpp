@@ -4991,9 +4991,9 @@ private:
     Vector<ModuleID> evaluationOrder() const;
     bool throwInFrontMayBeSurvived(const Witness&);
     bool everyRunComesTo(const Witness&);
-    std::optional<UserDiagnosticKind> refusalOf(const BodyIndex&, const Witness&, BuiltinID holder, PropertyKeyID, BuiltinPropertyActionKind, ValueID brought, bool throwsWhereRefused);
-    std::optional<UserDiagnosticKind> refusalOfWriteAt(const Witness&, BuiltinID followed = { });
-    std::optional<UserDiagnosticKind> refusalOfCopy(const BodyIndex&, const Witness&, BuiltinID holder, BuiltinPropertyActionKind, ValueID source, bool throwsWhereRefused);
+    std::optional<UserDiagnosticKind> refusalOf(const BodyIndex&, const Witness&, BuiltinID holder, PropertyKeyID, BuiltinPropertyActionKind, ValueID brought, bool throwsWhereRefused, StringID& globalOfThreads);
+    std::optional<UserDiagnosticKind> refusalOfWriteAt(const Witness&, BuiltinID followed, StringID& globalOfThreads);
+    std::optional<UserDiagnosticKind> refusalOfCopy(const BodyIndex&, const Witness&, BuiltinID holder, BuiltinPropertyActionKind, ValueID source, bool throwsWhereRefused, StringID& globalOfThreads);
     template<typename Functor> bool forEachPropertyOfWrittenLiteral(const BodyIndex&, ValueID, ValueID handedOverAt, const Functor&) const;
     const DataNode::Object* objectOfConstantsBehind(const BodyIndex&, ValueID) const;
     bool isHandedOverOnce(const BodyIndex&, ValueID made, Vector<PropertyKeyID, 2>& namesTakenAway) const;
@@ -7368,12 +7368,12 @@ bool BuilderOfProgramFacts::bringsValueOrAccessor(const DataNode::Object& descri
     });
 }
 
-std::optional<UserDiagnosticKind> BuilderOfProgramFacts::refusalOfCopy(const BodyIndex& index, const Witness& site, BuiltinID holder, BuiltinPropertyActionKind action, ValueID source, bool throwsWhereRefused)
+std::optional<UserDiagnosticKind> BuilderOfProgramFacts::refusalOfCopy(const BodyIndex& index, const Witness& site, BuiltinID holder, BuiltinPropertyActionKind action, ValueID source, bool throwsWhereRefused, StringID& globalOfThreads)
 {
     BuiltinPropertyActionKind actionUnderName = action == BuiltinPropertyActionKind::AssignsFrom ? BuiltinPropertyActionKind::StoresByKey : BuiltinPropertyActionKind::TakesDescriptor;
     std::optional<UserDiagnosticKind> worst;
     auto note = [&](PropertyKeyID key, ValueID brought) {
-        std::optional<UserDiagnosticKind> kind = refusalOf(index, site, holder, key, actionUnderName, brought, throwsWhereRefused);
+        std::optional<UserDiagnosticKind> kind = refusalOf(index, site, holder, key, actionUnderName, brought, throwsWhereRefused, globalOfThreads);
         if (kind == UserDiagnosticKind::LockedBuiltinWriteAlwaysRuns)
             kind = UserDiagnosticKind::LockedBuiltinWriteMayRun;
         if (kind && (!worst || *kind < *worst))
@@ -7480,11 +7480,11 @@ std::optional<bool> BuilderOfProgramFacts::replacesInheritedFunction(const BodyI
     return isSurelyNot(index, value, inherited);
 }
 
-std::optional<UserDiagnosticKind> BuilderOfProgramFacts::refusalOf(const BodyIndex& index, const Witness& site, BuiltinID holder, PropertyKeyID key, BuiltinPropertyActionKind action, ValueID brought, bool throwsWhereRefused)
+std::optional<UserDiagnosticKind> BuilderOfProgramFacts::refusalOf(const BodyIndex& index, const Witness& site, BuiltinID holder, PropertyKeyID key, BuiltinPropertyActionKind action, ValueID brought, bool throwsWhereRefused, StringID& globalOfThreads)
 {
     const Builtin& object = m_builtins.at(holder);
     if (action == BuiltinPropertyActionKind::AssignsFrom || action == BuiltinPropertyActionKind::TakesDescriptorMap || action == BuiltinPropertyActionKind::DefinesFrom)
-        return refusalOfCopy(index, site, holder, action, brought, throwsWhereRefused);
+        return refusalOfCopy(index, site, holder, action, brought, throwsWhereRefused, globalOfThreads);
     if (!key) {
         if (m_source.admitsReplacedBuiltins && !isFileOfProductInTestRun(m_source, FunctionID(site.function)))
             return std::nullopt;
@@ -7527,6 +7527,8 @@ std::optional<UserDiagnosticKind> BuilderOfProgramFacts::refusalOf(const BodyInd
     default:
         break;
     }
+    if (m_builtins.isGlobalOfThreads(member))
+        globalOfThreads = m_source.at(key).text;
     if (!throwsWhereRefused) {
         bool isSilent = action != BuiltinPropertyActionKind::StoresByKey && action != BuiltinPropertyActionKind::DeletesByKey;
         isSilent |= member && (m_builtins.at(member).kind == BuiltinKind::Prototype || !isObjectKind(m_builtins.at(member).kind));
@@ -7535,7 +7537,7 @@ std::optional<UserDiagnosticKind> BuilderOfProgramFacts::refusalOf(const BodyInd
     return isCertain && !isLockedAsInExecutable && everyRunComesTo(site) ? UserDiagnosticKind::LockedBuiltinWriteAlwaysRuns : UserDiagnosticKind::LockedBuiltinWriteMayRun;
 }
 
-std::optional<UserDiagnosticKind> BuilderOfProgramFacts::refusalOfWriteAt(const Witness& site, BuiltinID followed)
+std::optional<UserDiagnosticKind> BuilderOfProgramFacts::refusalOfWriteAt(const Witness& site, BuiltinID followed, StringID& globalOfThreads)
 {
     const BodyIndex& index = *m_inputs.bodies.find(FunctionID(site.function));
     BodyValue write = index.value(ValueID(site.value));
@@ -7551,13 +7553,13 @@ std::optional<UserDiagnosticKind> BuilderOfProgramFacts::refusalOfWriteAt(const 
             return std::nullopt;
         if (opcode == Opcode::PropSet) {
             auto store = write.as<Opcode::PropSet>();
-            return refusalOf(index, site, holder, store.key(), BuiltinPropertyActionKind::StoresByKey, store.valueOperand(), store.mode() == ECMAMode::Strict);
+            return refusalOf(index, site, holder, store.key(), BuiltinPropertyActionKind::StoresByKey, store.valueOperand(), store.mode() == ECMAMode::Strict, globalOfThreads);
         }
         if (opcode == Opcode::PropDelete)
-            return refusalOf(index, site, holder, write.as<Opcode::PropDelete>().key(), BuiltinPropertyActionKind::DeletesByKey, { }, write.as<Opcode::PropDelete>().mode() == ECMAMode::Strict);
+            return refusalOf(index, site, holder, write.as<Opcode::PropDelete>().key(), BuiltinPropertyActionKind::DeletesByKey, { }, write.as<Opcode::PropDelete>().mode() == ECMAMode::Strict, globalOfThreads);
         if (opcode == Opcode::PropDefine)
-            return refusalOf(index, site, holder, write.as<Opcode::PropDefine>().key(), BuiltinPropertyActionKind::DefinesName, { }, true);
-        return refusalOf(index, site, holder, { }, BuiltinPropertyActionKind::StoresByKey, { }, true);
+            return refusalOf(index, site, holder, write.as<Opcode::PropDefine>().key(), BuiltinPropertyActionKind::DefinesName, { }, true, globalOfThreads);
+        return refusalOf(index, site, holder, { }, BuiltinPropertyActionKind::StoresByKey, { }, true, globalOfThreads);
     }
 
     BuiltinID callee = m_source.admitsReplacedBuiltins ? builtinSpelledByPath(index, write.operand(0)) : builtinReadByPath(index, write.operand(0));
@@ -7602,7 +7604,7 @@ std::optional<UserDiagnosticKind> BuilderOfProgramFacts::refusalOfWriteAt(const 
                     continue;
                 key = *spelled;
             }
-            std::optional<UserDiagnosticKind> kind = refusalOf(index, site, holder, key, action.kind, passedAs(action.value.operand), throwsWhereRefused);
+            std::optional<UserDiagnosticKind> kind = refusalOf(index, site, holder, key, action.kind, passedAs(action.value.operand), throwsWhereRefused, globalOfThreads);
             if (!throwsWhereRefused && kind == UserDiagnosticKind::LockedBuiltinWriteMayRun)
                 kind = UserDiagnosticKind::LockedBuiltinWriteIsIgnored;
             if (kind && (!worst || *kind < *worst))
@@ -7617,12 +7619,14 @@ void BuilderOfProgramFacts::reportWritesThatLocksRefuse()
     static_assert(UserDiagnosticKind::LockedBuiltinWriteAlwaysRuns < UserDiagnosticKind::LockedBuiltinWriteMayRun && UserDiagnosticKind::LockedBuiltinWriteMayRun < UserDiagnosticKind::LockedBuiltinWriteIsIgnored);
     Vector<UserDiagnostic> diagnostics;
     auto report = [&](const Witness& site, BuiltinID followed) {
-        if (std::optional<UserDiagnosticKind> kind = refusalOfWriteAt(site, followed)) {
+        StringID globalOfThreads;
+        if (std::optional<UserDiagnosticKind> kind = refusalOfWriteAt(site, followed, globalOfThreads)) {
             diagnostics.append(UserDiagnostic {
                 .kind = *kind,
                 .function = FunctionID(site.function),
                 .block = m_inputs.bodies.find(FunctionID(site.function))->blockOf(ValueID(site.value)),
                 .value = ValueID(site.value),
+                .text = globalOfThreads,
                 .location = site.location,
             });
         }

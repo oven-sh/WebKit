@@ -1054,7 +1054,7 @@ private:
         if (!member)
             return false;
         const Builtin& entry = table.at(member);
-        if (m_holder == Builtins::GlobalThis && !BuiltinBindings::provides(entry.origin))
+        if (m_holder == Builtins::GlobalThis && (!BuiltinBindings::provides(entry.origin) || (table.isGlobalOfThreads(member) && !threadsEnabled())))
             return false;
         if (member == m_holder || (std::ranges::binary_search(table.lockedMembers(), member) && !ProgramTables::isUnlocked(m_unlockedMembers, member.index())))
             return true;

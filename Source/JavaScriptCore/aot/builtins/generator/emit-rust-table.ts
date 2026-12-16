@@ -317,12 +317,13 @@ function formatEntry(builtin: ModelBuiltin, context: EntryContext): string {
   const dependencies = context.closure.dependenciesOf(builtin);
   const { loads, calls, callsForTexts, callsWhereCallRunsOtherCode, implementedBy, certain } = dependencies;
   const quietCalls = formatQuietCalls(builtin, context);
+  const isLockedOnlyWithThreads = builtin.mutability === "AlwaysLocked" && builtin.marks.includes("MayBeAbsent");
   return formatStruct("BuiltinEntry", [
     `kind: BuiltinKind::${builtin.kind}`,
     `origin: Origin::${builtin.origin}`,
     `scope: Scope::${builtin.scope}`,
-    `mutability: Mutability::${builtin.mutability}`,
     // The front end resolves a file before it is known whether the program has threads. It leaves these names to the engine.
+    `mutability: Mutability::${isLockedOnlyWithThreads ? "ConstantUnlessWritten" : builtin.mutability}`,
     `platforms: ${formatPlatforms(builtin.marks.includes("NeedsThreads") ? [] : builtin.platforms)}`,
     `flags: ${formatBits("BuiltinFlags", builtinFlags, builtin.flags)}`,
     `is_added_at_first_read: ${builtin.isAddedAtFirstRead}`,
