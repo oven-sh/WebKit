@@ -2634,6 +2634,13 @@ static void expectReshapingsForSharing(const Facts& facts, SharingTables& tables
     }
 }
 
+static bool importsFileOfAddonForSharing(const Program& program)
+{
+    return std::ranges::any_of(program.modules, [&](const Module& module) {
+        return module.displayPath && StringView(byteCast<Latin1Character>(program.string(module.displayPath))).endsWith(".node"_s);
+    });
+}
+
 // Unseen code can load one too. It is also what the host asks for before it lists the objects that it keeps alive.
 static bool mayLoadAddonForSharing(const Facts& facts)
 {
@@ -2645,14 +2652,8 @@ static bool mayLoadAddonForSharing(const Facts& facts)
     auto loadsComputedName = [](const UnseenCodeRecord& record) {
         return record.cause == UnseenCodeCause::LoadsModuleByName;
     };
-    return facts.unseenCodeCanRun() || std::ranges::any_of(facts.unseenCode(), loadsComputedName) || !std::ranges::all_of(facts.loadsOfMachineCode(), getsNoObjects);
-}
-
-static bool importsFileOfAddonForSharing(const Program& program)
-{
-    return std::ranges::any_of(program.modules, [&](const Module& module) {
-        return module.displayPath && StringView(byteCast<Latin1Character>(program.string(module.displayPath))).endsWith(".node"_s);
-    });
+    return facts.unseenCodeCanRun() || std::ranges::any_of(facts.unseenCode(), loadsComputedName) || !std::ranges::all_of(facts.loadsOfMachineCode(), getsNoObjects)
+        || importsFileOfAddonForSharing(facts.program());
 }
 
 SharingFacts analyzeSharing(const Facts& facts, BuildContext& build)
@@ -2668,7 +2669,7 @@ SharingFacts analyzeSharing(const Facts& facts, BuildContext& build)
     // Without the analysis there would be nothing to check.
     bool assumesNoAddon = hasFlag(switches, Wire::SharingSwitch::AssumeNoAddon) || hasFlag(switches, Wire::SharingSwitch::CheckSharingAtRunTime);
     bool isAnalyzed = namesThreads && !hasFlag(switches, Wire::SharingSwitch::ShareEverything) && (assumesNoAddon || !mayLoadAddonForSharing(facts)) && SharingAnalysis::analyze(facts, switches, explains, *tables);
-    tables->expectsNoAddon = isAnalyzed && !mayLoadAddonForSharing(facts) && !importsFileOfAddonForSharing(facts.program());
+    tables->expectsNoAddon = isAnalyzed && !mayLoadAddonForSharing(facts);
     expectReshapingsForSharing(facts, *tables);
     if (explains && !isAnalyzed) {
         Wire::SharingRemarkRecord record;
