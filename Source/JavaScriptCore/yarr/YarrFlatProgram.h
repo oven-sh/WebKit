@@ -46,6 +46,7 @@ namespace JSC { namespace Yarr {
     macro(Choice) \
     macro(ChoiceByFirst) \
     macro(ChoiceByTable) \
+    macro(ChoiceByWideTable) \
     macro(GreedyLoopChoice) \
     macro(NegativeLookaheadBegin) \
     macro(GreedyRun) \
@@ -120,14 +121,14 @@ struct FlatOp {
 #undef FLAT_OP_ENUMERATOR
     };
     Kind kind;
-    uint16_t set { 0 }; // Index into FlatProgram::characterSets. ChoiceByTable: one more than the index into FlatProgram::wideDispatchTables, or 0.
-    uint16_t firstSet { 0 }; // Index into FlatProgram::firstSets. ChoiceByFirst: what this alternative can begin with. *BeforeKnownCharacters: what follows the run.
-    uint16_t laterFirstSet { 0 }; // Index into FlatProgram::firstSets. ChoiceByFirst: what any later alternative can begin with. *RunBeforeReference: 0 if the group ended before the run, else one more than the units between the run and the end of the group.
-    uint16_t registerIndex { 0 }; // DotStarEnclosure: a FlatStepBackward.
+    uint16_t set { 0 }; // Index into FlatProgram::characterSets. ChoiceByWideTable: index into FlatProgram::wideDispatchTables.
+    uint16_t firstSet { 0 }; // Index into FlatProgram::firstSets. ChoiceByFirst: what this alternative can begin with. ChoiceByWideTable: the first of some units from 256 up that only this alternative can begin with, or 0. *BeforeKnownCharacters: what follows the run.
+    uint16_t laterFirstSet { 0 }; // Index into FlatProgram::firstSets. ChoiceByFirst: what any later alternative can begin with. ChoiceByWideTable: how many more units behind firstSet only this alternative can begin with. *RunBeforeReference: 0 if the group ended before the run, else one more than the units between the run and the end of the group.
+    uint16_t registerIndex { 0 }; // DotStarEnclosure: a FlatStepBackward. ChoiceByWideTable: how many alternatives are in front of this one.
     uint16_t memoRow { 0 }; // One more than this op's first row of the table of failed searches. 0: the search from here on depends on more than the position, or makes no choice.
-    uint32_t argument { 0 }; // Lookahead ops: the register that holds the frame depth at the lookahead's begin. ChoiceByTable: where this alternative's row of FlatProgram::dispatchEntries begins. LoopBackUnlessEmpty: whether a turn that took nothing ends the loop instead of failing.
+    uint32_t argument { 0 }; // Lookahead ops: the register that holds the frame depth at the lookahead's begin. ChoiceBy*Table: where this alternative's row of FlatProgram::dispatchEntries begins. LoopBackUnlessEmpty: whether a turn that took nothing ends the loop instead of failing.
     uint32_t target { 0 }; // *RunBeforeReference: the units between the run and the reference, and from bit 16 up the register that holds the least end of a greedy run.
-    uint32_t needed { 0 }; // ChoiceByTable: where its table's part of FlatProgram::dispatchClasses begins. FlatStepBackward::BackReference: whether it ignores case. GreedyRunBeforeReference: the least length of the run.
+    uint32_t needed { 0 }; // ChoiceBy*Table: where its table's part of FlatProgram::dispatchClasses begins. FlatStepBackward::BackReference: whether it ignores case. GreedyRunBeforeReference: the least length of the run.
 };
 
 // Says nothing about characters from 256 up.
@@ -221,11 +222,18 @@ public:
     Vector<uint16_t> dispatchClasses;
     Vector<uint32_t> dispatchEntries;
     // A disjunction of several alternatives can also have a table for the characters from 256 up. Its ranges are sorted and disjoint, and no alternative begins with a character outside of them.
-    // A range lists the alternatives that can begin with its characters, in their order: each by its ChoiceByTable, and the last alternative of the disjunction, which has none, by its first op.
+    // A range lists the alternatives that can begin with its characters, in their order: each by its ChoiceByWideTable, and the last alternative of the disjunction, which has none, by its first op.
     struct WideDispatchTable {
         uint32_t firstRange { 0 };
         uint32_t rangeCount { 0 };
         uint32_t lastAlternative { 0 };
+        uint32_t choiceCount { 0 };
+        // Where the ranges hold few characters, with one alternative each, there is a hash table of the characters instead, with linear probing. Otherwise slotShift is 0.
+        uint32_t firstSlot { 0 };
+        uint32_t slotShift { 0 };
+
+        uint32_t slotFor(char32_t character) const { return (character * 0x9e3779b1u) >> slotShift; }
+        uint32_t nextSlot(uint32_t slot) const { return (slot + 1) & (std::numeric_limits<uint32_t>::max() >> slotShift); }
     };
     struct WideDispatchRange {
         char32_t begin { 0 };
@@ -233,9 +241,14 @@ public:
         uint32_t firstAlternative { 0 }; // Index into wideDispatchAlternatives.
         uint32_t alternativeCount { 0 };
     };
+    struct WideDispatchSlot {
+        char32_t character { 0 }; // 0: the slot is empty.
+        uint32_t alternative { 0 };
+    };
     Vector<WideDispatchTable> wideDispatchTables;
     Vector<WideDispatchRange> wideDispatchRanges;
     Vector<uint32_t> wideDispatchAlternatives;
+    Vector<WideDispatchSlot> wideDispatchSlots;
     Vector<CharacterRange> wideRanges;
     Vector<Latin1Character> text;
     Vector<char16_t> wideText;
@@ -464,7 +477,7 @@ enum class FlatProgramForm : uint8_t { Fast, CountsTurns, FindsEndsOfRuns, Steps
 enum class FlatMatchPolicy : uint8_t { HandsOverEarly, RemembersFromStart };
 
 enum class FlatProgramDecline : uint8_t {
-    ClassWithStringsInLookbehind,
+    ClassWithStringsAndLookbehind,
     Lookbehind,
     DuplicateNamedGroups,
     UnsignedLengthPattern,

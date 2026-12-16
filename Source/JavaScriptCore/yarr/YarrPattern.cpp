@@ -3575,11 +3575,18 @@ public:
                 continue;
             }
 
-            Vector<std::unique_ptr<PatternAlternative>> run;
-            for (size_t j = runStart; j < runEnd; ++j)
-                run.append(WTF::move(alternatives[j]));
-            std::stable_sort(run.begin(), run.end(), [&](auto& a, auto& b) {
-                return *firstLiteralCharacter(*a) < *firstLiteralCharacter(*b);
+            struct LeadingLiteral {
+                char32_t character;
+                uint32_t index;
+            };
+            Vector<LeadingLiteral> order(runEnd - runStart, [&](size_t k) -> LeadingLiteral {
+                return { *firstLiteralCharacter(*alternatives[runStart + k]), static_cast<uint32_t>(runStart + k) };
+            });
+            std::ranges::sort(order, { }, [](const LeadingLiteral& literal) {
+                return static_cast<uint64_t>(literal.character) << 32 | literal.index;
+            });
+            Vector<std::unique_ptr<PatternAlternative>> run(order.size(), [&](size_t k) {
+                return WTF::move(alternatives[order[k].index]);
             });
 
             // Walk the sorted run, merging each maximal group that shares the
@@ -3592,9 +3599,9 @@ public:
                 if (groupEnd - j == 1)
                     result.append(WTF::move(run[j]));
                 else {
-                    Vector<std::unique_ptr<PatternAlternative>> members;
-                    for (size_t k = j; k < groupEnd; ++k)
-                        members.append(WTF::move(run[k]));
+                    Vector<std::unique_ptr<PatternAlternative>> members(groupEnd - j, [&](size_t k) {
+                        return WTF::move(run[j + k]);
+                    });
                     auto merged = mergeSharedPrefix(WTF::move(members));
                     merged->m_parent = &disjunction;
                     result.append(WTF::move(merged));

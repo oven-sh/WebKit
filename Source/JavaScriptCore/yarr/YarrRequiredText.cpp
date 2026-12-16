@@ -241,6 +241,12 @@ public:
         Extent distance { unbounded, 0 };
         bool everyAlternativeHasPlace = true;
         for (auto* alternative : alternatives) {
+            if (auto end = extentOfNonASCIIText(*alternative)) {
+                whole = { std::min(whole.least, end->least), std::max(whole.greatest, end->greatest) };
+                anyOf.matchesAllNonASCII = true;
+                distance = { 0, distance.greatest };
+                continue;
+            }
             Runs own;
             Extent end = walk(*alternative, { }, own, depth);
             whole = { std::min(whole.least, end.least), std::max(whole.greatest, end.greatest) };
@@ -320,6 +326,20 @@ private:
             }
         }
         return true;
+    }
+
+    // As walk(), for a short cut: every place of such an alternative is the same, so the first one is the rarest. \p{RGI_Emoji} has thousands of them.
+    std::optional<Extent> extentOfNonASCIIText(const PatternAlternative& alternative) const
+    {
+        if (alternative.m_terms.isEmpty())
+            return std::nullopt;
+        unsigned length = 0;
+        for (auto& term : alternative.m_terms) {
+            if (term.type != PatternTerm::Type::PatternCharacter || term.patternCharacter < 128 || term.matchDirection() != Forward || term.quantityType != QuantifierType::FixedCount || term.quantityMaxCount != 1)
+                return std::nullopt;
+            length += U16_LENGTH(term.patternCharacter);
+        }
+        return Extent { length, length };
     }
 
     // What one repetition of an atom takes, and the place that its first unit fills.

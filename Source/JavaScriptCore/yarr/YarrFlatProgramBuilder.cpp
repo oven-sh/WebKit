@@ -60,8 +60,8 @@ public:
     {
         if (m_pattern.eitherUnicode()) {
             auto steps = whatStepsConsume(*m_pattern.m_body);
-            if (steps == Steps::StringsBackward)
-                return makeUnexpected(FlatProgramDecline::ClassWithStringsInLookbehind);
+            if (steps == Steps::StringsAndLookbehind)
+                return makeUnexpected(FlatProgramDecline::ClassWithStringsAndLookbehind);
             m_decodesSurrogatePairs = steps == Steps::Surrogates;
         }
         if (m_pattern.hasDuplicateNamedCaptureGroups())
@@ -145,6 +145,7 @@ public:
         program->wideDispatchTables.shrinkToFit();
         program->wideDispatchRanges.shrinkToFit();
         program->wideDispatchAlternatives.shrinkToFit();
+        program->wideDispatchSlots.shrinkToFit();
         program->wideRanges.shrinkToFit();
         program->text.shrinkToFit();
         program->wideText.shrinkToFit();
@@ -234,11 +235,11 @@ private:
         return !hasSurrogate;
     }
 
-    enum class Steps : uint8_t { SingleCodeUnits, Surrogates, StringsBackward };
+    enum class Steps : uint8_t { SingleCodeUnits, Surrogates, StringsAndLookbehind };
 
     // In unicode mode a step consumes a code point. Where no step can consume a surrogate, a code point that is consumed is one code unit, and the program for code units answers the same.
     // The parser has made classes of the letters that have other cases. RegExp::matchInline keeps a match from beginning inside a surrogate pair.
-    static Steps whatStepsConsume(const PatternDisjunction& disjunction, unsigned depth = 0)
+    Steps whatStepsConsume(const PatternDisjunction& disjunction, unsigned depth = 0) const
     {
         // Not looked at, and atomicRunAt() takes a run from this deep.
         if (depth > maxNestingDepth)
@@ -260,9 +261,9 @@ private:
                         steps = std::max(steps, Steps::Surrogates);
                     break;
                 case PatternTerm::Type::CharacterClass:
-                    // The parser has made alternatives of the strings. A lookbehind tries all of them, and there the bytecode is faster.
-                    if (term.characterClass->hasStrings() && term.matchDirection() == Backward)
-                        return Steps::StringsBackward;
+                    // The parser has made alternatives of the strings. The bytecode is faster where a lookbehind tries all of them, and where a match is found before another lookbehind has paid off.
+                    if (term.characterClass->hasStrings() && m_pattern.m_containsLookbehinds)
+                        return Steps::StringsAndLookbehind;
                     if (term.invert() || !holdsSingleCodeUnits(*term.characterClass))
                         steps = std::max(steps, Steps::Surrogates);
                     break;
@@ -286,17 +287,25 @@ private:
     static constexpr unsigned maxTermsVisitedForEmptiness = 64;
     static constexpr unsigned maxSharedPrefixDepth = 32;
     static constexpr unsigned maxGroupsPassedByBranch = 256;
+    static constexpr size_t maxBranchesLookedUpInOrder = 64;
     static constexpr unsigned maxTakenPlacesPassedPerWholeText = 32;
     static constexpr size_t maxIndexCount = std::numeric_limits<uint16_t>::max();
-    static constexpr size_t leastAlternativesForWideDispatch = 4;
+    static constexpr size_t leastAlternativesForWideDispatch = 3;
+    // Putting a pair together takes longer than one unit, and where the halves are taken one after the other, all pairs begin alike.
+    static constexpr size_t leastAlternativesForWideDispatchOfPairs = 8;
+    // The matcher knows only one range of an alternative without a lookup.
+    static constexpr size_t leastAlternativesForWideDispatchOfSets = 8;
     // A lookup costs more than trying an alternative that fails at once, and every alternative that can begin at a character makes one.
-    static constexpr size_t leastAlternativesPerOneThatCanBegin = 4;
+    static constexpr size_t leastAlternativesPerOneThatCanBegin = 8;
+    static constexpr size_t leastAlternativesPerUnknownOne = 16;
     static constexpr size_t leastCharactersOfWideRange = 256;
     static constexpr size_t maxWideDispatchAlternativesPerEvent = 8;
     // Of all tables of a program.
     static constexpr size_t maxWideDispatchEvents = 65536;
-    // Of all disjunctions of a program, also those that get no table.
-    static constexpr size_t maxWideDispatchEventsLookedAt = 2 * maxWideDispatchEvents;
+    // On average. Making a table takes no longer than emitting the alternatives.
+    static constexpr size_t maxWideDispatchEventsPerAlternative = 16;
+    static constexpr size_t maxWideDispatchCharactersPerRange = 4;
+    static constexpr unsigned maxTakenSlotsPassed = 64;
 
     // What the search goes on with behind a group that is taken exactly once.
     struct TermsAfterGroup {
@@ -331,6 +340,7 @@ private:
         Vector<Branch, 2> members;
         std::optional<FirstSetBits> first;
         unsigned stepTerms { 0 };
+        std::optional<char32_t> onlyFirstCharacter { };
     };
 
     struct InternedKeyHash {
@@ -433,6 +443,7 @@ private:
             case Kind::Choice:
             case Kind::ChoiceByFirst:
             case Kind::ChoiceByTable:
+            case Kind::ChoiceByWideTable:
             case Kind::GreedyLoopChoice:
             case Kind::NegativeLookaheadBegin:
             case Kind::JumpIfBelow:
@@ -528,6 +539,7 @@ private:
         case Kind::Choice:
         case Kind::ChoiceByFirst:
         case Kind::ChoiceByTable:
+        case Kind::ChoiceByWideTable:
         case Kind::GreedyLoopChoice:
         case Kind::NegativeLookaheadBegin:
         case Kind::JumpIfBelow:
@@ -779,6 +791,7 @@ private:
                 case Kind::Choice:
                 case Kind::ChoiceByFirst:
                 case Kind::ChoiceByTable:
+                case Kind::ChoiceByWideTable:
                     if (isStepBackward(ops[i + 1]) || endOfRunIsUnknown) {
                         continues = false;
                         break;
@@ -847,6 +860,7 @@ private:
             case Kind::Choice:
             case Kind::ChoiceByFirst:
             case Kind::ChoiceByTable:
+            case Kind::ChoiceByWideTable:
                 if (singlePathOps[i].hasSinglePath && !singlePathOps[i].isBehindRun)
                     return false;
                 [[fallthrough]];
@@ -1045,34 +1059,48 @@ private:
         return result;
     }
 
-    // What the branches can begin with from 256 up. False: unknown.
-    bool appendWideFirstCharacters(std::span<const Branch> branches, Vector<CharacterRange>& wide) const
+    using WideRanges = Vector<CharacterRange, 8>;
+    enum class WideFirstCharacters : uint8_t { Known, Unknown, TooMany };
+
+    // What the branches can begin with from 256 up.
+    WideFirstCharacters appendWideFirstCharacters(std::span<const Branch> branches, WideRanges& wide, size_t maxCount) const
     {
-        auto last = CharacterSetID::Unknown;
-        auto append = [&](CharacterSetID id) {
-            if (id == CharacterSetID::Unknown)
-                return false;
-            if (std::exchange(last, id) == id)
-                return true;
-            for (auto [begin, end] : m_pattern.m_firstFollowSets.set(id).ranges) {
-                if (end > 0xff)
-                    wide.append(CharacterRange(std::max<char32_t>(begin, 0x100), end));
+        using enum WideFirstCharacters;
+        auto append = [&](const auto& ranges) {
+            for (auto [begin, end] : ranges) {
+                if (end <= 0xff)
+                    continue;
+                if (wide.size() == maxCount)
+                    return false;
+                wide.append(CharacterRange(std::max<char32_t>(begin, 0x100), end));
             }
             return true;
         };
+        auto last = CharacterSetID::Unknown;
         for (const Branch& branch : branches) {
-            if (!branch.begin) {
-                if (!append(branch.alternative->m_firstSet))
-                    return false;
+            auto& terms = branch.alternative->m_terms;
+            auto id = CharacterSetID::Unknown;
+            if (!branch.begin)
+                id = branch.alternative->m_firstSet;
+            else if (branch.begin < terms.size() && isAtom(terms[branch.begin]) && terms[branch.begin].quantityMinCount)
+                id = terms[branch.begin].m_matchedSet;
+            if (id == CharacterSetID::Unknown) {
+                // The analysis leaves out a class that holds strings. Its strings are alternatives beside this one.
+                const PatternTerm* term = branch.begin < terms.size() ? &terms[branch.begin] : nullptr;
+                if (!term || term->type != PatternTerm::Type::CharacterClass || !term->characterClass->hasStrings() || term->invert() || term->characterClass->m_anyCharacter || term->matchDirection() != Forward || !term->quantityMinCount)
+                    return Unknown;
+                auto singles = term->characterClass->m_matches32.map([](char32_t character) {
+                    return CharacterRange(character, character);
+                });
+                if (!append(singles) || !append(term->characterClass->m_ranges32))
+                    return TooMany;
                 continue;
             }
-            auto& terms = branch.alternative->m_terms;
-            if (branch.begin >= terms.size())
-                return false;
-            const PatternTerm& term = terms[branch.begin];
-            if (!isAtom(term) || !term.quantityMinCount || !append(term.m_matchedSet))
-                return false;
+            if (std::exchange(last, id) != id && !append(m_pattern.m_firstFollowSets.set(id).ranges))
+                return TooMany;
         }
+        if (wide.size() < 2)
+            return Known;
         std::ranges::sort(wide, { }, &CharacterRange::begin);
         size_t merged = 0;
         for (size_t i = 1; i < wide.size(); ++i) {
@@ -1081,8 +1109,90 @@ private:
             else
                 wide[++merged] = wide[i];
         }
-        if (!wide.isEmpty())
-            wide.shrink(merged + 1);
+        wide.shrink(merged + 1);
+        return Known;
+    }
+
+    void makeWideDispatchSlots(FlatProgram::WideDispatchTable& table, size_t characterCount)
+    {
+        table.firstSlot = m_program->wideDispatchSlots.size();
+        table.slotShift = std::countl_zero(static_cast<uint32_t>(2 * characterCount - 1));
+        m_program->wideDispatchSlots.grow(table.firstSlot + (static_cast<size_t>(1) << (32 - table.slotShift)));
+    }
+
+    // False: the character has a slot already, or is far from where it is looked for first, as when the characters of a pattern are chosen for that.
+    bool tryAddWideDispatchSlot(const FlatProgram::WideDispatchTable& table, char32_t character, uint32_t alternative)
+    {
+        auto slots = m_program->wideDispatchSlots.mutableSpan().subspan(table.firstSlot);
+        uint32_t i = table.slotFor(character);
+        for (unsigned passed = 0; slots[i].character; i = table.nextSlot(i)) {
+            if (slots[i].character == character || ++passed > maxTakenSlotsPassed)
+                return false;
+        }
+        slots[i] = { character, alternative };
+        return true;
+    }
+
+    // Lets the matcher do without the table.
+    void setUnitsOfOneAlternative(uint32_t alternative, uint32_t lastAlternative, char32_t begin, char32_t end)
+    {
+        end = std::min<char32_t>(end, 0xffff);
+        if (m_decodesSurrogatePairs && begin <= 0xdfff && end >= 0xd800) {
+            // The larger part beside the surrogates.
+            if (begin < 0xd800 && (end <= 0xdfff || 0xd800 - begin >= end - 0xdfff))
+                end = 0xd7ff;
+            else
+                begin = 0xe000;
+        }
+        if (alternative == lastAlternative || begin > end)
+            return;
+        FlatOp& op = m_program->ops[alternative];
+        if (op.firstSet && end - begin <= op.laterFirstSet)
+            return;
+        op.firstSet = static_cast<uint16_t>(begin);
+        op.laterFirstSet = static_cast<uint16_t>(end - begin);
+    }
+
+    void addWideDispatchTable(FlatProgram::WideDispatchTable& table, std::span<const unsigned> choices)
+    {
+        table.choiceCount = choices.size();
+        m_program->wideDispatchTables.append(table);
+        for (size_t i = 0; i < choices.size(); ++i) {
+            FlatOp& op = m_program->ops[choices[i]];
+            op.kind = Kind::ChoiceByWideTable;
+            op.set = static_cast<uint16_t>(m_program->wideDispatchTables.size() - 1);
+            op.registerIndex = static_cast<uint16_t>(std::min(i, maxIndexCount));
+        }
+    }
+
+    // As fillWideDispatchTable(), where each alternative begins with one character and no two with the same: a list of words.
+    bool tryFillWideDispatchTableOfCharacters(std::span<const unsigned> choices, std::span<const BranchGroup> groups)
+    {
+        size_t characterCount = 0;
+        for (auto& group : groups) {
+            if (!group.onlyFirstCharacter || (groups.size() < leastAlternativesForWideDispatchOfPairs && !isSingleCodeUnit(*group.onlyFirstCharacter)))
+                return false;
+            characterCount += *group.onlyFirstCharacter > 0xff;
+        }
+        if (2 * characterCount > m_wideDispatchEventsLeft)
+            return false;
+        FlatProgram::WideDispatchTable table { };
+        uint32_t lastAlternative = table.lastAlternative = here();
+        if (characterCount)
+            makeWideDispatchSlots(table, characterCount);
+        for (size_t i = 0; i < groups.size(); ++i) {
+            char32_t character = *groups[i].onlyFirstCharacter;
+            if (character > 0xff && !tryAddWideDispatchSlot(table, character, i < choices.size() ? choices[i] : lastAlternative)) {
+                m_program->wideDispatchSlots.shrink(table.firstSlot);
+                return false;
+            }
+        }
+        for (size_t i = 0; i < choices.size(); ++i) {
+            if (char32_t character = *groups[i].onlyFirstCharacter; character > 0xff)
+                setUnitsOfOneAlternative(choices[i], lastAlternative, character, character);
+        }
+        m_wideDispatchEventsLeft -= 2 * characterCount;
+        addWideDispatchTable(table, choices);
         return true;
     }
 
@@ -1092,40 +1202,50 @@ private:
         if (groups.size() < leastAlternativesForWideDispatch || m_program->wideDispatchTables.size() == maxIndexCount)
             return;
 
+        uint32_t lastAlternative = here();
+        if (tryFillWideDispatchTableOfCharacters(choices, groups))
+            return;
+
         struct Event {
             char32_t at;
             uint32_t alternative;
             bool isBegin;
         };
-        uint32_t lastAlternative = here();
-        Vector<Event> events;
+        Vector<Event, 32> events;
+        size_t maxEvents = std::min(m_wideDispatchEventsLeft, groups.size() * maxWideDispatchEventsPerAlternative);
         size_t maxInWideRange = groups.size() / leastAlternativesPerOneThatCanBegin;
         size_t unknownCount = 0;
         for (size_t i = 0; i < groups.size(); ++i) {
             uint32_t alternative = i < choices.size() ? choices[i] : lastAlternative;
-            Vector<CharacterRange> wide;
-            if (!appendWideFirstCharacters(groups[i].members.span(), wide)) {
-                if (++unknownCount > maxInWideRange)
+            WideRanges wide;
+            auto result = appendWideFirstCharacters(groups[i].members.span(), wide, (maxEvents - events.size()) / 2);
+            if (result == WideFirstCharacters::TooMany)
+                return;
+            if (result == WideFirstCharacters::Unknown) {
+                if (++unknownCount > groups.size() / leastAlternativesPerUnknownOne)
                     return;
                 wide.shrink(0);
                 wide.append(CharacterRange(0x100, UCHAR_MAX_VALUE));
             }
-            size_t count = 2 * wide.size();
-            m_wideDispatchEventsToLookAt -= std::min(m_wideDispatchEventsToLookAt, count);
-            if (!m_wideDispatchEventsToLookAt || events.size() + count > m_wideDispatchEventsLeft)
+            // Trying such an alternative finds a match as often as looking it up does.
+            if (groups.size() < leastAlternativesForWideDispatchOfSets && wide.size() > 1 && i < choices.size())
+                return;
+            if (events.size() + 2 * wide.size() > maxEvents)
                 return;
             for (auto [begin, end] : wide) {
+                if (groups.size() < leastAlternativesForWideDispatchOfPairs && !isSingleCodeUnit(begin))
+                    return;
                 events.append({ begin, alternative, true });
                 events.append({ end + 1, alternative, false });
             }
         }
         std::ranges::sort(events, { }, &Event::at);
 
-        auto& ranges = m_program->wideDispatchRanges;
-        auto& alternatives = m_program->wideDispatchAlternatives;
-        FlatProgram::WideDispatchTable table { static_cast<uint32_t>(ranges.size()), 0, lastAlternative };
-        size_t firstAlternative = alternatives.size();
-        size_t maxAlternatives = firstAlternative + maxWideDispatchAlternativesPerEvent * events.size();
+        Vector<FlatProgram::WideDispatchRange, 16> ranges;
+        Vector<uint32_t, 16> alternatives;
+        size_t characterCount = 0;
+        bool hasOneAlternativeEach = true;
+        size_t maxAlternatives = maxWideDispatchAlternativesPerEvent * events.size();
         Vector<uint32_t, 16> active;
         for (size_t i = 0; i < events.size();) {
             char32_t at = events[i].at;
@@ -1138,20 +1258,44 @@ private:
             }
             if (active.isEmpty())
                 continue;
-            bool isWideRange = events[i].at - at >= leastCharactersOfWideRange;
-            if ((isWideRange && active.size() > maxInWideRange) || alternatives.size() + active.size() > maxAlternatives) {
-                ranges.shrink(table.firstRange);
-                alternatives.shrink(firstAlternative);
+            size_t size = events[i].at - at;
+            if (active.size() > (size >= leastCharactersOfWideRange ? maxInWideRange : std::max<size_t>(maxInWideRange, 1)) || alternatives.size() + active.size() > maxAlternatives)
                 return;
-            }
             ranges.append({ at, events[i].at - 1, static_cast<uint32_t>(alternatives.size()), static_cast<uint32_t>(active.size()) });
             alternatives.appendVector(active);
+            characterCount += size;
+            hasOneAlternativeEach &= active.size() == 1;
         }
         m_wideDispatchEventsLeft -= events.size();
-        table.rangeCount = ranges.size() - table.firstRange;
-        m_program->wideDispatchTables.append(table);
-        for (unsigned choice : choices)
-            m_program->ops[choice].set = static_cast<uint16_t>(m_program->wideDispatchTables.size());
+
+        for (auto& range : ranges) {
+            if (range.alternativeCount == 1)
+                setUnitsOfOneAlternative(alternatives[range.firstAlternative], lastAlternative, range.begin, range.end);
+        }
+
+        FlatProgram::WideDispatchTable table { };
+        table.lastAlternative = lastAlternative;
+        bool hasSlots = hasOneAlternativeEach && characterCount && characterCount <= maxWideDispatchCharactersPerRange * ranges.size();
+        if (hasSlots) {
+            makeWideDispatchSlots(table, characterCount);
+            for (auto& range : ranges) {
+                for (char32_t character = range.begin; hasSlots && character <= range.end; ++character)
+                    hasSlots = tryAddWideDispatchSlot(table, character, alternatives[range.firstAlternative]);
+            }
+            if (!hasSlots) {
+                m_program->wideDispatchSlots.shrink(table.firstSlot);
+                table.slotShift = 0;
+            }
+        }
+        if (!hasSlots) {
+            table.firstRange = m_program->wideDispatchRanges.size();
+            table.rangeCount = ranges.size();
+            for (auto& range : ranges)
+                range.firstAlternative += m_program->wideDispatchAlternatives.size();
+            m_program->wideDispatchRanges.appendVector(ranges);
+            m_program->wideDispatchAlternatives.appendVector(alternatives);
+        }
+        addWideDispatchTable(table, choices);
     }
 
     static constexpr unsigned endOfInput = 256;
@@ -1887,11 +2031,20 @@ private:
         if (branch.begin >= terms.size())
             return std::nullopt;
         const PatternTerm& term = terms[branch.begin];
-        if (term.type != PatternTerm::Type::PatternCharacter || term.quantityType != QuantifierType::FixedCount || !term.quantityMaxCount)
+        if (term.type != PatternTerm::Type::PatternCharacter || term.matchDirection() != Forward || term.quantityType != QuantifierType::FixedCount || !term.quantityMaxCount)
             return std::nullopt;
         if (term.ignoreCase() && !isCanonicallyUnique(term.patternCharacter, m_pattern.eitherUnicode() ? CanonicalMode::Unicode : CanonicalMode::UCS2))
             return std::nullopt;
         return term.patternCharacter;
+    }
+
+    static std::optional<FirstSetBits> onlyBit(char32_t character, bool& isWide)
+    {
+        FirstSetBits result;
+        isWide = character > 0xff;
+        if (!isWide)
+            addLatin1Range(result.bits, character, character);
+        return result;
     }
 
     // A branch joins an earlier group over the heads of the groups between them only if none of those can begin where it can: then it does not matter which of them is tried first.
@@ -1899,18 +2052,29 @@ private:
     Vector<BranchGroup, 8> groupBranches(std::span<const Branch> branches, bool sharesSteps)
     {
         Vector<BranchGroup, 8> groups;
-        StdUnorderedMap<char32_t, size_t> groupsByCharacter;
+        HashMap<uint32_t, size_t, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> groupsByCharacter;
+        bool usesMap = branches.size() > maxBranchesLookedUpInOrder;
+        if (usesMap)
+            groups.reserveInitialCapacity(branches.size());
         size_t firstGroupLookedUp = 0;
         for (const Branch& branch : branches) {
+            auto character = onlyFirstCharacter(branch);
             bool hasWideMembers = false;
-            auto first = firstBits(branch, hasWideMembers);
+            auto first = character ? onlyBit(*character, hasWideMembers) : firstBits(branch, hasWideMembers);
             unsigned stepTerms = sharesSteps ? termsOfStepAt(branch) : 0;
             BranchGroup* home = nullptr;
-            auto character = sharesSteps ? onlyFirstCharacter(branch) : std::nullopt;
             if (character && stepTerms) {
-                auto found = groupsByCharacter.find(*character);
-                if (found != groupsByCharacter.end() && found->second >= firstGroupLookedUp) {
-                    BranchGroup& group = groups[found->second];
+                size_t found = groups.size();
+                if (usesMap) {
+                    if (auto entry = groupsByCharacter.find(*character); entry != groupsByCharacter.end())
+                        found = entry->value;
+                } else {
+                    while (found > firstGroupLookedUp && groups[found - 1].onlyFirstCharacter != character)
+                        --found;
+                    found = found > firstGroupLookedUp ? found - 1 : groups.size();
+                }
+                if (found >= firstGroupLookedUp && found < groups.size()) {
+                    BranchGroup& group = groups[found];
                     if (group.stepTerms == stepTerms && beginWithSameTerms(group.members[0], branch, stepTerms))
                         home = &group;
                 }
@@ -1926,11 +2090,11 @@ private:
                     break;
             }
             if (!home) {
-                if (character)
-                    groupsByCharacter.insert_or_assign(*character, groups.size());
-                else
+                if (!character)
                     firstGroupLookedUp = groups.size() + 1;
-                groups.append(BranchGroup { { branch }, first, stepTerms });
+                else if (usesMap)
+                    groupsByCharacter.set(*character, groups.size());
+                groups.append(BranchGroup { { branch }, first, stepTerms, character });
                 continue;
             }
             home->members.append(branch);
@@ -2156,6 +2320,7 @@ private:
         case Kind::Choice:
         case Kind::ChoiceByFirst:
         case Kind::ChoiceByTable:
+        case Kind::ChoiceByWideTable:
         case Kind::GreedyLoopChoice:
         case Kind::NegativeLookaheadBegin:
         case Kind::GreedyRun:
@@ -3229,7 +3394,6 @@ private:
     bool m_mayHaveEmittedOnlyFixedSteps { true };
     unsigned m_nextRegister { 0 };
     size_t m_wideDispatchEventsLeft { maxWideDispatchEvents };
-    size_t m_wideDispatchEventsToLookAt { maxWideDispatchEventsLookedAt };
     const PatternAlternative* m_firstRepeatedAlternative { nullptr };
     KnownBacktrackableContent m_knownBacktrackableContent;
     StackCheck m_stackCheck;
@@ -3246,7 +3410,7 @@ size_t FlatProgram::estimatedSizeInBytes() const
 {
     return ops.capacity() * sizeof(FlatOp) + characterSets.capacity() * sizeof(CharacterSetBits) + firstSets.capacity() * sizeof(FirstSetBits)
         + dispatchClasses.capacity() * sizeof(uint16_t) + dispatchEntries.capacity() * sizeof(uint32_t)
-        + wideDispatchTables.capacity() * sizeof(WideDispatchTable) + wideDispatchRanges.capacity() * sizeof(WideDispatchRange) + wideDispatchAlternatives.capacity() * sizeof(uint32_t)
+        + wideDispatchTables.capacity() * sizeof(WideDispatchTable) + wideDispatchRanges.capacity() * sizeof(WideDispatchRange) + wideDispatchAlternatives.capacity() * sizeof(uint32_t) + wideDispatchSlots.capacity() * sizeof(WideDispatchSlot)
         + wideRanges.capacity() * sizeof(CharacterRange) + text.capacity() + wideText.capacity() * sizeof(char16_t) + wholeTextSlots.capacity() * sizeof(WholeTextSlot)
         + turnsThatMayTakeNothing.capacity() * sizeof(TurnThatMayTakeNothing) + loopsThatCountTurns.capacity() * sizeof(LoopThatCountsTurns) + aroundMemoRow.capacity() * sizeof(AroundMemoRow)
         + referencedGroups.capacity() * sizeof(uint32_t)
@@ -3338,8 +3502,8 @@ bool hasFlatProgramsThatRememberFailedSearches(const YarrPattern& analyzed, Stri
 ASCIILiteral description(FlatProgramDecline reason)
 {
     switch (reason) {
-    case FlatProgramDecline::ClassWithStringsInLookbehind:
-        return "class with strings in a lookbehind"_s;
+    case FlatProgramDecline::ClassWithStringsAndLookbehind:
+        return "class with strings and a lookbehind"_s;
     case FlatProgramDecline::Lookbehind:
         return "lookbehind"_s;
     case FlatProgramDecline::DuplicateNamedGroups:

@@ -868,34 +868,38 @@ static NEVER_INLINE void recordFailedGreedyRunSuffix(const FlatProgram& program,
 }
 
 // As an entry of FlatProgram::dispatchEntries, for a unit from 256 up. See FlatProgram::wideDispatchTables.
-template<bool isFull>
-static NEVER_INLINE uint32_t findWideDispatchEntry(const FlatProgram& program, const FlatOp& op, const char16_t* input, unsigned length, unsigned at, bool& hasMetSurrogate)
+// remembers: a failed search is remembered for a choice, so the choice is made also where one alternative alone is left.
+static ALWAYS_INLINE uint32_t findWideDispatchEntry(const FlatProgram& program, const FlatProgram::WideDispatchTable& table, uint32_t choice, char32_t character, bool remembers)
 {
-    char32_t character = input[at];
-    if (U16_IS_SURROGATE(character) && program.decodesSurrogatePairs) {
-        if constexpr (!isFull) {
-            hasMetSurrogate = true;
-            return FlatProgram::noAlternativeBeginsHere;
+    uint32_t next;
+    bool isOnlyOne = true;
+    if (table.slotShift) {
+        auto slots = program.wideDispatchSlots.span().data() + table.firstSlot;
+        uint32_t i = table.slotFor(character);
+        while (slots[i].character != character) {
+            if (!slots[i].character)
+                return FlatProgram::noAlternativeBeginsHere;
+            i = table.nextSlot(i);
         }
-        // Inside a pair no step can be made. Of an alternative that takes nothing it is not known what it begins with.
-        if (char32_t whole = characterAtSurrogate(input, length, at); whole != noCharacter)
-            character = whole;
+        next = slots[i].alternative;
+        if (next < choice)
+            return FlatProgram::noAlternativeBeginsHere;
+    } else {
+        auto ranges = program.wideDispatchRanges.span().subspan(table.firstRange, table.rangeCount);
+        auto range = std::ranges::lower_bound(ranges, character, { }, &FlatProgram::WideDispatchRange::end);
+        if (range == ranges.end() || range->begin > character)
+            return FlatProgram::noAlternativeBeginsHere;
+        auto alternatives = program.wideDispatchAlternatives.span().subspan(range->firstAlternative, range->alternativeCount);
+        auto found = std::ranges::lower_bound(alternatives, choice);
+        if (found == alternatives.end())
+            return FlatProgram::noAlternativeBeginsHere;
+        next = *found;
+        isOnlyOne = found + 1 == alternatives.end();
     }
-    uint32_t choice = &op - program.ops.span().data();
-    const FlatProgram::WideDispatchTable& table = program.wideDispatchTables[op.set - 1];
-    auto ranges = program.wideDispatchRanges.span().subspan(table.firstRange, table.rangeCount);
-    auto range = std::ranges::lower_bound(ranges, character, { }, &FlatProgram::WideDispatchRange::end);
-    if (range == ranges.end() || range->begin > character)
-        return FlatProgram::noAlternativeBeginsHere;
-    auto alternatives = program.wideDispatchAlternatives.span().subspan(range->firstAlternative, range->alternativeCount);
-    auto next = std::ranges::lower_bound(alternatives, choice);
-    if (next == alternatives.end())
-        return FlatProgram::noAlternativeBeginsHere;
-    bool isOnlyOne = next + 1 == alternatives.end();
-    if (*next == choice)
-        return isOnlyOne ? FlatProgram::onlyThisAlternativeBeginsHere : FlatProgram::thisAndLaterAlternativesBeginHere;
-    // Where one alternative alone is left, go past its choice.
-    return *next + (isOnlyOne && *next != table.lastAlternative) + FlatProgram::firstDispatchTarget;
+    bool goesPastChoice = isOnlyOne && !remembers;
+    if (next == choice)
+        return goesPastChoice ? FlatProgram::onlyThisAlternativeBeginsHere : FlatProgram::thisAndLaterAlternativesBeginHere;
+    return next + (goesPastChoice && next != table.lastAlternative) + FlatProgram::firstDispatchTarget;
 }
 
 // What a match seldom uses. Separate from Machine for the same reason as FrameStorage.
@@ -1198,6 +1202,42 @@ struct MemoTableParts {
 
 template<typename CharType, bool isFull> static JSRegExpResult matchBehindLimit(const FlatProgram&, const CharType* input, const Enclosure<CharType>&, unsigned* output);
 template<typename CharType, bool isFull> static JSRegExpResult matchByPolicy(const FlatProgram&, std::span<const CharType> input, unsigned start, unsigned* output, FlatMatchPolicy);
+
+struct WideDispatch {
+    uint32_t entry;
+    unsigned remainingSteps;
+};
+
+// The alternatives that are passed over count as steps, as if each of them had been tried, up to what a lookup takes: then a search starts over with a table of failed searches no later for it, and no sooner than without it.
+template<bool isFull, bool remembers>
+static NEVER_INLINE WideDispatch lookUpWideDispatch(const FlatProgram& program, const FlatOp& op, const char16_t* input, unsigned at, Enclosure<char16_t>& enclosure, unsigned remainingSteps)
+{
+    constexpr unsigned maxStepsOfLookup = 3;
+    char32_t character = input[at];
+    if (U16_IS_SURROGATE(character) && program.decodesSurrogatePairs) {
+        if constexpr (!isFull) {
+            enclosure.hasMetSurrogate = true;
+            return { FlatProgram::noAlternativeBeginsHere, remainingSteps };
+        }
+        // Inside a pair no step can be made. Of an alternative that takes nothing it is not known what it begins with.
+        if (char32_t whole = characterAtSurrogate(input, enclosure.length, at); whole != noCharacter)
+            character = whole;
+    }
+    auto ops = program.ops.span().data();
+    const FlatProgram::WideDispatchTable& table = program.wideDispatchTables.span().data()[op.set];
+    uint32_t entry = findWideDispatchEntry(program, table, &op - ops, character, remembers);
+    if (enclosure.steps != matchLimit) {
+        unsigned passed = 0;
+        if (entry == FlatProgram::noAlternativeBeginsHere || entry == table.lastAlternative + FlatProgram::firstDispatchTarget)
+            passed = table.choiceCount - op.registerIndex;
+        else if (entry >= FlatProgram::firstDispatchTarget) {
+            const FlatOp& target = ops[entry - FlatProgram::firstDispatchTarget];
+            passed = (&target)[target.kind == FlatOp::Kind::ChoiceByWideTable && target.set == op.set ? 0 : -1].registerIndex - op.registerIndex;
+        }
+        remainingSteps -= std::min({ remainingSteps - 1, passed, maxStepsOfLookup });
+    }
+    return { entry, remainingSteps };
+}
 
 // remembers: keeps the table of failed searches. See FlatMatchPolicy.
 // isFull: can do what few programs need: see FlatProgram::needsFullMachine. It keeps the table where it is given one. The others are kept free of that, since whatever is added to run() costs them registers.
@@ -2216,17 +2256,8 @@ struct Machine {
         return Step::Next;
     }
 
-    ALWAYS_INLINE Step runChoiceByTable()
+    ALWAYS_INLINE Step takeDispatchEntry(uint32_t entry)
     {
-        uint32_t entry = FlatProgram::thisAndLaterAlternativesBeginHere;
-        if (position >= length)
-            entry = dispatchEntries[op->argument + dispatchClasses[op->needed + 256]];
-        else if (sizeof(CharType) == 1 || input[position] <= 255)
-            entry = dispatchEntries[op->argument + dispatchClasses[op->needed + static_cast<unsigned>(input[position])]];
-        else if constexpr (sizeof(CharType) > 1) {
-            if (op->set)
-                entry = findWideDispatchEntry<isFull>(program, *op, input, length, position, enclosure.hasMetSurrogate);
-        }
         if (entry == FlatProgram::onlyThisAlternativeBeginsHere)
             return Step::Next;
         if (entry == FlatProgram::thisAndLaterAlternativesBeginHere) {
@@ -2237,6 +2268,31 @@ struct Machine {
         if (entry == FlatProgram::noAlternativeBeginsHere)
             return Step::Failed;
         return jumpTo(entry - FlatProgram::firstDispatchTarget);
+    }
+
+    ALWAYS_INLINE Step runChoiceByTable()
+    {
+        uint32_t entry = FlatProgram::thisAndLaterAlternativesBeginHere;
+        if (position >= length)
+            entry = dispatchEntries[op->argument + dispatchClasses[op->needed + 256]];
+        else if (sizeof(CharType) == 1 || input[position] <= 255)
+            entry = dispatchEntries[op->argument + dispatchClasses[op->needed + static_cast<unsigned>(input[position])]];
+        return takeDispatchEntry(entry);
+    }
+
+    ALWAYS_INLINE Step runChoiceByWideTable()
+    {
+        if constexpr (sizeof(CharType) > 1) {
+            if (position < length && input[position] > 255) {
+                bool remembersSearches = remembers || (isFull && memo);
+                if (static_cast<unsigned>(input[position]) - op->firstSet <= op->laterFirstSet)
+                    return takeDispatchEntry(remembersSearches ? FlatProgram::thisAndLaterAlternativesBeginHere : FlatProgram::onlyThisAlternativeBeginsHere);
+                auto found = remembersSearches ? lookUpWideDispatch<isFull, true>(program, *op, input, position, enclosure, remainingSteps) : lookUpWideDispatch<isFull, false>(program, *op, input, position, enclosure, remainingSteps);
+                remainingSteps = found.remainingSteps;
+                return takeDispatchEntry(found.entry);
+            }
+        }
+        return runChoiceByTable();
     }
 
     ALWAYS_INLINE Step runJump() { return jumpTo(op->target); }
@@ -2546,6 +2602,7 @@ struct Machine {
 
     ALWAYS_INLINE Step resumeChoiceByFirst() { return resumeChoice(); }
     ALWAYS_INLINE Step resumeChoiceByTable() { return resumeChoice(); }
+    ALWAYS_INLINE Step resumeChoiceByWideTable() { return resumeChoice(); }
     ALWAYS_INLINE Step resumeNegativeLookaheadBegin() { return resumeChoice(); }
 
     ALWAYS_INLINE Step resumeGreedyLoopChoice()
@@ -2709,6 +2766,7 @@ struct Machine {
         case Kind::Choice:
         case Kind::ChoiceByFirst:
         case Kind::ChoiceByTable:
+        case Kind::ChoiceByWideTable:
         case Kind::NegativeLookaheadBegin:
         case Kind::GreedyRun:
         case Kind::LazyRun:
@@ -2735,6 +2793,7 @@ struct Machine {
         case Kind::Choice:
         case Kind::ChoiceByFirst:
         case Kind::ChoiceByTable:
+        case Kind::ChoiceByWideTable:
         case Kind::GreedyLoopChoice:
         case Kind::NegativeLookaheadBegin:
         case Kind::GreedyRun:

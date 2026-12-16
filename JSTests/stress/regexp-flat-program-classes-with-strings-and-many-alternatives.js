@@ -3,7 +3,7 @@
 //@ runDefault("--useRegExpImageMode=1")
 //@ runDefault
 
-// The parser makes alternatives of the strings in a class such as \p{RGI_Emoji} or [\q{..}], so a flat program runs a pattern that has one. A disjunction of four alternatives or more can have a table
+// The parser makes alternatives of the strings in a class such as \p{RGI_Emoji} or [\q{..}], so a flat program runs a pattern that has one. A disjunction of three alternatives or more can have a table
 // that says which of them can begin with a character from 256 up, and alternatives that begin with the same character are tried together, over the heads of those that begin with another one.
 // The answers are those of a search written out by hand, which tries the alternatives in their order at every place.
 
@@ -55,7 +55,7 @@ const alphabets = [
 ];
 for (const alphabet of alphabets) {
     const word = () => Array.from({ length: 1 + random(4) }, () => alphabet[random(alphabet.length)]).join("");
-    for (const count of [3, 4, 24]) {
+    for (const count of [3, 5, 24]) {
         const words = Array.from({ length: count }, word);
         const subject = Array.from({ length: 24 }, () => random(3) ? alphabet[random(alphabet.length)] : ["x", "字", "\u{1f680}", " "][random(4)]).join("");
         for (const flags of ["g", "gu", "gv"]) {
@@ -79,6 +79,7 @@ const mixed = [
     ["(?:(?=東).|" + kanji.join("|") + ")", "東京大阪", "東,大阪"],
     ["(?:東+|" + kanji.join("|") + ")", "東東京都東", "東東,京都,東"],
     ["(?:" + kanji.join("|") + ")+$", "東京 大阪京都", "大阪京都"],
+    ["(?:東京|大阪|東+!|[ぁ-ん]x|[い-お]y)", "東東!うy東京かx", "東東!,うy,東京,かx"],
     ["(?:東?|" + kanji.join("|") + ")!", "東京!東!", "東京!,東!"],
     ["\\b(?:" + kanji.join("|") + "|abc|abd)\\b", "東京 abd a大阪b", "abd,大阪"],
     ["(?:" + kanji.join("|") + "|ſ|k)", "Kſ東北", "ſ,東北"],
@@ -90,6 +91,28 @@ for (const [source, subject, expected] of mixed) {
 shouldBe(String("Kſ東北".match(made("(?:" + kanji.join("|") + "|s|k)", "giu"))), "K,ſ,東北", "other cases");
 // With the i flag, words are still told apart by a first character that has no other case, and not by one that has another: the first of two such words wins.
 shouldBe(String("東京都Ωb 東京駅ωa".match(made("東京都ω|" + kanji.join("|") + "|Ωa|東京駅|ωb|ωa|Ωb", "gi"))), "東京都Ω,東京,ωa", "words with the i flag");
+
+// Of sixteen alternatives, the table can have one of which it is not known what it begins with.
+const towns = ["東京", "大阪", "京都", "奈良", "神戸", "札幌", "仙台", "福岡", "那覇", "広島", "岡山", "高松", "松山", "長崎", "熊本", "宮崎", "金沢", "新潟"];
+const manyMixed = [
+    ["(?:" + towns.join("|") + "|)x", "東京x那覇 x広島x", "東京x,x,広島x"],
+    ["(" + towns.slice(0, 9).join("|") + "||" + towns.slice(9).join("|") + ")x", "東京x広島x", "東京x,広島x"],
+    ["(大)?(?:" + towns.join("|") + "|\\1阪)", "大東京大大阪広島", "大東京,大大阪,広島"],
+    ["(?:(?=東).|" + towns.join("|") + ")", "東京大阪", "東,大阪"],
+    ["(?:" + towns.join("|") + "|(?:東|広)+)$", "東京東広", "東広"],
+    ["(?:[^東]|" + towns.join("|") + ")", "東京大東", "東京,大"],
+];
+for (const [source, subject, expected] of manyMixed) {
+    for (const flags of ["g", "gu", "gv"])
+        shouldBe(String(subject.match(made(source, flags))), expected, source + " with " + flags);
+}
+
+// So many steps back that the search starts over with a table of failed searches.
+for (const flags of ["", "u"]) {
+    const pattern = made("^(?:" + towns.join("|") + "|東|京|東京東|大|阪大?)+$", flags);
+    shouldBe(pattern.test("東京大阪".repeat(6)), true, "a long list of towns");
+    shouldBe(pattern.test("東京大阪".repeat(6) + "x"), false, "a long list of towns and a letter");
+}
 
 // Alternatives that can begin with most characters, and more ranges than a table can have. Both are tried one after the other.
 const negated = Array.from("零壱弐参四五六七八", (character, i) => "[^" + String.fromCharCode(97 + i) + "]" + character);
