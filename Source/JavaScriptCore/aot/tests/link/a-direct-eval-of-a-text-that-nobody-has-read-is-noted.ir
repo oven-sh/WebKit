@@ -1,34 +1,65 @@
 # A direct eval is an operation of its own, no call of a built-in, and its text is interpreted all the same
-# function fromText(text) { return eval(text); }  function writtenOut() { return eval("1"); }  fromText(held); writtenOut();
-# One note, at the eval of the parameter
+# function fromText(text) { return eval(text); }  function writtenOut() { return eval("1"); }  sink(fromText, writtenOut);
+# One note, at the eval of the parameter. The call beside it, for a program that has laid another function under the name `eval`, stands at the same place and adds none
 # DIAGNOSTIC: EvaluatedTextNotConstant f1 1
 # RUN: link functions mechanisms=all
 # CHECK-NOT: unreached
 
-module m0 path="main.js" displayPath="main.js" body=f0
-variable g0 name="fromText" module=m0 declared={type=anything} initialization=Function function=f1
-variable g1 name="writtenOut" module=m0 declared={type=anything} initialization=Function function=f2
-evalscope e0 flags=[IsInFunction, AllowsNewTarget] bindings=[{name="fromText" depth=1 variable=g0}]
-evalscope e1 flags=[IsInFunction, AllowsNewTarget] bindings=[{name="writtenOut" depth=1 variable=g1}]
+module m0 path="main.js" displayPath="main.js" body=f0 namespaceLayout=L(m0)
 entry module=m0
-function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] {
+layout L0 kind=Environment module=m0 fields=[{key=@"0" declared={type=undefined|null|string flags=[IsExpected]} flags=[IsRequired] variableName="text"}] place=5 ownFieldCount=1
+variable g0 name="fromText" module=m0 declared={type=anything} initialization=Function function=f1 place=1
+variable g1 name="writtenOut" module=m0 declared={type=anything} initialization=Function function=f2 place=2
+variable g2 module=m0 declared={type=anything} initialization=Undefined flags=[MarksEvaluation] place=14
+evalscope e0 bindings=[{name="fromText" depth=1 variable=g0}, {name="writtenOut" depth=1 variable=g1}]
+evalscope e1 flags=[IsInFunction, AllowsNewTarget] bindings=[{name="text" depth=1 layout=L0 field=0 operand=0}, {name="arguments" kind=Arguments depth=1 operand=1}] outer=e0
+evalscope e2 flags=[IsInFunction, AllowsNewTarget] bindings=[{name="arguments" kind=Arguments depth=1 operand=0}] outer=e0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
   b0():
-    v0 = Builtin builtin=GlobalThis
-    v1 = PropGet v0 key="held" [isFreeName]
-    v2 = GetModuleVariable variable=g0
-    v3 = Call v2, -, v1
-    v4 = GetModuleVariable variable=g1
-    v5 = Call v4, -
-    Return v5
+    v0 = Builtin builtin=GlobalThis @91
+    v1 = PropGet v0 key="sink" [isFreeName] @91
+    v2 = GetModuleVariable variable=g0 @96
+    v3 = GetModuleVariable variable=g1 @106
+    v4 = Call v1, -, v2, v3 calleeName="sink" @91
+    v5 = Undefined @91
+    Return v5 @91
 }
-function f1 name="fromText" module=m0 length=1 flags=[HasThis, HasNewTarget, HasExplicitName] thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] {
-  b0(v0: anything, v1: anything, v2: anything):
-    v3 = DirectEval v2, v0, v1 evalScope=e0
-    Return v3
+function f1 name="fromText" module=m0 flags=[HasThis, HasNewTarget, HasArgumentCount, HasHiddenRest, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=undefined|null|string flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: anything, v2: int[0, 4294967295], v3: undefined|null|string, v4: Array):
+    v5 = CreateUnmappedArguments v2, v4, v3 @0
+    v6 = NewObject -, v3 layout=L0 fields=[0] @18
+    v7 = Builtin builtin=GlobalThis @33
+    v8 = PropGet v7 key="eval" [isFreeName] @33
+    v9 = Convert v8 declared={type=builtin(Eval) flags=[IsExpected]} @33
+    v10 = GetEnvironmentField v6 layout=L0 @38
+    v11 = Builtin builtin=Eval [isNotReadFromHolder] @33
+    v12 = StrictEq v9, v11 @33
+    Branch v12 -> taken b1(), notTaken b2(| 0) @33
+  b1():
+    v13 = Boolean boolean=true @33
+    PutModuleVariable v13 variable=g2 @33
+    v15 = DirectEval v10, v0, v1, v6, v5 evalScope=e1 @33
+    Return v15 @33
+  b2(v16):
+    v17 = Call v16, -, v10 calleeName="eval" @33
+    ReturnCall v17 @33
 }
-function f2 name="writtenOut" module=m0 flags=[HasThis, HasNewTarget, HasExplicitName] thisType={type=anything} results=[{type=anything}] {
-  b0(v0: anything, v1: anything):
-    v2 = String string="1"
-    v3 = DirectEval v2, v0, v1 evalScope=e1
-    Return v3
+function f2 name="writtenOut" module=m0 position=47 flags=[HasThis, HasNewTarget, HasArgumentCount, HasHiddenRest, HasExplicitName] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: anything, v2: int[0, 4294967295], v3: Array):
+    v4 = CreateUnmappedArguments v2, v3 @47
+    v5 = Builtin builtin=GlobalThis @78
+    v6 = PropGet v5 key="eval" [isFreeName] @78
+    v7 = Convert v6 declared={type=builtin(Eval) flags=[IsExpected]} @78
+    v8 = String string="1" @83
+    v9 = Builtin builtin=Eval [isNotReadFromHolder] @78
+    v10 = StrictEq v7, v9 @78
+    Branch v10 -> taken b1(), notTaken b2(| 0) @78
+  b1():
+    v11 = Boolean boolean=true @78
+    PutModuleVariable v11 variable=g2 @78
+    v13 = DirectEval v8, v0, v1, v4 evalScope=e2 @78
+    Return v13 @78
+  b2(v14):
+    v15 = Call v14, -, v8 calleeName="eval" @78
+    ReturnCall v15 @78
 }

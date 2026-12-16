@@ -1,0 +1,55 @@
+# The constructor that is read off an async function makes functions of texts as `Function` does, and the link follows the read: the note stands at the call.
+# Function.call(null, text) and Reflect.construct(Function, [text]) evaluate a text too, and there a built-in calls the evaluator: no call of the program hands it the text, and nothing is said. The causes of unseen code name both.
+# This test holds what is said today, so that whoever teaches the link those two calls sees it
+# sink(text => Function.call(null, text), text => (async () => {}).constructor(text), text => Reflect.construct(Function, [text]));
+# DIAGNOSTIC: EvaluatedTextNotConstant f2 1
+# RUN: link functions mechanisms=all
+# CHECK-NOT: unreached
+
+module m0 path="main.js" displayPath="main.js" body=f0 namespaceLayout=L(m0)
+entry module=m0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Builtin builtin=GlobalThis @0
+    v1 = PropGet v0 key="sink" [isFreeName] @0
+    v2 = NewClosure function=f1 @5
+    v3 = NewClosure function=f2 @40
+    v4 = NewClosure function=f3 @84
+    v5 = Call v1, -, v2, v3, v4 calleeName="sink" @0
+    v6 = Undefined @0
+    Return v6 @0
+}
+function f1 module=m0 position=5 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = Builtin builtin=GlobalThis @13
+    v2 = PropGet v1 key="Function" [isFreeName] @13
+    v3 = Convert v2 declared={type=builtin(Function) flags=[IsExpected]} @13
+    v4 = PropGet v3 key="call" @13
+    v5 = Convert v4 declared={type=builtin(FunctionPrototypeCall) flags=[IsExpected]} @13
+    v6 = Null @27
+    v7 = Call v5, v3, v6, v0 calleeKey="call" calleeName="Function.call" @22
+    ReturnCall v7 @22
+}
+function f2 module=m0 position=40 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = NewClosure function=f4 @49
+    v2 = PropGet v1 key="constructor" @49
+    v3 = Call v2, v1, v0 calleeKey="constructor" calleeName="constructor" @65
+    ReturnCall v3 @65
+}
+function f3 module=m0 position=84 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = Builtin builtin=Reflect @92
+    v2 = Builtin builtin=ReflectConstruct @92
+    v3 = Builtin builtin=GlobalThis @110
+    v4 = PropGet v3 key="Function" [isFreeName] @110
+    v5 = Convert v4 declared={type=builtin(Function) flags=[IsExpected]} @110
+    v6 = NewArray v0 contents=anything @120
+    v7 = Call v2, v1, v5, v6 calleeName="Reflect.construct" @100
+    ReturnCall v7 @100
+}
+function f4 module=m0 position=49 kind=Arrow flags=[IsAsync] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, IsNeverCalledByHost] {
+  b0():
+    v0 = Undefined @49
+    Return v0 @49
+}

@@ -5,31 +5,36 @@
 # RUN: link functions mechanisms=all
 # CHECK-NOT: unreached
 
-module m0 path="/app/main.js" displayPath="main.js" body=f0
-variable g0 name="F" module=m0 declared={type=anything} initialization=Undefined
+module m0 path="main.js" displayPath="main.js" body=f0 namespaceLayout=L(m0)
 entry module=m0
-function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] {
+variable g0 name="F" module=m0 declared={type=absent|builtin(Function) flags=[IsExpected]} flags=[IsImmutable] place=1
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
   b0():
-    v0 = Builtin builtin=Function
-    PutModuleVariable v0 variable=g0
-    v2 = Builtin builtin=GlobalThis
-    v3 = PropGet v2 key="sink" [isFreeName]
-    v4 = NewClosure function=f1
-    v5 = NewClosure function=f2
-    v6 = Call v3, -, v4, v5
-    Return v6
+    v0 = Builtin builtin=GlobalThis @10
+    v1 = PropGet v0 key="Function" [isFreeName] @10
+    v2 = Convert v1 declared={type=builtin(Function) flags=[IsExpected]} @10
+    PutModuleVariable v2 variable=g0 @6
+    v4 = Builtin builtin=GlobalThis @20
+    v5 = PropGet v4 key="sink" [isFreeName] @20
+    v6 = NewClosure function=f1 @25
+    v7 = NewClosure function=f2 @51
+    v8 = Call v5, -, v6, v7 calleeName="sink" @20
+    v9 = Undefined @20
+    Return v9 @20
 }
-function f1 name="fromText" module=m0 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] {
+function f1 module=m0 position=25 kind=Arrow length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
   b0(v0: anything):
-    v1 = GetModuleVariable variable=g0
-    v2 = String string="a"
-    v3 = Construct v1, -, v2, v0
-    Return v3
+    v1 = GetModuleVariable variable=g0 @37
+    v2 = CheckInitialized v1 name="F" @37
+    v3 = String string="a" @39
+    v4 = Construct v2, -, v3, v0 calleeName="F" @37 @33
+    Return v4 @33
 }
-function f2 name="probe" module=m0 kind=Arrow thisType={type=anything} results=[{type=anything}] {
+function f2 module=m0 position=51 kind=Arrow thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
   b0():
-    v0 = GetModuleVariable variable=g0
-    v1 = String string=""
-    v2 = Construct v0, -, v1
-    Return v2
+    v0 = GetModuleVariable variable=g0 @61
+    v1 = CheckInitialized v0 name="F" @61
+    v2 = String string="" @63
+    v3 = Construct v1, -, v2 calleeName="F" @61 @57
+    Return v3 @57
 }

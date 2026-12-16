@@ -1,5 +1,6 @@
 # text may do anything, so code that nobody names may end the process: a warning
 # function read(bag) { return bag.level; } read({}); Array.prototype.push = () => {}; eval(seed);
+# DIAGNOSTIC: EvaluatedTextNotConstant
 # DIAGNOSTIC: LockedBuiltinWriteMayRun 1
 # RUN: locks
 

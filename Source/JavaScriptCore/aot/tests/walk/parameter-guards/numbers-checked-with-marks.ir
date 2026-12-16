@@ -1,6 +1,7 @@
 # var total = 3, view = new Int32Array(64); function step(p) { var a = p >> 2, b = view[a]; b = b * total + 1 .. ; return b; } function evaluate(text) { return eval(text); } step(8); evaluate("1");
 # A function that leads to no direct eval has a slow body and a guard that asks the mark of evals anyway. The guard asks the numbers among the parameters too, though the body reads them seldom.
 # LIBRARY: own
+# DIAGNOSTIC: EvaluatedTextNotConstant
 # RUN: plan units mechanisms=all
 # CHECK: unit f2:Body (Int32)
 # CHECK: unit f2:ParameterGuard (JSValue) -> (JSValue) tests (i32)

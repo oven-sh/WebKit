@@ -1,6 +1,7 @@
 # var total = 64, view = new Int32Array(16); function copy() { for (var i = 0; i < total / 4; ++i) view[i] = i; } function evaluate(text) { return eval(text); } copy(); evaluate("1");
 # One store alone gives the variable a whole number, so as long as no direct eval was handed a text it holds undefined or that number, and the bound of the loop is written.
 # LIBRARY: own
+# DIAGNOSTIC: EvaluatedTextNotConstant
 # RUN: walk f2 mechanisms=all
 # CHECK-LABEL: code f2:Body
 # CHECK: undefined|64 @{{*}}GetModuleVariable variable=g0

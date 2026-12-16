@@ -1,5 +1,6 @@
 # code that nobody has read names whatever locale it likes: one record, with the built-in and the place of what lets the code in
 # new Function(globalThis.input)();
+# DIAGNOSTIC: EvaluatedTextNotConstant
 # RUN: locales
 # CHECK: locale unknown Function at f0
 # RUN(NEVER): locales

@@ -1,6 +1,7 @@
 # var to = new Int32Array(16), from = new Int32Array(16); function copy(text) { for (var i = 0; i < 16; ++i) to[i] = from[i]; return eval(text); } copy("1");
 # An earlier eval may have stored anything into the variables. The turns of the loop call nothing and store into neither, so both are asked in front of it for the views that the program stores, and the turns find them.
 # LIBRARY: own
+# DIAGNOSTIC: EvaluatedTextNotConstant
 # RUN: walk f1 mechanisms=all
 # CHECK-LABEL: code f1:Body
 # CHECK: = TypeTest {{*}} testedType=Int32Array

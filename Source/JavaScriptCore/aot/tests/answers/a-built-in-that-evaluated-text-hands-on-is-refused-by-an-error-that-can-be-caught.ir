@@ -3,6 +3,7 @@
 # given: Promise.resolve([["k", 1]]).then(Object.fromEntries).then(made => print("made " + JSON.stringify(made)), error => print("caught " + error.message));
 # LIBRARY: own
 # OPTIONS: exclude=CodeOutsideImage,LibraryText
+# DIAGNOSTIC: EvaluatedTextNotConstant
 # RUN: run-in-shell globalThis.given = 'Promise.resolve([["k", 1]]).then(Object.fromEntries).then(made => print("made " + JSON.stringify(made)), error => print("caught " + error.message));';
 # CHECK: went on
 # CHECK-NEXT: caught Object.fromEntries was not compiled into this executable

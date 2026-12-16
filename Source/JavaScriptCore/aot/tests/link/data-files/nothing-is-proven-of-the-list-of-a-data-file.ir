@@ -2,6 +2,7 @@
 # The text imports names.json by its path and stores what it likes into the list: the loader hands a data file out to whoever names it (Modules::refusesRequestFromHost()).
 # The flow follows the list from the body of the data file into `first` and sees no store. What keeps it from a proof: the variables of a data module count as shared with unseen code
 # (AOTLinkLayouts.cpp, variablesAreWrittenOnlyByBodiesInLinkLayouts()). Whoever turns that line finds `read f2 v2 proven=undefined|string` here, over a list that holds a number.
+# DIAGNOSTIC: EvaluatedTextNotConstant
 # RUN: link lookups variables accesses functions mechanisms=all
 # CHECK: lookup called Eval
 # CHECK: lookup instance-at-unseen Array

@@ -7699,38 +7699,44 @@ static bool isTestedAgainstCompiledTextsInProgramFacts(const BodyIndex& index, V
 
 bool BuilderOfProgramFacts::isEveryEvaluatedTextWrittenOutOrCompiled(const BodyIndex& index, const BodyValue& evaluation, BuiltinID evaluator) const
 {
-    auto isWrittenOutOrCompiled = [&](ValueID operand) {
-        ValueID text = index.stripCasts(operand);
-        if (!index.isParameter(text) && index.opcodeOf(text) == Opcode::String)
-            return true;
-        return isTestedAgainstCompiledTextsInProgramFacts(index, text);
-    };
+    Vector<ValueID, 4> texts;
     if (evaluation.opcode() == Opcode::DirectEval)
-        return isWrittenOutOrCompiled(evaluation.operand(0));
-    if (!callsThatSpellOutArgumentsInProgramFacts.contains(evaluation.opcode()))
+        texts.append(evaluation.operand(0));
+    else if (callsThatSpellOutArgumentsInProgramFacts.contains(evaluation.opcode())) {
+        std::span<const ValueID> arguments = evaluation.variadicOperands();
+        for (const BuiltinOverload& overload : m_builtins.overloadsOf(evaluator)) {
+            for (const BuiltinParameter& parameter : overload.parameters) {
+                if (!parameter.roles.contains(BuiltinOperandRole::EvaluatedAsText))
+                    continue;
+                if (parameter.operand.isReceiver())
+                    return false;
+                size_t first = std::min<size_t>(parameter.operand.argumentIndex(), arguments.size());
+                size_t end = parameter.operand.kind() == BuiltinOperand::Kind::Argument ? std::min(first + 1, arguments.size()) : arguments.size();
+                texts.append(arguments.subspan(first, end - first));
+            }
+        }
+    } else
         return false;
-    std::span<const ValueID> arguments = evaluation.variadicOperands();
-    return std::ranges::all_of(m_builtins.overloadsOf(evaluator), [&](const BuiltinOverload& overload) {
-        return std::ranges::all_of(overload.parameters, [&](const BuiltinParameter& parameter) {
-            if (!parameter.roles.contains(BuiltinOperandRole::EvaluatedAsText))
-                return true;
-            if (parameter.operand.isReceiver())
-                return false;
-            size_t first = std::min<size_t>(parameter.operand.argumentIndex(), arguments.size());
-            if (parameter.operand.kind() == BuiltinOperand::Kind::Argument)
-                return first == arguments.size() || isWrittenOutOrCompiled(arguments[first]);
-            return std::ranges::all_of(arguments.subspan(first), isWrittenOutOrCompiled);
-        });
+    bool everyTextIsWrittenOut = true;
+    for (ValueID& text : texts) {
+        text = index.stripCasts(text);
+        everyTextIsWrittenOut &= !index.isParameter(text) && index.opcodeOf(text) == Opcode::String;
+    }
+    return everyTextIsWrittenOut || std::ranges::any_of(texts, [&](ValueID text) {
+        return isTestedAgainstCompiledTextsInProgramFacts(index, text);
     });
 }
 
 // The executable has no compiler, so a text that only the run knows is interpreted. A note, where it is evaluated: nothing fails.
+// A test run may replace the evaluators, so nothing is said of it.
 void BuilderOfProgramFacts::reportEvaluationsOfTextsThatNobodyHasRead()
 {
+    if (m_source.admitsReplacedBuiltins)
+        return;
     Vector<UserDiagnostic> diagnostics;
     auto lookAt = [&](const Witness& site, BuiltinID evaluator) {
         const BodyIndex* index = m_inputs.bodies.find(FunctionID(site.function));
-        if (!index || site.value == Wire::none || !standsInTextOfProgram(site) || index->isParameter(ValueID(site.value)))
+        if (!index || site.value == Wire::none || site.value >= index->numberOfValues() || index->isParameter(ValueID(site.value)) || !standsInTextOfProgram(site))
             return;
         if (isEveryEvaluatedTextWrittenOutOrCompiled(*index, index->value(ValueID(site.value)), evaluator))
             return;
@@ -7744,14 +7750,23 @@ void BuilderOfProgramFacts::reportEvaluationsOfTextsThatNobodyHasRead()
     };
     for (const Witness& site : m_directEvalsOfProgram)
         lookAt(site, { });
-    for (size_t row : m_rows.areEvents) {
-        BuiltinID evaluator(static_cast<uint32_t>(row));
-        if (!m_builtins.at(evaluator).flags.contains(BuiltinFlag::EvaluatesText) || refusesTextAsUnseenCode(m_builtins, evaluator, m_refused))
+    auto isEvaluator = [&](uint32_t row) {
+        return m_rows.areEvents.quickGet(row) && m_builtins.at(BuiltinID(row)).flags.contains(BuiltinFlag::EvaluatesText) && !refusesTextAsUnseenCode(m_builtins, BuiltinID(row), m_refused);
+    };
+    for (const LinkedCallOfBuiltin& listed : m_inputs.linked.lookups.callsOfBuiltinsAtSites) {
+        if (!listed.caller || !listed.site || !isEvaluator(listed.row.index()))
             continue;
-        forEachCallInTextOfProgram(evaluator, [&](const Witness& site) {
-            lookAt(site, evaluator);
-        });
+        const BodyIndex* index = m_inputs.bodies.find(listed.caller);
+        if (!index || listed.site.index() >= index->numberOfValues() || index->isParameter(listed.site))
+            continue;
+        lookAt(Witness { listed.caller.index(), listed.site.index(), m_source.at(listed.caller).locationOf(index->value(listed.site)) }, listed.row);
     }
+    for (const Finding& call : m_callsOfEventsNamedInBodies) {
+        if (isEvaluator(call.subject))
+            lookAt(call.witness, BuiltinID(call.subject));
+    }
+    if (diagnostics.isEmpty())
+        return;
     AOT::sort(diagnostics, { }, [](const UserDiagnostic& diagnostic) {
         return std::tuple(diagnostic.location.module, diagnostic.location.position, diagnostic.function, diagnostic.value);
     });

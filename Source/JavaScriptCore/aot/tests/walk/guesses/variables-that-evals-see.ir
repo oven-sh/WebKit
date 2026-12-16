@@ -1,6 +1,7 @@
 # var view = new Int32Array(4); function add(x) { return x; } function evaluate(text) { return eval(text); } function read(i) { return add(view[i]); }
 # The text may store anything into what it sees. The variables stay slots, and a guess rests on what the program itself stores: the view is tested for its class, the callee for the declared function.
 # LIBRARY: own
+# DIAGNOSTIC: EvaluatedTextNotConstant
 # RUN: walk f3 mechanisms=all
 # CHECK-LABEL: code f3:Body
 # CHECK: [[callee]]: anything{{*}} = GetModuleVariable variable=g1

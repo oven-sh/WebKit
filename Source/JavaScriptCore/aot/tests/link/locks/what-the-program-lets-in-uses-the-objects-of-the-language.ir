@@ -1,5 +1,6 @@
 # the program evaluates a text that nobody has read. Whatever it lets in has the objects of the language in its scope and goes by them as compiled code does, so their members are locked whether or not compiled code names them
 # eval(text);
+# DIAGNOSTIC: EvaluatedTextNotConstant
 # RUN: locks
 # CHECK: locked DateNow
 # CHECK: locked MathRandom

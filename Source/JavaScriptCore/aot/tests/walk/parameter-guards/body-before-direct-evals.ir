@@ -2,6 +2,7 @@
 # As long as no direct eval was handed a text, the variable holds what the program stores. No way leads from read() to the eval, so its body rests on the mark of the file, which its entry asks.
 # The version for what comes after tests the view as a guess does.
 # LIBRARY: own
+# DIAGNOSTIC: EvaluatedTextNotConstant
 # RUN(GUARD): walk f2:ParameterGuard mechanisms=all
 # RUN(BODY): walk f2 mechanisms=all
 # GUARD: [[mark]]: {{*}} = GetModuleVariable variable=g2
