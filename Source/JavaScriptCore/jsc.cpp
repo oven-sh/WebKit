@@ -1253,7 +1253,8 @@ static bool isDottedRelativePath(StringView path)
 #endif
 }
 
-static URL absoluteFileURL(const String& fileName)
+// Inlined, it leaves a URLParser in a frame that every collection scans. Its flags and padding can read as an address in the heap.
+static NEVER_INLINE URL absoluteFileURL(const String& fileName)
 {
     if (isAbsolutePath(fileName))
         return URL::fileURLWithFileSystemPath(fileName);
