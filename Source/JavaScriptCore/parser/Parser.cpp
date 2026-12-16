@@ -610,7 +610,7 @@ template <class TreeBuilder> TreeSourceElements Parser<LexerType>::parseGenerato
         popScope(generatorBodyScope, TreeBuilder::NeedsFreeVariableInfo);
     }
     if (bodyDeclaresArguments)
-        currentScope()->useVariable(m_vm.propertyNames->arguments.impl(), false);
+        declareArgumentsVariableInWrapper();
     info.body = context.createFunctionMetadata(startLocation, tokenLocation(), functionStart, functionNameStart, parametersStart, implementationVisibility(), lexicallyScopedFeatures(), ConstructorKind::None, bodySuperBinding, info.parameterCount, SourceParseMode::GeneratorBodyMode, false);
 
     // The body is parsed as its own source, so the current token is EOF; the closing brace is the
@@ -692,7 +692,7 @@ template <class TreeBuilder> TreeSourceElements Parser<LexerType>::parseAsyncFun
     }
 
     if (bodyDeclaresArguments && bodyParseMode != SourceParseMode::AsyncArrowFunctionBodyMode)
-        currentScope()->useVariable(m_vm.propertyNames->arguments.impl(), false);
+        declareArgumentsVariableInWrapper();
 
     // Full async function path (has await) - create body function with generator parameters.
     auto sourceElements = context.createSourceElements();
@@ -761,7 +761,7 @@ template <class TreeBuilder> TreeSourceElements Parser<LexerType>::parseAsyncGen
         popScope(asyncFunctionBodyScope, TreeBuilder::NeedsFreeVariableInfo);
     }
     if (bodyDeclaresArguments)
-        currentScope()->useVariable(m_vm.propertyNames->arguments.impl(), false);
+        declareArgumentsVariableInWrapper();
     info.body = context.createFunctionMetadata(startLocation, tokenLocation(), functionStart, functionNameStart, parametersStart, implementationVisibility(), lexicallyScopedFeatures(), ConstructorKind::None, bodySuperBinding, info.parameterCount, parseMode, isArrowFunctionBodyExpression);
 
     // The body is parsed as its own source, so the current token is EOF; the closing brace is the
