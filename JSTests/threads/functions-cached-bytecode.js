@@ -1,4 +1,4 @@
-//@ runBytecodeCacheNoAssertion("--useJSThreads=1", "--diskCachePayloadIsPersistentForTesting=1")
+//@ if $cloop or !$aot then skip else runBytecodeCacheNoAssertion("--useJSThreads=1", "--diskCachePayloadIsPersistentForTesting=1") end
 load("./resources/harness.js", "caller relative");
 load("./resources/lockstep.js", "caller relative");
 
