@@ -2494,6 +2494,15 @@ void BytecodeGenerator::hoistSloppyModeFunctionIfNecessary(FunctionMetadataNode*
             SymbolTable* varSymbolTable = varScope.m_symbolTable;
             ASSERT(varSymbolTable->scopeType() == SymbolTable::ScopeType::VarScope);
             SymbolTableEntry::Fast entry = varSymbolTable->get(NoLockingNecessary, functionName);
+            if (functionName == propertyNames().arguments.impl() && entry.isNull() && isGeneratorOrAsyncFunctionBodyParseMode(parseMode())) {
+                // The variable is the wrapper's. The function in the block hides it here.
+                RefPtr<RegisterID> scope = newTemporary();
+                OpGetScope::emit(this, scope.get());
+                RefPtr<RegisterID> scopeOfWrapper = newTemporary();
+                OpResolveScope::emit(this, kill(scopeOfWrapper.get()), scope.get(), addConstant(functionName), Dynamic, localScopeDepth());
+                emitPutToScopeDynamic(scopeOfWrapper.get(), functionName, currentValue.get(), DoNotThrowIfNotFound, InitializationMode::NotInitialization);
+                break;
+            }
             if (functionName == propertyNames().arguments.impl() && entry.isNull()) {
                 // "arguments" might be put in the parameter scope when we have a non-simple
                 // parameter list since "arguments" is visible to expressions inside the
