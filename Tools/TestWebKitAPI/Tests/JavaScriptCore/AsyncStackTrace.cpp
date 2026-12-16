@@ -109,7 +109,7 @@ TEST(JavaScriptCore_AsyncStackTrace, SuspendedFrameUsesResumeInstruction)
     ASSERT_GT(relativeOffset, 0);
     unsigned resumeOffset = switchOffset + static_cast<unsigned>(relativeOffset);
     auto resumeInstruction = codeBlock->instructions().at(resumeOffset);
-    if (resumeInstruction->is<JSC::OpRestoreGeneratorLocals>())
+    if (resumeInstruction->opcodeID() == JSC::op_restore_generator_locals)
         resumeOffset = resumeInstruction.next().offset();
     bool isResumeInstruction = false;
     for (const auto& instruction : codeBlock->instructions()) {
