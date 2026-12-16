@@ -225,6 +225,7 @@ void Claims::didEndClaimOfRecord(VM& vm, Record& ended)
     endedBeforeCycle.set(ended.module, Ref { ended });
     importer->earlierMembers.appendVector(members);
     importer->earlierMembers.append(ended.module);
+    importer->protectedModules.appendVector(std::exchange(ended.protectedModules, { }));
 }
 
 static const void* threadJoinedBy(const void* owner, VM& root)
@@ -1265,12 +1266,24 @@ void ModuleClaim::takeSlow(VM& vm, CyclicModuleRecord* module)
     ModuleThreadsInternal::noteAsyncOrder(*m_record, module);
 }
 
+void ModuleClaim::didGather(AbstractModuleRecord* module)
+{
+    VMGroup::currentVM()->heap.protect(module);
+    m_record->protectedModules.append(module);
+    m_record->gathered.append(module);
+}
+
 void ModuleClaim::releaseSlow()
 {
     auto& own = ThreadCarrier::of(*VMGroup::currentVM()).modules;
     --own.numberOfClaims;
     own.isCached = false;
     Ref ended = *std::exchange(m_record, nullptr);
+    // Not under the lock of the claims: lock rule 6 of docs/Threads.md.
+    auto unprotectModules = makeScopeExit([&] {
+        for (AbstractModuleRecord* module : std::exchange(ended->protectedModules, { }))
+            VMGroup::currentVM()->heap.unprotect(module);
+    });
     auto& claims = ModuleThreadsInternal::Claims::singleton();
     Locker locker { claims.lock };
     const void* owner = std::exchange(ended->owner, nullptr);

@@ -70,6 +70,8 @@ public:
         Vector<AbstractModuleRecord*> gathered;
         // The modules of its cycle that have had their turn inside it.
         Vector<CyclicModuleRecord*> earlierMembers;
+        // What it and they have gathered, until the claim ends. A mock can take away all other references of a compiled program to those.
+        Vector<AbstractModuleRecord*> protectedModules;
         // The claim of InnerModuleEvaluation, and not one for a later step of the module.
         bool beganModule { false };
         // The IDs of the threads whose wait for it was a deadlock.
@@ -105,7 +107,7 @@ public:
     }
 
     // Under the ModuleLocker.
-    void didGather(AbstractModuleRecord* module) { m_record->gathered.append(module); }
+    void didGather(AbstractModuleRecord*);
 
     ALWAYS_INLINE ~ModuleClaim() { release(); }
     ALWAYS_INLINE void release()
