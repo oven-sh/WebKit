@@ -805,8 +805,8 @@ struct CaptureKeyedMemoTable {
     }
 
     // `(\*\*|__|\*|_)(.+?)\1(?!\w)` on emphasis that is never closed: every attempt searches with bounds of its own, so the table never holds an answer, and to ask it costs ten times the step that it could save.
-    // So after a long time without an answer the table rests, and most searches are made without it. Rests grow, up to a bound, for as long as nothing is found.
-    // One answer ends the rest. For that, the searches from one place in 16 are asked for and entered in a rest too. These are always the same places: of searches picked by turns, one that comes again would seldom have been entered.
+    // So after a long time without an answer the table rests, and most searches are made without it. Rests grow, up to a bound, until an answer ends one. An answer between rests only puts off the next, so that it costs no more than a store.
+    // One answer in a rest is enough to end it. For that, the searches from one place in 16 are asked for and entered in a rest too. These are always the same places: of searches picked by turns, one that comes again would seldom have been entered.
     static constexpr unsigned missesBeforeFirstRest = 65536;
     static constexpr unsigned missesBetweenRests = 256;
     static constexpr unsigned leastSearchesPerRest = 256;
