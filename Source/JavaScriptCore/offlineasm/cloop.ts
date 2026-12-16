@@ -1,4 +1,5 @@
 // Copyright (C) 2012-2021 Apple Inc. All rights reserved.
+// Copyright (C) 2026 Anthropic PBC.
 //
 // Redistribution and use in source and binary forms, with or without
 // modification, are permitted provided that the following conditions

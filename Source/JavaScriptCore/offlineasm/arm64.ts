@@ -1,5 +1,6 @@
 // Copyright (C) 2011-2024 Apple Inc. All rights reserved.
 // Copyright (C) 2014 University of Szeged. All rights reserved.
+// Copyright (C) 2026 Anthropic PBC.
 //
 // Redistribution and use in source and binary forms, with or without
 // modification, are permitted provided that the following conditions
