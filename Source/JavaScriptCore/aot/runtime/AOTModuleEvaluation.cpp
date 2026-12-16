@@ -26,6 +26,7 @@
 #include "AOTStronglyConnectedComponents.h"
 #include "AOTStubEntrypoints.h"
 #include "AOTVMState.h"
+#include "AsyncContextSwapScope.h"
 #include "ExceptionHelpers.h"
 #include "FrameTracers.h"
 #include "GlobalObjectMethodTable.h"
@@ -2378,6 +2379,10 @@ bool Modules::evaluateImportedCommonJSModules(ModuleID root, EagerLoadJobPolicy 
             makeRecordWithoutExports(imported);
             continue;
         }
+        if (mayTransferWaitForThread(eagerLoad)) [[unlikely]] {
+            m_rootAwaitingLoader = root;
+            return didRunFile;
+        }
         didRunFile |= statusAtStart != ModuleStatus::Failed;
         size_t numberOfJobs = queuedJobCount(jobs);
         bool hadQueuedTicks = hasQueuedTicks();
@@ -2400,7 +2405,7 @@ bool Modules::evaluateImportedCommonJSModules(ModuleID root, EagerLoadJobPolicy 
             RETURN_IF_EXCEPTION(scope, didRunFile);
         }
         Exception* exception = scope.exception();
-        bool didQueueJobsBeforeLoader = eagerLoad.runsBeforeLoaderJobs && (queuedJobCount(jobs) != numberOfJobs || (!hadQueuedTicks && hasQueuedTicks()));
+        bool didQueueJobsBeforeLoader = eagerLoad.runsBeforeLoaderJobs && (eagerLoad.isTransferPostponed || queuedJobCount(jobs) != numberOfJobs || (!hadQueuedTicks && hasQueuedTicks()));
         if (didQueueJobsBeforeLoader && !(exception && vm.isTerminationException(exception))) [[unlikely]] {
             TRY_CLEAR_EXCEPTION(scope, didRunFile);
             transferGraphToLoader(eagerLoad, imported);
@@ -2487,6 +2492,24 @@ size_t Modules::queuedJobCount(EagerLoadJobPolicy jobs) const
     RELEASE_ASSERT_NOT_REACHED();
 }
 
+// A transfer loads code from disk. The thread that has that code may be waiting for a module that the running file is inside of.
+bool Modules::mayTransferWaitForThread(const EagerLoad& files) const
+{
+    return threadsEnabled() && files.runsBeforeLoaderJobs && data(files.root).reachesUncompiledCode() && m_instance.vm->group()->hasThreads();
+}
+
+// For the file that starts the first thread. Those after it are left to the loader.
+bool Modules::tryPostponeTransferToEndOfFile()
+{
+    for (EagerLoad* files = ofThread().innermostEagerLoad; files; files = files->outer) {
+        if (files->moduleOrFacade && mayTransferWaitForThread(*files)) {
+            files->isTransferPostponed = true;
+            return true;
+        }
+    }
+    return false;
+}
+
 void Modules::transferGraphsToLoader()
 {
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
@@ -2520,6 +2543,9 @@ void Modules::transferGraphToLoader(EagerLoad& files, std::optional<ModuleID> fi
         DeferTerminationForAWhile deferTermination(vm);
         SetForScope moduleBeingTransferred(ofThread().moduleBeingTransferred, fileOf(*running));
         SetForScope noSynchronousLoad(vm.m_suspendedSynchronousModuleQueue, vm.m_synchronousModuleQueue);
+        std::optional<AsyncContextSwapScope> noContextOfFile;
+        if (files.isTransferPostponed)
+            noContextOfFile.emplace(vm, m_instance.globalObject, jsUndefined());
         ModuleRecord* record = recordIfExists(files.root);
         files.load->removeVisited(record);
         files.load->setDrainingInnerLoad(false);
